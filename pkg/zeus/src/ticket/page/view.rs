@@ -198,7 +198,7 @@ impl TicketPage {
             )
         });
     }
-    fn resolve_return(&mut self, stage: u32, attempt: uuid::Uuid, window: &mut Window, cx: &mut Context<Self>) {
+    fn resolve_return(&mut self, stage: u32, attempt: uuid::Uuid, manual: bool, window: &mut Window, cx: &mut Context<Self>) {
         if window.has_active_dialog(cx) {
             return;
         }
@@ -207,20 +207,22 @@ impl TicketPage {
         window.open_dialog(cx, move |dialog, _, _| {
             let input = input.clone();
             let page = page.clone();
-            dialog.title(labels::MB_RESOLVE).child(
+            let title = if manual { labels::MB_CONFIRM_MANUAL } else { labels::MB_RESOLVE };
+            dialog.title(title).child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_3()
                     .child(labels::merge_back_attempt(&attempt.to_string()))
-                    .child(Input::new(&input))
+                    .children(manual.then(|| div().child(labels::MB_CONFIRM_MANUAL_DETAIL)))
+                    .children((!manual).then(|| Input::new(&input)))
                     .child(
                         Button::new("merge-back-resolve-submit")
                             .outline()
-                            .label(labels::MB_RESOLVE)
+                            .label(title)
                             .on_click(move |_, window, cx| {
                                 let commit = input.read(cx).value().trim().to_owned();
-                                if commit.is_empty() {
+                                if !manual && commit.is_empty() {
                                     return;
                                 }
                                 window.close_dialog(cx);
@@ -458,6 +460,9 @@ impl TicketPage {
                 stage: facts.stage_number,
                 destination_replaceable: facts.merge_back_destination_replaceable,
             });
+            if !facts.merge_back_destination_replaceable && let Some(attempt) = facts.merge_back_attempt_id {
+                actions.insert(0, RowAction::ConfirmManualMergeBack { stage: facts.stage_number, attempt });
+            }
         }
         let continue_in = (flyover && self.interactive()).then(|| self.continuation.clone());
         let handler = cx.listener(|page, action: &RowAction, window, cx| page.run_action(action, window, cx));
@@ -477,6 +482,7 @@ impl TicketPage {
         let context = command_context(&detail);
         let command = |id| TicketPageEvent::ExecuteCommand(id, context.clone());
         match action {
+            RowAction::ConfirmManualMergeBack { stage, attempt } => self.resolve_return(*stage, *attempt, true, window, cx),
             RowAction::RerunMergeBack { stage, destination_replaceable } => {
                 if *destination_replaceable {
                     self.choose_branch(*stage, BranchPurpose::Rerun, window, cx);
@@ -756,7 +762,7 @@ impl TicketPage {
                         .small()
                         .label(labels::MB_RESOLVE)
                         .on_click(
-                            cx.listener(move |page, _, window, cx| page.resolve_return(number, attempt, window, cx)),
+                            cx.listener(move |page, _, window, cx| page.resolve_return(number, attempt, false, window, cx)),
                         ),
                 );
             }

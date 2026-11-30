@@ -428,8 +428,12 @@ impl Actor {
                     attempt_id,
                     returned_commit,
                 } => {
-                    self.resolve_merge_back_session(ticket_id, stage_number, attempt_id, returned_commit)
+                    self.resolve_merge_back_session(ticket_id.clone(), stage_number, attempt_id, returned_commit)
                         .await?;
+                    let sender = self.sequence_sender.clone();
+                    tokio::spawn(async move {
+                        let _ = sender.send(SequenceEvent::Decision { ticket_id: ticket_id.0, stage_number }).await;
+                    });
                     Ok(TicketResponse::MergeBackSessionResolved)
                 }
                 TicketRequestPayload::RerunMergeBack {

@@ -798,6 +798,7 @@ pub enum ProjectRequestPayload {
         attempt_id: Uuid,
         worktree_id: Uuid,
         managed_parent: PathBuf,
+        manual_return: Option<(String, String)>,
     },
     #[privileged(reason = "Ticket releases recorded merge-back work")]
     #[serde(skip)]

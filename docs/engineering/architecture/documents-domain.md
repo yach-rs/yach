@@ -2,7 +2,7 @@
 title: Documents Domain
 description: Yach bus domain that files ticket planning documents into a schema pinned when the ticket was created; schema pins, filing transactions, versions and the Project vault writer.
 type: architecture
-updated: 2026-11-24
+updated: 2026-11-30
 references:
   - pkg/hades/src/documents/domain.rs
   - pkg/hades/src/documents/filing.rs
@@ -14,6 +14,10 @@ references:
   - pkg/hades/src/ticket/session.rs
   - pkg/migrations/0098_documents_domain.sql
   - pkg/migrations/0099_project_vault_and_gap_dismissals.sql
+  - pkg/hades/build.rs
+  - pkg/hades/src/documents/embedded.rs
+  - pkg/hades/src/documents/actor.rs
+  - pkg/hades/src/app.rs
 ---
 
 # Documents Domain
@@ -73,6 +77,27 @@ Ticket documents live only in the ticket's own store. Callers never supply a pat
 ## Access
 
 Schema saves use the `DocumentsSudoService` (`SaveBundleSchema`), reached through `DomainServices`. Filing and reads are public Documents operations; the remote peer allowlist excludes the `documents` route (`app.rs`).
+
+## Docs resources
+
+`documents.listDocsResources` and `documents.readDocsResource` publish a read-only view of the engineering docs as MCP resources. Corv serves them only on the designated `documents` route (`MCP_RESOURCES` in `pkg/hades/src/app.rs`); the Corv seam is described in the Aves repository's `docs/concepts/mcp-over-acp-tooling.md`.
+
+- **Corpus.** `pkg/hades/build.rs` embeds every file under `docs/engineering/` at build time, in sorted path order. A leading `---` block is dropped only when it is closed; an unclosed block, and a file without one, is served whole. Links are not rewritten.
+- **URI.** `yach-docs://<path under docs/>`, matched exactly, for example `yach-docs://engineering/guides/turso-transactions.md`. On this resource path, served text is a build-time snapshot read from memory; there is no runtime disk access.
+- **Content type.** Always `text/markdown`.
+- **Absent content.** An unknown or out-of-scheme URI returns no contents; the Corv seam maps that to JSON-RPC `-32002`.
+- **Boundary.** Read-only. No writes, gates, or live catalog, and no exposure to remote peers.
+
+```text
+resources/list
+  -> { "resources": [{ "uri": "yach-docs://engineering/guides/turso-transactions.md", "name": "engineering/guides/turso-transactions.md", "mimeType": "text/markdown" }, ...] }
+
+resources/read { "uri": "yach-docs://engineering/guides/turso-transactions.md" }
+  -> { "contents": [{ "uri": "yach-docs://engineering/guides/turso-transactions.md", "mimeType": "text/markdown", "text": "# Turso Transactions\n..." }] }
+
+resources/read { "uri": "yach-docs://engineering/missing.md" }
+  -> error -32002 (resource not found)
+```
 
 ## Related
 

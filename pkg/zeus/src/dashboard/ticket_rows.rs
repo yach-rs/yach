@@ -226,6 +226,7 @@ impl Dashboard {
             | RowAction::Inspect
             | RowAction::RetrySetup
             | RowAction::RerunMergeBack { .. }
+            | RowAction::ConfirmManualMergeBack { .. }
             | RowAction::MoveTo
             | RowAction::VoteNo
             | RowAction::Override

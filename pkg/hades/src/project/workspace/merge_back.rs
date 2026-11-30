@@ -93,6 +93,18 @@ pub(in crate::project) fn verify_result(
     project_root: &Path,
     input: VerifyMergeBackResultInput,
 ) -> Result<ProjectResponse, ProjectError> {
+    if let Some((destination, commit)) = input.manual_return {
+        if !super::git_reads::supported_root(project_root) {
+            return Err(WorkspaceError::CommitBackProjectInvalid.into());
+        }
+        let repo = gix::open::Options::isolated().open(project_root)
+            .map_err(|error| WorkspaceError::Jj(Box::new(error)))?.to_thread_local();
+        let tip = merge_back_branch_tip(&repo, &destination)?.ok_or(WorkspaceError::MergeBackDestinationMissing)?;
+        if repo.state().is_some() || (!commit.is_empty() && tip.to_string() != commit) {
+            return Err(WorkspaceError::MergeBackDestinationMoved.into());
+        }
+        return Ok(ProjectResponse::MergeBackResultVerified { commit: tip.to_string() });
+    }
     let worktree = recovery_root(project_root, &input.managed_parent, input.worktree_id)?;
     let linked = gix::open::Options::isolated()
         .open(&worktree)

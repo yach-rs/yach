@@ -92,6 +92,7 @@ pub(super) async fn run_merge_back(
                 attempt_id,
                 worktree_id,
                 managed_parent,
+                manual_return,
             } => merge_back::verify_result(
                 &root,
                 VerifyMergeBackResultInput {
@@ -101,6 +102,7 @@ pub(super) async fn run_merge_back(
                     attempt_id,
                     worktree_id,
                     managed_parent,
+                    manual_return,
                 },
             ),
             ProjectRequestPayload::CleanupMergeBack {

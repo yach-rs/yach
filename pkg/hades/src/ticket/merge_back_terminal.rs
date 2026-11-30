@@ -104,6 +104,7 @@ pub(super) async fn handle_terminal(
                 attempt_id: record.attempt_id,
                 worktree_id,
                 managed_parent,
+                manual_return: None,
             })
             .await;
         let commit = match verified {
@@ -180,12 +181,26 @@ pub(super) async fn handle_terminal(
             .ok_or(TicketError::LaunchAmbiguous)?;
     }
     if record.state == MergeBackState::Verified {
-        for session_id in [record.automated_session_id, record.session_id].into_iter().flatten() {
-            match dispatch_remove_session(context, RemoveSessionInput { discuss_session_id: session_id }).await {
-                Ok(_) | Err(DiscussError::SessionNotFound { .. }) => {}
-                Err(error) => return Err(super::actor::shape_error(error)),
-            }
+        finish_verified(&mut conn, context, project, ticket, record).await?;
+    }
+    Ok(true)
+}
+
+/// Removes the attempt's conversations before releasing the ticket's return fence.
+pub(super) async fn finish_verified(
+    conn: &mut turso::Connection,
+    context: &BusRpcContext,
+    project: &dyn ProjectSudoService,
+    ticket: &Ticket,
+    record: super::types::MergeBackRecord,
+) -> Result<(), TicketError> {
+    for session_id in [record.automated_session_id, record.session_id].into_iter().flatten() {
+        match dispatch_remove_session(context, RemoveSessionInput { discuss_session_id: session_id }).await {
+            Ok(_) | Err(DiscussError::SessionNotFound { .. }) => {}
+            Err(error) => return Err(super::actor::shape_error(error)),
         }
+    }
+    if record.terminal_evidence.as_deref() != Some("manual-return") {
         let cleanup = project
             .cleanup_merge_back(CleanupMergeBackInput {
                 project_id: ticket.project_id.0.clone(),
@@ -201,9 +216,9 @@ pub(super) async fn handle_terminal(
         if cleanup.phase_ref_moved {
             tracing::warn!(ticket_id = %record.ticket_id.0, stage_number = record.stage_number, "Merge-back phase ref moved before cleanup");
         }
-        queries::mark_cleanup_done(&mut conn, &record.ticket_id, record.stage_number, record.attempt_id).await?;
     }
-    Ok(true)
+    queries::mark_cleanup_done(conn, &record.ticket_id, record.stage_number, record.attempt_id).await?;
+    Ok(())
 }
 
 impl Actor {

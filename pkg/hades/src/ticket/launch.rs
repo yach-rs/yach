@@ -24,8 +24,9 @@ use crate::project::workspace::{
 };
 use crate::project::{
     GetProjectInput, LaunchDelegatedStageInput, ListWorkspaceSetupInput, Project, ProjectError, ProjectLandingState,
-    ProjectSudoService, ProjectWorkspaceIntent, ReadStageLandingInput, SaveWorkspaceIntentInput, WorkspaceError,
-    dispatch_get_project, dispatch_list_workspace_setup,
+    ProjectSudoService, ProjectWorkspaceIntent, ReadProjectGitHistoryInput, ReadStageLandingInput,
+    SaveWorkspaceIntentInput, WorkspaceError, dispatch_get_project, dispatch_list_workspace_setup,
+    dispatch_read_project_git_history,
 };
 use crate::user::{ListSavedResponsesInput, SavedResponse, dispatch_list_saved_responses};
 use crate::utils::database::open_local_db;
@@ -40,8 +41,8 @@ use super::placement::{committed_base, read_placement};
 use super::session_tooling::compose;
 use super::shape::read_ticket;
 use super::types::{
-    ChildSource, EntryStatus, FinishedStage, LaunchFailure, ProjectId, SequenceDefinition, StageIdentity, StageLaunch,
-    Ticket, TicketEntry, TicketError, TicketState,
+    ChildSource, EntryStatus, FinishedStage, LaunchFailure, MergeBackState, ProjectId, SequenceDefinition,
+    StageIdentity, StageLaunch, StageTakeoffRecord, Ticket, TicketEntry, TicketError, TicketState,
 };
 
 type LaunchServices = (
@@ -153,6 +154,44 @@ struct ChildPreparation<'a> {
     existing_flow_id: Option<FlowId>,
     definition: &'a SequenceDefinition,
     session_name: String,
+    takeoff: Option<&'a StageTakeoffRecord>,
+    expected_takeoff: Option<&'a StageTakeoffRecord>,
+}
+
+/// Freeze the selected source with the launch claim, refusing a concurrent override.
+async fn persist_takeoff(
+    connection: &turso::Connection,
+    ticket: &super::types::TicketId,
+    stage: u32,
+    expected: Option<&StageTakeoffRecord>,
+    selected: Option<&StageTakeoffRecord>,
+) -> Result<(), TicketError> {
+    let current = super::queries::get_takeoff(connection, ticket, stage).await?;
+    let same = |left: Option<&StageTakeoffRecord>, right: Option<&StageTakeoffRecord>| match (left, right) {
+        (None, None) => true,
+        (Some(left), Some(right)) => {
+            left.branch == right.branch && left.commit == right.commit && left.overridden == right.overridden
+        }
+        _ => false,
+    };
+    if !same(current.as_ref(), expected) {
+        return Err(TicketError::StageFrozen);
+    }
+    if let Some(record) = selected {
+        connection
+            .execute(
+                super::queries::TAKEOFF_RECORD_UPSERT,
+                (
+                    ticket.0.as_str(),
+                    i64::from(stage),
+                    record.branch.as_deref(),
+                    record.commit.as_deref(),
+                    i64::from(record.overridden),
+                ),
+            )
+            .await?;
+    }
+    Ok(())
 }
 
 /// Persist the stage's unique flow identity before creating its immutable child.
@@ -173,6 +212,8 @@ async fn prepare_child(
         existing_flow_id,
         definition,
         session_name,
+        takeoff,
+        expected_takeoff,
     } = input;
     let flow_id = existing_flow_id.unwrap_or_else(|| FlowId(Uuid::new_v4()));
     if existing_flow_id.is_none() {
@@ -196,6 +237,14 @@ async fn prepare_child(
         if changed != 1 {
             return Err(TicketError::StageNumberInvalid);
         }
+        persist_takeoff(
+            &transaction,
+            &stage.ticket_id,
+            stage.stage_number,
+            expected_takeoff,
+            takeoff,
+        )
+        .await?;
         transaction
             .execute(
                 INSERT_STAGE_LAUNCH,
@@ -470,6 +519,13 @@ pub(super) async fn recover_missing(
         .iter()
         .find(|entry| entry.stage_number == stage.stage_number)
         .ok_or(TicketError::StageNumberInvalid)?;
+    if matches!(entry.definition, SequenceDefinition::Publication { .. }) {
+        let database = open_local_db(config_dir).await?;
+        let connection = connect_database(&database).await?;
+        if super::queries::has_unresolved_merge_back(&connection, &ticket.id).await? {
+            return Err(TicketError::NextPhaseFencedByMergeBack);
+        }
+    }
     if ticket.id != stage.ticket_id
         || ticket.current_stage != stage.stage_number
         || ticket.state != TicketState::Active
@@ -550,6 +606,13 @@ pub(super) async fn recover_missing(
     .await
 }
 
+struct RemotePlacement<'a> {
+    placement: (MachineIssuerId, Option<String>),
+    takeoff: Option<&'a StageTakeoffRecord>,
+    recorded_takeoff: Option<&'a StageTakeoffRecord>,
+    expected_takeoff: Option<&'a StageTakeoffRecord>,
+}
+
 /// Claim and dispatch the frozen remote stage.
 async fn launch_remote(
     config_dir: &Path,
@@ -558,8 +621,14 @@ async fn launch_remote(
     tickets: &dyn TicketSudoService,
     ticket: &Ticket,
     entry: &TicketEntry,
-    placement: (MachineIssuerId, Option<String>),
+    input: RemotePlacement<'_>,
 ) -> Result<(StageIdentity, FlowId, FlowExecutionId), TicketError> {
+    let RemotePlacement {
+        placement,
+        takeoff,
+        recorded_takeoff,
+        expected_takeoff,
+    } = input;
     if entry.definition.user_workspace() {
         return Err(TicketError::UserWorkspaceLocalOnly);
     }
@@ -575,7 +644,10 @@ async fn launch_remote(
         let database = open_local_db(config_dir).await?;
         let mut connection = connect_database(&database).await?;
         let base_commit = if entry.child_flow_id.is_none() {
-            let base_commit = committed_base(context, &ticket.project_id).await?;
+            let base_commit = match takeoff.and_then(|record| record.commit.clone()) {
+                Some(commit) => commit,
+                None => committed_base(context, &ticket.project_id).await?,
+            };
             let transaction = connection.transaction().await?;
             let definition = serde_json::to_string(&entry.definition)?;
             if transaction
@@ -595,6 +667,14 @@ async fn launch_remote(
             {
                 return Err(TicketError::StageNumberInvalid);
             }
+            persist_takeoff(
+                &transaction,
+                &ticket.id,
+                entry.stage_number,
+                expected_takeoff,
+                recorded_takeoff,
+            )
+            .await?;
             transaction
                 .execute(
                     INSERT_STAGE_LAUNCH,
@@ -803,6 +883,13 @@ pub(super) async fn launch_current(
         .iter()
         .find(|entry| entry.stage_number == ticket.current_stage)
         .ok_or(TicketError::StageNumberInvalid)?;
+    if matches!(entry.definition, SequenceDefinition::Publication { .. }) {
+        let database = open_local_db(config_dir).await?;
+        let connection = connect_database(&database).await?;
+        if super::queries::has_unresolved_merge_back(&connection, &ticket.id).await? {
+            return Err(TicketError::NextPhaseFencedByMergeBack);
+        }
+    }
     let stage = StageIdentity {
         ticket_id: ticket.id.clone(),
         stage_number: entry.stage_number,
@@ -822,6 +909,127 @@ pub(super) async fn launch_current(
     if entry.status != EntryStatus::Upcoming && !retrying_setup {
         return Err(TicketError::StageNumberInvalid);
     }
+    // A configured return fences the next isolated phase, including publication,
+    // even before its attempt has been reserved.
+    let mut returned = None;
+    if !entry.definition.user_workspace() && entry.stage_number > 1 {
+        let previous = ticket
+            .entries
+            .iter()
+            .find(|previous| previous.stage_number == entry.stage_number - 1)
+            .ok_or(TicketError::LandingRequired)?;
+        if matches!(&previous.definition, SequenceDefinition::Stage { stage }
+            if stage.merge_back.as_ref().is_some_and(|config| config.enabled) && !previous.definition.user_workspace())
+        {
+            let database = open_local_db(config_dir).await?;
+            let connection = connect_database(&database).await?;
+            let record = super::queries::get_merge_back(&connection, &ticket.id, previous.stage_number).await?;
+            if !record.as_ref().is_some_and(|record| {
+                record.state == MergeBackState::Returned
+                    && record.returned_attempt_id == Some(record.attempt_id)
+                    && record.returned_commit.is_some()
+                    && record.destination.is_some()
+            }) {
+                return Err(TicketError::NextPhaseFencedByMergeBack);
+            }
+            returned = record;
+        }
+    }
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let expected_takeoff = super::queries::get_takeoff(&connection, &ticket.id, entry.stage_number).await?;
+    let returning = matches!(&entry.definition, SequenceDefinition::Stage { stage }
+        if stage.merge_back.as_ref().is_some_and(|config| config.enabled) && !entry.definition.user_workspace());
+    let override_record = expected_takeoff.as_ref().filter(|record| record.overridden);
+    let needs_source =
+        !entry.definition.user_workspace() && (override_record.is_some() || returned.is_some() || returning);
+    let mut selected = None;
+    let mut selected_root = None;
+    if needs_source {
+        let project = dispatch_get_project(
+            context,
+            GetProjectInput {
+                project_id: ticket.project_id.0.clone(),
+            },
+        )
+        .await
+        .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+        .project;
+        let path = project
+            .local_root()
+            .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+            .to_path_buf();
+        let root = HandedOverProjectRoot::new(&path)
+            .map_err(|error| TicketError::ProjectValidation(Box::new(error.into())))?;
+        let record = if entry.child_flow_id.is_some() && expected_takeoff.is_some() {
+            expected_takeoff
+                .clone()
+                .ok_or(TicketError::LaunchAmbiguous)?
+        } else if let Some(record) = override_record {
+            let branch = record
+                .branch
+                .clone()
+                .ok_or(TicketError::TakeoffBranchMissing)?;
+            let commit = super::placement::local_branch_commit(path, branch.clone()).await?;
+            StageTakeoffRecord {
+                branch: Some(branch),
+                commit: Some(commit),
+                overridden: true,
+            }
+        } else if let Some(record) = returned.as_ref() {
+            StageTakeoffRecord {
+                branch: record.destination.clone(),
+                commit: record.returned_commit.clone(),
+                overridden: false,
+            }
+        } else if entry.stage_number == 1
+            || ticket
+                .entries
+                .iter()
+                .find(|previous| previous.stage_number + 1 == entry.stage_number)
+                .is_some_and(|previous| previous.definition.user_workspace())
+        {
+            let history = dispatch_read_project_git_history(
+                context,
+                ReadProjectGitHistoryInput {
+                    project_id: ticket.project_id.0.clone(),
+                },
+            )
+            .await
+            .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+            .history;
+            let branch = history
+                .checked_out
+                .ok_or(TicketError::TakeoffBranchMissing)?;
+            let commit = super::placement::local_branch_commit(path, branch.clone()).await?;
+            StageTakeoffRecord {
+                branch: Some(branch),
+                commit: Some(commit),
+                overridden: false,
+            }
+        } else {
+            let previous = ticket
+                .entries
+                .iter()
+                .find(|previous| previous.stage_number + 1 == entry.stage_number)
+                .ok_or(TicketError::LandingRequired)?;
+            let commit = previous
+                .landed_commit()
+                .ok_or(TicketError::LandingRequired)?
+                .to_owned();
+            let branch = ["yach/", ticket.id.0.as_str(), "/", &previous.stage_number.to_string()].concat();
+            StageTakeoffRecord {
+                branch: Some(branch),
+                commit: Some(commit),
+                overridden: false,
+            }
+        };
+        selected = Some(record);
+        selected_root = Some(root);
+    }
+    let recorded_takeoff = selected
+        .as_ref()
+        .filter(|record| returning || record.overridden);
     let (placement, base_commit) = read_placement(config_dir, &ticket.id, entry.stage_number).await?;
     if let Some(executor) = placement {
         return launch_remote(
@@ -831,7 +1039,12 @@ pub(super) async fn launch_current(
             tickets.as_ref(),
             &ticket,
             entry,
-            (executor, base_commit),
+            RemotePlacement {
+                placement: (executor, base_commit),
+                takeoff: selected.as_ref(),
+                recorded_takeoff,
+                expected_takeoff: expected_takeoff.as_ref(),
+            },
         )
         .await
         .map(|(stage, flow_id, execution_id)| (stage, StageLaunch::Execution { flow_id, execution_id }));
@@ -889,7 +1102,12 @@ pub(super) async fn launch_current(
         false
     };
     let user_workspace = entry.definition.user_workspace();
-    let workspace_source = if let Some((root, commit_id)) = reopen_source.filter(|_| !user_workspace) {
+    let workspace_source = if let (Some(record), Some(root)) = (selected.as_ref(), selected_root) {
+        WorkspaceIntentSource::GitCommit {
+            root,
+            commit_id: record.commit.clone().ok_or(TicketError::LandingRequired)?,
+        }
+    } else if let Some((root, commit_id)) = reopen_source.filter(|_| !user_workspace) {
         WorkspaceIntentSource::GitCommit {
             root: HandedOverProjectRoot::new(Path::new(&root))
                 .map_err(|error| TicketError::ProjectValidation(Box::new(error.into())))?,
@@ -962,6 +1180,8 @@ pub(super) async fn launch_current(
             permission_set_ids,
             existing_flow_id: entry.child_flow_id,
             definition: &entry.definition,
+            takeoff: recorded_takeoff,
+            expected_takeoff: expected_takeoff.as_ref(),
         },
         &broadcasts,
     )

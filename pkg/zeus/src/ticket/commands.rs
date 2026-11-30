@@ -6,6 +6,7 @@ use gpui::{Context, Div, Window};
 use gpui_kit::component::{WindowExt, button::ButtonVariant};
 use linkme::distributed_slice;
 use tokio::task::JoinHandle;
+use uuid::Uuid;
 
 use crate::application::shell::{YachUserInterface, services::DomainServices};
 use crate::labels::project_view::ticket_share as share_labels;
@@ -13,12 +14,16 @@ use crate::labels::tickets_commands as labels;
 use crate::settings::store::Workspace;
 use crate::ticket::begin_messaging_review;
 use hades::gate::{CastUserVoteInput, OverrideGateInput, StageRunBasis, VoteDecision};
-use hades::project::{ListSonyaScopeSessionsInput, SonyaScope, dispatch_list_sonya_scope_sessions};
+use hades::project::{
+    GetProjectCanvasContextInput, ListSonyaScopeSessionsInput, SonyaScope, dispatch_get_project_canvas_context,
+    dispatch_list_sonya_scope_sessions,
+};
 use hades::ticket::{
     ApprovalBehavior, ApproveStageInput, ArchiveTicketInput, CancelTicketInput, CloseReason, CurrentGateTargetInput,
     EntryStatus, LaunchCurrentStageInput, ListTicketSessionsInput, ProjectId, RequestMessagingApprovalInput,
-    RetryReviewInput, ReviewPurpose, ReviewStatus, SequenceDefinition, SetUpcomingStagesInput, TicketDetail,
-    TicketEntry, TicketError, TicketId, TicketReadView, TicketState, UpcomingStageEntry, dispatch_current_gate_target,
+    RerunMergeBackInput, ResolveMergeBackSessionInput, RetryReviewInput, ReviewPurpose, ReviewStatus,
+    SequenceDefinition, SetTakeoffOverrideInput, SetUpcomingStagesInput, TicketDetail, TicketEntry, TicketError,
+    TicketId, TicketReadView, TicketState, UpcomingStageEntry, dispatch_current_gate_target,
     dispatch_launch_current_stage, dispatch_list_ticket_sessions, dispatch_request_messaging_approval,
     dispatch_retry_review, dispatch_set_upcoming_stages,
 };
@@ -43,7 +48,12 @@ pub(crate) const CANCEL_ID: &str = "yach.ticket.cancel";
 
 /// Approves the row's current stage after a fresh read confirms it is still the shown, approvable run: an
 /// approval never rests on a held ticket.
-pub(crate) fn approve_current_stage(domains: DomainServices, view: &TicketReadView) -> JoinHandle<Result<(), ()>> {
+pub(crate) fn approve_current_stage(
+    domains: DomainServices,
+    view: &TicketReadView,
+    destination_override: Option<String>,
+    edited_message: Option<String>,
+) -> JoinHandle<Result<(), ()>> {
     let ticket = view.ticket.id.clone();
     let project = view.ticket.project_id.clone();
     let stage = view.ticket.current_stage;
@@ -81,10 +91,96 @@ pub(crate) fn approve_current_stage(domains: DomainServices, view: &TicketReadVi
                 ticket_id: ticket,
                 stage_number: stage,
                 run,
+                destination_override,
+                prepared_message_edit: edited_message,
             })
             .await
             .map_err(|_| ())?;
         Ok(())
+    })
+}
+
+/// Records the user's selected source branch for an unstarted stage.
+pub(crate) fn set_takeoff_override(
+    domains: DomainServices,
+    ticket_id: TicketId,
+    stage_number: u32,
+    branch: String,
+) -> JoinHandle<Result<(), TicketError>> {
+    let service = domains.ticket.clone();
+    domains.runtime.spawn(async move {
+        service
+            .set_takeoff_override(SetTakeoffOverrideInput {
+                ticket_id,
+                stage_number,
+                branch,
+            })
+            .await
+            .map(|_| ())
+    })
+}
+
+/// Resolves the interactive session for the exact merge-back attempt.
+pub(crate) fn resolve_merge_back(
+    domains: DomainServices,
+    ticket_id: TicketId,
+    stage_number: u32,
+    attempt_id: Uuid,
+    returned_commit: String,
+) -> JoinHandle<Result<(), TicketError>> {
+    let service = domains.ticket.clone();
+    domains.runtime.spawn(async move {
+        service
+            .resolve_merge_back_session(ResolveMergeBackSessionInput {
+                ticket_id,
+                stage_number,
+                attempt_id,
+                returned_commit,
+            })
+            .await
+            .map(|_| ())
+    })
+}
+
+/// Starts another attempt, optionally replacing an unpinned destination.
+pub(crate) fn rerun_merge_back(
+    domains: DomainServices,
+    ticket_id: TicketId,
+    stage_number: u32,
+    destination: Option<String>,
+) -> JoinHandle<Result<(), TicketError>> {
+    let service = domains.ticket.clone();
+    domains.runtime.spawn(async move {
+        service
+            .rerun_merge_back(RerunMergeBackInput {
+                ticket_id,
+                stage_number,
+                destination,
+            })
+            .await
+            .map(|_| ())
+    })
+}
+
+/// Reads the same local branch history used by the project's change map.
+pub(crate) fn local_branches(domains: DomainServices, project_id: ProjectId) -> JoinHandle<Result<Vec<String>, ()>> {
+    let requests = domains.requests.clone();
+    domains.runtime.spawn(async move {
+        let context = dispatch_get_project_canvas_context(
+            &requests,
+            GetProjectCanvasContextInput {
+                project_id: project_id.0,
+            },
+        )
+        .await
+        .map_err(|_| ())?
+        .context;
+        Ok(context
+            .history
+            .branches
+            .into_iter()
+            .map(|branch| branch.name)
+            .collect())
     })
 }
 
@@ -281,6 +377,8 @@ async fn decide(
                     ticket_id,
                     stage_number: stage.stage_number,
                     run,
+                    destination_override: None,
+                    prepared_message_edit: None,
                 })
                 .await
                 .map_err(|_| labels::DECISION_FAILED)?;

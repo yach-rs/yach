@@ -486,12 +486,29 @@ async fn landing_refuses_a_recorded_project_root_before_discard() {
         hook.decide_landing(
             &aves::bus::BusRpcContext::unavailable(),
             execution,
-            LandingOutcome::Discarded
+            LandingOutcome::Discarded,
+            None,
         )
         .await,
         Err(WorkspaceError::JobRecordPathInvalid)
     ));
     assert!(project_root.join(".jj").is_dir());
+}
+
+#[tokio::test]
+async fn landing_message_override_and_mechanical_format() {
+    let temp = TempDir::new().unwrap();
+    let hook = YachWorkspaceHook::new(temp.path().to_path_buf(), settings());
+    let flow = FlowId(Uuid::new_v4());
+    let execution = FlowExecutionId(Uuid::new_v4());
+    let message = "Edited subject\n\nBody\n".to_owned();
+    assert_eq!(
+        hook.commit_message(flow, execution, Some(message.clone()))
+            .await,
+        Some(message)
+    );
+    assert_eq!(hook.commit_message(flow, execution, None).await, None);
+    assert_eq!(super::mechanical_commit_message("Ticket", "Phase"), "Ticket | Phase");
 }
 
 async fn discarded_landing_fixture() -> (TempDir, FlowId, FlowExecutionId, PathBuf) {
@@ -1147,7 +1164,9 @@ impl LandingWorkerFixture {
 
         let ciphertext = b"landing-fixture-ciphertext".to_vec();
         // The ceremony alone, without the worker's release, so tests can inspect what landing leaves behind.
-        let decision_future = self.hook.decide_landing(&self.context, execution, decision);
+        let decision_future = self
+            .hook
+            .decide_landing(&self.context, execution, decision, None);
         let respond = async {
             if first && decision == LandingOutcome::Discarded {
                 use aves::config::{ConfigDomain, ConfigRequest, ConfigRequestPayload, ConfigResponse};

@@ -87,6 +87,7 @@ pub(in crate::project) async fn acknowledge_result(
                 .execution_id
                 .ok_or(ProjectError::StartOutcomeUnknown)?,
             LandingOutcome::Discarded,
+            None,
         )
         .await?;
     }

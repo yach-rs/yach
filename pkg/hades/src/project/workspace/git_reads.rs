@@ -341,10 +341,13 @@ fn history_commit(commit: &gix::Commit<'_>) -> Result<ProjectHistoryCommit, Work
 /// window does not already hold, walked from its tip until it meets that window (at most `BRANCH_COMMITS`).
 fn read_branches(
     repo: &gix::Repository,
-    base_tip: gix::ObjectId,
+    base_tip: Option<gix::ObjectId>,
     window: &[String],
 ) -> Result<(Vec<ProjectBranch>, Vec<ProjectHistoryCommit>), WorkspaceError> {
-    let base = reachable(repo, base_tip)?;
+    let base = base_tip
+        .map(|tip| reachable(repo, tip))
+        .transpose()?
+        .flatten();
     let platform = repo
         .references()
         .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
@@ -454,7 +457,13 @@ pub(crate) async fn read_history(
             .open(root)
             .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
             .to_thread_local();
+        let checked_out = repo
+            .head_name()
+            .ok()
+            .flatten()
+            .map(|name| name.shorten().to_string());
         let Some(base) = base else {
+            let (branches, _) = read_branches(&repo, None, &[])?;
             return Ok(ProjectGitHistory {
                 branch_ref: None,
                 provenance,
@@ -465,14 +474,15 @@ pub(crate) async fn read_history(
                 available: false,
                 landings: Vec::new(),
                 refs_truncated: false,
-                branches: Vec::new(),
-                checked_out: None,
+                branches,
+                checked_out,
             });
         };
         let reference = repo
             .try_find_reference(base.as_str())
             .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
         let Some(id) = reference.and_then(|reference| reference.try_id().map(|id| id.detach())) else {
+            let (branches, _) = read_branches(&repo, None, &[])?;
             return Ok(ProjectGitHistory {
                 branch_ref: Some(base),
                 provenance,
@@ -483,8 +493,8 @@ pub(crate) async fn read_history(
                 available: false,
                 landings: Vec::new(),
                 refs_truncated: false,
-                branches: Vec::new(),
-                checked_out: None,
+                branches,
+                checked_out,
             });
         };
         let mut walk = repo
@@ -548,13 +558,8 @@ pub(crate) async fn read_history(
                 });
             }
         }
-        let (branches, branch_commits) = read_branches(&repo, id, &commits)?;
+        let (branches, branch_commits) = read_branches(&repo, Some(id), &commits)?;
         graph_commits.extend(branch_commits);
-        let checked_out = repo
-            .head_name()
-            .ok()
-            .flatten()
-            .map(|name| name.shorten().to_string());
         Ok(ProjectGitHistory {
             branch_ref: Some(base),
             provenance,

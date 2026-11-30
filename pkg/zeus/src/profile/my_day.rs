@@ -205,6 +205,8 @@ impl MyDay {
                     ticket_id: row.ticket_id,
                     stage_number: row.stage_number,
                     run,
+                    destination_override: None,
+                    prepared_message_edit: None,
                 })
                 .await
                 .map_err(|_| ApprovalFailure::Failed)?;

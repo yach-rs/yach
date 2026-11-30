@@ -427,6 +427,8 @@ impl Notifier {
                         ticket_id,
                         stage_number,
                         run,
+                        destination_override: None,
+                        prepared_message_edit: None,
                     };
                     if let Err(error) = tickets.approve_stage(input).await {
                         tracing::warn!(%error, "Approval from a notification failed");

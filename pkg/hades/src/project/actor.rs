@@ -1780,6 +1780,7 @@ pub(super) async fn land_execution(
     sender: Option<mpsc::Sender<ExecutionLandingRequest>>,
     execution_id: FlowExecutionId,
     decision: LandingOutcome,
+    commit_message: Option<String>,
 ) -> Result<(), ProjectError> {
     let sender = sender.ok_or(WorkspaceError::LandingHandoffUnavailable)?;
     let (reply, response) = oneshot::channel();
@@ -1787,6 +1788,7 @@ pub(super) async fn land_execution(
         .send(ExecutionLandingRequest {
             execution_id,
             decision,
+            commit_message,
             reply,
         })
         .await
@@ -4658,6 +4660,12 @@ impl Actor {
             }
             ProjectRequestPayload::ListProjects => self.list_projects().await,
             ProjectRequestPayload::GetProject { project_id } => self.get_project(project_id).await,
+            ProjectRequestPayload::GetCommitInstructions { project_id } => {
+                self.get_commit_instructions(project_id).await
+            }
+            ProjectRequestPayload::SetCommitInstructions { project_id, text } => {
+                self.set_commit_instructions(project_id, text).await
+            }
             ProjectRequestPayload::GetProjectVault { project_id } => self.get_project_vault(&project_id).await,
             ProjectRequestPayload::PromoteVaultNote { .. } => Err(ProjectError::ContextUnavailable),
             ProjectRequestPayload::ListProjectInstructions { project_id, folder } => {
@@ -4861,6 +4869,10 @@ impl Actor {
                 self.commit_back_stage(project_id, ticket_id, stage_number, flow_id, execution_id)
                     .await
             }
+            ProjectRequestPayload::PrepareMergeBackWorktree { .. }
+            | ProjectRequestPayload::WriteMergeBackResult { .. }
+            | ProjectRequestPayload::VerifyMergeBackResult { .. }
+            | ProjectRequestPayload::CleanupMergeBack { .. } => Err(WorkspaceError::LandingHandoffUnavailable.into()),
             // Routed through the landing worker in handle_message; reaching here means the route was bypassed.
             ProjectRequestPayload::LandExecution { .. } => Err(ProjectError::Workspace(Box::new(
                 WorkspaceError::LandingHandoffUnavailable,
@@ -5111,6 +5123,48 @@ impl Actor {
         reads: &mut JoinSet<()>,
         attaches: &mut JoinSet<AttachCompletion>,
     ) {
+        let merge_project = match &request.payload {
+            ProjectRequestPayload::PrepareMergeBackWorktree { project_id, .. }
+            | ProjectRequestPayload::WriteMergeBackResult { project_id, .. }
+            | ProjectRequestPayload::VerifyMergeBackResult { project_id, .. }
+            | ProjectRequestPayload::CleanupMergeBack { project_id, .. } => Some(project_id.clone()),
+            _ => None,
+        };
+        if let Some(project_id) = merge_project {
+            let prepared = async {
+                let project = self
+                    .load_project(&project_id)
+                    .await?
+                    .ok_or(ProjectError::NotFound)?;
+                let root = project.local_root()?.to_path_buf();
+                let parent = if matches!(&request.payload, ProjectRequestPayload::PrepareMergeBackWorktree { .. }) {
+                    Some(
+                        self.workspace_hook
+                            .as_ref()
+                            .ok_or(WorkspaceError::LandingHandoffUnavailable)?
+                            .managed_parent()?,
+                    )
+                } else {
+                    None
+                };
+                Ok::<_, ProjectError>((root, parent))
+            }
+            .await;
+            match prepared {
+                Ok((root, parent)) => {
+                    let settings = self.settings.clone();
+                    reads.spawn(async move {
+                        let result =
+                            super::workspace_ops::run_merge_back(root, parent, settings, request.payload).await;
+                        let _ = request.reply_to.send(result);
+                    });
+                }
+                Err(error) => {
+                    let _ = request.reply_to.send(Err(error));
+                }
+            }
+            return;
+        }
         if let ProjectRequestPayload::EnsureSonyaScopeSession {
             scope,
             mode,
@@ -5517,11 +5571,17 @@ impl Actor {
                     .map(|workspace| ProjectResponse::StageReviewWorkspacePrepared { workspace });
                 let _ = request.reply_to.send(result);
             });
-        } else if let ProjectRequestPayload::LandExecution { execution_id, outcome } = &request.payload {
+        } else if let ProjectRequestPayload::LandExecution {
+            execution_id,
+            outcome,
+            commit_message,
+        } = &request.payload
+        {
             let (execution_id, decision) = (*execution_id, *outcome);
+            let commit_message = commit_message.clone();
             let sender = self.landing.clone();
             reads.spawn(async move {
-                let result = land_execution(sender, execution_id, decision)
+                let result = land_execution(sender, execution_id, decision, commit_message)
                     .await
                     .map(|()| ProjectResponse::LandingExecuted);
                 let _ = request.reply_to.send(result);
@@ -5654,6 +5714,7 @@ impl Actor {
                 | ProjectRequestPayload::UpsertProjectSlotValue { project_id, .. }
                 | ProjectRequestPayload::DefineProjectPermissionSet { project_id, .. }
                 | ProjectRequestPayload::ApproveWorkspaceSetupCommand { project_id, .. }
+                | ProjectRequestPayload::SetCommitInstructions { project_id, .. }
                 | ProjectRequestPayload::UploadProjectCanvasScripts { project_id, .. } => {
                     Some(ProjectBroadcast::ProjectChanged {
                         project_id: project_id.clone(),

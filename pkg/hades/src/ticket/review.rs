@@ -160,8 +160,8 @@ pub(super) async fn quiesce_writers(
     let execution = run.execution_id.to_string();
     let key = (ticket.id.0.as_str(), i64::from(run.stage_number), execution.as_str());
     connection.execute(QUIESCE_REVIEWS, key).await?;
+    let mut flows = super::commit_message::fence_preparation(&connection, &ticket.id, run.stage_number).await?;
     let mut rows = connection.query(QUIESCING_REVIEWS, key).await?;
-    let mut flows = Vec::new();
     while let Some(row) = rows.next().await? {
         let flow: String = row.get(0)?;
         flows.push(FlowId(

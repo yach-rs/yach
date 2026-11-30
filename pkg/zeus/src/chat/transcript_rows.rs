@@ -11,8 +11,8 @@ use agent_client_protocol::v1::schema::{ToolCallStatus, ToolKind};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, AvailableSpace, Bounds, ContentMask, Context, Div,
     Element, ElementId, Entity, GlobalElementId, InspectorElementId, IntoElement, LayoutId, ParentElement as _, Pixels,
-    Render, StyleRefinement, Styled as _, TimedTransformation, Transformation, Window, div, prelude::FluentBuilder as _,
-    px, size, svg,
+    Render, StyleRefinement, Styled as _, TimedTransformation, Transformation, Window, div,
+    prelude::FluentBuilder as _, px, size, svg,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::ButtonVariants as _};
@@ -66,7 +66,9 @@ impl ActivityKind {
                     clock
                         .with_animation(
                             id,
-                            Animation::new(Duration::from_secs(1)).repeat().with_max_fps(1.0),
+                            Animation::new(Duration::from_secs(1))
+                                .repeat()
+                                .with_max_fps(1.0),
                             |clock, _| clock,
                         )
                         .into_any_element()

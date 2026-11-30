@@ -4,7 +4,7 @@ use aves::utils::database::{DatabaseError, Migration, MigrationRunner};
 
 use super::database::open_local_db;
 
-const MIGRATIONS: [Migration; 112] = [
+const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
         name: "tasks",
@@ -565,11 +565,21 @@ const MIGRATIONS: [Migration; 112] = [
         name: "delegated_instruction_state",
         sql: include_str!("../../../migrations/0121_delegated_instruction_state.sql"),
     },
+    Migration {
+        version: 122,
+        name: "merge_back",
+        sql: include_str!("../../../migrations/0122_merge_back.sql"),
+    },
+    Migration {
+        version: 123,
+        name: "project_commit_instructions",
+        sql: include_str!("../../../migrations/0123_project_commit_instructions.sql"),
+    },
 ];
 
 pub(crate) async fn apply_all_migrations(config_dir: &Path) -> Result<(), DatabaseError> {
     let database = open_local_db(config_dir).await?;
-    MigrationRunner::new("__yach_migrations", &MIGRATIONS)
+    MigrationRunner::new("__yach_migrations", MIGRATIONS)
         .apply(&database)
         .await?;
     Ok(())

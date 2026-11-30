@@ -411,6 +411,18 @@ pub(crate) const STAGES_WORKSPACE: &str = "Workspace";
 pub(crate) const STAGES_WORKSPACE_NOTE: &str = "Where this phase's flow runs.";
 pub(crate) const STAGES_WORKSPACE_AGENT: &str = "Agent workspace";
 pub(crate) const STAGES_WORKSPACE_USER: &str = "User workspace";
+pub(crate) const STAGES_MERGE_BACK: &str = "Merge back";
+pub(crate) const STAGES_MERGE_BACK_ENABLED: &str = "Enable merge-back";
+pub(crate) const STAGES_MERGE_BACK_ON: &str = "Enabled";
+pub(crate) const STAGES_MERGE_BACK_OFF: &str = "Disabled";
+pub(crate) const STAGES_MERGE_BACK_COMMAND: &str = "Shell command";
+pub(crate) const STAGES_MERGE_BACK_AGENT: &str = "Recovery agent";
+pub(crate) const STAGES_MERGE_BACK_CHOOSE_AGENT: &str = "Choose an agent";
+pub(crate) const STAGES_MERGE_BACK_NO_AGENTS: &str = "No agents are available.";
+pub(crate) const STAGES_MERGE_BACK_PROMPT: &str = "Recovery prompt";
+pub(crate) const STAGES_MERGE_BACK_UNAVAILABLE: &str =
+    "Merge-back is unavailable for phases that run in the user folder.";
+pub(crate) const STAGES_MERGE_BACK_CONTRACT: &str = "The shell command runs in the isolated worktree and may be re-run by Flow recovery; author it to be re-run safe. It reads $(git rev-parse --git-dir)/yach-merge-back.json, rewritten for each attempt, with fields attempt_id, phase_ref, destination_branch, destination_tip and worktree_path. To signal success, write $(git rev-parse --git-dir)/yach-merge-back-result.json with fields attempt_id and commit (the full hex id), carrying the same attempt_id read from the context file. A stale or absent attempt_id is rejected. Git runs only in the shell command. Yach composes the recovery tree; you do not author it.";
 pub(crate) const STAGES_NO_POLICIES: &str = "No reviewer quorum policies yet.";
 pub(crate) const STAGES_CONTINUES: &str = "Continues on failure";
 pub(crate) fn node_kind_name(kind: &str) -> &'static str {

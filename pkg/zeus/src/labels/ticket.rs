@@ -61,6 +61,17 @@ pub(crate) const CANCEL_CONFIRM_BODY: &str = "Stop any work still running and cl
 pub(crate) const CANCEL_KEEP: &str = "Keep ticket";
 pub(crate) const CANCEL_FAILED: &str = "The ticket could not be cancelled. Try again.";
 pub(crate) const CONTEXT_PLAIN_SESSION_LIMITATION: &str = "Context not delivered to plain provider sessions";
+pub(crate) const MERGE_BACK: &str = "Return to branch";
+pub(crate) const MERGE_BACK_FENCED: &str = "Return to branch must finish before the ticket can continue.";
+pub(crate) fn merge_back_attempt(attempt: &str) -> String {
+    format!("Attempt: {attempt}")
+}
+pub(crate) fn merge_back_destination(destination: &str) -> String {
+    format!("Destination: {destination}")
+}
+pub(crate) fn merge_back_returned(commit: &str) -> String {
+    format!("Returned commit: {commit}")
+}
 pub(crate) const REFRESH_BASE: &str = "Refresh base";
 pub(crate) const REFRESH_BASE_FAILED: &str =
     "The base could not be refreshed. Check the remote placement and try again.";
@@ -151,3 +162,30 @@ pub(crate) fn document_version(version: i64) -> String {
 pub(crate) fn bundle_heading(size: i64) -> String {
     format!("{BUNDLE_TITLE} · {}", bundle_total(size))
 }
+
+pub(crate) const MB_PENDING: &str = "Return pending";
+pub(crate) const MB_RUNNING: &str = "Return in progress";
+pub(crate) const MB_FAILED: &str = "Return failed; work preserved";
+pub(crate) const MB_VERIFIED: &str = "Return verified";
+pub(crate) const MB_RETURNED: &str = "Returned";
+
+pub(crate) fn mb_source(branch: &str) -> String {
+    format!("Source: {branch}")
+}
+
+pub(crate) fn mb_commit(commit: &str) -> String {
+    format!("Source commit: {commit}")
+}
+pub(crate) const MB_RERUN: &str = "Re-run";
+pub(crate) const MB_ACTION_FAILED: &str = "The return action could not be completed.";
+pub(crate) const MB_RESOLVE: &str = "Resolve return";
+pub(crate) const MB_RETURNED_COMMIT: &str = "Returned commit";
+pub(crate) const MB_BRANCH_FAILED: &str = "Local branches could not be loaded.";
+pub(crate) const MB_CHOOSE_BRANCH: &str = "Choose a local branch";
+pub(crate) const MB_DEFAULT: &str = "Use the default branch";
+pub(crate) const MB_TAKEOFF: &str = "Choose takeoff branch";
+pub(crate) const MB_APPROVE: &str = "Approve";
+pub(crate) const MB_MESSAGE: &str = "Commit message";
+pub(crate) const MB_MESSAGE_READY: &str = "Commit message ready";
+pub(crate) const MB_MESSAGE_FAILED: &str = "Commit message preparation failed";
+pub(crate) const MB_MESSAGE_PREPARING: &str = "Preparing commit message";

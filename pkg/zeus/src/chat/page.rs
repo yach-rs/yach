@@ -1505,6 +1505,8 @@ impl ChatPage {
                     ticket_id: id,
                     stage_number: stage,
                     run,
+                    destination_override: None,
+                    prepared_message_edit: None,
                 })
                 .await
                 .map_err(|_| command_labels::DECISION_FAILED)?;

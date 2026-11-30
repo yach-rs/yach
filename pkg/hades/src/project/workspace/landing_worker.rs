@@ -103,7 +103,7 @@ pub(crate) async fn run_landing_worker_with_results(
             }
             request = requests.recv() => {
                 let Some(request) = request else { break };
-                let result = hook.decide_landing(&bus, request.execution_id, request.decision).await;
+                let result = hook.decide_landing(&bus, request.execution_id, request.decision, request.commit_message).await;
                 let landed = result.is_ok();
                 // Release before replying, so a landed workspace is gone once its landing is acknowledged.
                 if landed {

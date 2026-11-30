@@ -46,6 +46,73 @@ use uuid::Uuid;
 
 const SEED_ACTIVE_TICKET: &str = "INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES ('ticket-1', 'project-1', 'ticket', '\"active\"', 1, '')";
 
+#[tokio::test]
+async fn prepared_message_notifies_only_after_guarded_write() {
+    use crate::ticket::commit_message::{PreparationIdentity, record_message};
+    use crate::ticket::types::TicketError;
+
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let db = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection
+        .execute(
+            "INSERT INTO ticket_commit_messages (ticket_id, stage_number, execution_id, state, flow_id) VALUES ('ticket-1', 1, 'stage', 'preparing', 'flow')",
+            (),
+        )
+        .await
+        .unwrap();
+    let (sender, mut events) = tokio::sync::mpsc::channel(4);
+    let id = TicketId("ticket-1".into());
+    record_message(
+        &connection,
+        &id,
+        1,
+        PreparationIdentity {
+            stage_execution: "stage".into(),
+            flow: "flow".into(),
+            execution: "prep".into(),
+        },
+        "draft".into(),
+        &sender,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(events.try_recv(), Ok(super::TicketBroadcast::TicketChanged { ticket_id }) if ticket_id == id));
+    let mut rows = connection
+        .query("SELECT state, message FROM ticket_commit_messages", ())
+        .await
+        .unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    assert_eq!(row.get::<String>(0).unwrap(), "ready");
+    assert_eq!(row.get::<String>(1).unwrap(), "draft");
+    drop(rows);
+    connection
+        .execute("UPDATE ticket_commit_messages SET state = 'preparing', fenced = 1", ())
+        .await
+        .unwrap();
+    assert!(matches!(
+        record_message(
+            &connection,
+            &id,
+            1,
+            PreparationIdentity {
+                stage_execution: "stage".into(),
+                flow: "flow".into(),
+                execution: "prep".into(),
+            },
+            "stale".into(),
+            &sender
+        )
+        .await,
+        Err(TicketError::CommitMessageFenced)
+    ));
+    assert!(matches!(
+        events.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+}
+
 async fn send_tag(actor: &super::Actor, ticket_id: &TicketId, tag: &str) {
     let (reply_to, reply) = tokio::sync::oneshot::channel();
     let mut operations = tokio::task::JoinSet::new();
@@ -507,6 +574,7 @@ fn task_stage(name: &str) -> crate::ticket::types::SequenceDefinition {
     use crate::ticket::types::{ChildSource, SequenceDefinition, StageDefinition};
     SequenceDefinition::Stage {
         stage: StageDefinition {
+            merge_back: None,
             name: Some(name.to_owned()),
             child: ChildSource::Referenced {
                 flow_id: aves::flow::FlowId(Uuid::nil()),
@@ -1036,6 +1104,7 @@ async fn renaming_a_running_stage_preserves_its_execution_definition() {
     connection.execute(SEED_ACTIVE_TICKET, ()).await.unwrap();
     let definition = serde_json::to_string(&SequenceDefinition::Stage {
         stage: StageDefinition {
+            merge_back: None,
             name: Some("stage-1".into()),
             child: ChildSource::Referenced {
                 flow_id: FlowId(Uuid::from_u128(1)),
@@ -1176,6 +1245,7 @@ fn pinned_stage_round_trips_with_and_without_provenance() {
     ] {
         let stage = SequenceDefinition::Stage {
             stage: StageDefinition {
+                merge_back: None,
                 name: None,
                 child: ChildSource::Pinned {
                     definition: definition.clone(),
@@ -1296,6 +1366,8 @@ fn launch_remains_public_and_approval_remains_privileged() {
             flow_id: aves::flow::FlowId(Uuid::nil()),
             execution_id: aves::flow::FlowExecutionId(Uuid::nil()),
         },
+        destination_override: None,
+        prepared_message_edit: None,
     };
     assert!(serde_json::to_string(&approval).is_err());
 }
@@ -1507,6 +1579,7 @@ async fn publication_context_reads_and_validates_the_durable_launch() {
     let execution = FlowExecutionId(Uuid::from_u128(2));
     let stage = SequenceDefinition::Stage {
         stage: StageDefinition {
+            merge_back: None,
             name: None,
             child: ChildSource::Referenced {
                 flow_id: FlowId(Uuid::from_u128(3)),
@@ -1675,6 +1748,7 @@ fn step_names_fill_trim_and_default_for_old_records() {
     };
     let stage = |name: Option<&str>| SequenceDefinition::Stage {
         stage: StageDefinition {
+            merge_back: None,
             name: name.map(str::to_owned),
             child: child(),
             gate: GatePolicySelection::UserOpen,
@@ -1746,6 +1820,7 @@ fn stage_sessions_are_named_project_ticket_step() {
                 1,
                 SequenceDefinition::Stage {
                     stage: StageDefinition {
+                        merge_back: None,
                         name: Some("plan".to_owned()),
                         child: child(),
                         gate: GatePolicySelection::UserOpen,
@@ -1811,6 +1886,7 @@ async fn publication_context_is_read_from_the_durable_launch() {
     let entries = vec![
         SequenceDefinition::Stage {
             stage: StageDefinition {
+                merge_back: None,
                 name: None,
                 child: ChildSource::Referenced {
                     flow_id: FlowId(Uuid::new_v4()),

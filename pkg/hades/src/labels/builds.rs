@@ -31,3 +31,16 @@ pub(crate) const BRANCH_OPERATION_FAILED: &str = "The branch action couldn't be 
 pub(crate) const BUILD_SELECTOR_INVALID: &str = "Provide exactly one of buildId or buildName.";
 pub(crate) const BUILD_NAME_AMBIGUOUS: &str =
     "More than one authorized build has that name. Choose a buildId from the matches.";
+pub(crate) const NEXT_PHASE_FENCED_BY_MERGE_BACK: &str =
+    "Resolve the previous phase's merge-back before continuing or closing the ticket.";
+pub(crate) const TAKEOFF_BRANCH_MISSING: &str = "The selected takeoff branch no longer exists.";
+pub(crate) const DESTINATION_BRANCH_MISSING: &str = "The selected destination branch no longer exists.";
+pub(crate) const DESTINATION_PINNED: &str = "The destination cannot be changed after its worktree is reserved.";
+pub(crate) const MERGE_BACK_RESULT_MISSING: &str = "The merge-back result file is missing.";
+pub(crate) const MERGE_BACK_RESULT_INVALID: &str = "The merge-back result file is invalid.";
+pub(crate) const MERGE_BACK_ATTEMPT_STALE: &str = "The merge-back attempt is no longer current.";
+pub(crate) const MERGE_BACK_OBJECT_MISSING: &str = "A required merge-back object is missing.";
+pub(crate) const DESTINATION_TIP_MOVED: &str = "The destination branch moved during merge-back.";
+pub(crate) const PHASE_REF_OID_MISMATCH: &str = "The phase reference no longer matches its recorded commit.";
+pub(crate) const MERGE_BACK_NOT_FAILED: &str = "Only a failed merge-back attempt can be rerun.";
+pub(crate) const COMMIT_MESSAGE_FENCED: &str = "The commit message can no longer be updated for this execution.";

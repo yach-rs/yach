@@ -339,6 +339,7 @@ pub async fn bootstrap_nudges(
     let mut welcome = None;
     // One interactive session with Sonya in her own folder, then a gate the user opens.
     let stage = StageDefinition {
+        merge_back: None,
         name: None,
         child: ChildSource::Interactive {
             config: InteractiveConfig {

@@ -1,0 +1,16 @@
+pub(crate) const SERVICES_UNAVAILABLE: &str = "Ticket services unavailable";
+pub(crate) const SESSION_PROVIDER_REQUIRED: &str = "An interactive session needs a provider.";
+pub(crate) const SESSION_FAILED: &str = "The merge-back session failed.";
+pub(crate) const SESSION_UNAVAILABLE: &str = "The merge-back session is unavailable.";
+pub(crate) const SESSION_CANCELLED: &str = "The merge-back session was cancelled.";
+pub(crate) const FLOW_FAILED: &str = "The merge-back flow failed.";
+pub(crate) const FLOW_ABORTED: &str = "The merge-back flow was aborted.";
+pub(crate) const CANCELLED: &str = "The merge-back was cancelled.";
+pub(crate) const UNKNOWN: &str = "The merge-back could not be completed.";
+pub(crate) const RESULT_MISSING: &str = "The merge-back result is missing";
+pub(crate) const RESULT_INVALID: &str = "The merge-back result is invalid";
+pub(crate) const STALE_ATTEMPT: &str = "The merge-back result belongs to a stale attempt";
+pub(crate) const OBJECT_MISSING: &str = "The merge-back commit is missing";
+pub(crate) const DESTINATION_MOVED: &str = "The merge-back destination has moved";
+pub(crate) const DESTINATION_MISSING: &str = "No merge-back destination branch is available";
+pub(crate) const OVERRIDE_MISSING: &str = "The selected merge-back destination branch does not exist";

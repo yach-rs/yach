@@ -640,12 +640,15 @@ impl InteractiveServices {
     ) -> Result<(), TicketError> {
         let database = open_local_db(&self.config_dir).await?;
         let connection = connect_database(&database).await?;
-        connection
+        let updated = connection
             .execute(
                 RECORD_INTERACTIVE_FAILURE,
                 (session_id.to_string(), serde_json::to_string(&error)?),
             )
             .await?;
+        if updated == 0 {
+            super::queries::fail_merge_back_session(&connection, session_id).await?;
+        }
         connection
             .execute(
                 DELEGATED_SESSION_FAILURE,

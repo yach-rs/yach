@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use aves::bus::BusRpcContext;
-use aves::flow::{FlowExecutionId, FlowId};
+use aves::flow::{AbortInput, FlowExecutionId, FlowId, dispatch_abort};
 use aves::utils::database::connect_database;
 use corv::DiscussSessionId;
 use tokio::sync::mpsc;
@@ -12,6 +12,7 @@ use crate::gate::{DecisionKind, GateDecision, GateSudoService, ListDecisionsInpu
 use crate::project::{LandingOutcome, ProjectError, WorkspaceError};
 use crate::utils::database::open_local_db;
 
+use super::commit_message::LandingMessage;
 use super::completion::{SequenceEvent, flow_completion, record_snapshot};
 use super::engine::{StageEffects, StageRun};
 use super::launch::{LaunchRecovery, adopt_child, recover_child, stage_delegation};
@@ -51,20 +52,56 @@ pub(super) struct RunFacts<'a> {
 /// Route a frozen landing decision to the owner of this stage's execution.
 pub(super) async fn land(
     config_dir: &Path,
+    context: &BusRpcContext,
     effects: &dyn StageEffects,
     ticket: &Ticket,
     entry: &TicketEntry,
     execution_id: FlowExecutionId,
     decision: LandingOutcome,
-) -> Result<(), TicketError> {
+) -> Result<bool, TicketError> {
     // A user-workspace stage worked in the project folder itself; there is nothing to land or discard.
     if entry.definition.user_workspace() {
-        return Ok(());
+        return Ok(true);
     }
-    match stage_delegation(config_dir, ticket, entry.stage_number).await? {
-        Some((id, executor)) => effects.land_delegated(id, executor, decision).await,
-        None => effects.land_execution(execution_id, decision).await,
-    }
+    let delegation = stage_delegation(config_dir, ticket, entry.stage_number).await?;
+    let commit_message = if decision == LandingOutcome::Accepted {
+        let run = StageRun {
+            stage_number: entry.stage_number,
+            flow_id: entry.child_flow_id.ok_or(TicketError::LaunchAmbiguous)?,
+            execution_id,
+        };
+        effects
+            .admit_preparation(config_dir, context, ticket, run)
+            .await?;
+        match effects
+            .landing_message(config_dir, context, ticket, run)
+            .await?
+        {
+            LandingMessage::Mechanical => None,
+            LandingMessage::Ready(message) => Some(message),
+            LandingMessage::NotReady => {
+                effects
+                    .admit_preparation(config_dir, context, ticket, run)
+                    .await?;
+                return Ok(false);
+            }
+        }
+    } else {
+        None
+    };
+    match delegation {
+        Some((id, executor)) => {
+            effects
+                .land_delegated(id, executor, decision, commit_message)
+                .await?
+        }
+        None => {
+            effects
+                .land_execution_with_message(execution_id, decision, commit_message)
+                .await?
+        }
+    };
+    Ok(true)
 }
 
 /// The claim records intent, not proof that Flow received an abort.
@@ -543,6 +580,9 @@ pub(super) async fn cancel_run(
     request_id: Uuid,
     broadcasts: &mpsc::Sender<TicketBroadcast>,
 ) -> Result<bool, TicketError> {
+    if !fence_merge_back(config_dir, context, ticket).await? {
+        return Ok(false);
+    }
     let Some(entry) = ticket
         .entries
         .iter()
@@ -605,8 +645,9 @@ pub(super) async fn cancel_run(
         ) {
             return Ok(false);
         }
-        match land(config_dir, effects, ticket, entry, run.execution_id, settled).await {
-            Ok(()) => mark_landing_landed(config_dir, run.execution_id).await?,
+        match land(config_dir, context, effects, ticket, entry, run.execution_id, settled).await {
+            Ok(true) => mark_landing_landed(config_dir, run.execution_id).await?,
+            Ok(false) => return Ok(false),
             Err(error) => {
                 tracing::warn!(%error, "Cancellation landing handoff left pending");
                 return Ok(false);
@@ -675,6 +716,9 @@ pub(super) async fn cancel_unstarted(
     events: &mpsc::Sender<SequenceEvent>,
     broadcasts: &mpsc::Sender<TicketBroadcast>,
 ) -> Result<bool, TicketError> {
+    if !fence_merge_back(config_dir, context, ticket).await? {
+        return Ok(false);
+    }
     let TicketState::Cancelling { request_id } = ticket.state else {
         return Ok(false);
     };
@@ -727,6 +771,43 @@ pub(super) async fn cancel_unstarted(
     Ok(false)
 }
 
+/// Wait for any active supplemental return to terminate before closing the ticket.
+async fn fence_merge_back(config_dir: &Path, context: &BusRpcContext, ticket: &Ticket) -> Result<bool, TicketError> {
+    let db = open_local_db(config_dir).await?;
+    let conn = connect_database(&db).await?;
+    for entry in &ticket.entries {
+        let Some(record) = super::queries::get_merge_back(&conn, &ticket.id, entry.stage_number).await? else {
+            continue;
+        };
+        if record.state != super::types::MergeBackState::Running {
+            continue;
+        }
+        let flow = record.flow_id.ok_or(TicketError::LaunchAmbiguous)?;
+        match recover_child(context, flow).await? {
+            LaunchRecovery::Active(detail) => {
+                if record
+                    .execution_id
+                    .is_some_and(|id| id != detail.execution.execution_id)
+                {
+                    return Err(TicketError::LaunchAmbiguous);
+                }
+                dispatch_abort(
+                    context,
+                    AbortInput {
+                        execution_id: detail.execution.execution_id,
+                    },
+                )
+                .await
+                .map_err(TicketStorageError::from)?;
+                return Ok(false);
+            }
+            LaunchRecovery::Terminal(_) => {}
+            LaunchRecovery::Absent => return Err(TicketError::LaunchAmbiguous),
+        }
+    }
+    Ok(true)
+}
+
 /// Durably moves an Active ticket to Cancelling; returns rows changed, so a repeat keeps the stored request id.
 pub(super) async fn record_cancel_request(
     config_dir: &Path,
@@ -761,6 +842,9 @@ pub(super) async fn request_cancel(
     if ticket.state == TicketState::Active {
         record_cancel_request(config_dir, ticket_id, Uuid::new_v4()).await?;
     }
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    super::commit_message::fence_preparation(&connection, ticket_id, ticket.current_stage).await?;
     let ticket = super::shape::read_ticket(config_dir, ticket_id, ready_sessions).await?;
     match ticket.state {
         TicketState::Closed { .. } => return Ok(ticket),

@@ -266,5 +266,6 @@ fn qa_stage(name: &str, nodes: &[(&str, &str)]) -> Result<StageStep, WorkshopErr
         workbook: None,
         global_workbooks: Vec::new(),
         review_schema_id: None,
+        merge_back: None,
     })
 }

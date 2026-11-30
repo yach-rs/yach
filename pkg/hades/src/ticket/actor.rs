@@ -316,6 +316,36 @@ impl Actor {
                     self.start_my_work(request, &mut work.operations);
                     return;
                 }
+                TicketRequestPayload::AttributedPreparedCommitMessage { .. } => {
+                    let TicketRequestPayload::AttributedPreparedCommitMessage {
+                        ticket_id,
+                        stage_number,
+                        message,
+                        node_execution_id,
+                    } = request.payload
+                    else {
+                        unreachable!()
+                    };
+                    let config = self.config_dir.clone();
+                    let context = self.bus_context.clone();
+                    let broadcasts = self.broadcasts.clone();
+                    work.operations.spawn(async move {
+                        let result = Actor::record_prepared_commit_message(
+                            &config,
+                            &context,
+                            ticket_id,
+                            stage_number,
+                            message,
+                            node_execution_id,
+                            &broadcasts,
+                        )
+                        .await
+                        .map(|()| TicketResponse::PreparedCommitMessageRecorded);
+                        let _ = request.reply_to.send(result);
+                        OperationCompletion::Complete
+                    });
+                    return;
+                }
                 TicketRequestPayload::AttributedAwaitBuildResult { .. } => {
                     self.await_build_result(request, &mut work.operations);
                     return;
@@ -401,6 +431,36 @@ impl Actor {
                 }
                 TicketRequestPayload::LaunchCurrentStage { .. } => unreachable!(),
                 TicketRequestPayload::RecoverMissingStage { .. } => unreachable!(),
+                TicketRequestPayload::SetTakeoffOverride {
+                    ticket_id,
+                    stage_number,
+                    branch,
+                } => {
+                    self.set_takeoff_override(ticket_id, stage_number, branch)
+                        .await?;
+                    Ok(TicketResponse::TakeoffOverrideSet)
+                }
+                TicketRequestPayload::ResolveMergeBackSession {
+                    ticket_id,
+                    stage_number,
+                    attempt_id,
+                    returned_commit,
+                } => {
+                    self.resolve_merge_back_session(ticket_id, stage_number, attempt_id, returned_commit)
+                        .await?;
+                    Ok(TicketResponse::MergeBackSessionResolved)
+                }
+                TicketRequestPayload::RerunMergeBack {
+                    ticket_id,
+                    stage_number,
+                    destination,
+                } => {
+                    self.rerun_merge_back(ticket_id, stage_number, destination)
+                        .await?;
+                    Ok(TicketResponse::MergeBackRerun)
+                }
+                TicketRequestPayload::RecordPreparedCommitMessage { .. } => Err(TicketError::CallerUnverified),
+                TicketRequestPayload::AttributedPreparedCommitMessage { .. } => unreachable!(),
                 TicketRequestPayload::ReconcileSequences => unreachable!(),
                 TicketRequestPayload::CancelTicket { .. } => unreachable!(),
                 TicketRequestPayload::ArchiveTicket { .. } => unreachable!(),
@@ -414,10 +474,21 @@ impl Actor {
                     ticket_id,
                     stage_number,
                     run,
+                    destination_override,
+                    prepared_message_edit,
                 } => {
                     let ticket = self.get_ticket(&ticket_id).await?;
                     let gate = self.gate.get().ok_or(TicketError::NotFound)?;
-                    approve::approve(&self.config_dir, gate.as_ref(), &ticket, stage_number, run).await?;
+                    approve::approve(
+                        &self.config_dir,
+                        &self.bus_context,
+                        gate.as_ref(),
+                        &ticket,
+                        stage_number,
+                        run,
+                        (destination_override, prepared_message_edit),
+                    )
+                    .await?;
                     Ok(TicketResponse::StageApproved)
                 }
                 TicketRequestPayload::SetBuildGrant { .. }
@@ -1783,6 +1854,8 @@ impl Actor {
                 let sender = self.sequence_sender.clone();
                 let retries = work.retries.clone();
                 let recheck_landing = matches!(event, SequenceEvent::Terminal { reconcile: true, .. });
+                let terminal = matches!(event, SequenceEvent::Terminal { .. });
+                let retry_event = event.clone();
                 work.operations.spawn(async move {
                     if ticket.state == TicketState::Active
                         && let Err(error) = review::reconcile_messaging(&config_dir, &context, gate.as_ref(), &ticket).await
@@ -1807,6 +1880,11 @@ impl Actor {
                         &broadcasts,
                     )
                     .await;
+                    if terminal {
+                        let _ = sender.send(SequenceEvent::Decision {
+                            ticket_id: ticket_id.0.clone(), stage_number,
+                        }).await;
+                    }
                     // A pending landing or a failed pass is retried from the mailbox, never left stranded.
                     let retry = match &result {
                         Ok(_) => settle::landing_retry_due(&config_dir, execution_id)
@@ -1822,7 +1900,15 @@ impl Actor {
                         }
                     };
                     if retry {
-                        retries.schedule(sender.clone(), ticket_id.clone(), stage_number);
+                        if terminal {
+                            let retry_sender = sender.clone();
+                            tokio::spawn(async move {
+                                tokio::time::sleep(LANDING_RETRY_DELAY).await;
+                                let _ = retry_sender.send(retry_event).await;
+                            });
+                        } else {
+                            retries.schedule(sender.clone(), ticket_id.clone(), stage_number);
+                        }
                     }
                     if matches!(result, Ok(true))
                         && let Err(error) = messages::dispatch_launch_current_stage(
@@ -1902,6 +1988,13 @@ impl Actor {
             SequenceEvent::Terminal { snapshot, .. } => {
                 let database = open_local_db(&self.config_dir).await?;
                 let connection = connect_database(&database).await?;
+                if let Some(record) =
+                    super::queries::merge_back_by_execution(&connection, snapshot.flow_id, snapshot.execution_id)
+                        .await?
+                {
+                    let ticket = shape::read_ticket(&self.config_dir, &record.ticket_id, &self.ready_sessions).await?;
+                    return Ok(Some(ticket));
+                }
                 let mut rows = connection
                     .query(STAGE_BY_CHILD, (snapshot.flow_id.to_string(),))
                     .await?;

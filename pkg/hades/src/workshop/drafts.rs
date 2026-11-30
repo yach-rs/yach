@@ -105,6 +105,7 @@ impl Actor {
                 .stages
                 .into_iter()
                 .map(|stage| StageDefinition {
+                    merge_back: stage.merge_back.map(Box::new),
                     name: stage.name,
                     child: ChildSource::Pinned {
                         definition: stage.child,
@@ -346,6 +347,7 @@ impl Actor {
         if !payload.is_complete() {
             return Err(WorkshopError::InvalidInput);
         }
+        validate_merge_back(&payload)?;
         let room = payload.room();
         let payload_json = serde_json::to_string(
             &payload
@@ -477,6 +479,7 @@ fn just_do_it_payload(provider: &str) -> Result<StagePayload, WorkshopError> {
             workbook: None,
             global_workbooks: Vec::new(),
             review_schema_id: None,
+            merge_back: None,
         }],
         publication: None,
     })
@@ -496,3 +499,88 @@ fn just_do_it_provider(payload: &StagePayload) -> Option<String> {
 
 /// The built-in set's stored name; a stable value, not display text.
 const JUST_DO_IT_NAME: &str = "Just do it";
+
+/// Refuse incomplete or user-folder merge-back configuration before saving.
+fn validate_merge_back(payload: &SetPayload) -> Result<(), WorkshopError> {
+    let SetPayload::Stages(payload) = payload;
+    for stage in &payload.stages {
+        let Some(config) = stage.merge_back.as_ref().filter(|config| config.enabled) else {
+            continue;
+        };
+        if stage.workspace == StageWorkspace::User
+            || config.commands.is_empty()
+            || config
+                .commands
+                .iter()
+                .any(|command| command.trim().is_empty())
+            || config.provider.trim().is_empty()
+            || config.agent.trim().is_empty()
+            || config.prompt.trim().is_empty()
+        {
+            return Err(WorkshopError::InvalidInput);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SetPayload, StageWorkspace, WorkshopError, just_do_it_payload, validate_merge_back};
+    use crate::ticket::MergeBackConfig;
+
+    fn payload() -> SetPayload {
+        let mut payload = just_do_it_payload("provider").unwrap();
+        payload.stages[0].workspace = StageWorkspace::Agent;
+        payload.stages[0].merge_back = Some(MergeBackConfig {
+            enabled: true,
+            interpreter: "sh".into(),
+            commands: vec!["command".into()],
+            provider: "provider".into(),
+            agent: "agent".into(),
+            prompt: "prompt".into(),
+        });
+        SetPayload::Stages(payload)
+    }
+
+    #[test]
+    fn enabled_merge_back_rejects_empty_fields() {
+        for field in 0..5 {
+            let mut input = payload();
+            let SetPayload::Stages(stages) = &mut input;
+            let config = stages.stages[0].merge_back.as_mut().unwrap();
+            match field {
+                0 => config.commands.clear(),
+                1 => config.commands.push("  ".into()),
+                2 => config.agent = " ".into(),
+                3 => config.provider = " ".into(),
+                _ => config.prompt = " ".into(),
+            }
+            assert!(matches!(validate_merge_back(&input), Err(WorkshopError::InvalidInput)));
+        }
+    }
+
+    #[test]
+    fn enabled_merge_back_rejects_user_workspace() {
+        let mut input = payload();
+        let SetPayload::Stages(stages) = &mut input;
+        stages.stages[0].workspace = StageWorkspace::User;
+        assert!(matches!(validate_merge_back(&input), Err(WorkshopError::InvalidInput)));
+    }
+
+    #[test]
+    fn absent_and_disabled_merge_back_pass_unchanged() {
+        let mut input = payload();
+        assert!(validate_merge_back(&input).is_ok());
+        let SetPayload::Stages(stages) = &mut input;
+        stages.stages[0].workspace = StageWorkspace::User;
+        let config = stages.stages[0].merge_back.as_mut().unwrap();
+        config.enabled = false;
+        config.commands.clear();
+        config.agent.clear();
+        config.prompt.clear();
+        assert!(validate_merge_back(&input).is_ok());
+        let SetPayload::Stages(stages) = &mut input;
+        stages.stages[0].merge_back = None;
+        assert!(validate_merge_back(&input).is_ok());
+    }
+}

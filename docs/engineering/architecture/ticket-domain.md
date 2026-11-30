@@ -2,7 +2,7 @@
 title: Ticket Domain
 description: Bus domain owning the durable ordered ticket sequence, its per-run child Flow identity, stage launch, gate review dispatch, and the settle/landing chain that hands finished work to Project.
 type: architecture
-updated: 2026-11-29
+updated: 2026-11-30
 references:
   - pkg/hades/src/ticket/domain.rs
   - pkg/hades/src/ticket/handle.rs
@@ -175,7 +175,7 @@ For interactive stages, the first user turn is composed from an optional saved R
 
 - **Interactive child** (`ChildSource::Interactive`, `deliver_interactive_instruction` in `interactive_node.rs`): the state lives in `ticket_interactive_sessions.instruction_state` (migration `0075`). The claim moves the state to `claimed`, and only the claim winner sends, once, then records `sent`. It is never resent. An uncertain send leaves the state `claimed`. `reconcile_interactive_instruction` reads the session: a complete transcript whose first user turn matches the instruction records `sent`; otherwise it records `unknown`, which needs manual recovery.
 - **Conversation child** (`ChildSource::Conversation`, the Just do it path; conversation delivery in `interactive_node.rs` around line 885): the state lives in `sonya_scope_sessions` (migration `0085`: `instruction_state`, `instruction_claim_baseline`, `instruction_claimed_text`). The claim records the last user turn position as a baseline, plus the text. While `claimed`, the text is sent again if no user turn after the baseline matches it and the transcript is complete. The conversation is therefore resent until a matching turn is seen, unlike an Interactive child. A failed send is logged and leaves the state `claimed`.
-- Just do it creates one `ChildSource::Conversation` stage (the ticket's Sonya conversation) with one `UserOpen` gate. It has no Flow, takeoff, checkpoint or landing (`create_just_do_it`).
+- Just do it creates a ticket from the built-in stage set (`start_validation` in `pkg/hades/src/ticket/actor.rs`). It does not reserve a ticket-scoped Sonya conversation.
 - **Locality**: a user-workspace stage refuses remote placement or launch with `UserWorkspaceLocalOnly`. A conversation stage refuses remote placement with `ConversationPlacementLocalOnly`. For delegated interactive stages, `DelegationManifest.interactive_initial_prompt` carries the composed first turn: the rendered Response and instruction when present.
 - Each start attempt composes the turn from the current Response and instruction. `claim_interactive_instruction.sql` then stores that text in `ticket_interactive_sessions.initial_prompt` and moves `instruction_state` to `claimed`. Once the claim wins, the stored text is the frozen first turn. With no composed turn there is no claim.
 - Only the claim winner sends, after `send_new_session`. A repeated start claims nothing. An uncertain send leaves `claimed`; nothing resends.

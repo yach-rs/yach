@@ -345,6 +345,7 @@ fn remote_project_allowlist_preserves_previous_operations() {
                         | "setDocumentWorkbooks"
                         | "listProjectTicketOrder"
                         | "setProjectTicketOrder"
+                        | "getCommitInstructions"
                 )
             })
             .collect();

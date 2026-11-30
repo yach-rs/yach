@@ -15,9 +15,10 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
     button::ButtonVariants as _,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
     popover::Popover,
     scroll::ScrollableElement as _,
+    switch::Switch,
 };
 
 use super::data::{SessionAgent, WorkshopData};
@@ -25,7 +26,7 @@ use super::{WorkshopPage, WorkshopPageEvent};
 use crate::components::project_picker::ProjectChoice;
 use hades::gate::GatePolicySelection;
 use hades::tasks::StageTaskSetup;
-use hades::ticket::{CapabilitySubject, InteractiveConfig, ProjectId, StageWorkspace};
+use hades::ticket::{CapabilitySubject, InteractiveConfig, MergeBackConfig, ProjectId, StageWorkspace};
 use hades::user::WorkshopRoom;
 use hades::workshop::{
     ArchiveStageSetInput, DismissStageDraftInput, LinkWorkInput, MoveStageSetToDraftsInput, PublicationStep,
@@ -65,6 +66,7 @@ enum PhaseSetting {
     Agent,
     Response,
     Workspace,
+    MergeBack,
     Tasks,
     ReviewSchema,
     Workbook,
@@ -228,6 +230,14 @@ struct Edit {
     dirty: bool,
 }
 
+struct MergeBackInputs {
+    key: (Examined, i64, usize, usize),
+    commands: Entity<TextareaState>,
+    prompt: Entity<TextareaState>,
+    _commands_events: Subscription,
+    _prompt_events: Subscription,
+}
+
 #[derive(Default)]
 pub(super) struct StagesRoom {
     filter: Option<WorkItemState>,
@@ -236,6 +246,8 @@ pub(super) struct StagesRoom {
     /// The interactive step whose agent menu is open, by position in the selected phase.
     agent_menu_open: Option<usize>,
     response_menu_open: Option<usize>,
+    merge_back_menu_open: bool,
+    merge_back_inputs: Option<MergeBackInputs>,
     /// The open setting row in the phase card; `None` leaves every row closed.
     open_setting: Option<PhaseSetting>,
     input: Option<Entity<InputState>>,
@@ -447,6 +459,7 @@ impl WorkshopPage {
         };
         self.sync_stages_edit(&data);
         self.sync_stages_name(window, cx);
+        self.sync_merge_back_inputs(window, cx);
         let input = self
             .stages
             .input
@@ -479,6 +492,72 @@ impl WorkshopPage {
             .flex()
             .flex_col()
             .child(library::frame(sidebar, self.stages_examined(&data, actions, cx), cx))
+    }
+
+    fn sync_merge_back_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = &self.stages.edit else {
+            self.stages.merge_back_inputs = None;
+            return;
+        };
+        let Some(stage) = edit
+            .shapes
+            .get(edit.shape)
+            .and_then(|(_, stages)| stages.get(edit.stage))
+        else {
+            self.stages.merge_back_inputs = None;
+            return;
+        };
+        let key = (edit.source.clone(), edit.stamp, edit.shape, edit.stage);
+        if self
+            .stages
+            .merge_back_inputs
+            .as_ref()
+            .is_some_and(|inputs| inputs.key == key)
+        {
+            return;
+        }
+        let commands_value = stage
+            .step
+            .merge_back
+            .as_ref()
+            .map_or_else(String::new, |config| config.commands.join("\n"));
+        let prompt_value = stage
+            .step
+            .merge_back
+            .as_ref()
+            .map_or_else(String::new, |config| config.prompt.clone());
+        let commands = cx.new(|cx| TextareaState::new(window, cx));
+        let prompt = cx.new(|cx| TextareaState::new(window, cx));
+        commands.update(cx, |state, cx| state.set_value(commands_value, window, cx));
+        prompt.update(cx, |state, cx| state.set_value(prompt_value, window, cx));
+        let index = edit.stage;
+        let commands_events = cx.subscribe(&commands, move |page: &mut Self, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let value = state.read(cx).value().to_string();
+                page.edit_stage(index, cx, |stage| {
+                    if let Some(config) = &mut stage.step.merge_back {
+                        config.commands = value.lines().map(str::to_owned).collect();
+                    }
+                });
+            }
+        });
+        let prompt_events = cx.subscribe(&prompt, move |page: &mut Self, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let value = state.read(cx).value().to_string();
+                page.edit_stage(index, cx, |stage| {
+                    if let Some(config) = &mut stage.step.merge_back {
+                        config.prompt = value;
+                    }
+                });
+            }
+        });
+        self.stages.merge_back_inputs = Some(MergeBackInputs {
+            key,
+            commands,
+            prompt,
+            _commands_events: commands_events,
+            _prompt_events: prompt_events,
+        });
     }
 
     /// The header's name field follows the working copy's name, and typing in it renames the copy.
@@ -583,6 +662,7 @@ impl WorkshopPage {
             .as_ref()
             .is_some_and(|edit| edit.source == examined && (edit.dirty || edit.stamp == stamp));
         if !keep {
+            self.stages.merge_back_inputs = None;
             let shape = self
                 .stages
                 .edit
@@ -1421,6 +1501,23 @@ impl WorkshopPage {
             workspace_label(stage.step.workspace).to_owned(),
         ));
         rows.push((
+            PhaseSetting::MergeBack,
+            labels::STAGES_MERGE_BACK,
+            if stage.step.workspace == StageWorkspace::User {
+                labels::STAGES_MERGE_BACK_UNAVAILABLE
+            } else if stage
+                .step
+                .merge_back
+                .as_ref()
+                .is_some_and(|config| config.enabled)
+            {
+                labels::STAGES_MERGE_BACK_ON
+            } else {
+                labels::STAGES_MERGE_BACK_OFF
+            }
+            .to_owned(),
+        ));
+        rows.push((
             PhaseSetting::Tasks,
             labels::TASKS,
             super::tasks_room::phase_tasks_mode_label(&stage.step.task).to_owned(),
@@ -1511,6 +1608,7 @@ impl WorkshopPage {
                     PhaseSetting::Agent => self.stages_agent(data, &steps, index, cx),
                     PhaseSetting::Response => self.stages_response(&steps, index, cx),
                     PhaseSetting::Workspace => self.stages_workspace(stage, index, cx),
+                    PhaseSetting::MergeBack => self.stages_merge_back(data, stage, index, cx),
                     PhaseSetting::Tasks => self.render_phase_tasks(index, &stage.step.task, cx),
                     PhaseSetting::ReviewSchema => self.stages_review_schema(data, stage, index, cx),
                     PhaseSetting::Workbook => self.render_phase_workbook(index, stage.step.workbook.as_ref(), cx),
@@ -1533,6 +1631,136 @@ impl WorkshopPage {
             }
         }
         library::section(labels::STAGES_CONFIGURE, None::<Div>, list, cx)
+    }
+
+    fn stages_merge_back(&self, data: &WorkshopData, stage: &EditStage, index: usize, cx: &mut Context<Self>) -> Div {
+        let unavailable = stage.step.workspace == StageWorkspace::User;
+        let enabled = stage
+            .step
+            .merge_back
+            .as_ref()
+            .is_some_and(|config| config.enabled);
+        let toggle = Switch::new("stage-merge-back-enabled")
+            .label(labels::STAGES_MERGE_BACK_ENABLED)
+            .checked(enabled && !unavailable)
+            .disabled(self.stages.busy || unavailable)
+            .on_change(cx.listener(move |page, checked: &bool, _, cx| {
+                page.edit_stage(index, cx, |stage| {
+                    let config = stage
+                        .step
+                        .merge_back
+                        .get_or_insert_with(|| MergeBackConfig {
+                            enabled: false,
+                            interpreter: "sh".to_owned(),
+                            commands: Vec::new(),
+                            provider: String::new(),
+                            agent: String::new(),
+                            prompt: String::new(),
+                        });
+                    config.enabled = *checked;
+                });
+            }));
+        let mut body = div().flex().flex_col().gap_3().child(toggle);
+        if unavailable {
+            return body.child(setting_note(labels::STAGES_MERGE_BACK_UNAVAILABLE, cx));
+        }
+        body = body.child(setting_note(labels::STAGES_MERGE_BACK_CONTRACT, cx));
+        if !enabled {
+            return body;
+        }
+        if let Some(inputs) = &self.stages.merge_back_inputs {
+            body = body
+                .child(div().child(labels::STAGES_MERGE_BACK_COMMAND))
+                .child(Textarea::new(&inputs.commands).disabled(self.stages.busy))
+                .child(div().child(labels::STAGES_MERGE_BACK_AGENT))
+                .child(self.merge_back_agent(data, stage, index, cx))
+                .child(div().child(labels::STAGES_MERGE_BACK_PROMPT))
+                .child(Textarea::new(&inputs.prompt).disabled(self.stages.busy));
+        }
+        body
+    }
+
+    fn merge_back_agent(&self, data: &WorkshopData, stage: &EditStage, index: usize, cx: &mut Context<Self>) -> Div {
+        let Ok(choices) = &data.session_agents else {
+            return div()
+                .text_color(cx.theme().danger)
+                .child(labels::STAGES_AGENTS_UNAVAILABLE);
+        };
+        let choices: Vec<_> = choices
+            .iter()
+            .filter(|choice| matches!(&choice.subject, Some(CapabilitySubject::Agent(_))))
+            .cloned()
+            .collect();
+        if choices.is_empty() {
+            return setting_note(labels::STAGES_MERGE_BACK_NO_AGENTS, cx);
+        }
+        let config = stage.step.merge_back.as_ref();
+        let current = config
+            .and_then(|config| {
+                choices.iter().find(|choice| {
+                    choice.provider == config.provider
+                        && matches!(&choice.subject, Some(CapabilitySubject::Agent(name)) if name == &config.agent)
+                })
+            })
+            .map(|choice| choice.label.clone())
+            .or_else(|| {
+                config
+                    .filter(|config| !config.agent.is_empty())
+                    .map(|config| labels::session_agent(&config.agent, &config.provider))
+            })
+            .unwrap_or_else(|| labels::STAGES_MERGE_BACK_CHOOSE_AGENT.to_owned());
+        let target = cx.weak_entity();
+        let open_target = target.clone();
+        let menu = Popover::new("stage-merge-back-agent-menu")
+            .anchor(Anchor::TopLeft)
+            .open(self.stages.merge_back_menu_open)
+            .on_open_change(move |open, _, cx| {
+                let _ = open_target.update(cx, |page, cx| {
+                    page.stages.merge_back_menu_open = *open;
+                    cx.notify();
+                });
+            })
+            .trigger(
+                Button::new("stage-merge-back-agent")
+                    .label(current)
+                    .outline()
+                    .disabled(self.stages.busy),
+            )
+            .overlay_closable(true)
+            .content(move |_, _, cx| {
+                let mut menu = div()
+                    .flex()
+                    .flex_col()
+                    .bg(cx.theme().popover)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded(px(4.0));
+                for (option, choice) in choices.iter().enumerate() {
+                    let Some(CapabilitySubject::Agent(agent)) = &choice.subject else {
+                        continue;
+                    };
+                    let (provider, agent, target) = (choice.provider.clone(), agent.clone(), target.clone());
+                    menu = menu.child(
+                        Button::new(("stage-merge-back-agent-option", option))
+                            .label(choice.label.clone())
+                            .ghost()
+                            .small()
+                            .on_click(move |_, _, cx| {
+                                let _ = target.update(cx, |page, cx| {
+                                    page.stages.merge_back_menu_open = false;
+                                    page.edit_stage(index, cx, |stage| {
+                                        if let Some(config) = &mut stage.step.merge_back {
+                                            config.provider = provider.clone();
+                                            config.agent = agent.clone();
+                                        }
+                                    });
+                                });
+                            }),
+                    );
+                }
+                menu.into_any_element()
+            });
+        div().child(menu)
     }
 
     fn stages_review_schema(
@@ -1624,7 +1852,14 @@ impl WorkshopPage {
                     .selected(stage.step.workspace == workspace)
                     .disabled(self.stages.busy)
                     .on_click(cx.listener(move |page, _, _, cx| {
-                        page.edit_stage(index, cx, |stage| stage.step.workspace = workspace);
+                        page.edit_stage(index, cx, |stage| {
+                            stage.step.workspace = workspace;
+                            if workspace == StageWorkspace::User
+                                && let Some(config) = &mut stage.step.merge_back
+                            {
+                                config.enabled = false;
+                            }
+                        });
                     })),
             );
         }
@@ -1648,6 +1883,7 @@ impl WorkshopPage {
 
     /// Move a stage to `to`, or remove it when `to == usize::MAX`.
     fn move_stage(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        self.stages.merge_back_inputs = None;
         if let Some(edit) = &mut self.stages.edit
             && let Some((_, stages)) = edit.shapes.get_mut(edit.shape)
             && from < stages.len()
@@ -1680,6 +1916,7 @@ impl WorkshopPage {
                 .on_click(cx.listener(|page, _, _, cx| {
                     // Dropping the working copy rebuilds it from what is stored on the next render.
                     page.stages.edit = None;
+                    page.stages.merge_back_inputs = None;
                     page.stages.error = None;
                     cx.notify();
                 })),

@@ -163,6 +163,7 @@ mod bill_evidence_tests {
         let item = Uuid::from_u128(3);
         let execution_id = FlowExecutionId(Uuid::from_u128(4));
         let stage = StageDefinition {
+            merge_back: None,
             name: None,
             child: ChildSource::Pinned {
                 definition: flow.clone(),
@@ -221,6 +222,7 @@ mod bill_evidence_tests {
                 global_workbooks: Vec::new(),
                 review_schema_id: None,
                 workspace: Default::default(),
+                merge_back: None,
             }],
             publication: None,
         });
@@ -828,6 +830,7 @@ async fn linked_stage_read_pins_last_applied_and_excludes_detached() {
                 workbook: None,
                 global_workbooks: Vec::new(),
                 review_schema_id: None,
+                merge_back: None,
             }],
             publication: None,
         }))
@@ -2417,6 +2420,7 @@ fn room_payload_maps_each_room() {
                     global_workbooks: Vec::new(),
                     review_schema_id: None,
                     workspace: Default::default(),
+                    merge_back: None,
                 }],
                 publication: None,
             }),
@@ -3020,6 +3024,7 @@ mod stage_set_lifecycle {
                 global_workbooks: Vec::new(),
                 review_schema_id: None,
                 workspace: Default::default(),
+                merge_back: None,
             }],
             publication: None,
         }

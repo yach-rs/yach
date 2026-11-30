@@ -181,7 +181,8 @@ impl CommandPaletteOverlay {
 
     fn move_selection(&mut self, direction: i8, cx: &mut Context<Self>) {
         self.model.move_selection(direction);
-        self.scroll_handle.scroll_to_item(self.model.selected_index());
+        self.scroll_handle
+            .scroll_to_item(self.model.selected_index());
         cx.notify();
     }
 }
@@ -351,59 +352,62 @@ fn render_content(
         .vertical_scrollbar(scroll_handle);
     let results = if actions.is_empty() {
         results.child(
-            div().p_3().text_sm().text_color(muted).child(labels::NO_MATCHING_COMMANDS),
+            div()
+                .p_3()
+                .text_sm()
+                .text_color(muted)
+                .child(labels::NO_MATCHING_COMMANDS),
         )
     } else {
-        results
-            .children(
-                actions
-                    .iter()
-                    .enumerate()
-                    .map(|(index, (command, keystrokes, reason))| {
-                        let command = *command;
-                        let entity = entity.clone();
-                        let on_action = move |_: &gpui::ClickEvent, _: &mut Window, app: &mut App| {
-                            entity.update(app, |_, cx| cx.emit(PaletteEvent::Execute(command)));
-                        };
-                        let shortcut = keystrokes
-                            .as_deref()
-                            .and_then(menu_labels::format_keystrokes);
-                        let mut row = div()
-                            .flex()
-                            .w_full()
-                            .justify_between()
-                            .child(command.label());
-                        if let Some(shortcut) = shortcut {
-                            row = row.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_sm()
-                                    .text_color(muted)
-                                    .child(shortcut),
-                            );
-                        }
-                        if let Some(reason) = reason {
-                            row = row.child(div().text_sm().text_color(muted).child(*reason));
-                        }
-                        components::Button::new(command.id())
-                            .accessibility_label(command.label())
-                            .ghost()
-                            .compact()
-                            .rounded(px(2.0))
-                            .shadow_none()
-                            .role(Role::MenuItem)
-                            .flex_shrink_0()
-                            .w_full()
-                            .border_1()
-                            .selected(Some(index) == selected_index)
-                            .when(Some(index) == selected_index, |button| {
-                                button.bg(selected_background).border_color(selected_border)
-                            })
-                            .disabled(reason.is_some())
-                            .child(row)
-                            .on_click(on_action)
-                    }),
-            )
+        results.children(
+            actions
+                .iter()
+                .enumerate()
+                .map(|(index, (command, keystrokes, reason))| {
+                    let command = *command;
+                    let entity = entity.clone();
+                    let on_action = move |_: &gpui::ClickEvent, _: &mut Window, app: &mut App| {
+                        entity.update(app, |_, cx| cx.emit(PaletteEvent::Execute(command)));
+                    };
+                    let shortcut = keystrokes
+                        .as_deref()
+                        .and_then(menu_labels::format_keystrokes);
+                    let mut row = div()
+                        .flex()
+                        .w_full()
+                        .justify_between()
+                        .child(command.label());
+                    if let Some(shortcut) = shortcut {
+                        row = row.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_sm()
+                                .text_color(muted)
+                                .child(shortcut),
+                        );
+                    }
+                    if let Some(reason) = reason {
+                        row = row.child(div().text_sm().text_color(muted).child(*reason));
+                    }
+                    components::Button::new(command.id())
+                        .accessibility_label(command.label())
+                        .ghost()
+                        .compact()
+                        .rounded(px(2.0))
+                        .shadow_none()
+                        .role(Role::MenuItem)
+                        .flex_shrink_0()
+                        .w_full()
+                        .border_1()
+                        .selected(Some(index) == selected_index)
+                        .when(Some(index) == selected_index, |button| {
+                            button.bg(selected_background).border_color(selected_border)
+                        })
+                        .disabled(reason.is_some())
+                        .child(row)
+                        .on_click(on_action)
+                }),
+        )
     };
     div()
         .flex()

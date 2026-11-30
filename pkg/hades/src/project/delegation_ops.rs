@@ -308,17 +308,23 @@ impl Actor {
         let hook = self.workspace_hook.clone();
         reads.spawn(async move {
             let result = async {
-                let (delegation_id, executor, disposition) = match &request.payload {
+                let (delegation_id, executor, disposition, commit_message) = match &request.payload {
                     ProjectRequestPayload::LandDelegatedStage {
                         delegation_id,
                         executor,
                         disposition,
+                        commit_message,
                         ..
-                    } => (*delegation_id, executor.clone(), disposition.clone()),
+                    } => (
+                        *delegation_id,
+                        executor.clone(),
+                        disposition.clone(),
+                        commit_message.clone(),
+                    ),
                     ProjectRequestPayload::InterruptDelegatedStage {
                         delegation_id,
                         executor,
-                    } => (*delegation_id, executor.clone(), None),
+                    } => (*delegation_id, executor.clone(), None, None),
                     _ => unreachable!(),
                 };
                 let record = super::delegation::read(&config_dir, delegation_id)
@@ -375,7 +381,7 @@ impl Actor {
                         return Err(WorkspaceError::JobRecordExecutionMismatch.into());
                     }
                     drop(guard);
-                    land_execution(landing, execution, LandingOutcome::Accepted).await?;
+                    land_execution(landing, execution, LandingOutcome::Accepted, commit_message).await?;
                     let frozen_disposition = hook
                         .as_deref()
                         .ok_or(ProjectError::RemoteUnavailable)?
@@ -411,7 +417,7 @@ impl Actor {
                         let execution = record
                             .execution_id
                             .ok_or(ProjectError::StartOutcomeUnknown)?;
-                        land_execution(landing, execution, decision).await?;
+                        land_execution(landing, execution, decision, None).await?;
                         let frozen_disposition = hook
                             .as_deref()
                             .ok_or(ProjectError::RemoteUnavailable)?

@@ -2,7 +2,7 @@
 title: Ticket–Discuss Integration
 description: How Yach's interactive chat sessions compose with Corv Discuss, the required execution root, the SessionReady relay, and the SessionFailed stream event.
 type: architecture
-updated: 2026-11-20
+updated: 2026-11-30
 references:
   - pkg/hades/src/ticket/interactive_node.rs
   - pkg/hades/src/project/sonya_session.rs
@@ -65,7 +65,7 @@ This is the stage's existing approval button, and it is **independent of the agg
 
 ## Sonya reconciliation is a brief in Sonya's conversation
 
-When a stage's gate becomes blocked, Ticket reserves **one** reconciliation brief for that ticket, stage, and execution in `ticket_reconciliation_briefs` (migration `0086`; `reserve_reconciliation.sql` inserts with `INSERT OR IGNORE` on that key). The brief moves `ready` → `claimed` → `sent`, recording a claim baseline and the claimed text. It is delivered into the ticket's Sonya conversation (`sonya_scope_sessions`, scope `ticket`). If that association is missing, it is reserved and launched first. The brief table replaced `ticket_reconciliation_sessions`, which migration `0086` drops.
+When a stage's gate becomes blocked, Ticket reserves **one** reconciliation brief for that ticket, stage, and execution in `ticket_reconciliation_briefs` (migration `0086`; `reserve_reconciliation.sql` inserts with `INSERT OR IGNORE` on that key). The brief moves `ready` → `claimed` → `sent`, recording a claim baseline and the claimed text. `ensure_reconciliation` in `pkg/hades/src/ticket/interactive_node.rs` delivers it to the project's Sonya conversation.
 
 Sonya's conversation is the one shared with the rest of Yach (see [Sonya and the profile](../concepts/sonya-and-the-profile.md)). Briefs are not separate sessions.
 
@@ -79,13 +79,12 @@ There are no generic user guarantees about harness join takeover or worker stop.
 
 ## Sonya scope conversations
 
-- Each application, project and ticket scope has one Sonya conversation, recorded in `sonya_scope_sessions` (migration `0085`, unique per scope). The project bus operations are `EnsureSonyaScopeSession` (`Reserve` records the association; `Launch` also starts or moves the conversation), `ListSonyaScopeSessions` and `GetSonyaScopeForSession` (`pkg/hades/src/project/messages.rs`).
-- Working directory: the application scope runs in Sonya's own local root. Project and ticket scopes run in the bound project root. A rootless project uses Sonya's folder.
-- A binding change moves the same conversation. `drive_sonya_binding_change` (`pkg/hades/src/project/local_binding.rs`) re-ensures the project scope and each ticket scope of that project, outside the Project mailbox. The move is Corv's privileged `ChangeSessionWorkingDir`, reached through `DiscussStreamingService` (`pkg/hades/src/project/sonya_session.rs`).
+- Sonya conversations are scoped to the application or a project, not to tickets. `sonya_scope_sessions` records their associations. The project bus operations are `EnsureSonyaScopeSession` (`Reserve` records the association; `Launch` also starts or moves the conversation), `ListSonyaScopeSessions` and `GetSonyaScopeForSession` (`pkg/hades/src/project/messages.rs`).
+- Working directory: the application scope runs in Sonya's own local root. A project scope runs in the bound project root, or in Sonya's folder if the project has no root.
+- A binding change moves the same project conversation. `drive_sonya_binding_change` (`pkg/hades/src/project/local_binding.rs`) re-ensures the project scope outside the Project mailbox. The move is Corv's privileged `ChangeSessionWorkingDir`, reached through `DiscussStreamingService` (`pkg/hades/src/project/sonya_session.rs`).
 - A busy session defers the move (Corv `SessionBusy`, `discuss/sessions.rs`). A deferred scope refuses sends with `BridgeError::SonyaMovePending` until a launch completes, so a send never reaches the old directory.
 - Launch self-heals: a missing live session, or one without a provider anchor, is started again under the same association id, reusing the persisted anchor and launch context.
 - Provider order (`ticket/interactive_node.rs` `resolve_sonya_provider`): the stage's preferred provider, then the project scope's session, then the application scope's, then the user's selected provider.
-- Every created ticket reserves its ticket association before launch (`ticket/actor.rs`, `EnsureMode::Reserve`).
 - `DiscussBridge::send_user_turn` and `reconnect_saved_session` ensure the association before dispatch (`bridges/discuss/manager.rs`).
 
 ## Corv provider connections

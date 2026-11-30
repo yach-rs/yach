@@ -2,6 +2,7 @@ use std::error::Error as StdError;
 use std::io::Error as IoError;
 use std::path::PathBuf;
 
+use crate::labels::project as labels;
 use aves::utils::database::DatabaseError;
 use thiserror::Error;
 use tokio::task::JoinError;
@@ -20,6 +21,7 @@ mod jj;
 mod landing;
 mod landing_record;
 mod landing_worker;
+pub(in crate::project) mod merge_back;
 mod publish;
 mod recipient;
 pub(super) use publish::PublishedRecord;
@@ -200,6 +202,33 @@ pub enum WorkspaceError {
     /// The create-only ref already points to unrelated work.
     #[error("The stage ref already points to different work")]
     CommitBackRefOccupied,
+    /// The merge-back result belongs to a different attempt.
+    #[error("{}", labels::MERGE_BACK_STALE_ATTEMPT)]
+    MergeBackStaleAttempt,
+    /// Merge-back result evidence is absent.
+    #[error("{}", labels::MERGE_BACK_RESULT_MISSING)]
+    MergeBackResultMissing,
+    /// Merge-back result evidence is malformed.
+    #[error("{}", labels::MERGE_BACK_RESULT_INVALID)]
+    MergeBackResultInvalid,
+    /// The returned commit is not present in the project repository.
+    #[error("{}", labels::MERGE_BACK_OBJECT_MISSING)]
+    MergeBackObjectMissing,
+    /// The destination no longer points to the returned commit.
+    #[error("{}", labels::MERGE_BACK_DESTINATION_MOVED)]
+    MergeBackDestinationMoved,
+    /// The explicitly selected destination branch does not exist.
+    #[error("{}", labels::MERGE_BACK_OVERRIDE_MISSING)]
+    MergeBackOverrideMissing,
+    /// An existing worktree already has a pinned destination.
+    #[error("{}", labels::MERGE_BACK_DESTINATION_PINNED)]
+    MergeBackDestinationPinned,
+    /// No usable destination branch was found.
+    #[error("{}", labels::MERGE_BACK_DESTINATION_MISSING)]
+    MergeBackDestinationMissing,
+    /// The initial checkout did not fully materialize its files.
+    #[error("{}", labels::MERGE_BACK_CHECKOUT_INCOMPLETE)]
+    MergeBackCheckoutIncomplete,
     /// The handed-over project is not a Git repository.
     #[error("The handed-over project must be a Git repository")]
     ProjectNotGit,
@@ -338,6 +367,15 @@ impl WorkspaceError {
             Self::CommitBackConflict { .. } => "commit_back_conflict",
             Self::CommitBackRefInvalid => "commit_back_ref_invalid",
             Self::CommitBackRefOccupied => "commit_back_ref_occupied",
+            Self::MergeBackStaleAttempt => "merge_back_stale_attempt",
+            Self::MergeBackResultMissing => "merge_back_result_missing",
+            Self::MergeBackResultInvalid => "merge_back_result_invalid",
+            Self::MergeBackObjectMissing => "merge_back_object_missing",
+            Self::MergeBackDestinationMoved => "merge_back_destination_moved",
+            Self::MergeBackOverrideMissing => "merge_back_override_missing",
+            Self::MergeBackDestinationPinned => "merge_back_destination_pinned",
+            Self::MergeBackDestinationMissing => "merge_back_destination_missing",
+            Self::MergeBackCheckoutIncomplete => "merge_back_checkout_incomplete",
             Self::ProjectNotGit => "project_not_git",
             Self::WorkingCopyCommitMissing => "working_copy_commit_missing",
             Self::HandedOverPathInvalid => "handed_over_path_invalid",

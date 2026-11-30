@@ -53,6 +53,15 @@ use super::messages::{
     RequestBuildAuthorizationInput,
 };
 use super::messages::{
+    CleanupMergeBackInput, MergeBackCleanedUpOutput, MergeBackResultVerifiedOutput, MergeBackResultWrittenOutput,
+    MergeBackWorktreePreparedOutput, PrepareMergeBackWorktreeInput, ProjectPrivilegedCleanupMergeBack,
+    ProjectPrivilegedPrepareMergeBackWorktree, ProjectPrivilegedVerifyMergeBackResult,
+    ProjectPrivilegedWriteMergeBackResult, VerifyMergeBackResultInput, WriteMergeBackResultInput,
+};
+use super::messages::{
+    CommitInstructionsSetOutput, ProjectPrivilegedSetCommitInstructions, SetCommitInstructionsInput,
+};
+use super::messages::{
     InterruptDelegatedStageInput, LandDelegatedStageInput, ProjectPrivilegedInterruptDelegatedStage,
     ProjectPrivilegedLandDelegatedStage,
 };
@@ -118,10 +127,15 @@ aves::domain! {
         CreateBranch => BranchChanged,
         DeleteBranch => BranchChanged,
         ApproveWorkspaceSetupCommand => WorkspaceSetupApproved,
+        SetCommitInstructions => CommitInstructionsSet,
         ValidateProjectRoot => ProjectRootValidated,
         SaveWorkspaceIntent => WorkspaceIntentSaved,
         SetWorkspaceCancelMode => WorkspaceCancelModeSet,
         CommitBackStage => StageCommittedBack,
+        PrepareMergeBackWorktree => MergeBackWorktreePrepared,
+        WriteMergeBackResult => MergeBackResultWritten,
+        VerifyMergeBackResult => MergeBackResultVerified,
+        CleanupMergeBack => MergeBackCleanedUp,
         PrepareStageReviewWorkspace => StageReviewWorkspacePrepared,
         ReadStageLanding => StageLandingRead,
         LandExecution => LandingExecuted,

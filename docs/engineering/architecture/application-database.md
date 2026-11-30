@@ -39,7 +39,7 @@ Yach keeps one SQLite database per data directory, `<data_dir>/yach.db`, shared 
 | 8 | `workspace_intent_identity` | `project/workspace` | `pkg/migrations/0008_workspace_intent_identity.sql` (adds columns to `workspace_intents`) |
 | 9 | `workspace_checkpoints` | `project/workspace` | `pkg/migrations/0009_workspace_checkpoints.sql` |
 | 84 | `gate_instances_conversation` | `gate` | `pkg/migrations/0084_gate_instances_conversation.sql` |
-| 85 | `sonya_scope_sessions` | `project` | `pkg/migrations/0085_sonya_scope_sessions.sql` (one Sonya conversation per application, project, or ticket scope) |
+| 85 | `sonya_scope_sessions` | `project` | `pkg/migrations/0085_sonya_scope_sessions.sql` (Sonya conversation associations; current scopes are application and project) |
 | 86 | `ticket_reconciliation_briefs` | `ticket` | `pkg/migrations/0086_ticket_reconciliation_briefs.sql` (replaces `ticket_reconciliation_sessions`) |
 | 94 | `todo_domain` | `todo` | `pkg/migrations/0094_todo_domain.sql` (todo schemas, lists, stage plans, todos, dependencies) |
 

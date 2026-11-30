@@ -8,7 +8,9 @@ use crate::utils::database::open_local_db;
 
 use super::actor::Actor;
 use super::messages::ProjectResponse;
-use super::types::{ProjectError, ProjectPermissionSet, ProjectSlotDefinition, created_at, validate_slot_value};
+use super::types::{
+    CommitInstructions, ProjectError, ProjectPermissionSet, ProjectSlotDefinition, created_at, validate_slot_value,
+};
 
 const UPSERT_SLOT_DEFINITION_SQL: &str = include_str!("queries/upsert_slot_definition.sql");
 const UPSERT_PROJECT_SLOT_VALUE_SQL: &str = include_str!("queries/upsert_project_slot_value.sql");
@@ -17,8 +19,41 @@ const UPSERT_PROJECT_PERMISSION_SET_SQL: &str = include_str!("queries/upsert_pro
 const LIST_PROJECT_PERMISSION_SETS_SQL: &str = include_str!("queries/list_project_permission_sets.sql");
 const FIND_PROJECT_PERMISSION_SET_SQL: &str = include_str!("queries/find_project_permission_set.sql");
 const LIST_SLOT_DEFINITIONS_SQL: &str = include_str!("queries/list_slot_definitions.sql");
+const COMMIT_INSTRUCTIONS_GET_SQL: &str = include_str!("queries/commit_instructions_get.sql");
+const COMMIT_INSTRUCTIONS_SET_SQL: &str = include_str!("queries/commit_instructions_set.sql");
 
 impl Actor {
+    pub(super) async fn get_commit_instructions(&self, project_id: String) -> Result<ProjectResponse, ProjectError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut rows = connection
+            .query(COMMIT_INSTRUCTIONS_GET_SQL, (project_id.as_str(),))
+            .await?;
+        let row = rows.next().await?.ok_or(ProjectError::NotFound)?;
+        let text: Option<String> = row.get(0)?;
+        Ok(ProjectResponse::CommitInstructionsRead {
+            instructions: CommitInstructions {
+                text: text.filter(|text| !text.is_empty()),
+            },
+        })
+    }
+
+    pub(super) async fn set_commit_instructions(
+        &self,
+        project_id: String,
+        text: String,
+    ) -> Result<ProjectResponse, ProjectError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let count = connection
+            .execute(COMMIT_INSTRUCTIONS_SET_SQL, (text.as_str(), project_id.as_str()))
+            .await?;
+        if count == 0 {
+            return Err(ProjectError::NotFound);
+        }
+        Ok(ProjectResponse::CommitInstructionsSet)
+    }
+
     pub(super) async fn list_slot_definitions(&self, project_id: String) -> Result<ProjectResponse, ProjectError> {
         if self.load_project(&project_id).await?.is_none() {
             return Err(ProjectError::NotFound);

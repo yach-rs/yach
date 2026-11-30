@@ -176,7 +176,7 @@ impl Dashboard {
             return;
         };
         self.row_errors.remove(&id);
-        let task = approve_current_stage(domains, view);
+        let task = approve_current_stage(domains, view, None, None);
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {

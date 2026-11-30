@@ -11,8 +11,8 @@ use gpui::{
     swap_rgba_pa_to_bgra,
 };
 use gpui_kit::base::text::TextView;
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, button::ButtonVariants as _};
 use gpui_kit::component::text::{MarkdownNode, markdown_ast};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, button::ButtonVariants as _};
 use image::{Frame, RgbaImage};
 use merman::{
     MermaidEngine, OperationControl, ParseOptions, ParsedDiagramRender, RenderRequest, Renderer,
@@ -97,7 +97,14 @@ impl DiagramCache {
         });
         let mut result = result.map(Arc::new);
         let mut bytes = bytes;
-        while self.entries.values().map(|entry| entry.bytes).sum::<usize>() + bytes > MAX_BYTES {
+        while self
+            .entries
+            .values()
+            .map(|entry| entry.bytes)
+            .sum::<usize>()
+            + bytes
+            > MAX_BYTES
+        {
             if !self.evict_oldest() {
                 result = Err(MermaidFailure::Budget);
                 bytes = 0;
@@ -146,10 +153,16 @@ fn has_closing_fence(source: &str, value: &str) -> bool {
     let source_lines = source.lines().count();
     let value_lines = if value.is_empty() { 0 } else { value.split('\n').count() };
     let last_line = source.lines().last().unwrap_or_default();
-    let marker = source.trim_start_matches([' ', '\t']).as_bytes().first().copied();
+    let marker = source
+        .trim_start_matches([' ', '\t'])
+        .as_bytes()
+        .first()
+        .copied();
     let has_fence_end = marker.is_some_and(|marker| {
         matches!(marker, b'`' | b'~')
-            && last_line.trim_end_matches([' ', '\t']).ends_with(char::from(marker))
+            && last_line
+                .trim_end_matches([' ', '\t'])
+                .ends_with(char::from(marker))
     });
     has_fence_end && source_lines > value_lines + 1
 }
@@ -171,90 +184,91 @@ pub(super) fn with_diagrams(
     state: MarkdownState,
 ) -> TextView {
     let settings = settings.cloned();
-    view
-        .markdown_block_parser(|node, context| {
-            let markdown_ast::Node::Code(code) = node else {
-                return None;
-            };
-            if code.lang.as_deref() != Some("mermaid") {
-                return None;
-            }
-            let source = context.node_source(node)?;
-            Some(
-                MarkdownNode::new(
-                    "yach-mermaid",
-                    DiagramBlock {
-                        offset: code.position.as_ref()?.start.offset,
-                        closed: has_closing_fence(source, &code.value),
-                    },
-                )
-                .text(code.value.clone())
-                .markdown(source.to_owned()),
+    view.markdown_block_parser(|node, context| {
+        let markdown_ast::Node::Code(code) = node else {
+            return None;
+        };
+        if code.lang.as_deref() != Some("mermaid") {
+            return None;
+        }
+        let source = context.node_source(node)?;
+        Some(
+            MarkdownNode::new(
+                "yach-mermaid",
+                DiagramBlock {
+                    offset: code.position.as_ref()?.start.offset,
+                    closed: has_closing_fence(source, &code.value),
+                },
             )
-        })
-        .markdown_block_renderer("yach-mermaid", move |node, window, cx| {
-            let source = node.as_text();
-            let Some(block) = node.data::<DiagramBlock>() else {
-                return div().into_any_element();
-            };
-            let offset = block.offset;
-            match diagram_state(block.closed, state) {
-                DiagramState::Pending => return div().child(labels::MERMAID_PENDING).into_any_element(),
-                DiagramState::Source => {
-                    return styled_source(
-                        TextView::markdown(("mermaid-source", offset), code_block_markdown(Some("mermaid"), source)),
-                        settings.as_ref(),
-                    );
-                }
-                DiagramState::Ready => {}
+            .text(code.value.clone())
+            .markdown(source.to_owned()),
+        )
+    })
+    .markdown_block_renderer("yach-mermaid", move |node, window, cx| {
+        let source = node.as_text();
+        let Some(block) = node.data::<DiagramBlock>() else {
+            return div().into_any_element();
+        };
+        let offset = block.offset;
+        match diagram_state(block.closed, state) {
+            DiagramState::Pending => return div().child(labels::MERMAID_PENDING).into_any_element(),
+            DiagramState::Source => {
+                return styled_source(
+                    TextView::markdown(("mermaid-source", offset), code_block_markdown(Some("mermaid"), source)),
+                    settings.as_ref(),
+                );
             }
-            let fallback = |reason: MermaidFailure| {
-                let code = code_block_markdown(Some("mermaid"), source);
+            DiagramState::Ready => {}
+        }
+        let fallback = |reason: MermaidFailure| {
+            let code = code_block_markdown(Some("mermaid"), source);
+            div()
+                .child(reason.text())
+                .child(styled_source(
+                    TextView::markdown(("mermaid-source", offset), code),
+                    settings.as_ref(),
+                ))
+                .into_any_element()
+        };
+        if source.len() > MAX_SOURCE_BYTES {
+            return fallback(MermaidFailure::SourceSize);
+        }
+        let colors = cx.theme();
+        let theme = MermaidTheme {
+            background: color_hex(colors.background),
+            foreground: color_hex(colors.foreground),
+            border: color_hex(colors.border),
+            accent: color_hex(colors.accent),
+            muted: color_hex(colors.muted_foreground),
+        };
+        let width = ((f32::from(window.viewport_size().width) * window.scale_factor()) as u32).max(1);
+        let mut hasher = DefaultHasher::new();
+        source.hash(&mut hasher);
+        theme.hash(&mut hasher);
+        width.hash(&mut hasher);
+        let key = MermaidKey(hasher.finish());
+        let view = window.current_view();
+        let cache = cx.default_global::<DiagramCache>();
+        if cache.waiting.len() >= MAX_ENTRIES && !cache.waiting.contains(&view) && !cache.entries.contains_key(&key) {
+            return fallback(MermaidFailure::Busy);
+        }
+        let lookup = cache.lookup(key);
+        match lookup {
+            MermaidLookup::Ready(image) => {
+                let preview = img(ImageSource::Render(Arc::clone(&image))).max_w_full();
+                let Some(expand) = expand.clone() else {
+                    return preview.into_any_element();
+                };
                 div()
-                    .child(reason.text())
-                    .child(styled_source(
-                        TextView::markdown(("mermaid-source", offset), code),
-                        settings.as_ref(),
-                    ))
-                    .into_any_element()
-            };
-            if source.len() > MAX_SOURCE_BYTES {
-                return fallback(MermaidFailure::SourceSize);
-            }
-            let colors = cx.theme();
-            let theme = MermaidTheme {
-                background: color_hex(colors.background),
-                foreground: color_hex(colors.foreground),
-                border: color_hex(colors.border),
-                accent: color_hex(colors.accent),
-                muted: color_hex(colors.muted_foreground),
-            };
-            let width = ((f32::from(window.viewport_size().width) * window.scale_factor()) as u32).max(1);
-            let mut hasher = DefaultHasher::new();
-            source.hash(&mut hasher);
-            theme.hash(&mut hasher);
-            width.hash(&mut hasher);
-            let key = MermaidKey(hasher.finish());
-            let view = window.current_view();
-            let cache = cx.default_global::<DiagramCache>();
-            if cache.waiting.len() >= MAX_ENTRIES
-                && !cache.waiting.contains(&view)
-                && !cache.entries.contains_key(&key)
-            {
-                return fallback(MermaidFailure::Busy);
-            }
-            let lookup = cache.lookup(key);
-            match lookup {
-                MermaidLookup::Ready(image) => {
-                    let preview = img(ImageSource::Render(Arc::clone(&image))).max_w_full();
-                    let Some(expand) = expand.clone() else {
-                        return preview.into_any_element();
-                    };
-                    div()
-                        .relative()
-                        .child(preview)
-                        .child(
-                            div().absolute().top_1().right_1().bg(cx.theme().background).child(
+                    .relative()
+                    .child(preview)
+                    .child(
+                        div()
+                            .absolute()
+                            .top_1()
+                            .right_1()
+                            .bg(cx.theme().background)
+                            .child(
                                 Button::new(("mermaid-expand", offset))
                                     .ghost()
                                     .xsmall()
@@ -263,38 +277,38 @@ pub(super) fn with_diagrams(
                                     .accessibility_label(chat_labels::VIEW_FULL_SCREEN)
                                     .on_click(move |_, _, cx| expand(Arc::clone(&image), cx)),
                             ),
-                        )
-                        .into_any_element()
-                }
-                MermaidLookup::Failed(reason) => fallback(reason),
-                MermaidLookup::Pending { start } => {
-                    cache.waiting.insert(view);
-                    if start {
-                        let source = source.to_owned();
-                        cx.spawn(async move |cx| {
-                            let result = cx
-                                .background_executor()
-                                .spawn(async move {
-                                    catch_unwind(AssertUnwindSafe(|| {
-                                        rasterize_mermaid(&source, &theme, width, diagram_fonts())
-                                    }))
-                                    .unwrap_or(Err(MermaidFailure::Rasterization))
-                                })
-                                .await;
-                            cx.update(|cx| {
-                                let cache = cx.global_mut::<DiagramCache>();
-                                cache.publish(key, result);
-                                for view in std::mem::take(&mut cache.waiting) {
-                                    cx.notify(view);
-                                }
-                            });
-                        })
-                        .detach();
-                    }
-                    div().child(labels::MERMAID_PENDING).into_any_element()
-                }
+                    )
+                    .into_any_element()
             }
-        })
+            MermaidLookup::Failed(reason) => fallback(reason),
+            MermaidLookup::Pending { start } => {
+                cache.waiting.insert(view);
+                if start {
+                    let source = source.to_owned();
+                    cx.spawn(async move |cx| {
+                        let result = cx
+                            .background_executor()
+                            .spawn(async move {
+                                catch_unwind(AssertUnwindSafe(|| {
+                                    rasterize_mermaid(&source, &theme, width, diagram_fonts())
+                                }))
+                                .unwrap_or(Err(MermaidFailure::Rasterization))
+                            })
+                            .await;
+                        cx.update(|cx| {
+                            let cache = cx.global_mut::<DiagramCache>();
+                            cache.publish(key, result);
+                            for view in std::mem::take(&mut cache.waiting) {
+                                cx.notify(view);
+                            }
+                        });
+                    })
+                    .detach();
+                }
+                div().child(labels::MERMAID_PENDING).into_any_element()
+            }
+        }
+    })
 }
 
 fn diagram_fonts() -> &'static Arc<Database> {
@@ -441,7 +455,7 @@ fn rasterize_mermaid(
     let mut pixmap = Pixmap::new(width, height).ok_or(MermaidFailure::Rasterization)?;
     render_svg(&tree, Transform::from_scale(scale, scale), &mut pixmap.as_mut());
     let mut data = pixmap.take();
-    for pixel in data.chunks_exact_mut(4) {
+    for pixel in data.as_chunks_mut::<4>().0 {
         swap_rgba_pa_to_bgra(pixel);
     }
     let image = RgbaImage::from_raw(width, height, data).ok_or(MermaidFailure::Rasterization)?;
@@ -605,8 +619,8 @@ mod tests {
     use markdown::{ParseOptions, mdast::Node as AstNode, to_mdast};
 
     use super::{
-        Database, DiagramCache, MAX_ENTRIES, MermaidFailure, MermaidKey, MermaidLookup, MermaidTheme, RECENT_USE,
-        DiagramState, MarkdownState, diagram_state, has_author_configuration, has_closing_fence, raster_size,
+        Database, DiagramCache, DiagramState, MAX_ENTRIES, MarkdownState, MermaidFailure, MermaidKey, MermaidLookup,
+        MermaidTheme, RECENT_USE, diagram_state, has_author_configuration, has_closing_fence, raster_size,
         rasterize_mermaid, screen_svg,
     };
     use crate::application::theme::bundled_font_data;
@@ -617,10 +631,7 @@ mod tests {
                 && code.lang.as_deref() == Some("mermaid")
             {
                 let position = code.position.as_ref().unwrap();
-                let closed = has_closing_fence(
-                    &markdown[position.start.offset..position.end.offset],
-                    &code.value,
-                );
+                let closed = has_closing_fence(&markdown[position.start.offset..position.end.offset], &code.value);
                 states.push(diagram_state(closed, state));
             }
             if let Some(children) = node.children() {
@@ -644,7 +655,10 @@ mod tests {
             "```mermaid\ngraph LR\nA-->B\n\n",
             "```mermaid\ngraph LR\nA-->B\n``",
         ] {
-            assert_eq!(diagram_states(source, MarkdownState::Streaming), [DiagramState::Pending]);
+            assert_eq!(
+                diagram_states(source, MarkdownState::Streaming),
+                [DiagramState::Pending]
+            );
             assert_eq!(diagram_states(source, MarkdownState::Complete), [DiagramState::Source]);
         }
     }
@@ -663,8 +677,16 @@ mod tests {
             "> ```mermaid\n> graph LR\n> A-->B\n> ```",
             "- ```mermaid\n  graph LR\n  A-->B\n  ```",
         ] {
-            assert_eq!(diagram_states(source, MarkdownState::Streaming), [DiagramState::Ready], "{source:?}");
-            assert_eq!(diagram_states(source, MarkdownState::Complete), [DiagramState::Ready], "{source:?}");
+            assert_eq!(
+                diagram_states(source, MarkdownState::Streaming),
+                [DiagramState::Ready],
+                "{source:?}"
+            );
+            assert_eq!(
+                diagram_states(source, MarkdownState::Complete),
+                [DiagramState::Ready],
+                "{source:?}"
+            );
         }
     }
 
@@ -678,8 +700,16 @@ mod tests {
             "```mermaid\ngraph LR\n~~~\n\n",
             "> ```mermaid\n> graph LR\n> ``",
         ] {
-            assert_eq!(diagram_states(source, MarkdownState::Streaming), [DiagramState::Pending], "{source:?}");
-            assert_eq!(diagram_states(source, MarkdownState::Complete), [DiagramState::Source], "{source:?}");
+            assert_eq!(
+                diagram_states(source, MarkdownState::Streaming),
+                [DiagramState::Pending],
+                "{source:?}"
+            );
+            assert_eq!(
+                diagram_states(source, MarkdownState::Complete),
+                [DiagramState::Source],
+                "{source:?}"
+            );
         }
     }
 
@@ -758,9 +788,14 @@ mod tests {
     #[test]
     fn renders_simple_graph_with_bundled_fonts() {
         let image = rasterize_mermaid("graph LR\nA[Desktop] -->|Connect| B[Phone]", &theme(), 400, &fonts()).unwrap();
-        assert!(image.as_bytes(0).unwrap().chunks_exact(4).any(|pixel| {
-            pixel[3] == 255 && pixel[..3].iter().all(|channel| *channel > 220)
-        }), "the foreground-colored label glyphs must survive rasterization");
+        assert!(
+            image
+                .as_bytes(0)
+                .unwrap()
+                .chunks_exact(4)
+                .any(|pixel| { pixel[3] == 255 && pixel[..3].iter().all(|channel| *channel > 220) }),
+            "the foreground-colored label glyphs must survive rasterization"
+        );
     }
 
     #[test]
@@ -791,7 +826,10 @@ mod tests {
         assert!(matches!(cache.lookup(first), MermaidLookup::Pending { start: true }));
         assert!(matches!(cache.lookup(second), MermaidLookup::Pending { start: false }));
         cache.publish(first, Err(MermaidFailure::Parse));
-        assert!(matches!(cache.lookup(first), MermaidLookup::Failed(MermaidFailure::Parse)));
+        assert!(matches!(
+            cache.lookup(first),
+            MermaidLookup::Failed(MermaidFailure::Parse)
+        ));
         assert!(matches!(cache.lookup(second), MermaidLookup::Pending { start: true }));
     }
 
@@ -805,7 +843,10 @@ mod tests {
             cache.publish(key, Ok(image));
         }
         let new = MermaidKey(MAX_ENTRIES as u64);
-        assert!(matches!(cache.lookup(new), MermaidLookup::Failed(MermaidFailure::Budget)));
+        assert!(matches!(
+            cache.lookup(new),
+            MermaidLookup::Failed(MermaidFailure::Budget)
+        ));
         cache.entries.get_mut(&MermaidKey(0)).unwrap().last_use = Instant::now() - RECENT_USE;
         assert!(matches!(cache.lookup(new), MermaidLookup::Pending { start: true }));
         assert!(!cache.entries.contains_key(&MermaidKey(0)));

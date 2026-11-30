@@ -17,6 +17,7 @@ use crate::documents::{StageWorkbook, UnresolvedSessionClass};
 use crate::gate::GateError;
 use crate::gate::GatePolicySelection;
 use crate::labels::builds as labels;
+use crate::labels::ticket as ticket_labels;
 use crate::project::ProjectError;
 use crate::tasks::{StageTaskSetup, TaskError};
 use crate::workshop::WorkshopError;
@@ -351,6 +352,190 @@ impl StageWorkspace {
     }
 }
 
+/// The source recorded for an isolated stage.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StageTakeoffRecord {
+    pub branch: Option<String>,
+    pub commit: Option<String>,
+    pub overridden: bool,
+}
+
+/// Optional choices made when approving a stage.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct StageApprovalRecord {
+    pub(super) destination_override: Option<String>,
+    pub(super) edited_commit_message: Option<String>,
+}
+
+/// Readiness of the message prepared for a stage execution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum CommitMessageState {
+    Preparing,
+    Ready,
+    Failed,
+}
+
+/// Lifecycle of a merge-back attempt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum MergeBackState {
+    Pending,
+    Running,
+    FailedPreserved,
+    Verified,
+    Returned,
+}
+
+/// Completion of the separately recoverable cleanup.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum MergeBackCleanupStatus {
+    NotStarted,
+    Done,
+}
+
+/// Preparation is bound to a stage execution and closes when settlement fences its writers.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct CommitMessageRecord {
+    pub(super) ticket_id: TicketId,
+    pub(super) stage_number: u32,
+    #[schemars(with = "String")]
+    pub(super) execution_id: FlowExecutionId,
+    pub(super) state: CommitMessageState,
+    pub(super) message: Option<String>,
+    pub(super) fenced: bool,
+}
+
+/// Stable identities for refused merge-back attempts.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum MergeBackRefusal {
+    ResultMissing,
+    ResultInvalid,
+    StaleAttempt,
+    ObjectMissing,
+    DestinationMoved,
+    DestinationMissing,
+    OverrideMissing,
+    SessionFailed,
+    Cancelled,
+    FlowFailed,
+    FlowAborted,
+    Unknown,
+}
+
+impl MergeBackRefusal {
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            Self::ResultMissing => "result_missing",
+            Self::ResultInvalid => "result_invalid",
+            Self::StaleAttempt => "stale_attempt",
+            Self::ObjectMissing => "object_missing",
+            Self::DestinationMoved => "destination_moved",
+            Self::DestinationMissing => "destination_missing",
+            Self::OverrideMissing => "override_missing",
+            Self::SessionFailed => "session_failed",
+            Self::Cancelled => "cancelled",
+            Self::FlowFailed => "flow_failed",
+            Self::FlowAborted => "flow_aborted",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub(super) fn from_db_str(value: &str) -> Self {
+        match value {
+            "result_missing" => Self::ResultMissing,
+            "result_invalid" => Self::ResultInvalid,
+            "stale_attempt" => Self::StaleAttempt,
+            "object_missing" => Self::ObjectMissing,
+            "destination_moved" => Self::DestinationMoved,
+            "destination_missing" => Self::DestinationMissing,
+            "override_missing" | "merge_back_override_missing" => Self::OverrideMissing,
+            "session_failed" => Self::SessionFailed,
+            "cancelled" => Self::Cancelled,
+            "flow_failed" | "Failed" => Self::FlowFailed,
+            "flow_aborted" | "Aborted" => Self::FlowAborted,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub(super) fn display(self) -> &'static str {
+        match self {
+            Self::ResultMissing => ticket_labels::RESULT_MISSING,
+            Self::ResultInvalid => ticket_labels::RESULT_INVALID,
+            Self::StaleAttempt => ticket_labels::STALE_ATTEMPT,
+            Self::ObjectMissing => ticket_labels::OBJECT_MISSING,
+            Self::DestinationMoved => ticket_labels::DESTINATION_MOVED,
+            Self::DestinationMissing => ticket_labels::DESTINATION_MISSING,
+            Self::OverrideMissing => ticket_labels::OVERRIDE_MISSING,
+            Self::SessionFailed => ticket_labels::SESSION_FAILED,
+            Self::Cancelled => ticket_labels::CANCELLED,
+            Self::FlowFailed => ticket_labels::FLOW_FAILED,
+            Self::FlowAborted => ticket_labels::FLOW_ABORTED,
+            Self::Unknown => ticket_labels::UNKNOWN,
+        }
+    }
+}
+
+/// Durable evidence and owned resources for one merge-back attempt.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct MergeBackRecord {
+    pub(super) ticket_id: TicketId,
+    pub(super) stage_number: u32,
+    pub(super) attempt_id: Uuid,
+    #[schemars(with = "Option<String>")]
+    pub(super) flow_id: Option<FlowId>,
+    #[schemars(with = "Option<String>")]
+    pub(super) execution_id: Option<FlowExecutionId>,
+    pub(super) worktree_id: Option<Uuid>,
+    pub(super) worktree_path: Option<PathBuf>,
+    #[serde(default)]
+    pub(super) managed_parent: Option<PathBuf>,
+    pub(super) destination: Option<String>,
+    #[serde(default)]
+    pub(super) destination_tip: Option<String>,
+    pub(super) destination_pinned: bool,
+    pub(super) phase_ref_oid: Option<String>,
+    pub(super) state: MergeBackState,
+    pub(super) terminal_evidence: Option<String>,
+    pub(super) refusal_reason: Option<MergeBackRefusal>,
+    pub(super) returned_commit: Option<String>,
+    pub(super) returned_attempt_id: Option<Uuid>,
+    #[serde(default)]
+    pub(super) session_resolved_attempt_id: Option<Uuid>,
+    #[serde(default)]
+    pub(super) session_resolved_commit: Option<String>,
+    #[serde(default)]
+    pub(super) session_id: Option<corv::DiscussSessionId>,
+    #[serde(default)]
+    pub(super) session_failed: bool,
+    pub(super) cleanup_status: MergeBackCleanupStatus,
+}
+
+fn default_merge_back_interpreter() -> String {
+    "sh".to_owned()
+}
+
+/// User-configured command and agent for an optional stage return.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeBackConfig {
+    pub enabled: bool,
+    #[serde(default = "default_merge_back_interpreter")]
+    pub interpreter: String,
+    pub commands: Vec<String>,
+    /// Provider hosting the configured recovery agent.
+    #[serde(default)]
+    pub provider: String,
+    pub agent: String,
+    pub prompt: String,
+}
+
 /// The stage pair is represented together, so it cannot omit its gate.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -377,6 +562,9 @@ pub struct StageDefinition {
     /// The default review schema for this phase.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_schema_id: Option<crate::reviews::ReviewSchemaId>,
+    /// Optional return of the accepted phase to a chosen branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_back: Option<Box<MergeBackConfig>>,
 }
 
 /// A publication has a child Flow but no gate.
@@ -931,6 +1119,42 @@ pub enum TicketError {
     /// The previous stage does not have a usable landed workspace.
     #[error("The previous phase has no available landed work.")]
     LandingRequired,
+    /// Unresolved merge-back prevents the next isolated phase, publication, or closure.
+    #[error("{}", labels::NEXT_PHASE_FENCED_BY_MERGE_BACK)]
+    NextPhaseFencedByMergeBack,
+    /// The selected takeoff branch no longer exists.
+    #[error("{}", labels::TAKEOFF_BRANCH_MISSING)]
+    TakeoffBranchMissing,
+    /// The selected destination branch no longer exists.
+    #[error("{}", labels::DESTINATION_BRANCH_MISSING)]
+    DestinationBranchMissing,
+    /// A reserved worktree pins the destination against replacement.
+    #[error("{}", labels::DESTINATION_PINNED)]
+    DestinationPinned,
+    /// The merge-back result file was not produced.
+    #[error("{}", labels::MERGE_BACK_RESULT_MISSING)]
+    MergeBackResultMissing,
+    /// The merge-back result file is invalid.
+    #[error("{}", labels::MERGE_BACK_RESULT_INVALID)]
+    MergeBackResultInvalid,
+    /// The result or request belongs to an older merge-back attempt.
+    #[error("{}", labels::MERGE_BACK_ATTEMPT_STALE)]
+    MergeBackAttemptStale,
+    /// A required merge-back Git object is missing.
+    #[error("{}", labels::MERGE_BACK_OBJECT_MISSING)]
+    MergeBackObjectMissing,
+    /// The destination branch moved during merge-back.
+    #[error("{}", labels::DESTINATION_TIP_MOVED)]
+    DestinationTipMoved,
+    /// The phase reference no longer matches its captured object ID.
+    #[error("{}", labels::PHASE_REF_OID_MISMATCH)]
+    PhaseRefOidMismatch,
+    /// Only a failed merge-back attempt can be rerun.
+    #[error("{}", labels::MERGE_BACK_NOT_FAILED)]
+    MergeBackNotFailed,
+    /// A readiness write arrived after its execution was fenced.
+    #[error("{}", labels::COMMIT_MESSAGE_FENCED)]
+    CommitMessageFenced,
     /// Approval requires terminal evidence for the exact child execution.
     #[error("The work isn't finished yet.")]
     WorkNotFinished,
@@ -1037,6 +1261,18 @@ impl TicketError {
             Self::LaunchAmbiguous => "launch_ambiguous",
             Self::LaunchBusy => "launch_busy",
             Self::LandingRequired => "landing_required",
+            Self::NextPhaseFencedByMergeBack => "next_phase_fenced_by_merge_back",
+            Self::TakeoffBranchMissing => "takeoff_branch_missing",
+            Self::DestinationBranchMissing => "destination_branch_missing",
+            Self::DestinationPinned => "destination_pinned",
+            Self::MergeBackResultMissing => "merge_back_result_missing",
+            Self::MergeBackResultInvalid => "merge_back_result_invalid",
+            Self::MergeBackAttemptStale => "merge_back_attempt_stale",
+            Self::MergeBackObjectMissing => "merge_back_object_missing",
+            Self::DestinationTipMoved => "destination_tip_moved",
+            Self::PhaseRefOidMismatch => "phase_ref_oid_mismatch",
+            Self::MergeBackNotFailed => "merge_back_not_failed",
+            Self::CommitMessageFenced => "commit_message_fenced",
             Self::WorkNotFinished => "work_not_finished",
             Self::ApprovalRunMismatch => "approval_run_mismatch",
             Self::LandingDispositionConflict => "landing_disposition_conflict",

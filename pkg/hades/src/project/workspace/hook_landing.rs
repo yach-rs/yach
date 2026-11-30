@@ -36,6 +36,7 @@ const SET_KNOWN_BASE_SQL: &str = include_str!("../queries/upsert_known_base.sql"
 pub(crate) struct ExecutionLandingRequest {
     pub(crate) execution_id: FlowExecutionId,
     pub(crate) decision: LandingOutcome,
+    pub(crate) commit_message: Option<String>,
     pub(crate) reply: oneshot::Sender<Result<(), WorkspaceError>>,
 }
 
@@ -187,6 +188,7 @@ impl YachWorkspaceHook {
             .send(ExecutionLandingRequest {
                 execution_id,
                 decision,
+                commit_message: None,
                 reply,
             })
             .await
@@ -203,6 +205,7 @@ impl YachWorkspaceHook {
         bus: &BusRpcContext,
         execution_id: FlowExecutionId,
         decision: LandingOutcome,
+        commit_message: Option<String>,
     ) -> Result<(), WorkspaceError> {
         let current = super::landing::read_row(self.config_dir(), execution_id)
             .await?
@@ -275,7 +278,9 @@ impl YachWorkspaceHook {
                     }
                     let settings = self.settings().clone();
                     let mount = root.mount_point.clone();
-                    let message = self.commit_message(flow_id, execution_id).await;
+                    let message = self
+                        .commit_message(flow_id, execution_id, commit_message)
+                        .await;
                     let runtime = Handle::current();
                     let identity = tokio::task::spawn_blocking(move || {
                         runtime.block_on(checkpoint_jj(&settings, &mount, message.as_deref()))

@@ -1,11 +1,16 @@
+use aves::bus::BusRpcContext;
 use aves::flow::FlowExecutionId;
 use aves::utils::database::connect_database;
 
 use crate::gate::{ApprovalBasis, ApproveInput, GateSudoService, OverrideGateInput, StageRunBasis};
+use crate::project::{GetProjectInput, dispatch_get_project};
 use crate::utils::database::open_local_db;
 
 use super::completion::flow_completion;
-use super::types::{ApprovalBehavior, EntryStatus, SequenceDefinition, Ticket, TicketError, TicketId, TicketState};
+use super::queries::{delete_approval, get_approval, upsert_approval};
+use super::types::{
+    ApprovalBehavior, EntryStatus, SequenceDefinition, StageApprovalRecord, Ticket, TicketError, TicketId, TicketState,
+};
 
 const IS_JUST_DO_IT: &str = include_str!("queries/is_just_do_it.sql");
 const INTERACTIVE_APPROVABLE: &str = include_str!("queries/interactive_approvable.sql");
@@ -78,11 +83,14 @@ pub(super) async fn approval_behavior(
 /// Verify the current durable child, not a caller-supplied completion claim.
 pub(super) async fn approve(
     config_dir: &std::path::Path,
+    context: &BusRpcContext,
     gate: &dyn GateSudoService,
     ticket: &Ticket,
     stage_number: u32,
     run: StageRunBasis,
+    choices: (Option<String>, Option<String>),
 ) -> Result<(), TicketError> {
+    let (destination_override, prepared_message_edit) = choices;
     if ticket.state != TicketState::Active || ticket.current_stage != stage_number {
         return Err(TicketError::StageNumberInvalid);
     }
@@ -101,15 +109,10 @@ pub(super) async fn approve(
     {
         return Err(TicketError::ApprovalRunMismatch);
     }
-    if approval_behavior(config_dir, &ticket.id, stage_number).await? == ApprovalBehavior::Override {
-        gate.override_gate(OverrideGateInput {
-            ticket_id: ticket.id.0.clone(),
-            stage_number,
-        })
-        .await?;
-        return Ok(());
-    }
-    if !interactive_approvable(config_dir, ticket, stage_number, execution_id).await? {
+    let behavior = approval_behavior(config_dir, &ticket.id, stage_number).await?;
+    if behavior != ApprovalBehavior::Override
+        && !interactive_approvable(config_dir, ticket, stage_number, execution_id).await?
+    {
         let completion = flow_completion(config_dir, execution_id)
             .await?
             .ok_or(TicketError::WorkNotFinished)?;
@@ -124,16 +127,75 @@ pub(super) async fn approve(
             return Err(TicketError::WorkNotFinished);
         }
     }
-    let ticket_id = ticket.id.0.clone();
-    gate.approve(ApproveInput {
-        ticket_id: ticket_id.clone(),
-        stage_number,
-        basis: ApprovalBasis {
-            ticket_id,
+    if let Some(branch) = destination_override.as_deref() {
+        let project = dispatch_get_project(
+            context,
+            GetProjectInput {
+                project_id: ticket.project_id.0.clone(),
+            },
+        )
+        .await
+        .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+        .project;
+        let root = project
+            .local_root()
+            .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+            .to_path_buf();
+        super::placement::local_branch_commit(root, branch.to_owned())
+            .await
+            .map_err(|error| match error {
+                TicketError::TakeoffBranchMissing => TicketError::DestinationBranchMissing,
+                error => error,
+            })?;
+    }
+    let mut saved = None;
+    if destination_override.is_some() || prepared_message_edit.is_some() {
+        let database = open_local_db(config_dir).await?;
+        let mut connection = connect_database(&database).await?;
+        let previous = get_approval(&connection, &ticket.id, stage_number).await?;
+        upsert_approval(
+            &mut connection,
+            &ticket.id,
             stage_number,
-            execution_id,
-        },
-    })
-    .await?;
+            &StageApprovalRecord {
+                destination_override,
+                edited_commit_message: prepared_message_edit,
+            },
+        )
+        .await?;
+        saved = Some((connection, previous));
+    }
+    let result = if behavior == ApprovalBehavior::Override {
+        gate.override_gate(OverrideGateInput {
+            ticket_id: ticket.id.0.clone(),
+            stage_number,
+        })
+        .await
+        .map(|_| ())
+    } else {
+        let ticket_id = ticket.id.0.clone();
+        gate.approve(ApproveInput {
+            ticket_id: ticket_id.clone(),
+            stage_number,
+            basis: ApprovalBasis {
+                ticket_id,
+                stage_number,
+                execution_id,
+            },
+        })
+        .await
+        .map(|_| ())
+    };
+    if let Err(error) = result {
+        // A concurrent quorum opening can consume tentative choices before this rollback.
+        if let Some((mut connection, previous)) = saved {
+            if let Some(previous) = previous {
+                upsert_approval(&mut connection, &ticket.id, stage_number, &previous).await?;
+            } else {
+                delete_approval(&connection, &ticket.id, stage_number).await?;
+            }
+        }
+        return Err(error.into());
+    }
     Ok(())
 }

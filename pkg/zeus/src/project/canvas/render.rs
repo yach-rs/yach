@@ -9,11 +9,11 @@ use gpui::{
     AnyElement, App, Context, Div, EventEmitter, IntoElement, ParentElement as _, Render, Styled as _, Window, div,
 };
 
+use crate::settings::store::Workspace;
 use gpui_kit::component::button::ButtonVariants as _;
 use hades::project::canvas::{
     CanvasBlock, CanvasBuiltins, CanvasEngine, CanvasError, CanvasErrorKind, CanvasSession, evaluate_script,
 };
-use crate::settings::store::Workspace;
 use {crate::commands::CommandContext, crate::components::Button, crate::labels::canvas as labels};
 
 use super::{blocks, errors};
@@ -171,4 +171,3 @@ impl CanvasView {
         root
     }
 }
-

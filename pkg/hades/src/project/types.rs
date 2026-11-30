@@ -180,6 +180,13 @@ pub struct Project {
     pub build_log_dir: Option<String>,
 }
 
+/// Project-specific guidance for preparing commit messages; no text means unconfigured.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitInstructions {
+    pub text: Option<String>,
+}
+
 /// Machine-local facts associated with a shared project.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]

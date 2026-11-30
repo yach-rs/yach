@@ -4,6 +4,7 @@ use std::path::Path;
 use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
 use aves::flow::{FlowExecutionId, FlowExecutionStatus};
+use aves::utils::database::connect_database;
 use futures_util::future::{try_join_all, try_join3};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -29,9 +30,11 @@ use super::capabilities::CapabilityStore;
 use super::record_levels::{self, RecordDisplayLevel, TicketRecordView};
 use super::session::{SessionDriver, SessionStore};
 use super::types::{
-    ApprovalBehavior, ChildSource, CurrentFactText, EntryStatus, InstructionState, LandingNote, LaunchFailure,
-    SequenceDefinition, StageLandingState, Ticket, TicketEntry, TicketError,
+    ApprovalBehavior, ChildSource, CommitMessageState, CurrentFactText, EntryStatus, InstructionState, LandingNote,
+    LaunchFailure, MergeBackState, SequenceDefinition, StageLandingState, StageTakeoffRecord, Ticket, TicketEntry,
+    TicketError, TicketId,
 };
+use crate::utils::database::open_local_db;
 
 /// The kind of current fact; waiting for work is never a user decision.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
@@ -163,6 +166,19 @@ pub struct StagePlacementView {
     #[schemars(with = "Option<String>")]
     pub machine: Option<MachineIssuerId>,
     pub known_base_commit: Option<String>,
+    /// The recorded takeoff source, when one has been selected.
+    #[serde(default)]
+    pub takeoff: Option<StageTakeoffRecord>,
+}
+
+async fn read_takeoff(
+    config_dir: &Path,
+    ticket_id: &TicketId,
+    stage_number: u32,
+) -> Result<Option<StageTakeoffRecord>, TicketError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    super::queries::get_takeoff(&connection, ticket_id, stage_number).await
 }
 
 /// Additional facts resolved independently for each durable stage.
@@ -191,9 +207,90 @@ pub struct TicketStageDetail {
     pub capabilities: Option<Vec<String>>,
     pub landing: Option<StageLandingState>,
     pub blocked_reason: Option<LandingNote>,
+    /// Durable return attempt state, absent before an attempt is recorded.
+    #[serde(default)]
+    pub merge_back_state: Option<MergeBackState>,
+    /// Identity of the recorded return attempt.
+    #[serde(default)]
+    pub merge_back_attempt_id: Option<Uuid>,
+    /// The recorded destination decision, if one has been made.
+    #[serde(default)]
+    pub merge_back_destination: Option<String>,
+    /// A destination remains replaceable until its worktree is pinned.
+    #[serde(default)]
+    pub merge_back_destination_replaceable: bool,
+    #[serde(default)]
+    pub merge_back_returned_commit: Option<String>,
+    #[serde(default)]
+    pub merge_back_refusal_reason: Option<String>,
+    #[serde(default)]
+    pub commit_message_readiness: Option<CommitMessageState>,
+    /// Message prepared for the stage's current execution.
+    #[serde(default)]
+    pub prepared_commit_message: Option<String>,
+    /// Message edited by the user at approval.
+    #[serde(default)]
+    pub edited_commit_message: Option<String>,
+    /// An unresolved return fences subsequent work and closure.
+    #[serde(default)]
+    pub merge_back_fenced: bool,
     pub captured: Option<TicketCapturedCanvas>,
     #[serde(default)]
     pub receipts: StageReceipts,
+}
+
+#[derive(Default)]
+struct MergeBackFacts {
+    state: Option<MergeBackState>,
+    attempt_id: Option<Uuid>,
+    destination: Option<String>,
+    replaceable: bool,
+    returned_commit: Option<String>,
+    refusal_reason: Option<String>,
+    readiness: Option<CommitMessageState>,
+    prepared_commit_message: Option<String>,
+    edited_commit_message: Option<String>,
+    fenced: bool,
+}
+
+async fn read_merge_back_facts(
+    config_dir: &Path,
+    ticket_id: &TicketId,
+    entry: &TicketEntry,
+) -> Result<MergeBackFacts, TicketError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut facts = MergeBackFacts {
+        replaceable: matches!(&entry.definition, SequenceDefinition::Stage { stage }
+            if stage.merge_back.as_ref().is_some_and(|config| config.enabled)
+                && !entry.definition.user_workspace()),
+        ..MergeBackFacts::default()
+    };
+    if let Some(record) = super::queries::get_merge_back(&connection, ticket_id, entry.stage_number).await? {
+        facts.state = Some(record.state);
+        facts.attempt_id = Some(record.attempt_id);
+        facts.destination = record.destination;
+        facts.replaceable = !record.destination_pinned;
+        facts.refusal_reason = record
+            .refusal_reason
+            .map(|reason| reason.display().to_owned());
+        facts.returned_commit = record.returned_commit;
+        facts.fenced = record.state != MergeBackState::Returned;
+    }
+    if let Some(approval) = super::queries::get_approval(&connection, ticket_id, entry.stage_number).await? {
+        if facts.state.is_none() {
+            facts.destination = approval.destination_override;
+        }
+        facts.edited_commit_message = approval.edited_commit_message;
+    }
+    if let Some(execution_id) = entry.execution_id
+        && let Some(record) =
+            super::queries::get_commit_message(&connection, ticket_id, entry.stage_number, execution_id).await?
+    {
+        facts.readiness = Some(record.state);
+        facts.prepared_commit_message = record.message;
+    }
+    Ok(facts)
 }
 
 /// Availability of publication outcomes for a stage execution.
@@ -832,6 +929,16 @@ pub fn archived_detail(
             capabilities: None,
             landing: None,
             blocked_reason: None,
+            merge_back_state: None,
+            merge_back_attempt_id: None,
+            merge_back_destination: None,
+            merge_back_destination_replaceable: false,
+            merge_back_returned_commit: None,
+            merge_back_refusal_reason: None,
+            commit_message_readiness: None,
+            prepared_commit_message: None,
+            edited_commit_message: None,
+            merge_back_fenced: false,
             captured: (entry.stage_number == stage_number).then(|| capture.clone()),
             receipts: stage_receipts(None, entry.execution_id),
         })
@@ -1112,6 +1219,7 @@ pub(super) async fn detail_with_revision(
             ),
             None => None,
         };
+        let merge_back = read_merge_back_facts(config_dir, &view.ticket.id, entry).await?;
         stages.push(TicketStageDetail {
             stage_number: entry.stage_number,
             delegation_id,
@@ -1128,6 +1236,16 @@ pub(super) async fn detail_with_revision(
             capabilities: grants,
             landing,
             blocked_reason,
+            merge_back_state: merge_back.state,
+            merge_back_attempt_id: merge_back.attempt_id,
+            merge_back_destination: merge_back.destination,
+            merge_back_destination_replaceable: merge_back.replaceable,
+            merge_back_returned_commit: merge_back.returned_commit,
+            merge_back_refusal_reason: merge_back.refusal_reason,
+            commit_message_readiness: merge_back.readiness,
+            prepared_commit_message: merge_back.prepared_commit_message,
+            edited_commit_message: merge_back.edited_commit_message,
+            merge_back_fenced: merge_back.fenced,
             captured,
             receipts: stage_receipts(outcomes.as_deref(), entry.execution_id),
         });
@@ -1177,6 +1295,7 @@ pub(super) async fn read(
                 stage_number: entry.stage_number,
                 machine,
                 known_base_commit,
+                takeoff: read_takeoff(config_dir, &ticket.id, entry.stage_number).await?,
             })
         })),
     )
@@ -1546,6 +1665,7 @@ mod tests {
                 workbook: None,
                 global_workbooks: Vec::new(),
                 review_schema_id: None,
+                merge_back: None,
             },
         };
         assert!(!has_failure(&entry));

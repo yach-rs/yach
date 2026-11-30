@@ -10,6 +10,7 @@ use aves::bus::BusRpcContext;
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use aves::utils::database::connect_database;
 
+use super::actor::Actor;
 use super::messages::{GetTicketInput, dispatch_get_ticket};
 use super::types::{EntryStatus, ProjectId, SequenceDefinition, TicketError, TicketId, TicketState};
 use crate::project::{GetProjectInput, dispatch_get_project};
@@ -17,6 +18,118 @@ use crate::utils::database::open_local_db;
 
 const GET_STAGE_PLACEMENT: &str = include_str!("queries/get_stage_placement.sql");
 const SET_STAGE_PLACEMENT: &str = include_str!("queries/set_stage_placement.sql");
+
+impl Actor {
+    /// Select a stage's takeoff branch.
+    pub(super) async fn set_takeoff_override(
+        &self,
+        ticket_id: TicketId,
+        stage_number: u32,
+        branch: String,
+    ) -> Result<(), TicketError> {
+        let ticket = self.get_ticket(&ticket_id).await?;
+        let entry = ticket
+            .entries
+            .iter()
+            .find(|entry| entry.stage_number == stage_number)
+            .ok_or(TicketError::StageNumberInvalid)?;
+        if ticket.state != TicketState::Active
+            || entry.status != EntryStatus::Upcoming
+            || entry.definition.user_workspace()
+        {
+            return Err(TicketError::StageFrozen);
+        }
+        let project = dispatch_get_project(
+            &self.bus_context,
+            GetProjectInput {
+                project_id: ticket.project_id.0.clone(),
+            },
+        )
+        .await
+        .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+        .project;
+        let root = project
+            .local_root()
+            .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+            .to_path_buf();
+        let commit = local_branch_commit(root, branch.clone()).await?;
+        let database = open_local_db(&self.config_dir).await?;
+        let mut connection = connect_database(&database).await?;
+        let tx = connection
+            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+            .await?;
+        let mut rows = tx
+            .query(GET_STAGE_PLACEMENT, (ticket_id.0.as_str(), i64::from(stage_number)))
+            .await?;
+        let row = rows.next().await?.ok_or(TicketError::StageFrozen)?;
+        let machine: Option<String> = row.get(0)?;
+        let base: Option<String> = row.get(1)?;
+        drop(rows);
+        let definition = serde_json::to_string(&entry.definition)?;
+        if tx
+            .execute(
+                SET_STAGE_PLACEMENT,
+                (
+                    machine.as_deref(),
+                    base.as_deref(),
+                    ticket_id.0.as_str(),
+                    i64::from(stage_number),
+                    definition.as_str(),
+                    0_i64,
+                    None::<&str>,
+                ),
+            )
+            .await?
+            != 1
+        {
+            return Err(TicketError::StageFrozen);
+        }
+        tx.execute(
+            super::queries::TAKEOFF_RECORD_UPSERT,
+            (
+                ticket_id.0.as_str(),
+                i64::from(stage_number),
+                Some(branch.as_str()),
+                Some(commit.as_str()),
+                1_i64,
+            ),
+        )
+        .await?;
+        tx.commit().await?;
+        let _ = self
+            .broadcasts
+            .send(super::messages::TicketBroadcast::TicketChanged { ticket_id })
+            .await;
+        Ok(())
+    }
+}
+
+/// Read a local branch tip without confusing repository failures with a missing ref.
+pub(super) async fn local_branch_commit(root: std::path::PathBuf, branch: String) -> Result<String, TicketError> {
+    let name = gix::refs::FullName::try_from(["refs/heads/", branch.as_str()].concat())
+        .map_err(|_| TicketError::TakeoffBranchMissing)?;
+    tokio::task::spawn_blocking(move || {
+        if !crate::project::workspace::supported_root(&root) {
+            return Err(crate::project::workspace::WorkspaceError::CommitBackProjectInvalid);
+        }
+        let repo = gix::open::Options::isolated()
+            .open(root)
+            .map_err(|error| crate::project::workspace::WorkspaceError::Jj(Box::new(error)))?
+            .to_thread_local();
+        let reference = repo
+            .try_find_reference(name.as_ref())
+            .map_err(|error| crate::project::workspace::WorkspaceError::Jj(Box::new(error)))?;
+        Ok(reference.and_then(|reference| reference.try_id().map(|id| id.to_string())))
+    })
+    .await
+    .map_err(|error| {
+        TicketError::ProjectValidation(Box::new(
+            crate::project::workspace::WorkspaceError::JobRecordWorker(error).into(),
+        ))
+    })?
+    .map_err(|error| TicketError::ProjectValidation(Box::new(error.into())))?
+    .ok_or(TicketError::TakeoffBranchMissing)
+}
 
 /// One validated request to place an unstarted stage.
 pub(super) struct PlacementInput {

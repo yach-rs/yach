@@ -19,3 +19,10 @@ pub(super) fn human_review_prompt(ticket: &str, stage: u32, execution: &str, fac
         "Please review ticket {ticket}, stage {stage}, execution {execution}. Change references and verification evidence not present in these facts are unavailable.\n{facts}"
     )
 }
+
+/// Ask the preparation agent to inspect the actual borrowed workspace.
+pub(super) fn commit_message_prompt(ticket: &str, stage: u32, instructions: &str) -> String {
+    format!(
+        "Prepare a commit message for ticket {ticket}, stage {stage}. Use your tools to inspect the diff from the takeoff parent to the working copy in this workspace. Follow these project commit instructions:\n{instructions}\nCall recordPreparedCommitMessage with ticketId {ticket}, stageNumber {stage}, and your complete message."
+    )
+}

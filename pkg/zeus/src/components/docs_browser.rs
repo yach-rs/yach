@@ -472,7 +472,10 @@ impl DocsBrowser {
                 for entry in entries {
                     // A folded folder hides everything beneath it; search results are flat and never fold.
                     if !flat
-                        && entry.path.match_indices('/').any(|(index, _)| !self.expanded.contains(&entry.path[..index]))
+                        && entry
+                            .path
+                            .match_indices('/')
+                            .any(|(index, _)| !self.expanded.contains(&entry.path[..index]))
                     {
                         continue;
                     }

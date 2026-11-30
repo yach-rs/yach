@@ -9,8 +9,8 @@ use corv::{DiscussError, DiscussSessionId, DiscussSubagentRecord};
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, FollowMode, ImageSource,
     InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _, Pixels, Render,
-    RenderImage, SharedUri, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window, div, list,
-    px,
+    RenderImage, SharedUri, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window, div,
+    list, px,
 };
 use gpui_kit::base::text::TextView;
 use gpui_kit::component::{
@@ -52,7 +52,6 @@ use {
     crate::settings::store::AssistantDisplayPreference,
     crate::settings::store::AssistantReadingSettings,
 };
-
 
 // Phosphor Icons 2.1.1: assets/regular/brain.svg.
 pub(super) const PHOSPHOR_BRAIN_SVG: &[u8] = br##"<!--
@@ -1114,7 +1113,10 @@ pub(super) fn markdown_view(
         with_code_sample_headers(view, settings),
         settings,
         Some(Arc::new(move |image, cx| {
-            on_diagram(TranscriptUiAction::Expand(TranscriptExpansion::Diagram { session, image }), cx);
+            on_diagram(
+                TranscriptUiAction::Expand(TranscriptExpansion::Diagram { session, image }),
+                cx,
+            );
         })),
         markdown_state(&turn.lifecycle),
     )
@@ -1388,8 +1390,14 @@ mod tests {
     fn markdown_streaming_ends_on_every_terminal_turn_lifecycle() {
         assert_eq!(markdown_state(&TurnLifecycle::Streaming), MarkdownState::Streaming);
         assert_eq!(markdown_state(&TurnLifecycle::Complete), MarkdownState::Complete);
-        assert_eq!(markdown_state(&TurnLifecycle::Stopped("cancelled".into())), MarkdownState::Complete);
-        assert_eq!(markdown_state(&TurnLifecycle::Failed("disconnected".into())), MarkdownState::Complete);
+        assert_eq!(
+            markdown_state(&TurnLifecycle::Stopped("cancelled".into())),
+            MarkdownState::Complete
+        );
+        assert_eq!(
+            markdown_state(&TurnLifecycle::Failed("disconnected".into())),
+            MarkdownState::Complete
+        );
     }
 
     fn turn(session: DiscussSessionId, offset: u64) -> TurnIdentity {

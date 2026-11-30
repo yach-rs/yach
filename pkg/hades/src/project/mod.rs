@@ -96,6 +96,9 @@ pub use messages::{ApproveWorkspaceSetupCommandInput, ListWorkspaceSetupInput, d
 pub use messages::{
     CheckOutBranchInput, CreateBranchInput, DeleteBranchInput, SetBuildLogDirInput, SetProjectLogoInput,
 };
+pub(crate) use messages::{
+    CleanupMergeBackInput, PrepareMergeBackWorktreeInput, VerifyMergeBackResultInput, WriteMergeBackResultInput,
+};
 pub use messages::{CompareProjectUserCopyInput, dispatch_compare_project_user_copy};
 pub use messages::{ConfirmConnectionInput, ConnectionIntent};
 pub use messages::{
@@ -123,6 +126,7 @@ pub use messages::{
 pub use messages::{
     EnableProjectSharingInput, ReadProjectSharingInput, dispatch_enable_project_sharing, dispatch_read_project_sharing,
 };
+pub use messages::{GetCommitInstructionsInput, SetCommitInstructionsInput, dispatch_get_commit_instructions};
 pub use messages::{GetProjectCanvasContextInput, dispatch_get_project_canvas_context};
 pub use messages::{GetProjectVaultInput, SetProjectVaultRootInput, dispatch_get_project_vault};
 pub use messages::{
@@ -153,6 +157,7 @@ pub use messages::{
 pub use messages::{ListSharingReceiptsInput, dispatch_list_sharing_receipts};
 pub use messages::{ReadProjectChecksInput, dispatch_read_project_checks};
 pub use messages::{ReadProjectDirtyCountInput, dispatch_read_project_dirty_count};
+pub(crate) use messages::{ReadProjectGitHistoryInput, dispatch_read_project_git_history};
 pub use messages::{RespondToSharingInvitationInput, dispatch_respond_to_sharing_invitation};
 pub use types::SharingInvitationResponse;
 pub use workbooks::{
@@ -167,11 +172,11 @@ pub use messages::{ResolveCanvasScriptInput, dispatch_resolve_canvas_script};
 pub use scripts::{CanvasTab, ResolvedCanvasScript, ScriptSurface};
 pub use scripts::{CanvasTabScripts, CapturedCanvasScripts, ProjectCanvasScripts, ProjectFlyoverSection};
 pub(crate) use types::StageReviewWorkspace;
+pub use types::{CommitInstructions, Project, ProjectLandingState, ProjectWorkspaceIntent};
 pub use types::{
     MemberMachineCertificationState, MemberParticipationStatus, ProjectChecksRead, ProjectMachineKind,
     ProjectMyCollectiveParticipation, ProjectSharingNotice, ProjectSharingState,
 };
-pub use types::{Project, ProjectLandingState, ProjectWorkspaceIntent};
 pub use types::{
     ProjectError, ProjectRecordDependency, ProjectSlotDefinition, ProjectTaskOutcome, ProjectTaskView,
     ProjectTicketCommit, validate_slot_value,

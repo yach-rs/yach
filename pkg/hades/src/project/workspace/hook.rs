@@ -328,7 +328,15 @@ impl YachWorkspaceHook {
     }
 
     /// `<ticket title> | <phase name>` for a ticket phase's execution, from Ticket's landing lookup by Flow.
-    pub(super) async fn commit_message(&self, flow_id: FlowId, execution_id: FlowExecutionId) -> Option<String> {
+    pub(super) async fn commit_message(
+        &self,
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+        override_message: Option<String>,
+    ) -> Option<String> {
+        if override_message.is_some() {
+            return override_message;
+        }
         let service = self.tickets()?.get()?;
         let capture = service
             .capture_landing(CaptureLandingInput { flow_id, execution_id })
@@ -342,7 +350,7 @@ impl YachWorkspaceHook {
             .find(|entry| entry.stage_number == capture.stage_number)?
             .definition
             .step_name(capture.stage_number);
-        Some([capture.ticket.title.as_str(), " | ", &phase].concat())
+        Some(mechanical_commit_message(&capture.ticket.title, &phase))
     }
 
     pub(crate) fn set_ticket_reader(&self, tickets: ServiceReader<dyn TicketSudoService>) {
@@ -711,6 +719,10 @@ impl YachWorkspaceHook {
     }
 }
 
+fn mechanical_commit_message(title: &str, phase: &str) -> String {
+    [title, " | ", phase].concat()
+}
+
 /// Opens `path` under `root`, creating each component and never following a symlinked one.
 fn confined_dir(root: &Dir, path: &Path) -> std::io::Result<Dir> {
     let mut dir = root.try_clone()?;
@@ -805,7 +817,7 @@ impl YachWorkspaceHook {
         let settings = self.settings.clone();
         let root = context.execution_root.clone();
         let message = self
-            .commit_message(context.flow_id, context.execution_id)
+            .commit_message(context.flow_id, context.execution_id, None)
             .await;
         let runtime = Handle::current();
         let identity =

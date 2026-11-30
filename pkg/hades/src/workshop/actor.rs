@@ -69,6 +69,7 @@ impl Actor {
                 .land_execution(LandExecutionInput {
                     execution_id,
                     outcome: LandingOutcome::Discarded,
+                    commit_message: None,
                 })
                 .await
                 .map_err(|_| WorkshopError::InvalidInput)?;

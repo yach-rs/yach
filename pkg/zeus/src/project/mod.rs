@@ -2,6 +2,7 @@
 
 pub(crate) mod canvas;
 pub(crate) mod commands;
+pub(crate) mod commit_instructions;
 pub(crate) mod context;
 pub(crate) mod flyover;
 pub(crate) mod machines;

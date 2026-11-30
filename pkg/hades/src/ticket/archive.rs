@@ -214,6 +214,7 @@ mod tests {
         ).await.unwrap();
         let definition = SequenceDefinition::Stage {
             stage: StageDefinition {
+                merge_back: None,
                 name: None,
                 child: ChildSource::Referenced {
                     flow_id: aves::flow::FlowId(uuid::Uuid::new_v4()),

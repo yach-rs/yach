@@ -33,6 +33,11 @@ use super::messages::{
     TicketRequest, TicketRequestPayload, TicketSudoServicePrivilegeMapping, TicketValuesCapturedOutput,
 };
 use super::messages::{
+    MergeBackRerunOutput, MergeBackSessionResolvedOutput, RerunMergeBackInput, ResolveMergeBackSessionInput,
+    SetTakeoffOverrideInput, TakeoffOverrideSetOutput, TicketPrivilegedRerunMergeBack,
+    TicketPrivilegedResolveMergeBackSession, TicketPrivilegedSetTakeoffOverride,
+};
+use super::messages::{
     PublicationContextReadOutput, ReadPublicationContextInput, TicketPrivilegedReadPublicationContext,
 };
 use super::types::TicketError;
@@ -51,6 +56,9 @@ aves::domain! {
     target = "ticket";
 
     pub service TicketSudoService {
+        SetTakeoffOverride => TakeoffOverrideSet,
+        ResolveMergeBackSession => MergeBackSessionResolved,
+        RerunMergeBack => MergeBackRerun,
         SetBuildGrant => BuildGrantSet,
         ClearBuildGrant => BuildGrantCleared,
         ListBuildRuns => BuildRunsListed,

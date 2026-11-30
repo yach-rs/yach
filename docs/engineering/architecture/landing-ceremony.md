@@ -1,63 +1,103 @@
 ---
 title: Landing Ceremony
 type: architecture
-updated: 2026-11-23
+updated: 2026-11-30
 references:
-  - pkg/hades/src/project/workspace/hook.rs
-  - pkg/hades/src/project/workspace/hook_landing.rs
-  - pkg/hades/src/project/workspace/hook_release.rs
-  - pkg/hades/src/project/workspace/landing.rs
-  - pkg/hades/src/project/workspace/record.rs
-  - pkg/hades/src/project/workspace/publish.rs
-  - pkg/hades/src/project/workspace/recipient.rs
-  - pkg/hades/src/project/workspace/retention.rs
-  - pkg/hades/src/project/workspace/setup.rs
-  - pkg/hades/src/project/workspace/landing_worker.rs
-  - pkg/hades/src/project/workspace/queries/retention_clear.sql
-  - pkg/hades/src/project/records.rs
-  - pkg/hades/src/project/remote_records.rs
-  - pkg/hades/src/project/stage_review.rs
-  - pkg/hades/src/ticket/engine.rs
-  - pkg/hades/src/ticket/settle.rs
-  - pkg/hades/src/ticket/review.rs
-  - pkg/zeus/src/ticket/project_view.rs
-  - pkg/zeus/src/settings.rs
-  - pkg/zeus/src/config/settings/flow.rs
-  - pkg/migrations/0042_ticket_landing_disposition.sql
-  - pkg/migrations/0043_execution_landing.sql
-  - pkg/migrations/0047_landing_record_freeze.sql
-  - pkg/migrations/0049_landing_record_association.sql
-  - pkg/migrations/0050_project_schema_history.sql
-  - pkg/migrations/0053_record_recipients.sql
+- pkg/hades/src/project/workspace/hook.rs
+- pkg/hades/src/project/workspace/hook_landing.rs
+- pkg/hades/src/project/workspace/hook_release.rs
+- pkg/hades/src/project/workspace/landing.rs
+- pkg/hades/src/project/workspace/landing_worker.rs
+- pkg/hades/src/project/workspace/merge_back.rs
+- pkg/hades/src/project/workspace/record.rs
+- pkg/hades/src/project/workspace/publish.rs
+- pkg/hades/src/project/workspace/recipient.rs
+- pkg/hades/src/project/workspace/retention.rs
+- pkg/hades/src/project/workspace/setup.rs
+- pkg/hades/src/project/records.rs
+- pkg/hades/src/project/remote_records.rs
+- pkg/hades/src/project/stage_review.rs
+- pkg/hades/src/ticket/engine.rs
+- pkg/hades/src/ticket/settle.rs
+- pkg/hades/src/ticket/review.rs
+- pkg/hades/src/ticket/commit_message.rs
+- pkg/hades/src/ticket/merge_back_compose.rs
+- pkg/hades/src/ticket/merge_back_terminal.rs
+- pkg/hades/src/ticket/queries/mod.rs
+- pkg/zeus/src/ticket/flows_tab.rs
+- pkg/zeus/src/settings/pages/flow.rs
+- pkg/hades/src/utils/config.rs
+- pkg/migrations/0042_ticket_landing_disposition.sql
+- pkg/migrations/0043_execution_landing.sql
+- pkg/migrations/0047_landing_record_freeze.sql
+- pkg/migrations/0049_landing_record_association.sql
+- pkg/migrations/0050_project_schema_history.sql
+- pkg/migrations/0053_record_recipients.sql
+- pkg/migrations/0122_merge_back.sql
+- pkg/migrations/0123_project_commit_instructions.sql
 ---
-
 Landing turns a terminal Flow execution into a durable Project result. Terminal evidence alone is not landing, and a completed Parquet write is not a completed ceremony.
+
+## Gate, disposition, landing and return
+
+| Step | Owned by | What it does |
+|---|---|---|
+| Gate | Gate domain (opening and decisions); Ticket reads it | Opens when the user opens it or a quorum votes yes. A "no" vote is a recorded decision, not a disposition, and never discards work. |
+| Disposition | Ticket | Derives and freezes Accepted or Discarded from the gate and cancellation state, before asking Project to land. |
+| Ordinary landing | Project ceremony | For Accepted local ticket-stage work, creates the create-only `yach/<ticket>/<stage>` ref. |
+| Optional merge-back | Ticket and Project | After a landed phase configured to return, runs a user-configured Git command that returns the commit to the chosen branch. It adds no gate. See the [merge-back guide](../guides/merge-back.md). |
+
+Prepared commit messages affect only the snapshot message of an opted-in landing. They do not open, close or alter the gate. A participant whose message is not ready keeps its Accepted landing handoff pending; it does not fall back to the mechanical message.
 
 ## Decision and ownership
 
-The Aves `landing(FlowAppLandingContext)` hook records first terminal status and correlations, checks repeated evidence for consistency, and begins the landing row; it does not itself archive or write a record. It also hands off ungated decisions and delegated terminal results. With no workspace intent it does nothing. A gate-review intent — a reviewer working in a borrowed root — is skipped entirely: it is not a landing of the stage's own work.
+The Aves `landing(FlowAppLandingContext)` hook records first terminal status and correlations, checks repeated evidence for consistency, and begins the landing row; it does not itself archive or write a record. It also hands off ungated decisions and delegated terminal results. With no workspace intent it does nothing. A gate-review intent, a reviewer working in a borrowed root, is skipped entirely: it is not a landing of the stage's own work.
 
-For a ticket stage, Ticket evaluates the gate and freezes its disposition before asking Project to land. An **open gate** means Accepted even when the Flow was Aborted; a **canceled** stage means Discarded. A "no" vote is not a disposition and never discards work — the stage stays open for reconciliation. A ticket publication and a project task are ungated: Succeeded means Accepted, other terminal outcomes Discarded. Ticket waits for its landing handoff to succeed before advancing. Project serializes landing requests in an off-actor worker; failed handoffs remain retryable.
+For a ticket stage, Ticket evaluates the gate and freezes the disposition before asking Project to land. An **open gate** means Accepted even when the Flow was Aborted; a **canceled** stage means Discarded. A "no" vote never discards work; the stage stays open for reconciliation. A ticket publication and a project task are ungated: Succeeded means Accepted, other terminal outcomes Discarded. Ticket waits for its landing handoff to succeed before advancing. Project serializes landing requests in an off-actor worker; failed handoffs remain retryable.
 
-Before the ceremony disposes the workspace, Ticket **quiesces the writers** of the stage: reviewer flows are stopped, pending Sonya reconciliation briefs are removed, and reviewer attempt rows are closed. Only then does the workspace change hands.
+Before the ceremony disposes the workspace, Ticket quiesces the stage's writers: reviewer flows are stopped, pending Sonya reconciliation briefs are removed, reviewer attempt rows are closed, and commit-message preparation is fenced so later readiness writes are refused. A preparation that starts after the fence receives an abort request. That request is not proof that every process has stopped before the snapshot.
 
 ## Durable ordering
 
 `job_records`, keyed by execution, holds the phase, first-wins decision, frozen identity and inputs, publication descriptor, and result. A conflicting decision is refused. The current local path runs in this order:
 
 1. Freeze capture: ticket association, ticket shape, resolved scripts, schema revision and schemas, and values. A missing capture has an explicit reason; a ticket stage cannot proceed without it.
-2. For Accepted, snapshot and freeze the jj work identity and archive the workspace. If the snapshot finds the backing repository has lost the workspace's commits, the workspace folder and its worktree registration are removed at once, and later attempts report the same permanent loss. Then the project's `landing` setup commands run in the workspace ([workspace setup](../concepts/workspace-setup.md)); their failures are only logged, and they run after the capture, so they cannot change what lands. Freeze the job record and atomically write Parquet version 6, including the captured facts. Discarded records have `work: None`.
+2. For Accepted, snapshot and freeze the jj work identity and archive the workspace. The snapshot's commit message is chosen as described in [Prepared commit messages](#prepared-commit-messages). If the backing repository has lost the workspace's commits, the workspace folder and its worktree registration are removed at once, and later attempts report the same permanent loss. Then the project's `landing` setup commands run ([workspace setup](../concepts/workspace-setup.md)); their failures are only logged, and they run after the capture, so they cannot change what lands. Freeze the job record and atomically write Parquet version 6, including the captured facts. Discarded records have `work: None`.
 3. Machine encrypts the record for the producer's own identity. A verified create-only prepared sidecar preserves ciphertext and envelopes across retries; ciphertext is imported under stable tag `yach-record-<execution-id>`, and its descriptor is frozen. Authorized delegated controllers can receive additional wraps without changing the ciphertext.
 4. Accepted local ticket-stage work creates the `yach/<ticket>/<stage>` ref create-only. An occupied ref is not overwritten. Other accepted owners use the applicable commit-back path; transfer-store sessions skip the local ref. Discard instead deregisters the linked worktree, removes the execution workspace and deletes the checkpoint.
-5. Freeze `ProjectLanding`, mark the ceremony `done`, then broadcast `ProjectChanged` when a project is associated. Only `done` reads as Landed. The project worktree, index, HEAD and Git config are not modified by ref creation.
+5. Freeze `ProjectLanding`, mark the ceremony `done`, then broadcast `ProjectChanged` when a project is associated. Only `done` reads as Landed.
 
-For a stage that ran on another machine, the ceremony runs on the **controller**: the returned execution's terminal evidence was validated and its result imported as objects before the landing began, so the archive and the record describe the controller's copy of the work under the original stage execution — never a fabricated local snapshot and never the executor's older result.
+For a stage that ran on another machine, the ceremony runs on the **controller**: the returned execution's terminal evidence was validated and its result imported as objects before the landing began, so the archive and the record describe the controller's copy of the work under the original stage execution, never a fabricated local snapshot and never the executor's older result. Prepared commit messages and merge-back follow the same controller-side path.
 
 There is no chain submission on this path; the migration's `chain_submitted` phase name is not evidence of one.
 
+## Prepared commit messages
+
+- **Participation.** A managed landing participates when its project has commit instructions (`projects.commit_instructions`, migration 0123, set from the project's Manage tab). Otherwise the snapshot keeps the mechanical message `<ticket title> | <phase name>` from `hook.rs::commit_message`.
+- **Preparation.** From terminal evidence, Ticket admits one borrowed-root agent flow (`commit_message.rs::admit_preparation`). It borrows the stage's own execution root through the review-borrow path, so the agent diffs the takeoff parent against the working copy with its own tools and follows the project instructions. The agent records the message through a session-attributed guarded write.
+- **Readiness.** `ticket_commit_messages` holds one row per (ticket, stage, execution) in state `preparing`, `ready` or `failed`. A failed preparation is re-dispatched; it never selects the mechanical message for a participant.
+- **Catch-up.** The accepted path admits a preparation only when none is in flight. It is not the trigger.
+- **Precedence.** At the snapshot the approved edit (`ticket_approval_records.edited_commit_message`) wins over the ready message. With no ready message the landing handoff stays pending and retries.
+- **Fence.** Quiesce fences the stage's preparation. Later readiness writes are refused, and cancelling closes admission.
+
+## Optional merge-back
+
+- **Start.** Only after an Accepted landing has succeeded, for a stage whose merge-back is enabled and whose workspace is an agent workspace. User-folder phases never have one.
+- **Attempt.** Ticket reserves an attempt in `ticket_merge_back` (migration 0122) before Project prepares a detached linked worktree at the destination tip. Ticket then composes an ordinary Flow: `Selector[Shell, Sequence[AlwaysSucceed[Agent], Selector[Shell, session]]]`. The shell nodes run the user's command.
+- **Terminal.** Terminal evidence routes by the exact recorded flow and execution, independent of the current stage. A zero-exit shell ends its branch of the Flow; it is not verified success. Success is verified before anything is written: the result file must name the live attempt, the commit must exist, and it must equal the destination's current tip. Only then does Ticket record the verified commit. Project then deletes the phase ref if its OID still matches the one recorded at attempt launch, and releases the worktree. If the OID moved, the phase ref stays and the worktree is still released.
+- **Refusal.** Any verification miss keeps the worktree, context, result file and phase ref, and records `failed-preserved` with a refusal key. Nothing retries automatically.
+- **Fences.** Later phases, publication and closure wait for any unresolved merge-back. Merge-back never reopens a gate.
+
+## Git boundary
+
+- Yach runs no Git subprocess. Project reads and writes Git in process with jj-lib and gix.
+- **Ordinary landing** writes objects into the project's `.git` through jj-lib and creates the create-only `yach/<ticket>/<stage>` ref through gix. It never writes the project's HEAD, index, Git config or working tree.
+- **Merge-back** is the only other Yach Git write, and it is limited to: registering the linked worktree and initializing its detached checkout through gix; writing the context JSON and reading the result JSON in that worktree's Git admin directory; compare-and-deleting the exact phase ref during cleanup; and releasing the worktree directory.
+- Rebase, checkout, merge, the return itself and conflict handling belong to the user's configured shell commands, and to the recovery agent or interactive session the user works in. Yach does not implement them.
+
 ## Retention and release
 
-The first Discarded decision freezes its discard time and deadline using the Flow settings editor's independent discarded-record retention setting, default seven days. Later settings changes and retries do not extend it. The worker runs expiry maintenance at startup and hourly: eligible completed discards are unpinned and local payloads and descriptor fields cleared. `landing_result_json` remains as a tombstone containing `record_ref`. Unpin makes content eligible for Machine garbage collection; it is not physical deletion.
+The first Discarded decision freezes its discard time and deadline using the discarded-record retention setting (`pkg/zeus/src/settings/pages/flow.rs`, default seven days in `pkg/hades/src/utils/config.rs`). Later settings changes and retries do not extend it. The worker runs expiry maintenance at startup and hourly: eligible completed discards are unpinned and local payloads and descriptor fields cleared. `landing_result_json` remains as a tombstone containing `record_ref`. Unpin makes content eligible for Machine garbage collection; it is not physical deletion.
 
 Artifact release refuses an incomplete ceremony and validates the frozen result rather than reading a deleted Parquet file. It removes local preparation files and workspace artifacts idempotently, deregistering the linked worktree when a root exists; a delegated result must first be acknowledged by its controller. The completed landing row survives release.
 
@@ -69,6 +109,7 @@ Project can list and open local and authorized remote encrypted records; Machine
 
 ## Related
 
+- [Merge-back guide](../guides/merge-back.md)
 - [Workspace lifecycle](workspace-lifecycle.md)
 - [Takeoff, landing and the linked worktree](../concepts/takeoff-landing-jj-git-worktrees.md)
 - [Job records](../concepts/job-records.md)

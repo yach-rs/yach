@@ -99,6 +99,55 @@ where
     } = senders;
     for ticket in tickets {
         let result: Result<(), TicketError> = async {
+            if startup
+                && ticket.entries.iter().any(|entry| {
+                    matches!(&entry.definition, super::types::SequenceDefinition::Stage { stage }
+                        if stage.merge_back.as_ref().is_some_and(|config| config.enabled))
+                })
+            {
+                let database = open_local_db(config_dir).await?;
+                let connection = connect_database(&database).await?;
+                for entry in &ticket.entries {
+                    let Some(record) =
+                        super::queries::get_merge_back(&connection, &ticket.id, entry.stage_number).await?
+                    else {
+                        continue;
+                    };
+                    if let (Some(flow), Some(execution)) = (record.flow_id, record.execution_id) {
+                        super::merge_back_terminal::handle_terminal(
+                            config_dir,
+                            project.as_ref(),
+                            &ticket,
+                            flow,
+                            execution,
+                        )
+                        .await?;
+                    }
+                    if ticket.state == TicketState::Active
+                        && record.execution_id.is_none()
+                        && matches!(
+                            record.state,
+                            super::types::MergeBackState::Pending | super::types::MergeBackState::Running
+                        )
+                        && let super::types::SequenceDefinition::Stage { stage } = &entry.definition
+                        && let Some(config) = stage.merge_back.as_ref().filter(|config| config.enabled)
+                    {
+                        let identity = StageIdentity {
+                            ticket_id: ticket.id.clone(),
+                            stage_number: entry.stage_number,
+                        };
+                        super::merge_back_compose::recover_merge_back(
+                            config_dir,
+                            context,
+                            project.as_ref(),
+                            &ticket,
+                            &identity,
+                            config,
+                        )
+                        .await?;
+                    }
+                }
+            }
             if matches!(ticket.state, TicketState::Closed { .. }) {
                 return Ok(());
             }

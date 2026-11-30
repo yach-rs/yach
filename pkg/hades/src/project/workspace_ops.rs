@@ -6,12 +6,128 @@ use crate::utils::database::open_local_db;
 
 use super::actor::Actor;
 use super::messages::ProjectResponse;
+use super::messages::{
+    CleanupMergeBackInput, PrepareMergeBackWorktreeInput, ProjectRequestPayload, VerifyMergeBackResultInput,
+    WriteMergeBackResultInput,
+};
 use super::types::{ProjectCommitBack, ProjectError, ProjectLandingState, ProjectWorkspaceIntent};
+use super::workspace::merge_back;
 use super::workspace::{
     HandedOverProjectRoot as WorkspaceHandedOverProjectRoot, JobRecordStore, SET_WORKSPACE_INTENT_CANCEL_MODE_SQL,
-    WorkspaceCancelMode, WorkspaceError, WorkspaceIntent, WorkspaceIntentSource, approve_setup_command, commit_back,
-    list_setup,
+    WorkspaceCancelMode, WorkspaceError, WorkspaceIntent, WorkspaceIntentSource, approve_setup_command,
+    checked_out_branch, commit_back, list_setup,
 };
+
+/// Executes a merge-back operation outside the Project mailbox.
+pub(super) async fn run_merge_back(
+    root: std::path::PathBuf,
+    parent: Option<std::path::PathBuf>,
+    settings: jj_lib::settings::UserSettings,
+    payload: ProjectRequestPayload,
+) -> Result<ProjectResponse, ProjectError> {
+    let checked_out = if matches!(&payload, ProjectRequestPayload::PrepareMergeBackWorktree { .. }) {
+        checked_out_branch(root.clone()).await?
+    } else {
+        None
+    };
+    tokio::task::spawn_blocking(move || {
+        let root = std::fs::canonicalize(&root).map_err(|source| WorkspaceError::WorkspaceIo {
+            path: root.clone(),
+            source,
+        })?;
+        match payload {
+            ProjectRequestPayload::PrepareMergeBackWorktree {
+                project_id,
+                ticket_id,
+                stage_number,
+                attempt_id,
+                worktree_id,
+                managed_parent,
+                destination_override,
+                recorded_takeoff_branch,
+            } => {
+                let parent = parent.ok_or(WorkspaceError::LandingHandoffUnavailable)?;
+                merge_back::prepare(
+                    &root,
+                    &parent,
+                    checked_out,
+                    &settings,
+                    PrepareMergeBackWorktreeInput {
+                        project_id,
+                        ticket_id,
+                        stage_number,
+                        attempt_id,
+                        worktree_id,
+                        managed_parent,
+                        destination_override,
+                        recorded_takeoff_branch,
+                    },
+                )
+            }
+            ProjectRequestPayload::WriteMergeBackResult {
+                project_id,
+                ticket_id,
+                stage_number,
+                attempt_id,
+                worktree_id,
+                managed_parent,
+                commit,
+            } => merge_back::write_result(
+                &root,
+                WriteMergeBackResultInput {
+                    project_id,
+                    ticket_id,
+                    stage_number,
+                    attempt_id,
+                    worktree_id,
+                    managed_parent,
+                    commit,
+                },
+            ),
+            ProjectRequestPayload::VerifyMergeBackResult {
+                project_id,
+                ticket_id,
+                stage_number,
+                attempt_id,
+                worktree_id,
+                managed_parent,
+            } => merge_back::verify_result(
+                &root,
+                VerifyMergeBackResultInput {
+                    project_id,
+                    ticket_id,
+                    stage_number,
+                    attempt_id,
+                    worktree_id,
+                    managed_parent,
+                },
+            ),
+            ProjectRequestPayload::CleanupMergeBack {
+                project_id,
+                ticket_id,
+                stage_number,
+                worktree_id,
+                managed_parent,
+                recorded_phase_ref_oid,
+                returned_commit,
+            } => merge_back::cleanup(
+                &root,
+                CleanupMergeBackInput {
+                    project_id,
+                    ticket_id,
+                    stage_number,
+                    worktree_id,
+                    managed_parent,
+                    recorded_phase_ref_oid,
+                    returned_commit,
+                },
+            ),
+            _ => Err(WorkspaceError::LandingHandoffUnavailable.into()),
+        }
+    })
+    .await
+    .map_err(WorkspaceError::JobRecordWorker)?
+}
 
 impl Actor {
     /// Lists the project's workspace setup commands and whether each is approved; none while unbound.

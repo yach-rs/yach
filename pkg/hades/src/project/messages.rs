@@ -23,11 +23,12 @@ use super::shared_records::{ReceivedStory, ReceivedStoryNotice, ReceivedStoryRec
 use super::sonya_session::{EnsureMode, SonyaScope};
 use super::transfer::PublishedRepositoryPack;
 use super::types::{
-    MemberMachineCertificationState, Project, ProjectChecksRead, ProjectCommitBack, ProjectError, ProjectLandingState,
-    ProjectMachineKind, ProjectMyCollectiveParticipation, ProjectPermissionSet, ProjectRecordDependency,
-    ProjectSharingNotice, ProjectSharingState, ProjectSlotDefinition, ProjectTaskView, ProjectTicketCommit,
-    ProjectWorkspaceIntent, PublicationProjectContext, SharingAcceptanceEvidence, SharingDecisionEvidence,
-    SharingIdentityProof, SharingInvitationReceipt, SharingInvitationResponse, SharingReceipt, StageReviewWorkspace,
+    CommitInstructions, MemberMachineCertificationState, Project, ProjectChecksRead, ProjectCommitBack, ProjectError,
+    ProjectLandingState, ProjectMachineKind, ProjectMyCollectiveParticipation, ProjectPermissionSet,
+    ProjectRecordDependency, ProjectSharingNotice, ProjectSharingState, ProjectSlotDefinition, ProjectTaskView,
+    ProjectTicketCommit, ProjectWorkspaceIntent, PublicationProjectContext, SharingAcceptanceEvidence,
+    SharingDecisionEvidence, SharingIdentityProof, SharingInvitationReceipt, SharingInvitationResponse, SharingReceipt,
+    StageReviewWorkspace,
 };
 use super::workbooks::{ResolvedWorkbooks, Workbook, WorkbookFileRef, WorkbookFileRole, WorkbookLevel};
 use super::workspace::WorkspaceSetupCommand;
@@ -367,6 +368,13 @@ pub enum ProjectRequestPayload {
         response_variant = "ProjectFound"
     )]
     GetProject { project_id: String },
+    /// Read the project's commit-message guidance.
+    #[operation(name = "getCommitInstructions", kind = "query", response = CommitInstructionsReadOutput, response_variant = "CommitInstructionsRead")]
+    GetCommitInstructions { project_id: String },
+    /// Save commit-message guidance; empty text clears it.
+    #[privileged(reason = "Only the user may change project commit instructions")]
+    #[serde(skip)]
+    SetCommitInstructions { project_id: String, text: String },
     /// Read the machine-local vault registration without opening it.
     #[operation(name = "getProjectVault", kind = "query", response = ProjectVaultFoundOutput, response_variant = "ProjectVaultFound")]
     GetProjectVault { project_id: String },
@@ -540,6 +548,8 @@ pub enum ProjectRequestPayload {
         decision: LandingOutcome,
         #[serde(default)]
         disposition: Option<DelegatedDisposition>,
+        #[serde(default)]
+        commit_message: Option<String>,
     },
     #[privileged(reason = "Ticket interrupts its delegated stage")]
     #[serde(skip)]
@@ -742,11 +752,57 @@ pub enum ProjectRequestPayload {
         flow_id: FlowId,
         execution_id: FlowExecutionId,
     },
+    #[privileged(reason = "Ticket coordinates merge-back workspaces")]
+    #[serde(skip)]
+    PrepareMergeBackWorktree {
+        project_id: String,
+        ticket_id: String,
+        stage_number: u32,
+        attempt_id: Uuid,
+        worktree_id: Uuid,
+        managed_parent: Option<PathBuf>,
+        destination_override: Option<String>,
+        recorded_takeoff_branch: Option<String>,
+    },
+    #[privileged(reason = "Ticket records merge-back results")]
+    #[serde(skip)]
+    WriteMergeBackResult {
+        project_id: String,
+        ticket_id: String,
+        stage_number: u32,
+        attempt_id: Uuid,
+        worktree_id: Uuid,
+        managed_parent: PathBuf,
+        commit: String,
+    },
+    #[privileged(reason = "Ticket verifies merge-back results")]
+    #[serde(skip)]
+    VerifyMergeBackResult {
+        project_id: String,
+        ticket_id: String,
+        stage_number: u32,
+        attempt_id: Uuid,
+        worktree_id: Uuid,
+        managed_parent: PathBuf,
+    },
+    #[privileged(reason = "Ticket releases recorded merge-back work")]
+    #[serde(skip)]
+    CleanupMergeBack {
+        project_id: String,
+        ticket_id: String,
+        stage_number: u32,
+        worktree_id: Uuid,
+        managed_parent: PathBuf,
+        recorded_phase_ref_oid: String,
+        returned_commit: String,
+    },
     #[privileged(reason = "Ticket hands the gate's landing decision to Project")]
     #[serde(skip)]
     LandExecution {
         execution_id: FlowExecutionId,
         outcome: LandingOutcome,
+        #[serde(default)]
+        commit_message: Option<String>,
     },
     #[privileged(reason = "Ticket prepares stage review workspaces from durable execution facts")]
     #[serde(skip)]
@@ -822,7 +878,7 @@ mod responses {
     use super::super::records::{ProjectExecutionRecord, PublicationSnapshot};
     use super::super::removal::RemovalStatus;
     use super::SignedEffect;
-    use super::{DiscussSessionId, ExecutorDelegation, SonyaScope, SonyaScopeSession};
+    use super::{CommitInstructions, DiscussSessionId, ExecutorDelegation, SonyaScope, SonyaScopeSession};
     use super::{DocInspection, InstructionInventory, ProjectText, ResolvedWorkbooks, Workbook, WorkbookFileRef};
     use super::{
         InvitationRecord, MachineIssuerId, MemberMachineCertificationState, Project, ProjectCanvasContext,
@@ -980,6 +1036,10 @@ mod responses {
         ProjectFound {
             project: Project,
         },
+        CommitInstructionsRead {
+            instructions: CommitInstructions,
+        },
+        CommitInstructionsSet,
         ProjectVaultFound {
             vault_id: String,
             root: PathBuf,
@@ -1135,6 +1195,22 @@ mod responses {
         StageCommittedBack {
             result: ProjectCommitBack,
         },
+        MergeBackWorktreePrepared {
+            worktree_path: PathBuf,
+            managed_parent: PathBuf,
+            destination: String,
+            destination_tip: String,
+            phase_ref_oid: String,
+        },
+        MergeBackResultWritten,
+        MergeBackResultVerified {
+            commit: String,
+        },
+        MergeBackCleanedUp {
+            phase_ref_deleted: bool,
+            phase_ref_moved: bool,
+            worktree_released: bool,
+        },
         StageReviewWorkspacePrepared {
             workspace: StageReviewWorkspace,
         },
@@ -1163,38 +1239,39 @@ mod responses {
 
 pub use responses::{
     AddressedSharingStatusReadOutput, BranchChangedOutput, BuildAuthorizationGrantedOutput, BuildRunAuthorizedOutput,
-    CanvasScriptResolvedOutput, ConnectionConfirmedOutput, CurrentScriptsReadOutput,
-    DelegatedExecutionRecordOpenedOutput, DelegatedExecutionRecordsListedOutput, DelegatedStageLandedOutput,
-    DelegationForFlowReadOutput, DelegationReviewReadOutput, DelegationUpdatedOutput, DocumentWorkbooksSetOutput,
-    ExecutionRecordOpenedOutput, ExecutionRecordsListedOutput, ExecutorDelegationsListedOutput,
-    GlobalCanvasScriptsUploadedOutput, KnownProjectRegisteredOutput, LandingColumnsReadOutput, LandingExecutedOutput,
-    MachineRemovalStartedOutput, MachineRemovalsListedOutput, MachineUnbindingAppliedOutput,
-    MemberMachineRegisteredOutput, MissingResearcherSessionHandledOutput, MyCollectiveParticipationReadOutput,
-    MyValidatorSplitSetOutput, PairingAdoptionStagedOutput, PairingBundleReadOutput, ProjectBindingChangedOutput,
-    ProjectCanvasContextFoundOutput, ProjectCanvasScriptsUploadedOutput, ProjectChecksReadOutput, ProjectCreatedOutput,
-    ProjectDirtyCountReadOutput, ProjectDocInspectedOutput, ProjectFoundOutput, ProjectGitHistoryReadOutput,
-    ProjectInstructionReadOutput, ProjectInstructionsListedOutput, ProjectPermissionSetDefinedOutput,
-    ProjectPermissionSetsListedOutput, ProjectRenamedOutput, ProjectResponse, ProjectRootValidatedOutput,
-    ProjectSharingReadOutput, ProjectSlotDefinitionUpsertedOutput, ProjectSlotDefinitionsListedOutput,
-    ProjectSlotValueUpsertedOutput, ProjectSlotValuesListedOutput, ProjectTaskAttachedOutput,
-    ProjectTaskHandedOffOutput, ProjectTasksListedOutput, ProjectTicketOrderListedOutput, ProjectTicketOrderSetOutput,
-    ProjectTicketRefComparedOutput, ProjectTicketsListedOutput, ProjectUserCopyComparedOutput, ProjectVaultFoundOutput,
-    ProjectVaultRootSetOutput, ProjectsListedOutput, PublicationContextReadOutput, PublicationRecordsReadOutput,
-    ReceivedStoriesListedOutput, ReceivedStoryDeletedOutput, ReceivedStoryNoticeDismissedOutput,
-    ReceivedStoryNoticesListedOutput, ReceivedStoryOpenedOutput, RecordDependencyCheckedOutput,
-    RepositoryPackPublishedOutput, ResearcherProjectEnsuredOutput, RotatedCertificatesAppliedOutput,
-    RotationDeliveriesListedOutput, RuntimeStartedOutput, ShareGrantSetOutput, SharedRecipientEnvelopeReadOutput,
-    SharedStoriesListedOutput, SharedStoryOpenedOutput, SharingAcceptanceSubmittedOutput,
-    SharingAcceptancesListedOutput, SharingChainPolicySetOutput, SharingDecisionDeliveredOutput,
-    SharingIdentityReadOutput, SharingInvitationDeliveredOutput, SharingInvitationRespondedOutput,
-    SharingMemberDecisionOutput, SharingMemberInvitedOutput, SharingMemberPowerSetOutput, SharingMemberRemovedOutput,
-    SharingReceiptsListedOutput, SonyaScopeForSessionFoundOutput, SonyaScopeSessionEnsuredOutput,
-    SonyaScopeSessionsListedOutput, StageCommittedBackOutput, StageLandingReadOutput,
-    StageReviewWorkspacePreparedOutput, TaskAdoptedOutput, TaskRevisionAppliedOutput, TaskRevisionRestoredOutput,
-    TicketCanvasScriptsUploadedOutput, TicketCommitResolvedOutput, VaultNotePromotedOutput, WorkLocationReadOutput,
-    WorkbookDeletedOutput, WorkbookFileLocatedOutput, WorkbookSavedOutput, WorkbooksListedOutput,
-    WorkbooksResolvedOutput, WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput, WorkspaceSetupApprovedOutput,
-    WorkspaceSetupListedOutput,
+    CanvasScriptResolvedOutput, CommitInstructionsReadOutput, CommitInstructionsSetOutput, ConnectionConfirmedOutput,
+    CurrentScriptsReadOutput, DelegatedExecutionRecordOpenedOutput, DelegatedExecutionRecordsListedOutput,
+    DelegatedStageLandedOutput, DelegationForFlowReadOutput, DelegationReviewReadOutput, DelegationUpdatedOutput,
+    DocumentWorkbooksSetOutput, ExecutionRecordOpenedOutput, ExecutionRecordsListedOutput,
+    ExecutorDelegationsListedOutput, GlobalCanvasScriptsUploadedOutput, KnownProjectRegisteredOutput,
+    LandingColumnsReadOutput, LandingExecutedOutput, MachineRemovalStartedOutput, MachineRemovalsListedOutput,
+    MachineUnbindingAppliedOutput, MemberMachineRegisteredOutput, MergeBackCleanedUpOutput,
+    MergeBackResultVerifiedOutput, MergeBackResultWrittenOutput, MergeBackWorktreePreparedOutput,
+    MissingResearcherSessionHandledOutput, MyCollectiveParticipationReadOutput, MyValidatorSplitSetOutput,
+    PairingAdoptionStagedOutput, PairingBundleReadOutput, ProjectBindingChangedOutput, ProjectCanvasContextFoundOutput,
+    ProjectCanvasScriptsUploadedOutput, ProjectChecksReadOutput, ProjectCreatedOutput, ProjectDirtyCountReadOutput,
+    ProjectDocInspectedOutput, ProjectFoundOutput, ProjectGitHistoryReadOutput, ProjectInstructionReadOutput,
+    ProjectInstructionsListedOutput, ProjectPermissionSetDefinedOutput, ProjectPermissionSetsListedOutput,
+    ProjectRenamedOutput, ProjectResponse, ProjectRootValidatedOutput, ProjectSharingReadOutput,
+    ProjectSlotDefinitionUpsertedOutput, ProjectSlotDefinitionsListedOutput, ProjectSlotValueUpsertedOutput,
+    ProjectSlotValuesListedOutput, ProjectTaskAttachedOutput, ProjectTaskHandedOffOutput, ProjectTasksListedOutput,
+    ProjectTicketOrderListedOutput, ProjectTicketOrderSetOutput, ProjectTicketRefComparedOutput,
+    ProjectTicketsListedOutput, ProjectUserCopyComparedOutput, ProjectVaultFoundOutput, ProjectVaultRootSetOutput,
+    ProjectsListedOutput, PublicationContextReadOutput, PublicationRecordsReadOutput, ReceivedStoriesListedOutput,
+    ReceivedStoryDeletedOutput, ReceivedStoryNoticeDismissedOutput, ReceivedStoryNoticesListedOutput,
+    ReceivedStoryOpenedOutput, RecordDependencyCheckedOutput, RepositoryPackPublishedOutput,
+    ResearcherProjectEnsuredOutput, RotatedCertificatesAppliedOutput, RotationDeliveriesListedOutput,
+    RuntimeStartedOutput, ShareGrantSetOutput, SharedRecipientEnvelopeReadOutput, SharedStoriesListedOutput,
+    SharedStoryOpenedOutput, SharingAcceptanceSubmittedOutput, SharingAcceptancesListedOutput,
+    SharingChainPolicySetOutput, SharingDecisionDeliveredOutput, SharingIdentityReadOutput,
+    SharingInvitationDeliveredOutput, SharingInvitationRespondedOutput, SharingMemberDecisionOutput,
+    SharingMemberInvitedOutput, SharingMemberPowerSetOutput, SharingMemberRemovedOutput, SharingReceiptsListedOutput,
+    SonyaScopeForSessionFoundOutput, SonyaScopeSessionEnsuredOutput, SonyaScopeSessionsListedOutput,
+    StageCommittedBackOutput, StageLandingReadOutput, StageReviewWorkspacePreparedOutput, TaskAdoptedOutput,
+    TaskRevisionAppliedOutput, TaskRevisionRestoredOutput, TicketCanvasScriptsUploadedOutput,
+    TicketCommitResolvedOutput, VaultNotePromotedOutput, WorkLocationReadOutput, WorkbookDeletedOutput,
+    WorkbookFileLocatedOutput, WorkbookSavedOutput, WorkbooksListedOutput, WorkbooksResolvedOutput,
+    WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput, WorkspaceSetupApprovedOutput, WorkspaceSetupListedOutput,
 };
 
 /// Project state changes for application-local observers.

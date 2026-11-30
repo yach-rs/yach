@@ -1094,7 +1094,7 @@ impl ProjectView {
             RowAction::ApproveSetup => self.approve_setup(id, window, cx),
             RowAction::Approve => {
                 self.row_errors.remove(&id);
-                let task = approve_current_stage(self.domains.clone(), shown);
+                let task = approve_current_stage(self.domains.clone(), shown, None, None);
                 cx.spawn(async move |weak, cx| {
                     let result = task.await;
                     let _ = weak.update(cx, |view, cx| {

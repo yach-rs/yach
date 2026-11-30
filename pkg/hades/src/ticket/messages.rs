@@ -1,6 +1,6 @@
 use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
-use aves::flow::{FlowExecutionId, FlowId};
+use aves::flow::{FlowExecutionId, FlowId, NodeExecutionId};
 use corv::{DiscussError, DiscussSessionId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -99,6 +99,46 @@ pub enum TicketRequestPayload {
     },
     #[operation(name = "refreshStageBase", kind = "mutation", response = StageBaseRefreshedOutput, response_variant = "StageBaseRefreshed")]
     RefreshStageBase { ticket_id: TicketId, stage_number: u32 },
+    /// Record the source branch for an unstarted isolated stage.
+    #[privileged(reason = "Only the user may select a takeoff override")]
+    #[serde(skip)]
+    SetTakeoffOverride {
+        ticket_id: TicketId,
+        stage_number: u32,
+        branch: String,
+    },
+    /// Resolve the interactive session for the current merge-back attempt.
+    #[privileged(reason = "Only the user may resolve a merge-back session")]
+    #[serde(skip)]
+    ResolveMergeBackSession {
+        ticket_id: TicketId,
+        stage_number: u32,
+        attempt_id: Uuid,
+        returned_commit: String,
+    },
+    /// Retry a failed merge-back, optionally selecting another unpinned destination.
+    #[privileged(reason = "Only the user may rerun merge-back")]
+    #[serde(skip)]
+    RerunMergeBack {
+        ticket_id: TicketId,
+        stage_number: u32,
+        destination: Option<String>,
+    },
+    /// Record a message prepared by the attributed stage session.
+    #[operation(name = "recordPreparedCommitMessage", kind = "mutation", response = PreparedCommitMessageRecordedOutput, response_variant = "PreparedCommitMessageRecorded")]
+    RecordPreparedCommitMessage {
+        ticket_id: TicketId,
+        stage_number: u32,
+        message: String,
+    },
+    /// Internal request bound to a verified preparation session.
+    #[serde(skip)]
+    AttributedPreparedCommitMessage {
+        ticket_id: TicketId,
+        stage_number: u32,
+        message: String,
+        node_execution_id: NodeExecutionId,
+    },
     #[operation(name = "retryReview", kind = "mutation", response = ReviewRetriedOutput, response_variant = "ReviewRetried")]
     RetryReview {
         ticket_id: String,
@@ -168,6 +208,10 @@ pub enum TicketRequestPayload {
         ticket_id: TicketId,
         stage_number: u32,
         run: StageRunBasis,
+        #[serde(default)]
+        destination_override: Option<String>,
+        #[serde(default)]
+        prepared_message_edit: Option<String>,
     },
     #[privileged(reason = "Only the user may authorize a build for a phase")]
     #[serde(skip)]
@@ -381,6 +425,10 @@ mod responses {
     #[aves::bus_responses]
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub enum TicketResponse {
+        TakeoffOverrideSet,
+        MergeBackSessionResolved,
+        MergeBackRerun,
+        PreparedCommitMessageRecorded,
         PublicationContextRead {
             context: PublicationContext,
         },
@@ -552,16 +600,18 @@ pub use responses::{
     FlowPermissionGrantsListedOutput, FlowPermissionWithheldOutput, GlobalCapabilityReferencesSetOutput,
     InteractiveFailureRecordedOutput, InteractiveSessionCancelledOutput, InteractiveSessionRootFoundOutput,
     InteractiveSessionStartedOutput, InteractiveSessionTickedOutput, JoinOutcomeFoundOutput, JoinOutcomeRecordedOutput,
-    JustDoItCreatedOutput, JustDoItStageCheckedOutput, LandingCapturedOutput, MessagingApprovalRequestedOutput,
-    MyWorkFoundOutput, PermissionRulesSetOutput, PermissionSetAddedOutput, PermissionSetsListedOutput,
+    JustDoItCreatedOutput, JustDoItStageCheckedOutput, LandingCapturedOutput, MergeBackRerunOutput,
+    MergeBackSessionResolvedOutput, MessagingApprovalRequestedOutput, MyWorkFoundOutput, PermissionRulesSetOutput,
+    PermissionSetAddedOutput, PermissionSetsListedOutput, PreparedCommitMessageRecordedOutput,
     ProjectCapabilitiesAttachedOutput, ProjectCapabilitiesResolvedOutput, ProjectTicketIdsListedOutput,
     PublicationContextReadOutput, RemoteBuildAuthorizedOutput, ReviewRetriedOutput, SequencesReconciledOutput,
     SessionDriverFoundOutput, SessionHandedOverOutput, SessionStageResolvedOutput, SessionTakenBackOutput,
     SessionTicketStateReadOutput, StageApprovedOutput, StageBaseRefreshedOutput, StageLaunchedOutput,
-    StagePlacementSetOutput, StageRenamedOutput, TicketArchiveRequestedOutput, TicketCancellationRequestedOutput,
-    TicketCreatedOutput, TicketDetailFoundOutput, TicketFoundOutput, TicketRecordFoundOutput, TicketRenamedOutput,
-    TicketResponse, TicketSessionsListedOutput, TicketTagAddedOutput, TicketValueUpsertedOutput,
-    TicketValuesCapturedOutput, TicketViewsListedOutput, TicketsListedOutput, UpcomingStagesSetOutput,
+    StagePlacementSetOutput, StageRenamedOutput, TakeoffOverrideSetOutput, TicketArchiveRequestedOutput,
+    TicketCancellationRequestedOutput, TicketCreatedOutput, TicketDetailFoundOutput, TicketFoundOutput,
+    TicketRecordFoundOutput, TicketRenamedOutput, TicketResponse, TicketSessionsListedOutput, TicketTagAddedOutput,
+    TicketValueUpsertedOutput, TicketValuesCapturedOutput, TicketViewsListedOutput, TicketsListedOutput,
+    UpcomingStagesSetOutput,
 };
 
 /// Changes to ticket records.

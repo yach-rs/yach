@@ -14,8 +14,30 @@ pub(crate) const VERIFIED: &str = "Verified";
 pub(crate) const VERIFIED_BY: &str = "Verified by";
 pub(crate) const OPEN_VERIFYING_REVIEW: &str = "Open verifying review";
 
-pub(crate) fn finalized_message(id: hades::reviews::ReviewId) -> String {
-    format!("Review {} is finalized by the User", id.0)
+pub(crate) fn finalized_message(id: hades::reviews::ReviewId, addition: Option<&str>) -> String {
+    let mut message = format!("Review {} is finalized by the User", id.0);
+    if let Some(addition) = addition.map(str::trim).filter(|text| !text.is_empty()) {
+        message.push_str("\n\n");
+        message.push_str(addition);
+    }
+    message
+}
+
+#[cfg(test)]
+mod tests {
+    use hades::reviews::ReviewId;
+    use uuid::Uuid;
+
+    use super::finalized_message;
+
+    #[test]
+    fn finalization_addition_follows_the_notice_after_one_blank_line() {
+        let id = ReviewId(Uuid::nil());
+        assert_eq!(
+            finalized_message(id, Some("Address the findings.\nRun the checks.")),
+            "Review 00000000-0000-0000-0000-000000000000 is finalized by the User\n\nAddress the findings.\nRun the checks."
+        );
+    }
 }
 
 pub(crate) fn finding_location(location: &hades::reviews::ReviewLocation) -> String {

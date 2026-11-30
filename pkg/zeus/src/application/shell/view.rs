@@ -222,7 +222,6 @@ impl YachUserInterface {
             workshop_reading,
             credential_owner,
             credential_supply,
-            roots,
             ..
         } = inputs;
         // Every Markdown text follows the user's reading settings, wherever it renders.
@@ -262,7 +261,6 @@ impl YachUserInterface {
             appearance,
             credential_owner,
             credential_supply,
-            roots: roots.clone(),
         };
         let surfaces: Box<dyn UserInterfaceSurfaces> = Box::new(surfaces);
         let shell = cx.new(|cx| {

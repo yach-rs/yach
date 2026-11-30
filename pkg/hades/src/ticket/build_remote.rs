@@ -6,17 +6,16 @@ use aves::bus::BusRpcContext;
 use aves::flow::FlowExecutionId;
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use aves::utils::database::connect_database;
-use tokio::task::JoinSet;
+use tokio::{sync::mpsc, task::JoinSet};
 use uuid::Uuid;
 
 use crate::utils::database::open_local_db;
-use crate::workshop::BuildStep;
 
 use super::actor::{Actor, OperationCompletion};
 use super::build_grants::resolve_build;
 use super::build_runs::{BuildExecution, PreparedBuild, available};
 use super::build_store;
-use super::messages::{TicketRequest, TicketRequestPayload, TicketResponse};
+use super::messages::{TicketBroadcast, TicketRequest, TicketRequestPayload, TicketResponse};
 use super::shape;
 use super::types::{BuildRun, BuildRunState, SequenceDefinition, TicketError, TicketId};
 
@@ -55,20 +54,11 @@ impl Actor {
         request: TicketRequest,
         operations: &mut JoinSet<OperationCompletion>,
     ) {
-        let TicketRequestPayload::ExecutorRunBuild {
-            build_id,
-            build_name,
-            steps,
-            workspace,
-            log_dir,
-        } = request.payload
-        else {
-            unreachable!()
-        };
         let config = self.config_dir.clone();
         let context = self.bus_context.clone();
+        let broadcasts = self.broadcasts.clone();
         operations.spawn(async move {
-            let result = Self::prepare_executor(config, context, build_id, build_name, steps, workspace, log_dir).await;
+            let result = Self::prepare_executor(config, context, request.payload, broadcasts).await;
             OperationCompletion::Build(request.reply_to, Box::new(result))
         });
     }
@@ -128,12 +118,20 @@ impl Actor {
     async fn prepare_executor(
         config: PathBuf,
         context: BusRpcContext,
-        build_id: Uuid,
-        build_name: String,
-        steps: Vec<BuildStep>,
-        workspace: PathBuf,
-        log_dir: Option<String>,
+        payload: TicketRequestPayload,
+        broadcasts: mpsc::Sender<TicketBroadcast>,
     ) -> Result<PreparedBuild, TicketError> {
+        let TicketRequestPayload::ExecutorRunBuild {
+            session_id,
+            build_id,
+            build_name,
+            steps,
+            workspace,
+            log_dir,
+        } = payload
+        else {
+            unreachable!()
+        };
         let workspace = tokio::fs::canonicalize(workspace)
             .await
             .map_err(|_| TicketError::BuildWorkspaceUnreachable)?;
@@ -160,8 +158,10 @@ impl Actor {
             finished_at: None,
         };
         for _ in 0..3 {
-            if build_store::claim(&config, &run).await? {
-                let execution = BuildExecution::new(config, run.run_id, workspace, steps, log_dir.as_deref());
+            if build_store::claim(&config, &run, Some(session_id)).await? {
+                let execution =
+                    BuildExecution::for_executor(config, run.run_id, workspace, steps, log_dir.as_deref(), broadcasts);
+                execution.announce().await;
                 return Ok(PreparedBuild {
                     run,
                     execution: Some(execution),

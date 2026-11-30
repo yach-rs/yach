@@ -499,7 +499,7 @@ async fn await_build_result_never_reveals_another_phase_run() {
         started_at: 0,
         finished_at: None,
     };
-    assert!(build_store::claim(dir.path(), &run).await.unwrap());
+    assert!(build_store::claim(dir.path(), &run, None).await.unwrap());
     let actor = task_test_actor(dir.path());
     for (ticket, stage) in [("ticket-2", 1), ("ticket-1", 2)] {
         let (reply_to, reply) = oneshot::channel();
@@ -518,6 +518,36 @@ async fn await_build_result_never_reveals_another_phase_run() {
         operations.join_next().await.unwrap().unwrap();
         assert!(matches!(reply.await.unwrap(), Err(TicketError::NotFound)));
     }
+}
+
+#[tokio::test]
+async fn running_builds_retain_requester_until_finish() {
+    use super::super::build_store;
+    use super::super::types::{BuildRun, BuildRunState};
+
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let run = BuildRun {
+        run_id: Uuid::new_v4(),
+        ticket_id: None,
+        stage_number: None,
+        machine_id: "machine".into(),
+        workspace_identity: "/workspace".into(),
+        build_work_item_id: Uuid::new_v4(),
+        build_name: "check".into(),
+        state: BuildRunState::Running,
+        exit_code: None,
+        failure_category: None,
+        started_at: 0,
+        finished_at: None,
+    };
+    let session = DiscussSessionId::new();
+    assert!(build_store::claim(dir.path(), &run, Some(session)).await.unwrap());
+    assert_eq!(build_store::running(dir.path()).await.unwrap(), vec![Some(session)]);
+    build_store::finish(dir.path(), run.run_id, BuildRunState::Succeeded, None, Some(0), 1)
+        .await
+        .unwrap();
+    assert!(build_store::running(dir.path()).await.unwrap().is_empty());
 }
 
 fn task_test_actor(directory: &Path) -> super::Actor {

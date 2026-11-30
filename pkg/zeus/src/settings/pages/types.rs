@@ -9,9 +9,7 @@ pub(crate) type AreaView = gpui::AnyView;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Area {
     Desktop,
-    Flow,
     Appearance,
-    Discuss,
     Accounts,
     Terminal,
     Notifications,
@@ -22,12 +20,10 @@ impl Area {
     pub(super) const fn index(self) -> usize {
         match self {
             Self::Desktop => 0,
-            Self::Flow => 1,
-            Self::Appearance => 2,
-            Self::Discuss => 3,
-            Self::Accounts => 4,
-            Self::Terminal => 5,
-            Self::Notifications => 6,
+            Self::Appearance => 1,
+            Self::Accounts => 2,
+            Self::Terminal => 3,
+            Self::Notifications => 4,
         }
     }
 
@@ -35,9 +31,7 @@ impl Area {
     pub(super) const fn id(self) -> &'static str {
         match self {
             Self::Desktop => "settings-area-desktop",
-            Self::Flow => "settings-area-flow",
             Self::Appearance => "settings-area-appearance",
-            Self::Discuss => "settings-area-discuss",
             Self::Accounts => "settings-area-accounts",
             Self::Terminal => "settings-area-terminal",
             Self::Notifications => "settings-area-notifications",
@@ -48,9 +42,7 @@ impl Area {
     pub(super) const fn jump_id(self) -> &'static str {
         match self {
             Self::Desktop => "settings-jump-desktop",
-            Self::Flow => "settings-jump-flow",
             Self::Appearance => "settings-jump-appearance",
-            Self::Discuss => "settings-jump-discuss",
             Self::Accounts => "settings-jump-accounts",
             Self::Terminal => "settings-jump-terminal",
             Self::Notifications => "settings-jump-notifications",
@@ -60,9 +52,7 @@ impl Area {
     pub(super) const fn title(self) -> &'static str {
         match self {
             Self::Desktop => labels::DESKTOP,
-            Self::Flow => labels::FLOW,
             Self::Appearance => labels::APPEARANCE,
-            Self::Discuss => labels::DISCUSS,
             Self::Accounts => labels::ACCOUNTS,
             Self::Terminal => labels::TERMINAL_TITLE,
             Self::Notifications => notification_labels::SETTINGS_AREA,

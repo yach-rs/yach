@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::rc::Rc;
 
 use aves::bus::BusRpcContext;
 use corv::{AgentThemeColor, DiscussConfigOption};
@@ -18,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{from_value, json};
 
 use crate::components::Input;
-use crate::workshop::{WorkshopDestination, WorkshopPage};
+use crate::workshop::WorkshopPage;
 use hades::documents::estimate_tokens;
 use hades::utils::{acp_registry, agents};
 use hermes::GlobalUnit;
@@ -276,27 +275,6 @@ fn team_picker(
         })
 }
 
-fn team_switch(segment: TeamSegment, cx: &Context<WorkshopPage>) -> library::LibrarySwitch {
-    let page = cx.weak_entity();
-    library::LibrarySwitch {
-        id: "workshop-team-kind",
-        segments: vec![labels::TEAM_TEAMS, labels::TEAM_AGENTS, labels::TEAM_SKILLS],
-        current: match segment {
-            TeamSegment::Agents => 1,
-            TeamSegment::Skills => 2,
-            _ => 0,
-        },
-        on_select: Rc::new(move |index, _, cx| {
-            let Some(&next) = [TeamSegment::Teams, TeamSegment::Agents, TeamSegment::Skills].get(index) else {
-                return;
-            };
-            if next != segment {
-                let _ = page.update(cx, |page, cx| page.select(WorkshopDestination::Team(next), cx));
-            }
-        }),
-    }
-}
-
 fn render_teams(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div {
     let Some(search) = page.library_search() else {
         return div();
@@ -413,7 +391,7 @@ fn render_teams(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div {
                 labels::TEAM_TEAMS,
                 create,
                 Input::new(search),
-                Some(&team_switch(TeamSegment::Teams, cx)),
+                None,
                 rail,
                 cx,
             ),
@@ -1407,6 +1385,9 @@ pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context
         } else {
             editor::render(page, selected, cx)
         };
+        if segment == TeamSegment::Agents {
+            editor = editor.children(page.agent_permissions.clone());
+        }
         editor = editor.child(body);
         footer = actions;
     }
@@ -1431,10 +1412,14 @@ pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context
     view.child(library::frame(
         library::sidebar_with(
             "team-library-scroll",
-            labels::TEAM_TEAMS,
+            if segment == TeamSegment::Agents {
+                labels::TEAM_AGENTS
+            } else {
+                labels::TEAM_SKILLS
+            },
             create,
             Input::new(search),
-            Some(&team_switch(segment, cx)),
+            None,
             rail,
             cx,
         ),

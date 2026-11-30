@@ -295,6 +295,7 @@ pub(super) async fn forward(
                                     _ => TicketError::BuildAttributionDenied,
                                 })?;
                             return Ok::<_, TicketError>(TicketRequestPayload::ExecutorRunBuild {
+                                session_id: resolved.discuss_session_id,
                                 build_id: authorization.build_id,
                                 build_name: authorization.build_name,
                                 steps: authorization.steps,
@@ -490,6 +491,7 @@ impl Actor {
                     build_id,
                     run_id: Uuid::new_v4(),
                     admission: BuildAdmission::Agent {
+                        session_id: attribution.discuss_session_id,
                         stage_number,
                         project_id,
                         child: Box::new(child),

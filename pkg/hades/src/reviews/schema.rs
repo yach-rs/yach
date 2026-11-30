@@ -5,8 +5,8 @@ use uuid::Uuid;
 
 use super::actor::ReviewsActor;
 use super::types::{
-    FindingFields, Review, ReviewError, ReviewField, ReviewFieldKind, ReviewFieldValue, ReviewLocation, ReviewSchema,
-    ReviewSchemaId, ReviewTask,
+    FindingFields, Review, ReviewError, ReviewField, ReviewFieldKind, ReviewFieldValue, ReviewFinalizationMessage,
+    ReviewLocation, ReviewSchema, ReviewSchemaId, ReviewTask,
 };
 use crate::tasks::{TaskSchemaId, pin_review_task_schema, validate_review_task};
 
@@ -71,6 +71,7 @@ impl ReviewsActor {
         mut fields: Vec<ReviewField>,
         task_schema_id: Option<TaskSchemaId>,
         allow_parent: bool,
+        finalization_message: Option<ReviewFinalizationMessage>,
     ) -> Result<ReviewSchema, ReviewError> {
         let name = name.trim();
         let mut names = HashSet::new();
@@ -120,6 +121,7 @@ impl ReviewsActor {
                 task_schema_id.map(|id| id.0.to_string()),
                 i64::from(allow_parent),
                 updated_at,
+                finalization_message.as_ref().map(serde_json::to_string).transpose()?,
             ),
         )
         .await?;
@@ -132,6 +134,7 @@ impl ReviewsActor {
             fields,
             task_schema_id,
             allow_parent,
+            finalization_message,
             updated_at: Some(updated_at),
             last_used_at: None,
         })
@@ -200,5 +203,6 @@ fn decode(row: &Row) -> Result<ReviewSchema, ReviewError> {
         allow_parent: row.get::<i64>(5)? != 0,
         updated_at: row.get(6)?,
         last_used_at: row.get(7)?,
+        finalization_message: row.get::<Option<String>>(8)?.as_deref().map(serde_json::from_str).transpose()?,
     })
 }

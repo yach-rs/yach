@@ -575,6 +575,16 @@ const MIGRATIONS: &[Migration] = &[
         name: "project_commit_instructions",
         sql: include_str!("../../../migrations/0123_project_commit_instructions.sql"),
     },
+    Migration {
+        version: 124,
+        name: "review_finalization_message",
+        sql: include_str!("../../../migrations/0124_review_finalization_message.sql"),
+    },
+    Migration {
+        version: 125,
+        name: "build_session",
+        sql: include_str!("../../../migrations/0125_build_session.sql"),
+    },
 ];
 
 pub(crate) async fn apply_all_migrations(config_dir: &Path) -> Result<(), DatabaseError> {

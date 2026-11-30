@@ -16,6 +16,7 @@ pub(crate) fn stage_count(count: usize, status: &str) -> String {
 
 // Agents, machines, and identity.
 pub(crate) const AGENTS_IDLE: &str = "Agents idle";
+pub(crate) const BUILDS_UNAVAILABLE: &str = "Builds unavailable";
 pub(crate) const NEEDS_YOU: &str = "needs you";
 pub(crate) const WORKING: &str = "working";
 pub(crate) const IDENTITY_UNLOCKED: &str = "Identity unlocked";
@@ -41,6 +42,11 @@ pub(crate) fn needs_you(count: usize) -> String {
 /// Counts the sessions with a turn in progress.
 pub(crate) fn working(count: usize) -> String {
     format!("{count} {WORKING}")
+}
+
+pub(crate) fn builds_running(count: usize) -> String {
+    let noun = if count == 1 { "build" } else { "builds" };
+    format!("{count} {noun} running")
 }
 
 /// Counts subagents still working for sessions whose own agent is done.

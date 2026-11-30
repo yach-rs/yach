@@ -50,36 +50,41 @@
         ];
 
         rustNativeLinuxDeps = with pkgs; [
+          # bus
           dbus
+          # graphics
+          libx11
+          libxcb
+          wayland
+          wayland.dev
+          vulkan-loader
+          # keyboard
+          libxkbcommon
+          libxkbcommon.dev
+          # usb
+          udev
+          udev.dev
+          # fonts
           fontconfig
           fontconfig.dev
           freetype
           freetype.dev
-          udev
-          udev.dev
-          wayland
-          wayland.dev
-          libx11
-          libxcb
-          libxkbcommon
-          libxkbcommon.dev
-          vulkan-loader
+          # notifications
+          libayatana-appindicator
         ];
 
         rustNativeDeps = rustNativeCommonDeps ++ pkgs.lib.optionals isLinux rustNativeLinuxDeps;
 
-        commonPkgConfigPath = pkgs.lib.makeSearchPath "lib/pkgconfig" (
-          with pkgs;
-          [
-            libxkbcommon.dev
-          ]
-        );
+        linuxRuntimeLibraryPath = pkgs.lib.makeLibraryPath rustNativeLinuxDeps;
 
-        linuxRuntimeLibraryPath = pkgs.lib.makeLibraryPath (
-          rustNativeLinuxDeps ++ [ pkgs.libayatana-appindicator ]
-        );
+        # commonPkgConfigPath = pkgs.lib.makeSearchPath "lib/pkgconfig" (
+        #   with pkgs;
+        #   [
+        #     libxkbcommon.dev
+        #   ]
+        # );
 
-        # if a shell is spawned, grab the right shell for the user and wrap it
+        # Grab the right shell for the user and wrap it
         shellWrapper = pkgs.writeShellScript "nix-develop-shell" ''
           exec "''${SHELL}" -i
         '';
@@ -93,10 +98,10 @@
           RUST_SRC_PATH = "${rustToolchain}/lib/rustlib/src/rust/library";
 
           # PKG_CONFIG_PATH = commonPkgConfigPath + pkgs.lib.optionalString isLinux ":${linuxPkgConfigPath}";
-          PKG_CONFIG_PATH = commonPkgConfigPath;
+          # PKG_CONFIG_PATH = commonPkgConfigPath;
 
           shellHook = ''
-            # Add gcc libs for native node modules and runtime libraries
+            # Native modules and runtime libraries
             ${pkgs.lib.optionalString isLinux ''
               export LD_LIBRARY_PATH="${pkgs.stdenv.cc.cc.lib}/lib:${linuxRuntimeLibraryPath}:$LD_LIBRARY_PATH"
             ''}
@@ -104,7 +109,7 @@
             # Wayland NVidia support/workaround
             export WEBKIT_DISABLE_DMABUF_RENDERER="1"
 
-            # TLS support for WebKit (needed for HTTPS requests in Tauri webview)
+            # OS level env vars
             ${pkgs.lib.optionalString isLinux ''
               export XDG_DATA_DIRS="${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:$XDG_DATA_DIRS"
               export GIO_MODULE_DIR="${pkgs.glib-networking}/lib/gio/modules"

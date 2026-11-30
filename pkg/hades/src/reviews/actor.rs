@@ -61,9 +61,10 @@ impl ReviewsActor {
                 fields,
                 task_schema_id,
                 allow_parent,
+                finalization_message,
             } if binding.is_none() => {
                 let schema = self
-                    .save_schema(id, name, fields, task_schema_id, allow_parent)
+                    .save_schema(id, name, fields, task_schema_id, allow_parent, finalization_message)
                     .await?;
                 Ok(ReviewResponse::ReviewSchemaSaved { schema })
             }

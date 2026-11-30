@@ -309,6 +309,11 @@ impl ChatPage {
 
     pub(super) fn render_tabs(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let border = cx.theme().border;
+        let builds = self
+            .workshop_domains
+            .as_ref()
+            .and_then(|domains| domains.store.running_builds())
+            .and_then(Result::ok);
         let mut tabs = div()
             .id("chat-tabs-scroll")
             .h_full()
@@ -328,22 +333,21 @@ impl ChatPage {
                 .to_owned();
             let selected = self.tabs.settings.selected_tab == Some(id);
             let live = self.session_facts.get(&id);
-            let status = live
-                .and_then(|item| {
-                    if item.has_pending {
-                        Some((cx.theme().yellow, labels::STATUS_DECISION))
-                    } else if item.turn_active {
-                        Some((cx.theme().cyan, labels::STATUS_WORKING))
-                    } else if item.live_subagents > 0 {
-                        Some((cx.theme().magenta, labels::STATUS_SUBAGENTS))
-                    } else {
-                        None
-                    }
-                })
-                .or_else(|| {
-                    (live.is_none() && session.is_some_and(|session| session.active_turn))
-                        .then_some((cx.theme().cyan, labels::STATUS_WORKING))
-                });
+            let working = live.map_or_else(
+                || session.is_some_and(|session| session.active_turn),
+                |item| item.turn_active,
+            );
+            let status = if live.is_some_and(|item| item.has_pending) {
+                Some((cx.theme().yellow, labels::STATUS_DECISION))
+            } else if working {
+                Some((cx.theme().cyan, labels::STATUS_WORKING))
+            } else if builds.as_ref().is_some_and(|builds| builds.sessions.contains(&id)) {
+                Some((cx.theme().blue, labels::STATUS_BUILDING))
+            } else if live.is_some_and(|item| item.live_subagents > 0) {
+                Some((cx.theme().magenta, labels::STATUS_SUBAGENTS))
+            } else {
+                None
+            };
             let drag = TabDrag {
                 id,
                 title: title.clone(),

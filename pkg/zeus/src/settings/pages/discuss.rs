@@ -1,12 +1,15 @@
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, IntoElement, Render, Subscription, Task, Window, div, px};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _};
+use gpui::{App, Context, Div, Entity, IntoElement, Render, Subscription, Task, Window, div, px};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _,
+    select::{SearchableVec, Select, SelectEvent, SelectState},
+};
 use serde_json::{Value, json};
 use tokio::{runtime::Handle, sync::oneshot};
 
-use super::discuss_provider::{ProviderEditEvent, ProviderEditor};
+use super::discuss_provider::{ProviderEditEvent, ProviderEditor, discovered_provider};
 use aves::bus::BusRpcContext;
 use corv::{
     DiscussSettings, ListProvidersInput, ProviderRuntimeState, ProviderRuntimeStatus, RemoveProviderInput,
@@ -16,12 +19,13 @@ use corv::{
 
 use crate::settings::{
     edit::read_section,
-    pages::types::{AreaView, action, hint},
+    pages::types::{AreaView, action, hint, labeled},
 };
+use crate::components::{layout, model_menu::OptionChoice};
 use hades::utils::acp_registry;
 use hades::utils::error::YachError;
 use {
-    crate::application::theme::ticket_heading, crate::components::Button, crate::components::ProviderMark,
+    crate::components::Button, crate::components::ProviderMark,
     crate::labels::discuss_settings as labels,
 };
 
@@ -32,6 +36,14 @@ enum LoadState {
     Failed(Arc<YachError>),
     Ready,
 }
+
+#[derive(Clone, PartialEq)]
+enum ProviderChoice {
+    Catalog(String),
+    Custom,
+}
+
+type CatalogSelect = SelectState<SearchableVec<OptionChoice<ProviderChoice>>>;
 
 struct DiscussArea {
     load: LoadState,
@@ -48,6 +60,10 @@ struct DiscussArea {
     action_error: Option<Arc<YachError>>,
     warnings: Vec<String>,
     provider_editor: Option<Entity<ProviderEditor>>,
+    editing_installed: Option<String>,
+    registry: Option<Arc<acp_registry::Registry>>,
+    catalog: Option<(Entity<CatalogSelect>, Subscription)>,
+    catalog_feedback: Option<&'static str>,
     _provider_editor_subscription: Option<Subscription>,
     _acp_registry: Task<()>,
     runtime: Handle,
@@ -71,8 +87,15 @@ impl DiscussArea {
             action_error: None,
             warnings: Vec::new(),
             provider_editor: None,
+            editing_installed: None,
+            registry: None,
+            catalog: None,
+            catalog_feedback: None,
             _provider_editor_subscription: None,
-            _acp_registry: crate::utils::bus_watch::follow_acp_registry(cx, |_, _| {}),
+            _acp_registry: crate::utils::bus_watch::follow_acp_registry(cx, |this, registry| {
+                this.registry = Some(registry);
+                this.catalog = None;
+            }),
             runtime: runtime.clone(),
             context,
         };
@@ -94,6 +117,7 @@ impl DiscussArea {
                     match result {
                         Ok(settings) => {
                             this.settings_cache = Some(settings);
+                            this.catalog = None;
                             this.load = LoadState::Ready;
                         }
                         Err(error) => this.load = LoadState::Failed(Arc::new(error)),
@@ -118,8 +142,12 @@ impl DiscussArea {
         // Rows render with bundled marks at once; registry marks appear when the cached registry is read.
         let registry = runtime.spawn(acp_registry::load());
         cx.spawn(async move |weak, app| {
-            if registry.await.is_ok_and(|loaded| loaded.is_ok()) {
-                let _ = weak.update(app, |_, cx| cx.notify());
+            if let Ok(Ok(registry)) = registry.await {
+                let _ = weak.update(app, |this, cx| {
+                    this.registry = Some(registry);
+                    this.catalog = None;
+                    cx.notify();
+                });
             }
         })
         .detach();
@@ -153,11 +181,74 @@ impl DiscussArea {
                 this.settings_cache = Some(settings.clone());
                 this.providers = providers.clone();
                 this.provider_error = None;
+                this.close_editor();
                 cx.notify();
             }
         });
         self.provider_editor = Some(editor);
         self._provider_editor_subscription = Some(subscription);
+    }
+
+    fn close_editor(&mut self) {
+        self.provider_editor = None;
+        self._provider_editor_subscription = None;
+        self.editing_installed = None;
+        self.catalog = None;
+        self.catalog_feedback = None;
+    }
+
+    fn choose_provider(&mut self, choice: &ProviderChoice, cx: &mut Context<Self>) {
+        if self.editor_busy(cx) || self.lifecycle_in_flight || self.removal_in_flight {
+            return;
+        }
+        self.provider_editor = None;
+        self._provider_editor_subscription = None;
+        self.editing_installed = None;
+        self.catalog_feedback = None;
+        match choice {
+            ProviderChoice::Custom => self.open_provider_editor(
+                String::new(),
+                json!({"name":"","command":"","args":[],"env":[],"application_mcp_enabled":false}),
+                cx,
+            ),
+            ProviderChoice::Catalog(id) => {
+                let entry = self.registry.as_ref().and_then(|registry| registry.agent(id));
+                let Some(acp_registry::Availability::Launchable { launch, .. }) = entry.map(|entry| &entry.availability)
+                else {
+                    self.catalog_feedback = Some(labels::CATALOG_NOT_LAUNCHABLE);
+                    cx.notify();
+                    return;
+                };
+                match serde_json::to_value(discovered_provider(launch)) {
+                    Ok(value) => self.open_provider_editor(id.clone(), value, cx),
+                    Err(_) => self.catalog_feedback = Some(labels::PROVIDER_DEFINITION_INVALID),
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn catalog_select(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<CatalogSelect> {
+        if let Some((select, _)) = &self.catalog {
+            return select.clone();
+        }
+        let mut choices: Vec<_> = self.registry.iter().flat_map(|registry| registry.agents()).filter(|entry| {
+            !self.settings_cache.as_ref().is_some_and(|settings| settings.agents.contains_key(&entry.id))
+        }).map(|entry| OptionChoice {
+            value: ProviderChoice::Catalog(entry.id.clone()),
+            label: acp_registry::display_name(&entry.id)
+                .map(crate::labels::providers::provider_name)
+                .unwrap_or_else(|| entry.id.clone()).into(),
+        }).collect();
+        choices.push(OptionChoice { value: ProviderChoice::Custom, label: labels::CUSTOM_PROVIDER.into() });
+        let select = cx.new(|cx| SelectState::new(SearchableVec::new(choices), None, window, cx).searchable(true));
+        let subscription = cx.subscribe(&select, |this, _, event, cx| {
+            if let SelectEvent::Confirm(Some(choice)) = event {
+                this.choose_provider(choice, cx);
+            }
+        });
+        self.catalog = Some((select.clone(), subscription));
+        select
     }
 
     fn set_provider_running(&mut self, name: String, running: bool, cx: &mut Context<Self>) {
@@ -236,6 +327,7 @@ impl DiscussArea {
                     match removal {
                         Ok(output) => {
                             this.removing = None;
+                            this.close_editor();
                             this.warnings = output
                                 .warnings
                                 .into_iter()
@@ -270,7 +362,7 @@ impl DiscussArea {
 }
 
 impl Render for DiscussArea {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match &self.load {
             LoadState::Loading => return div().child(labels::LOADING),
             LoadState::Failed(error) => {
@@ -288,23 +380,50 @@ impl Render for DiscussArea {
             }
             LoadState::Ready => (),
         }
-        let mut root = div().w_full().flex().flex_col().gap(px(16.0));
-        root = root.child(div().flex().flex_row().items_center().justify_between().gap(px(16.0)).child(ticket_heading(labels::PROVIDERS)).child(Button::new("discuss-provider-add").label(labels::ADD_PROVIDER).on_click(cx.listener(|this, _, _, cx| {
-            let value = json!({"type":"stdio","name":"","command":"","args":[],"env":[],"meta":null,"default_session_config":null,"application_mcp_enabled":false,"workspace_copy_sources":null});
-            this.open_provider_editor(String::new(), value, cx);
-            cx.notify();
-        }))));
-        if let Some(editor) = &self.provider_editor {
-            let editor_view: AreaView = editor.clone().into();
-            root = root.child(
-                div()
-                    .w_full()
-                    .p(px(16.0))
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .child(editor_view),
-            );
-        }
+        let installed = self.installed_providers(cx);
+        let catalog = self.catalog_select(window, cx);
+        let new_provider = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(labeled(
+                labels::ADD_FROM_CATALOG,
+                Select::new(&catalog)
+                    .placeholder(labels::SELECT_PROVIDER)
+                    .disabled(self.editor_busy(cx) || self.lifecycle_in_flight || self.removal_in_flight),
+                cx,
+            ))
+            .children(self.registry.is_none().then(|| hint(labels::CATALOG_UNAVAILABLE, cx)))
+            .children(self.catalog_feedback.map(|message| hint(message, cx)))
+            .children(self.editing_installed.is_none().then(|| self.editor_panel(cx)).flatten());
+        layout::settings_page(
+            [
+                layout::settings_section(labels::PROVIDERS, None, installed, cx),
+                layout::settings_section(labels::NEW_PROVIDERS, None, new_provider, cx),
+            ],
+            cx,
+        )
+    }
+}
+
+impl DiscussArea {
+    fn editor_busy(&self, cx: &App) -> bool {
+        self.provider_editor.as_ref().is_some_and(|editor| editor.read(cx).is_saving())
+    }
+
+    fn editor_panel(&self, cx: &Context<Self>) -> Option<Div> {
+        Some(div().border_t_1().border_color(cx.theme().border).pt_3().child(self.provider_editor.clone()?).child(
+            action(Button::new("discuss-provider-cancel").outline().label(labels::CANCEL)
+                .disabled(self.editor_busy(cx))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.close_editor();
+                    cx.notify();
+                }))),
+        ))
+    }
+
+    fn installed_providers(&self, cx: &Context<Self>) -> Div {
+        let mut root = div().w_full().flex().flex_col().gap_2();
         if let Some(error) = &self.provider_error {
             root = root.child(
                 div()
@@ -331,14 +450,16 @@ impl Render for DiscussArea {
             let mut row = div()
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
-                .child(ProviderMark::new(
+                .gap_2();
+            let identity = div().flex().flex_col().gap_1().child(ProviderMark::new(
                     acp_registry::icon(&name),
                     acp_registry::display_name(&name)
                         .map(crate::labels::providers::provider_name)
                         .unwrap_or_else(|| name.clone()),
                 ))
-                .child(labels::provider_status(status));
+                .child(crate::application::theme::mono_text(name.clone()))
+                .child(hint(labels::provider_status(status), cx));
+            let mut header = div().flex().flex_wrap().items_center().justify_between().gap_2().child(identity);
             if let Some(failure) = &provider.last_failure {
                 row = row.child(labels::provider_failure(&failure.message));
             }
@@ -393,12 +514,34 @@ impl Render for DiscussArea {
                 let runtime_name = name.clone();
                 let edit_name = name.clone();
                 let remove_name = name.clone();
-                row = row.child(
-                    action(
+                let editing = self.editing_installed.as_deref() == Some(name.as_str());
+                header = header.child(
+                    div().flex().flex_wrap().items_center().gap_2()
+                    .child(
+                        Button::new(labels::provider_control_id(&name, "edit"))
+                            .outline()
+                            .label(if editing { labels::CLOSE_PROVIDER } else { labels::EDIT_PROVIDER })
+                            .disabled(self.lifecycle_in_flight || self.editor_busy(cx))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if editing {
+                                    this.close_editor();
+                                } else if let Some(value) = this.settings_cache.as_ref()
+                                    .and_then(|settings| settings.agents.get(&edit_name))
+                                    .and_then(|provider| serde_json::to_value(provider).ok())
+                                {
+                                    this.close_editor();
+                                    this.editing_installed = Some(edit_name.clone());
+                                    this.open_provider_editor(edit_name.clone(), value, cx);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
                         Button::new(labels::provider_control_id(&name, "runtime"))
+                            .outline()
                             .label(if stopped { labels::START } else { labels::STOP })
                             .disabled(
-                                self.provider_error.is_some() || self.lifecycle_in_flight || self.removal_in_flight,
+                                self.provider_error.is_some() || self.lifecycle_in_flight || self.removal_in_flight || self.editor_busy(cx),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if stopped {
@@ -411,25 +554,10 @@ impl Render for DiscussArea {
                             })),
                     )
                     .child(
-                        Button::new(labels::provider_control_id(&name, "edit"))
-                            .label(labels::EDIT_PROVIDER)
-                            .disabled(self.lifecycle_in_flight)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(value) = this
-                                    .settings_cache
-                                    .as_ref()
-                                    .and_then(|settings| settings.agents.get(&edit_name))
-                                    .and_then(|provider| serde_json::to_value(provider).ok())
-                                {
-                                    this.open_provider_editor(edit_name.clone(), value, cx);
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
                         Button::new(labels::provider_control_id(&name, "remove"))
+                            .outline()
                             .label(labels::REMOVE_PROVIDER)
-                            .disabled(self.lifecycle_in_flight)
+                            .disabled(self.lifecycle_in_flight || self.editor_busy(cx))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.stopping = None;
                                 this.removing = Some(remove_name.clone());
@@ -438,7 +566,22 @@ impl Render for DiscussArea {
                     ),
                 );
             }
-            root = root.child(row);
+            root = root.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_3()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .child(header)
+                    .child(row)
+                    .children(
+                        self.provider_editor.as_ref().filter(|_| {
+                            self.editing_installed.as_deref() == Some(provider.provider_name.as_str())
+                        }).and_then(|_| self.editor_panel(cx)),
+                    ),
+            );
         }
         if let Some(error) = &self.action_error {
             root = root.child(
@@ -462,6 +605,6 @@ impl Render for DiscussArea {
 }
 
 /// Builds the retained Discuss settings view.
-pub(super) fn view(cx: &mut App, runtime: &Handle, context: BusRpcContext) -> AreaView {
+pub(in crate::settings) fn view(cx: &mut App, runtime: &Handle, context: BusRpcContext) -> AreaView {
     cx.new(|cx| DiscussArea::new(runtime, context, cx)).into()
 }

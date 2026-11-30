@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -32,9 +31,7 @@ type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 type BoxedCloseHandler = Box<dyn Fn(&mut Window, &mut App)>;
 
 /// Visual order of the sections. Desktop has no section of its own: Notifications shows it.
-pub(super) const ORDER: [Area; 6] = [
-    super::flow::AREA,
-    Area::Discuss,
+pub(super) const ORDER: [Area; 4] = [
     super::terminal::AREA,
     super::appearance::AREA,
     super::notifications::AREA,
@@ -52,9 +49,9 @@ pub(crate) struct ApplicationSettings {
     close: CloseHandler,
     focus_handle: FocusHandle,
     scroll_handle: ScrollHandle,
-    anchors: [ScrollAnchor; 7],
-    expanded: [bool; 7],
-    areas: [AnyView; 7],
+    anchors: [ScrollAnchor; 5],
+    expanded: [bool; 5],
+    areas: [AnyView; 5],
 }
 
 impl ApplicationSettings {
@@ -62,7 +59,7 @@ impl ApplicationSettings {
     pub(crate) fn new(
         cx: &mut Context<Self>,
         close: impl Fn(&mut Window, &mut App) + 'static,
-        areas: [AreaView; 7],
+        areas: [AreaView; 5],
     ) -> Self {
         let focus_handle = cx.focus_handle();
         let scroll_handle = ScrollHandle::default();
@@ -72,7 +69,7 @@ impl ApplicationSettings {
             focus_handle,
             anchors: std::array::from_fn(|_| ScrollAnchor::for_handle(scroll_handle.clone())),
             scroll_handle,
-            expanded: [false; 7],
+            expanded: [false; 5],
             areas,
         }
     }
@@ -160,7 +157,6 @@ pub(crate) struct SettingsInputs {
     pub(crate) notifications: watch::Receiver<bool>,
     pub(crate) notification_routes: watch::Receiver<NotificationRouteSettings>,
     pub(crate) appearance: watch::Receiver<AppearanceSettings>,
-    pub(crate) data_dir: PathBuf,
     pub(crate) credential_owner: Arc<CredentialOwner>,
     pub(crate) credential_service: Arc<dyn tyto::MessagingRuntimeService>,
     pub(crate) credential_supply: CredentialSupplyState,
@@ -301,7 +297,7 @@ fn build(
     notification_writer: impl Fn(bool) -> SaveFuture + Send + Sync + 'static,
     context: BusRpcContext,
     scroll_handle: ScrollHandle,
-) -> ([AreaView; 7], BoxedCloseHandler) {
+) -> ([AreaView; 5], BoxedCloseHandler) {
     let accounts = super::accounts::view(
         cx,
         &inputs.runtime,
@@ -324,15 +320,7 @@ fn build(
             inputs.notifications,
             notification_writer,
         ),
-        super::flow::view(
-            cx,
-            &inputs.runtime,
-            context.clone(),
-            &inputs.data_dir,
-            &inputs.application,
-        ),
         super::appearance::view(cx, &inputs.runtime, context.clone(), inputs.appearance),
-        super::discuss::view(cx, &inputs.runtime, context.clone()),
         accounts.into(),
         super::terminal::view(cx, &inputs.runtime, context.clone()),
         super::notifications::view(cx, &inputs.runtime, context.clone(), inputs.notification_routes),

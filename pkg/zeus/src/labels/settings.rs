@@ -1,13 +1,11 @@
 pub(crate) const TITLE: &str = "Settings";
 pub(crate) const CLOSE_WITH_ESCAPE: &str = "Close · Esc";
 pub(crate) const DESKTOP: &str = "Desktop";
-pub(crate) const FLOW: &str = "Tickets";
 pub(crate) const APPEARANCE: &str = "Appearance";
 pub(crate) const TYPOGRAPHY_CUSTOM: &str = "Custom";
 pub(crate) const TYPOGRAPHY_HEADER_FONT: &str = "Header font";
 pub(crate) const TYPOGRAPHY_BODY_FONT: &str = "Body font";
 pub(crate) const TYPOGRAPHY_CODE_FONT: &str = "Code font";
-pub(crate) const DISCUSS: &str = "Chat";
 pub(crate) const TERMINAL_TITLE: &str = "Terminal";
 pub(crate) const TERMINAL_SHOW_STATUS_BAR: &str = "Show status bar";
 pub(crate) const TERMINAL_SHOW_STATUS_BAR_HINT: &str = "Show the status bar while Terminal is open.";

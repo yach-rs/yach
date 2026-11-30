@@ -350,7 +350,9 @@ impl Actor {
                     self.await_build_result(request, &mut work.operations);
                     return;
                 }
-                TicketRequestPayload::ListBuildRuns { .. } | TicketRequestPayload::ReadBuildRun { .. } => {
+                TicketRequestPayload::ListBuildRuns { .. }
+                | TicketRequestPayload::ReadBuildRun { .. }
+                | TicketRequestPayload::ListRunningBuilds => {
                     self.read_build_runs(request, &mut work.operations);
                     return;
                 }
@@ -494,9 +496,9 @@ impl Actor {
                 TicketRequestPayload::SetBuildGrant { .. }
                 | TicketRequestPayload::ClearBuildGrant { .. }
                 | TicketRequestPayload::ListBuildGrants { .. } => unreachable!(),
-                TicketRequestPayload::ListBuildRuns { .. } | TicketRequestPayload::ReadBuildRun { .. } => {
-                    unreachable!()
-                }
+                TicketRequestPayload::ListBuildRuns { .. }
+                | TicketRequestPayload::ReadBuildRun { .. }
+                | TicketRequestPayload::ListRunningBuilds => unreachable!(),
                 TicketRequestPayload::RunBuildAsUser { .. }
                 | TicketRequestPayload::AttributedRunBuild { .. }
                 | TicketRequestPayload::ExecutorRunBuild { .. }
@@ -581,6 +583,7 @@ impl Actor {
                 TicketRequestPayload::StartInteractiveSession { .. } => unreachable!(),
                 TicketRequestPayload::ListPermissionSets => Ok(TicketResponse::PermissionSetsListed {
                     permission_sets: self.capabilities().list_permission_sets().await?,
+                    references: self.capabilities().global_references().await?,
                 }),
                 TicketRequestPayload::AddPermissionSet { id, name } => {
                     let permission_set = self.capabilities().add_permission_set(id, name).await?;

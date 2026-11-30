@@ -6,6 +6,7 @@ mod machine_management;
 mod machine_name;
 mod manage;
 mod refined_terrain;
+mod permissions;
 mod review_schemas;
 mod rooms;
 mod stages_room;
@@ -49,15 +50,18 @@ pub(crate) enum WorkshopDestination {
     Researcher(WorkshopRoom),
     Tasks(TaskSegment),
     ReviewSchemas,
+    Permissions,
     /// Context → Global workbooks or Ticket workbooks.
     Workbooks(WorkbookSegment),
     Team(TeamSegment),
     App,
     VaultSettings,
+    MachineSettings,
+    Providers,
 }
 
 impl WorkshopDestination {
-    pub(crate) const DEFAULT: Self = Self::Researcher(WorkshopRoom::Stages);
+    pub(crate) const DEFAULT: Self = Self::Team(TeamSegment::Teams);
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -69,6 +73,7 @@ enum Lens {
 }
 
 const LENSES: [(Lens, &str, &str, TabIcon); 4] = [
+    (Lens::App, "workshop-app", labels::APP, TabIcon::Manage),
     (Lens::Work, "workshop-work", labels::WORK, TabIcon::Changes),
     (
         Lens::Context,
@@ -82,18 +87,16 @@ const LENSES: [(Lens, &str, &str, TabIcon); 4] = [
         labels::MACHINES,
         TabIcon::Machines,
     ),
-    (Lens::App, "workshop-app", labels::APP, TabIcon::Manage),
 ];
 
 impl WorkshopDestination {
     fn lens(self) -> Lens {
         match self {
-            Self::App => Lens::App,
+            Self::App | Self::Team(_) | Self::Permissions | Self::Providers => Lens::App,
             Self::VaultSettings
             | Self::Workbooks(_)
-            | Self::Team(TeamSegment::Responses)
             | Self::Researcher(WorkshopRoom::Context) => Lens::Context,
-            Self::Researcher(WorkshopRoom::Terrain | WorkshopRoom::Build) => Lens::Machines,
+            Self::Researcher(WorkshopRoom::Terrain) | Self::MachineSettings => Lens::Machines,
             _ => Lens::Work,
         }
     }
@@ -145,18 +148,30 @@ pub(crate) enum WorkshopPageEvent {
 }
 
 /// Content views in their keyboard order within each lens.
-const TABS: [(&str, &str, TabIcon, WorkshopDestination); 10] = [
+const TABS: [(&str, &str, TabIcon, WorkshopDestination); 15] = [
     (
         "workshop-phases",
         labels::PHASES,
         TabIcon::Changes,
-        WorkshopDestination::DEFAULT,
+        WorkshopDestination::Researcher(WorkshopRoom::Stages),
     ),
     (
         "workshop-teams",
         labels::TEAM_TEAMS,
-        TabIcon::Changes,
+        TabIcon::Manage,
         WorkshopDestination::Team(TeamSegment::Teams),
+    ),
+    (
+        "workshop-agents",
+        labels::TEAM_AGENTS,
+        TabIcon::Manage,
+        WorkshopDestination::Team(TeamSegment::Agents),
+    ),
+    (
+        "workshop-skills",
+        labels::TEAM_SKILLS,
+        TabIcon::Manage,
+        WorkshopDestination::Team(TeamSegment::Skills),
     ),
     (
         "workshop-task-lists",
@@ -179,7 +194,7 @@ const TABS: [(&str, &str, TabIcon, WorkshopDestination); 10] = [
     (
         "workshop-responses",
         labels::TEAM_RESPONSES,
-        TabIcon::Context,
+        TabIcon::Manage,
         WorkshopDestination::Team(TeamSegment::Responses),
     ),
     (
@@ -187,6 +202,18 @@ const TABS: [(&str, &str, TabIcon, WorkshopDestination); 10] = [
         labels::CONTEXT_VAULTS,
         TabIcon::Context,
         WorkshopDestination::Researcher(WorkshopRoom::Context),
+    ),
+    (
+        "workshop-permissions",
+        labels::PERMISSIONS,
+        TabIcon::Manage,
+        WorkshopDestination::Permissions,
+    ),
+    (
+        "workshop-providers",
+        crate::labels::discuss_settings::PROVIDERS_TAB,
+        TabIcon::Manage,
+        WorkshopDestination::Providers,
     ),
     (
         "workshop-vault-settings",
@@ -197,7 +224,7 @@ const TABS: [(&str, &str, TabIcon, WorkshopDestination); 10] = [
     (
         "workshop-builds",
         crate::labels::builds::BUILDS,
-        TabIcon::Machines,
+        TabIcon::Changes,
         WorkshopDestination::Researcher(WorkshopRoom::Build),
     ),
     (
@@ -205,6 +232,12 @@ const TABS: [(&str, &str, TabIcon, WorkshopDestination); 10] = [
         labels::MACHINES,
         TabIcon::Machines,
         WorkshopDestination::Researcher(WorkshopRoom::Terrain),
+    ),
+    (
+        "workshop-machine-settings",
+        crate::labels::settings::TITLE,
+        TabIcon::Machines,
+        WorkshopDestination::MachineSettings,
     ),
 ];
 
@@ -229,16 +262,21 @@ pub(crate) struct WorkshopPage {
     researcher_error: Option<String>,
     manage: manage::Manage,
     researcher_open: bool,
+    sonya_open: bool,
     content_lens_scroll: gpui::ScrollHandle,
     researcher_full: bool,
     on_lens: bool,
     app_provider: Option<String>,
     vault_settings: Option<gpui::AnyView>,
+    machine_settings: Option<gpui::AnyView>,
+    providers: Option<gpui::AnyView>,
     machine_name: Option<gpui::AnyView>,
     stages: stages_room::StagesRoom,
     builds: builds_room::BuildsRoom,
     tasks: tasks_room::TasksRoom,
     review_schemas: Option<Entity<review_schemas::ReviewSchemas>>,
+    permissions: Option<Entity<permissions::Permissions>>,
+    agent_permissions: Option<Entity<permissions::AgentPermissions>>,
     workbooks: Entity<workbooks_room::WorkbooksRoom>,
     team: rooms::TeamState,
     library_searches: [Option<(Entity<InputState>, Subscription)>; TABS.len()],
@@ -309,17 +347,22 @@ impl WorkshopPage {
             ),
             manage: manage::Manage::new(domains.clone(), chat_inputs, cx),
             researcher_open: true,
+            sonya_open: true,
             content_lens_scroll: gpui::ScrollHandle::default(),
             researcher_full: false,
             on_lens: false,
             app_provider: None,
             vault_settings: None,
+            machine_settings: None,
+            providers: None,
             machine_name: None,
             researcher_error: None,
             stages: stages_room::StagesRoom::default(),
             builds: builds_room::BuildsRoom::default(),
             tasks: Default::default(),
             review_schemas: None,
+            permissions: None,
+            agent_permissions: None,
             workbooks: cx.new(|cx| {
                 let mut room = workbooks_room::WorkbooksRoom::new(domains.clone(), order.clone(), workshop, cx);
                 room.refresh(cx);
@@ -333,7 +376,7 @@ impl WorkshopPage {
         };
         page.refresh_floor(cx);
         page.refresh_refined_projects(cx);
-        if matches!(page.selection, WorkshopDestination::Team(_)) {
+        if visible && matches!(page.selection, WorkshopDestination::App | WorkshopDestination::Team(_)) {
             page.refresh_team(cx);
         }
         page
@@ -364,8 +407,13 @@ impl WorkshopPage {
     ) {
         let previous = self.selection;
         self.selection = permitted_selection(selection, visible, unlocked_rooms);
-        if matches!(self.selection, WorkshopDestination::Team(_))
-            && (!self.active || !self.visible || !matches!(previous, WorkshopDestination::Team(_)))
+        if self.selection == WorkshopDestination::App && previous != self.selection {
+            self.sonya_open = true;
+            self.researcher_full = false;
+        }
+        if visible
+            && matches!(self.selection, WorkshopDestination::App | WorkshopDestination::Team(_))
+            && (!self.active || !self.visible || !matches!(previous, WorkshopDestination::App | WorkshopDestination::Team(_)))
         {
             self.refresh_team(cx);
         }
@@ -434,7 +482,10 @@ impl WorkshopPage {
 
     /// Which tab a destination belongs to.
     fn tab_of(selection: WorkshopDestination) -> usize {
-        let selection = Self::tab_destination(selection);
+        let selection = match selection {
+            WorkshopDestination::App => WorkshopDestination::Team(TeamSegment::Teams),
+            other => Self::tab_destination(other),
+        };
         TABS.iter()
             .position(|(_, _, _, target)| *target == selection)
             .unwrap_or_default()
@@ -442,9 +493,6 @@ impl WorkshopPage {
 
     fn tab_destination(selection: WorkshopDestination) -> WorkshopDestination {
         match selection {
-            WorkshopDestination::Team(TeamSegment::Agents | TeamSegment::Skills) => {
-                WorkshopDestination::Team(TeamSegment::Teams)
-            }
             WorkshopDestination::Tasks(_) => WorkshopDestination::Tasks(TaskSegment::Lists),
             WorkshopDestination::Workbooks(_) => WorkshopDestination::Workbooks(WorkbookSegment::Global),
             other => other,
@@ -507,10 +555,19 @@ impl WorkshopPage {
         let previous = self.selection;
         self.selection = selection;
         self.on_lens = false;
-        if matches!(selection, WorkshopDestination::Team(_)) && previous != selection {
+        if selection == WorkshopDestination::App {
+            self.sonya_open = true;
+        }
+        if previous.lens() != selection.lens() || selection == WorkshopDestination::App {
+            self.researcher_full = false;
+        }
+        if matches!(selection, WorkshopDestination::App | WorkshopDestination::Team(_)) && previous != selection {
             self.team.clear_selection();
         }
-        if matches!(selection, WorkshopDestination::Team(_)) && !matches!(previous, WorkshopDestination::Team(_)) {
+        if self.visible
+            && matches!(selection, WorkshopDestination::App | WorkshopDestination::Team(_))
+            && !matches!(previous, WorkshopDestination::App | WorkshopDestination::Team(_))
+        {
             self.refresh_team(cx);
         }
         if let WorkshopDestination::Workbooks(segment) = selection {
@@ -616,6 +673,7 @@ fn permitted_selection(
 ) -> WorkshopDestination {
     match selection {
         WorkshopDestination::App => selection,
+        WorkshopDestination::MachineSettings => selection,
         WorkshopDestination::Researcher(WorkshopRoom::Terrain) => selection,
         WorkshopDestination::Researcher(room)
             if room != WorkshopRoom::Tasks
@@ -627,14 +685,15 @@ fn permitted_selection(
         WorkshopDestination::Team(_)
         | WorkshopDestination::Tasks(_)
         | WorkshopDestination::ReviewSchemas
+        | WorkshopDestination::Permissions
+        | WorkshopDestination::Providers
         | WorkshopDestination::Workbooks(_)
         | WorkshopDestination::VaultSettings
             if visible =>
         {
             selection
         }
-        _ if visible && unlocked_rooms[room_index(WorkshopRoom::Stages)] => WorkshopDestination::DEFAULT,
-        _ => WorkshopDestination::Team(TeamSegment::default()),
+        _ => WorkshopDestination::DEFAULT,
     }
 }
 
@@ -658,13 +717,14 @@ impl Render for WorkshopPage {
                 None => icon_segment(id, label, lock_icon(), role, false, selected, first, cx),
             });
         }
-        let docked = current == Lens::App
+        let docked = (current == Lens::App && self.selection != WorkshopDestination::Providers)
             || (self.visible
                 && matches!(
                     self.selection,
                     WorkshopDestination::Team(_)
                         | WorkshopDestination::Tasks(_)
                         | WorkshopDestination::ReviewSchemas
+                        | WorkshopDestination::Permissions
                         | WorkshopDestination::Workbooks(_)
                         | WorkshopDestination::Researcher(WorkshopRoom::Stages)
                         | WorkshopDestination::Researcher(WorkshopRoom::Build)
@@ -672,11 +732,18 @@ impl Render for WorkshopPage {
                 ));
         let body = self.selected_body(window, cx);
         let toolbar = self.toolbar(cx);
-        let researcher = if self.visible && self.researcher_open && current != Lens::App {
-            self.manage.room = current.researcher();
-            Some(self.researcher_panel(window, cx))
-        } else {
-            None
+        let researcher = match current {
+            Lens::App if self.sonya_open => {
+                let body = self.render_app_chat(window, cx);
+                Some(self.chat_panel(body, window, cx))
+            }
+            Lens::App => None,
+            _ if self.visible && self.researcher_open => {
+                self.manage.room = current.researcher();
+                let body = self.render_manage(window, cx);
+                Some(self.chat_panel(body, window, cx))
+            }
+            _ => None,
         };
         let info = self.lens_info_bar(window, cx);
         let show_content = researcher.is_none() || !self.researcher_full;
@@ -685,7 +752,7 @@ impl Render for WorkshopPage {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .when(current != Lens::App, |view| view.pt_3())
+            .when(current != Lens::App || self.selection == WorkshopDestination::Providers, |view| view.pt_3())
             .when(docked, |view| view.flex().flex_col().pb(px(layout::PAGE_PADDING)))
             .when(!docked, |view| view.overflow_y_scroll())
             .child(body);
@@ -742,7 +809,13 @@ impl Render for WorkshopPage {
 
 impl WorkshopPage {
     pub(crate) fn toggle_researcher_chat(&mut self, cx: &mut Context<Self>) {
-        if !self.visible || self.selection.lens() == Lens::App {
+        if self.selection.lens() == Lens::App {
+            self.sonya_open = !self.sonya_open;
+            self.researcher_full = false;
+            cx.notify();
+            return;
+        }
+        if !self.visible {
             return;
         }
         self.researcher_open = !self.researcher_open;
@@ -770,6 +843,11 @@ impl WorkshopPage {
 
     fn lens_info_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let lens = self.selection.lens();
+        let show_chat_controls = if lens == Lens::App {
+            self.sonya_open
+        } else {
+            self.visible && self.researcher_open
+        };
         let identity = div()
             .flex()
             .items_center()
@@ -798,7 +876,10 @@ impl WorkshopPage {
                     .small()
                     .label(label)
                     .selected(!self.on_lens && Self::tab_destination(self.selection) == target)
-                    .disabled(!self.visible || destinations[position].is_none())
+                    .disabled(
+                        (!self.visible && target != WorkshopDestination::MachineSettings)
+                            || destinations[position].is_none(),
+                    )
                     .on_click(cx.listener(move |page, _, _, cx| page.select(target, cx)))
             });
         let bar = div()
@@ -821,10 +902,10 @@ impl WorkshopPage {
                     .track_scroll(&self.content_lens_scroll)
                     .children(views.map(|view| div().flex_none().child(view))),
             )
-            .when(lens == Lens::App || (self.visible && self.researcher_open), |bar| {
+            .when(show_chat_controls, |bar| {
                 bar.children(self.chat_controls(lens, window, cx))
             })
-            .when(lens != Lens::App && self.visible && self.researcher_open, |bar| {
+            .when(show_chat_controls, |bar| {
                 let (icon, label) = if self.researcher_full {
                     (IconName::Minimize, crate::labels::chat::CLOSE_FULLSCREEN)
                 } else {
@@ -842,23 +923,26 @@ impl WorkshopPage {
                         })),
                 )
             })
-            .when(lens == Lens::App || (self.visible && self.researcher_open), |bar| {
+            .when(show_chat_controls, |bar| {
                 bar.children(self.chat_reading_toggle(lens, cx))
             })
-            .when(lens != Lens::App && self.visible, |bar| {
+            .when(lens == Lens::App || self.visible, |bar| {
                 bar.child(
                     Button::new("workshop-researcher-chat")
                         .outline()
                         .label(labels::CHAT)
-                        .selected(self.researcher_open)
+                        .selected(if lens == Lens::App {
+                            self.sonya_open
+                        } else {
+                            self.researcher_open
+                        })
                         .on_click(cx.listener(|page, _, _, cx| page.toggle_researcher_chat(cx))),
                 )
             });
         layout::info_bar(bar, cx)
     }
 
-    fn researcher_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
-        let body = self.render_manage(window, cx);
+    fn chat_panel(&self, body: gpui::Div, window: &Window, cx: &Context<Self>) -> gpui::Div {
         let expanded = self.researcher_full;
         div()
             .flex()
@@ -918,7 +1002,7 @@ impl WorkshopPage {
             );
             return layout::settings_page(sections, cx);
         }
-        if !self.visible && self.selection != WorkshopDestination::App {
+        if !self.visible && !matches!(self.selection, WorkshopDestination::App | WorkshopDestination::MachineSettings) {
             return div()
                 .flex()
                 .flex_col()
@@ -933,23 +1017,48 @@ impl WorkshopPage {
                         })),
                 );
         }
+        let destination = if self.selection == WorkshopDestination::App && self.visible {
+            WorkshopDestination::Team(TeamSegment::Teams)
+        } else {
+            self.selection
+        };
         if matches!(
-            self.selection,
+            destination,
             WorkshopDestination::Team(_)
                 | WorkshopDestination::Tasks(_)
                 | WorkshopDestination::ReviewSchemas
+                | WorkshopDestination::Permissions
                 | WorkshopDestination::Researcher(WorkshopRoom::Stages | WorkshopRoom::Build)
         ) {
             self.prepare_library_search(window, cx);
         }
-        match self.selection {
+        match destination {
             WorkshopDestination::Team(segment) => {
                 if segment == TeamSegment::Teams {
                     self.sync_team_model_selects(window, cx);
                 }
+                if segment == TeamSegment::Agents {
+                    self.sync_agent_permissions(cx);
+                }
                 rooms::render_team(segment, self, cx)
             }
-            WorkshopDestination::App => self.render_app_chat(window, cx),
+            WorkshopDestination::App => div(),
+            WorkshopDestination::Providers => {
+                if self.providers.is_none()
+                    && let Some(domains) = &self.data.domains
+                {
+                    self.providers = Some(crate::settings::provider_preferences(cx, domains));
+                }
+                div().w_full().children(self.providers.clone())
+            }
+            WorkshopDestination::MachineSettings => {
+                if self.machine_settings.is_none()
+                    && let Some(domains) = &self.data.domains
+                {
+                    self.machine_settings = Some(crate::settings::ticket_preferences(cx, domains));
+                }
+                div().w_full().children(self.machine_settings.clone())
+            }
             WorkshopDestination::VaultSettings => {
                 if self.vault_settings.is_none()
                     && let Some(domains) = &self.data.domains
@@ -959,6 +1068,15 @@ impl WorkshopPage {
                 div().w_full().children(self.vault_settings.clone())
             }
             WorkshopDestination::Tasks(segment) => tasks_room::render_tasks_room(segment, self, cx),
+            WorkshopDestination::Permissions => {
+                if self.permissions.is_none()
+                    && let (Some(domains), Some(search)) = (self.data.domains.clone(), self.library_search().cloned())
+                {
+                    let order = self.order.clone();
+                    self.permissions = Some(cx.new(|cx| permissions::Permissions::new(domains, search, order, cx)));
+                }
+                div().flex_1().min_h_0().flex().flex_col().children(self.permissions.clone())
+            }
             WorkshopDestination::ReviewSchemas => {
                 if self.review_schemas.is_none()
                     && let (Some(domains), Some(search)) = (self.data.domains.clone(), self.library_search().cloned())
@@ -1083,8 +1201,6 @@ impl WorkshopPage {
     /// The cards of the open lens's list, saved under its own key.
     fn library_cards(&self) -> library::Cards {
         let key = match self.selection {
-            WorkshopDestination::Team(TeamSegment::Agents) => "workshop-agents",
-            WorkshopDestination::Team(TeamSegment::Skills) => "workshop-skills",
             WorkshopDestination::Tasks(TaskSegment::Schemas) => "workshop-task-schemas",
             _ => TABS[Self::tab_of(self.selection)].0,
         };

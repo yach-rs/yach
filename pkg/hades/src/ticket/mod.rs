@@ -55,7 +55,10 @@ pub use messages::AuthorizeRemoteBuildInput;
 pub use messages::{
     BuildGrantsListedOutput, ClearBuildGrantInput, ListBuildGrantsInput, SetBuildGrantInput, dispatch_list_build_grants,
 };
-pub use messages::{BuildRunReadOutput, ListBuildRunsInput, ReadBuildRunInput, RunBuildAsUserInput};
+pub use messages::{
+    BuildRunReadOutput, ListBuildRunsInput, ListRunningBuildsInput, ReadBuildRunInput, RunBuildAsUserInput,
+    RunningBuildsListedOutput,
+};
 pub use messages::{CreateTicketInput, dispatch_create_ticket};
 pub use messages::{ListTicketsInput, dispatch_list_tickets};
 pub use messages::{RefreshStageBaseInput, dispatch_refresh_stage_base};
@@ -74,6 +77,14 @@ pub use types::{
 pub(crate) use values::canvas_fields;
 
 pub use capabilities::CapabilitySubject;
+pub use capabilities::{PermissionEffect, PermissionOperation, PermissionRule, PermissionSet};
+pub use messages::{
+    AddPermissionSetInput, ListPermissionSetsInput, PermissionSetsListedOutput, ResolveCapabilityAssignmentInput,
+    ResolveProjectCapabilitiesInput, SetCapabilityAssignmentInput, SetGlobalCapabilityReferencesInput,
+    SetPermissionRulesInput, dispatch_add_permission_set, dispatch_list_permission_sets,
+    dispatch_resolve_capability_assignment, dispatch_resolve_project_capabilities, dispatch_set_capability_assignment,
+    dispatch_set_global_capability_references, dispatch_set_permission_rules,
+};
 pub use domain::{TicketDomain, TicketSudoService};
 pub use messages::ReadPublicationContextInput;
 pub use messages::{

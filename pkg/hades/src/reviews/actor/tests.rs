@@ -365,6 +365,7 @@ async fn finalization_creates_only_fix_tasks_on_an_unconfigured_phase() {
             }],
             Some(id),
             false,
+            Some(crate::reviews::ReviewFinalizationMessage::Prompt("Address the fixes.".into())),
         )
         .await
         .unwrap();
@@ -382,9 +383,13 @@ async fn finalization_creates_only_fix_tasks_on_an_unconfigured_phase() {
         .await
         .unwrap();
     actor
-        .save_schema(Some(schema.id), "UI".into(), vec![], None, false)
+        .save_schema(Some(schema.id), "UI".into(), vec![], None, false, None)
         .await
         .unwrap();
+    assert_eq!(
+        review.schema.as_ref().and_then(|schema| schema.finalization_message.as_ref()),
+        Some(&crate::reviews::ReviewFinalizationMessage::Prompt("Address the fixes.".into())),
+    );
     conn.execute(
         "INSERT INTO todo_schema_revisions VALUES (?1, 2, '[]', ?2, 0)",
         (key.as_str(), r#"{"type":"object","required":["newField"]}"#),
@@ -467,7 +472,7 @@ async fn deferred_tree_is_adjudicated_by_root_without_child_verdicts() {
     let (_dir, actor, _events) = setup().await;
     let root = create(&actor, "ticket", vec![]).await;
     let schema = actor
-        .save_schema(None, "Child".into(), vec![], None, true)
+        .save_schema(None, "Child".into(), vec![], None, true, None)
         .await
         .unwrap();
     let create_child = |parent| {
@@ -570,7 +575,7 @@ async fn only_root_written_and_adopted_fix_proposals_become_phase_tasks() {
     .await
     .unwrap();
     let schema = actor
-        .save_schema(None, "Tree".into(), vec![], Some(task_schema), true)
+        .save_schema(None, "Tree".into(), vec![], Some(task_schema), true, None)
         .await
         .unwrap();
     let create_review = |parent| {
@@ -692,7 +697,7 @@ async fn finding_schema_validates_locations_and_refuses_caller_reviewer_identity
     })
     .collect();
     let schema = actor
-        .save_schema(None, "Structured".into(), fields, None, false)
+        .save_schema(None, "Structured".into(), fields, None, false, None)
         .await
         .unwrap();
     let review = actor

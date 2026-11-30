@@ -313,7 +313,7 @@ impl DomainServices {
             discuss: None,
             workshop: None,
             enclave: Some(hades::enclave::rootless_test_service(&runtime)),
-            store: SharedProjects::start(requests.clone(), runtime.clone(), broadcasts.subscribe()),
+            store: SharedProjects::start(requests.clone(), runtime.clone(), broadcasts.subscribe(), None),
             requests,
             runtime,
             roots: ProfileRoots::new(Default::default(), Default::default()),
@@ -340,7 +340,6 @@ pub struct UserInterfaceInputs {
     pub(crate) keybinding_overrides: watch::Receiver<KeybindingOverridesSettings>,
     pub(crate) credential_owner: Arc<CredentialOwner>,
     pub(crate) credential_supply: CredentialSupplyState,
-    pub(crate) roots: ProfileRoots,
 }
 
 impl UserInterfaceInputs {
@@ -384,7 +383,7 @@ impl UserInterfaceInputs {
             workshop: Some(application.workshop_sudo_service()),
             enclave: Some(application.enclave_management_service()),
             runtime: runtime.clone(),
-            roots: roots.clone(),
+            roots,
             terminal_settings: terminal,
             subscribe: {
                 let application = Arc::clone(&application);
@@ -406,7 +405,6 @@ impl UserInterfaceInputs {
             keybinding_overrides,
             credential_owner,
             credential_supply,
-            roots,
         }
     }
 }
@@ -485,7 +483,6 @@ pub(crate) struct LiveSettingsSurfaceFactory {
     pub(crate) appearance: watch::Receiver<AppearanceSettings>,
     pub(crate) credential_owner: Arc<CredentialOwner>,
     pub(crate) credential_supply: CredentialSupplyState,
-    pub(crate) roots: ProfileRoots,
 }
 
 impl UserInterfaceSurfaces for LiveSettingsSurfaceFactory {
@@ -508,7 +505,6 @@ impl UserInterfaceSurfaces for LiveSettingsSurfaceFactory {
                 notifications: self.notifications.clone(),
                 notification_routes: self.notification_routes.clone(),
                 appearance: self.appearance.clone(),
-                data_dir: self.roots.data_dir().to_path_buf(),
                 credential_owner: Arc::clone(&self.credential_owner),
                 credential_service: self.application.messaging_runtime_service(),
                 credential_supply: self.credential_supply.clone(),

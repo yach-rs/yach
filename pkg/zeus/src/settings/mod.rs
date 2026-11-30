@@ -9,6 +9,26 @@ pub mod store;
 
 pub(crate) use pages::{ApplicationSettings, SettingsInputs, build_application_settings};
 
+pub(crate) fn provider_preferences(
+    cx: &mut gpui::App,
+    domains: &crate::application::shell::services::DomainServices,
+) -> gpui::AnyView {
+    pages::build_provider_preferences(cx, &domains.runtime, domains.requests.clone())
+}
+
+pub(crate) fn ticket_preferences(
+    cx: &mut gpui::App,
+    domains: &crate::application::shell::services::DomainServices,
+) -> gpui::AnyView {
+    pages::build_ticket_preferences(
+        cx,
+        &domains.runtime,
+        domains.requests.clone(),
+        domains.roots.data_dir(),
+        domains.project.clone(),
+    )
+}
+
 pub(crate) fn vault_preferences(
     cx: &mut gpui::App,
     domains: &crate::application::shell::services::DomainServices,

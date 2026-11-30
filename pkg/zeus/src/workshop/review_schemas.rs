@@ -1,19 +1,21 @@
 use gpui::{
-    App, AppContext as _, Context, Div, ElementId, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    Anchor, App, AppContext as _, Context, Div, ElementId, Entity, IntoElement,
+    ParentElement as _, Render, SharedString,
     Styled as _, Subscription, Window, div,
 };
-use gpui_kit::component::input::Input;
+use gpui_kit::component::{input::{Input, Textarea, TextareaState}, popover::Popover};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, switch::Switch};
 use hades::reviews::{
-    DeleteReviewSchemaInput, ListReviewSchemasInput, ReviewField, ReviewFieldKind, ReviewSchema, ReviewSchemaId,
+    DeleteReviewSchemaInput, ListReviewSchemasInput, ReviewField, ReviewFieldKind, ReviewFinalizationMessage, ReviewSchema, ReviewSchemaId,
     SaveReviewSchemaInput, dispatch_delete_review_schema, dispatch_list_review_schemas, dispatch_save_review_schema,
 };
 use hades::tasks::{ListTaskSchemasInput, TaskSchema, TaskSchemaId, dispatch_list_task_schemas};
-use hermes::GlobalUnit;
+use hermes::{GlobalUnit, UserUnit};
+use uuid::Uuid;
 
 use crate::application::shell::services::DomainServices;
 use crate::components::project_store::ProjectStore;
-use crate::components::{Button, InputState, library};
+use crate::components::{Button, InputState, layout, library};
 use crate::labels::workshop as labels;
 
 struct Editor {
@@ -22,7 +24,17 @@ struct Editor {
     fields: Vec<(Entity<InputState>, bool, ReviewFieldKind)>,
     task_schema: Option<TaskSchemaId>,
     allow_parent: bool,
+    finalization_mode: FinalizationMode,
+    finalization_prompt: Entity<TextareaState>,
+    finalization_command: Option<Uuid>,
     _name_watch: Subscription,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FinalizationMode {
+    None,
+    Prompt,
+    Command,
 }
 
 pub(super) struct ReviewSchemas {
@@ -36,6 +48,7 @@ pub(super) struct ReviewSchemas {
     saving: bool,
     generation: u64,
     _watches: [Option<Subscription>; 2],
+    _commands_watch: Option<Subscription>,
     _library_watches: [Subscription; 2],
 }
 
@@ -67,6 +80,7 @@ impl ReviewSchemas {
             saving: false,
             generation: 0,
             _watches: watches,
+            _commands_watch: ProjectStore::watch_user(UserUnit::SavedResponses, cx, |_: &mut Self, cx| cx.notify()),
             _library_watches: library_watches,
         };
         view.refresh(cx);
@@ -120,6 +134,16 @@ impl ReviewSchemas {
 
     fn edit(&mut self, schema: Option<ReviewSchema>, window: &mut Window, cx: &mut Context<Self>) {
         let allow_parent = schema.as_ref().is_some_and(|schema| schema.allow_parent);
+        let (finalization_mode, prompt, finalization_command) = match schema.as_ref().and_then(|schema| schema.finalization_message.as_ref()) {
+            Some(ReviewFinalizationMessage::Prompt(prompt)) => (FinalizationMode::Prompt, prompt.clone(), None),
+            Some(ReviewFinalizationMessage::Command(id)) => (FinalizationMode::Command, String::new(), Some(*id)),
+            None => (FinalizationMode::None, String::new(), None),
+        };
+        let finalization_prompt = cx.new(|cx| {
+            let mut state = TextareaState::new(window, cx).rows(4);
+            state.set_value(prompt, window, cx);
+            state
+        });
         let (id, name, fields, task_schema) = schema
             .map(|schema| (Some(schema.id), schema.name, schema.fields, schema.task_schema_id))
             .unwrap_or_default();
@@ -140,6 +164,9 @@ impl ReviewSchemas {
                 .collect(),
             task_schema,
             allow_parent,
+            finalization_mode,
+            finalization_prompt,
+            finalization_command,
             _name_watch: name_watch,
         });
         self.error = None;
@@ -153,6 +180,27 @@ impl ReviewSchemas {
         if self.saving {
             return;
         }
+        let finalization_message = match editor.finalization_mode {
+            FinalizationMode::None => None,
+            FinalizationMode::Prompt => {
+                let prompt = editor.finalization_prompt.read(cx).value();
+                let prompt = prompt.trim();
+                if prompt.is_empty() {
+                    self.error = Some(labels::REVIEW_FINALIZATION_PROMPT_REQUIRED.to_owned());
+                    cx.notify();
+                    return;
+                }
+                Some(ReviewFinalizationMessage::Prompt(prompt.to_owned()))
+            }
+            FinalizationMode::Command => {
+                let Some(id) = editor.finalization_command else {
+                    self.error = Some(labels::REVIEW_FINALIZATION_SELECT.to_owned());
+                    cx.notify();
+                    return;
+                };
+                Some(ReviewFinalizationMessage::Command(id))
+            }
+        };
         let input = SaveReviewSchemaInput {
             id: editor.id,
             name: editor.name.read(cx).value().to_string(),
@@ -167,6 +215,7 @@ impl ReviewSchemas {
                 .collect(),
             task_schema_id: editor.task_schema,
             allow_parent: editor.allow_parent,
+            finalization_message,
         };
         self.saving = true;
         self.error = None;
@@ -327,6 +376,68 @@ impl ReviewSchemas {
         library::section(labels::REVIEW_TASK_SCHEMA, None::<Div>, div().child(choice), cx)
     }
 
+    fn finalization(&self, editor: &Editor, cx: &mut Context<Self>) -> Div {
+        let modes = [FinalizationMode::None, FinalizationMode::Prompt, FinalizationMode::Command];
+        let choice = library::segmented(
+            "review-finalization-mode",
+            [labels::REVIEW_FINALIZATION_NONE, labels::REVIEW_FINALIZATION_PROMPT, labels::REVIEW_FINALIZATION_COMMAND]
+                .map(SharedString::from),
+            modes.iter().position(|mode| *mode == editor.finalization_mode),
+            self.saving,
+            cx.listener(move |view, index: &usize, _, cx| {
+                if let (Some(editor), Some(mode)) = (&mut view.editor, modes.get(*index)) {
+                    editor.finalization_mode = *mode;
+                }
+                cx.notify();
+            }),
+        );
+        let mut body = div().flex().flex_col().gap_2().child(choice);
+        body = match editor.finalization_mode {
+            FinalizationMode::None => body,
+            FinalizationMode::Prompt => body.child(
+                Textarea::new(&editor.finalization_prompt)
+                    .aria_label(labels::REVIEW_FINALIZATION_PROMPT)
+                    .disabled(self.saving),
+            ),
+            FinalizationMode::Command => body.child(self.finalization_command_picker(editor, cx)),
+        };
+        library::section(labels::REVIEW_FINALIZATION_MESSAGE, None::<Div>, body, cx)
+    }
+
+    fn finalization_command_picker(&self, editor: &Editor, cx: &Context<Self>) -> Div {
+        let Some(Ok(commands)) = self.domains.store.saved_responses() else {
+            return layout::hint(labels::STAGES_RESPONSE_UNAVAILABLE, cx);
+        };
+        let current = editor.finalization_command.map_or(labels::REVIEW_FINALIZATION_SELECT, |id| {
+            commands.iter().find(|command| command.id == id)
+                .map_or(labels::STAGES_RESPONSE_MISSING, |command| command.name.as_str())
+        }).to_owned();
+        let target = cx.weak_entity();
+        layout::action(
+            Popover::new("review-finalization-command")
+                .anchor(Anchor::TopLeft)
+                .overlay_closable(true)
+                .trigger(Button::new("review-choose-command").outline().label(current)
+                    .disabled(self.saving || commands.is_empty()))
+                .content(move |_, _, cx| {
+                    let popup = cx.weak_entity();
+                    div().flex().flex_col().children(commands.iter().enumerate().map(|(index, command)| {
+                        let (target, popup, id) = (target.clone(), popup.clone(), command.id);
+                        layout::menu_item(("review-finalization-option", index), command.name.clone())
+                            .on_click(move |_, window, cx| {
+                                let _ = popup.update(cx, |state, cx| state.dismiss(window, cx));
+                                let _ = target.update(cx, |view, cx| {
+                                    if let Some(editor) = &mut view.editor {
+                                        editor.finalization_command = Some(id);
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                    }))
+                }),
+        )
+    }
+
     fn editor(
         &self,
         editor: &Editor,
@@ -368,7 +479,8 @@ impl ReviewSchemas {
         .control(defer);
         let fields = library::panel()
             .child(self.fields(editor, cx))
-            .child(self.remediation(editor, cx));
+            .child(self.remediation(editor, cx))
+            .child(self.finalization(editor, cx));
         let cancel = library::cancel_button("review-schema-cancel")
             .label(labels::STAGES_CANCEL)
             .disabled(self.saving)

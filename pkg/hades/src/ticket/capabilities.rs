@@ -38,6 +38,8 @@ impl Actor {
             let changed_global = matches!(
                 &request.payload,
                 TicketRequestPayload::SetGlobalCapabilityReferences { .. }
+                    | TicketRequestPayload::SetCapabilityAssignment { .. }
+                    | TicketRequestPayload::SetCapabilityReferences { .. }
             );
             let changed_flow = match &request.payload {
                 TicketRequestPayload::SetFlowPermissionGrant { flow_id, .. }
@@ -97,9 +99,11 @@ impl Actor {
                     .await
                     .map(|()| TicketResponse::CapabilityAssignmentSet),
                 TicketRequestPayload::ResolveCapabilityAssignment { project_id, subject } => capabilities
-                    .resolve_assignment(project_id, subject)
+                    .resolve_assignment_with_ids(project_id, subject)
                     .await
-                    .map(|permission_sets| TicketResponse::CapabilityAssignmentResolved { permission_sets }),
+                    .map(|(direct_set_ids, permission_sets)| TicketResponse::CapabilityAssignmentResolved {
+                        permission_sets, direct_set_ids,
+                    }),
                 TicketRequestPayload::AttachProjectCapabilities {
                     project_id,
                     flow_id,
@@ -416,10 +420,16 @@ impl CapabilityStore {
         project_id: String,
         subject: CapabilitySubject,
     ) -> Result<Vec<PermissionSet>, TicketError> {
+        self.resolve_assignment_with_ids(project_id, subject).await.map(|(_, sets)| sets)
+    }
+
+    async fn resolve_assignment_with_ids(
+        &self, project_id: String, subject: CapabilitySubject,
+    ) -> Result<(Vec<String>, Vec<PermissionSet>), TicketError> {
         // An unassigned subject resolves to nothing without a project lookup.
         let ids = self.assignment_ids(&project_id, &subject).await?;
         if ids.is_empty() {
-            return Ok(Vec::new());
+            return Ok((ids, Vec::new()));
         }
         let database = open_local_db(&self.config_dir).await?;
         let sets = self.resolve_project(project_id.clone()).await?;
@@ -431,7 +441,13 @@ impl CapabilityStore {
         let global_edges = Self::references(&tx, GLOBAL_COMPOSITION_OWNER).await?;
         validate_global_compositions(&global_sets, &global_edges, &resolved)?;
         tx.commit().await?;
-        Ok(resolved)
+        Ok((ids, resolved))
+    }
+
+    pub(super) async fn global_references(&self) -> Result<BTreeMap<String, Vec<String>>, TicketError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let conn = connect_database(&database).await?;
+        Self::references(&conn, GLOBAL_COMPOSITION_OWNER).await
     }
 
     /// Resolve explicit roots and their references using project overrides.

@@ -1,7 +1,7 @@
 //! Build runs as the store holds them: each run's row and log output, keyed by its own run id. A finished
 //! run's logs are a held answer read once; a running run's logs are a stream fed by a watcher the store owns.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::fs::File;
 use std::future::Future;
@@ -10,15 +10,71 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use corv::DiscussSessionId;
 use notify::{Event, EventKind, RecursiveMode, Result as NotifyResult, Watcher as _, recommended_watcher};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::{AbortHandle, spawn_blocking};
 use tokio::time::interval;
 use uuid::Uuid;
 
-use hades::ticket::{BuildRun, BuildRunReadOutput, BuildRunState, TicketError, TicketId, build_log_paths};
+use hades::ticket::{
+    BuildRun, BuildRunReadOutput, BuildRunState, ListRunningBuildsInput, TicketBroadcast, TicketError, TicketId,
+    TicketSudoService, build_log_paths,
+};
+use hades::utils::events::YachBroadcast;
 
-use super::{Scope, SharedProjects};
+use super::{GlobalUnit, Scope, SharedProjects, StoreChange, Stored};
+
+/// The active-build summary shared by the status bar and Chat.
+#[derive(Debug, Eq, PartialEq)]
+pub struct RunningBuilds {
+    /// All active runs, including user-started builds.
+    pub count: usize,
+    /// Verified requesters with at least one active run.
+    pub sessions: HashSet<DiscussSessionId>,
+}
+
+impl SharedProjects {
+    /// Takes the cached active-build summary without dispatching a read.
+    pub fn running_builds(&self) -> Option<Stored<RunningBuilds>> {
+        self.state().running_builds.clone()
+    }
+
+    pub(super) async fn follow_running_builds(
+        self,
+        tickets: Arc<dyn TicketSudoService>,
+        mut events: broadcast::Receiver<YachBroadcast>,
+    ) {
+        loop {
+            let read = tickets.list_running_builds(ListRunningBuildsInput {}).await;
+            let next = read
+                .map(|output| {
+                    Arc::new(RunningBuilds {
+                        count: output.sessions.len(),
+                        sessions: output.sessions.into_iter().flatten().collect(),
+                    })
+                })
+                .map_err(|_| ());
+            let changed = {
+                let mut state = self.state();
+                let changed = state.running_builds.as_ref() != Some(&next);
+                state.running_builds = Some(next);
+                changed
+            };
+            if changed {
+                self.announce(StoreChange::Global(GlobalUnit::RunningBuilds));
+            }
+            loop {
+                match events.recv().await {
+                    Ok(YachBroadcast::Ticket(TicketBroadcast::BuildRunChanged { .. }))
+                    | Err(broadcast::error::RecvError::Lagged(_)) => break,
+                    Err(broadcast::error::RecvError::Closed) => return,
+                    Ok(_) => {}
+                }
+            }
+        }
+    }
+}
 
 /// Maximum retained bytes per log stream; the files retain the full output.
 const LOG_LIMIT: usize = 256 * 1024;

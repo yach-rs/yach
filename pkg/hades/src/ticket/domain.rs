@@ -41,6 +41,7 @@ use super::messages::{
     PublicationContextReadOutput, ReadPublicationContextInput, TicketPrivilegedReadPublicationContext,
 };
 use super::types::TicketError;
+use super::messages::{ListRunningBuildsInput, RunningBuildsListedOutput, TicketPrivilegedListRunningBuilds};
 use crate::gate::GateSudoService;
 use corv::{DiscussIdentityService, DiscussStreamingService};
 
@@ -62,6 +63,7 @@ aves::domain! {
         SetBuildGrant => BuildGrantSet,
         ClearBuildGrant => BuildGrantCleared,
         ListBuildRuns => BuildRunsListed,
+        ListRunningBuilds => RunningBuildsListed,
         ReadBuildRun => BuildRunRead,
         RunBuildAsUser => BuildStarted,
         AuthorizeRemoteBuild => RemoteBuildAuthorized,

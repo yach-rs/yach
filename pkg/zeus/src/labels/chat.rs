@@ -395,6 +395,7 @@ pub(crate) const READING_SAVED: &str = "Assistant reading preferences saved.";
 pub(crate) const READING_SAVE_FAILED: &str = "Assistant reading preferences could not be saved.";
 pub(crate) const READING_RETRY: &str = "Retry";
 pub(crate) const STATUS_WORKING: &str = "Working";
+pub(crate) const STATUS_BUILDING: &str = "Build running";
 pub(crate) const STATUS_IDLE: &str = "Idle";
 pub(crate) const STATUS_CONNECTING: &str = "Connecting";
 pub(crate) const STATUS_DECISION: &str = "Needs your decision";

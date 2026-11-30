@@ -32,7 +32,7 @@ use hades::reviews::ReviewBroadcast;
 use hades::tasks::TaskBroadcast;
 use hades::ticket::{
     GetTicketDetailInput, ListTicketViewsInput, TicketBroadcast, TicketDetail, TicketError, TicketId, TicketReadView,
-    dispatch_get_ticket_detail, dispatch_list_ticket_views,
+    TicketSudoService, dispatch_get_ticket_detail, dispatch_list_ticket_views,
 };
 use hades::user::UserBroadcast;
 use hades::utils::events::YachBroadcast;
@@ -44,7 +44,7 @@ pub use models::ModelCatalog;
 mod user;
 
 use builds::LiveLogs;
-pub use builds::{BuildLogs, BuildRunFeed};
+pub use builds::{BuildLogs, BuildRunFeed, RunningBuilds};
 use user::UserUnits;
 pub use user::{Avatar, UserUnit};
 
@@ -123,6 +123,8 @@ pub enum GlobalUnit {
     TaskSchemas,
     /// Reusable review schemas.
     ReviewSchemas,
+    /// Permission sets, references and per-project assignments.
+    Permissions,
     /// This machine's status and its peers.
     Machine,
     /// Root custody, certified machines, the trust anchor, the Sonya key and the personal descriptor.
@@ -133,6 +135,8 @@ pub enum GlobalUnit {
     Sharing,
     /// Flow executions, active and finished, and where delegated ones run.
     Executions,
+    /// Running builds and the sessions that requested them.
+    RunningBuilds,
     /// Custom agents, skills, teams and what each provider has installed.
     DiscussCatalog,
     /// Display metadata from the last good models.dev catalog.
@@ -140,18 +144,20 @@ pub enum GlobalUnit {
 }
 
 impl GlobalUnit {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 15] = [
         Self::Workshop,
         Self::Workbooks,
         Self::WorkbookCatalog,
         Self::Policies,
         Self::TaskSchemas,
         Self::ReviewSchemas,
+        Self::Permissions,
         Self::Machine,
         Self::Enclave,
         Self::PersonalChain,
         Self::Sharing,
         Self::Executions,
+        Self::RunningBuilds,
         Self::DiscussCatalog,
         Self::Models,
     ];
@@ -170,8 +176,10 @@ impl GlobalUnit {
             Self::PersonalChain => "personal-chain",
             Self::Sharing => "sharing",
             Self::Executions => "executions",
+            Self::RunningBuilds => "running-builds",
             Self::DiscussCatalog => "discuss-catalog",
             Self::Models => "models",
+            Self::Permissions => "permissions",
         }
     }
 
@@ -205,6 +213,7 @@ struct Inner {
 
 #[derive(Default)]
 struct State {
+    running_builds: Option<Stored<RunningBuilds>>,
     models: Option<Arc<ModelCatalog>>,
     model_logos: HashMap<String, models::Logo>,
     projects: Option<ProjectList>,
@@ -366,7 +375,12 @@ async fn read_orders(requests: BusRpcContext, project_id: String) -> Result<Tick
 
 impl SharedProjects {
     /// Starts the store: one load now, then one scoped re-read for each broadcast in `events`.
-    pub fn start(requests: BusRpcContext, runtime: Handle, mut events: broadcast::Receiver<YachBroadcast>) -> Self {
+    pub fn start(
+        requests: BusRpcContext,
+        runtime: Handle,
+        mut events: broadcast::Receiver<YachBroadcast>,
+        tickets: Option<Arc<dyn TicketSudoService>>,
+    ) -> Self {
         let (changes, _) = broadcast::channel(CHANGE_CAPACITY);
         let store = Self {
             inner: Arc::new(Inner {
@@ -380,6 +394,9 @@ impl SharedProjects {
         store.refresh();
         store.load_tickets();
         store.load_user();
+        if let Some(tickets) = tickets {
+            runtime.spawn(store.clone().follow_running_builds(tickets, events.resubscribe()));
+        }
         let feed = store.clone();
         runtime.spawn(async move {
             loop {
@@ -776,7 +793,7 @@ impl SharedProjects {
             YachBroadcast::Task(TaskBroadcast::TasksChanged { ticket_id })
             | YachBroadcast::Documents(DocumentsBroadcast::DocumentsChanged { ticket_id })
             | YachBroadcast::Reviews(ReviewBroadcast::ReviewsChanged { ticket_id })
-            | YachBroadcast::Ticket(TicketBroadcast::BuildRunChanged { ticket_id, .. }) => {
+            | YachBroadcast::Ticket(TicketBroadcast::BuildRunChanged { ticket_id: Some(ticket_id), .. }) => {
                 let project_id = {
                     let mut state = self.state();
                     Self::mark_queries(&mut state, Scope::Ticket, Some(&ticket_id.0));
@@ -861,7 +878,10 @@ impl SharedProjects {
                 });
             }
             // These name no ticket, so every held ticket is read again.
-            YachBroadcast::Ticket(TicketBroadcast::GlobalCapabilitiesChanged) => self.refresh_tickets_where(|_| true),
+            YachBroadcast::Ticket(TicketBroadcast::GlobalCapabilitiesChanged) => {
+                self.invalidate_global(GlobalUnit::Permissions);
+                self.refresh_tickets_where(|_| true);
+            }
             // A publication outcome may change any ticket and the publication facts the Workshop shows.
             YachBroadcast::Publishing(_) => {
                 self.refresh_tickets_where(|_| true);

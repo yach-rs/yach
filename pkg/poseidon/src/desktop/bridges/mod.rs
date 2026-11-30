@@ -39,6 +39,7 @@ impl Bridges {
             connection.bus_requests.clone(),
             executor.clone(),
             app.subscribe_broadcasts(),
+            Some(app.ticket_sudo_service()),
         );
 
         let discuss_bridge = DiscussBridge::new(Some(app.discuss_streaming_service()), Some(connection.bus_requests))

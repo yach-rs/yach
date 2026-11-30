@@ -11,8 +11,9 @@ use aves::flow::{
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
 use corv::{
-    CancelSessionInput, DiscussError, DiscussSessionId, DiscussSessionSetup, DiscussStreamingService, LoadSessionInput,
-    NewSessionInput, SendUserTurnInput, dispatch_load_session, send_new_session,
+    CancelSessionInput, DiscussError, DiscussSessionId, DiscussSessionSetup, DiscussStreamingService,
+    GetConfigOptionsInput, LoadSessionInput, NewSessionInput, SendUserTurnInput, SetConfigOptionInput, dispatch_get_config_options,
+    dispatch_load_session, dispatch_set_config_option, send_new_session,
 };
 use tokio::task::JoinSet;
 use uuid::Uuid;
@@ -31,6 +32,7 @@ use crate::project::{
 };
 
 use crate::user::{GetUserStateInput, ListSavedResponsesInput, dispatch_get_user_state, dispatch_list_saved_responses};
+use crate::utils::config::load_chat_provider_settings;
 use crate::utils::database::open_local_db;
 use crate::utils::error::YachError;
 
@@ -45,6 +47,7 @@ use super::messages::{
 };
 use super::session_tooling::compose;
 use super::shape;
+use super::storage_error::TicketStorageError;
 use super::types::{
     InstructionState, InteractiveConfig, ProjectId, StageIdentity, Ticket, TicketError, TicketId, TicketState,
 };
@@ -768,10 +771,11 @@ impl InteractiveServices {
             send_new_session(
                 jwt,
                 &sender,
-                delegated_session_input(record.manifest, config.provider, session_id, root, leader_override),
+                delegated_session_input(record.manifest, config.provider.clone(), session_id, root, leader_override),
             )
             .await
             .map_err(shape_error)?;
+            self.apply_interactive_provider_preferences(&config.provider, session_id).await?;
             if let Some(prompt) = prompt.as_deref() {
                 self.deliver_delegated_instruction(delegation_id, session_id, prompt)
                     .await?;
@@ -843,7 +847,7 @@ impl InteractiveServices {
                 requires_mcp_isolation,
                 launch_config,
                 discuss_session_id: session_id,
-                agent_key: config.provider,
+                agent_key: config.provider.clone(),
                 session_name: Some(session_name),
                 setup: Some(session_setup(config.subject.as_ref(), leader_override)),
                 session_cwd: Some(execution_root),
@@ -852,6 +856,7 @@ impl InteractiveServices {
         )
         .await
         .map_err(shape_error)?;
+        self.apply_interactive_provider_preferences(&config.provider, session_id).await?;
         let session_ms = began.elapsed().as_millis() as u64;
         if let Some(instruction) = &first_turn {
             self.deliver_interactive_instruction(session_id, instruction)
@@ -866,6 +871,63 @@ impl InteractiveServices {
             "Interactive phase session start finished"
         );
         Ok(session_id)
+    }
+
+    /// Apply remembered settings to the agent that actually booted, before the opening turn.
+    async fn apply_interactive_provider_preferences(
+        &self,
+        provider: &str,
+        id: DiscussSessionId,
+    ) -> Result<(), TicketError> {
+        let bus = &self.bus_context;
+        let settings = load_chat_provider_settings(bus).await.map_err(TicketStorageError::from)?;
+        let Some(models) = settings.provider_agent_models.get(provider) else {
+            return Ok(());
+        };
+        let read = || dispatch_get_config_options(bus, GetConfigOptionsInput { discuss_session_id: id });
+        let set = |config_id, value| {
+            dispatch_set_config_option(bus, SetConfigOptionInput { discuss_session_id: id, config_id, value })
+        };
+        let mut config = read().await.map_err(shape_error)?;
+        let Some(agent) = config
+            .options
+            .iter()
+            .find(|option| Some(&option.id) == config.agent_config_option_id.as_ref())
+        else {
+            return Ok(());
+        };
+        let Some(model) = models.get(&agent.value) else {
+            return Ok(());
+        };
+        let Some(model_option) = config.options.iter().find(|option| {
+            (option.category == "model" || option.id == "model") && option.id != agent.id
+        }) else {
+            return Ok(());
+        };
+        let model_id = model_option.id.clone();
+        if model_option.value != *model {
+            if !model_option.options.iter().any(|choice| choice.value == *model) {
+                return Ok(());
+            }
+            set(model_id.clone(), model.clone()).await.map_err(shape_error)?;
+            config = read().await.map_err(shape_error)?;
+        }
+        if !config.options.iter().any(|option| option.id == model_id && option.value == *model) {
+            return Ok(());
+        }
+        if let Some(efforts) = settings.provider_model_efforts.get(provider).and_then(|models| models.get(model)) {
+            for option in config.options {
+                if option.id != model_id
+                    && Some(&option.id) != config.agent_config_option_id.as_ref()
+                    && let Some(value) = efforts.get(&option.id)
+                    && option.value != *value
+                    && option.options.iter().any(|choice| choice.value == *value)
+                {
+                    set(option.id, value.clone()).await.map_err(shape_error)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn insert_interactive_session(

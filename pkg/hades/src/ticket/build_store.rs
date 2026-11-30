@@ -2,6 +2,7 @@ use std::path::Path;
 
 use aves::flow::FlowId;
 use aves::utils::database::connect_database;
+use corv::DiscussSessionId;
 use turso::Row;
 use uuid::Uuid;
 
@@ -12,6 +13,7 @@ use crate::utils::database::open_local_db;
 const CLAIM_INSERT: &str = include_str!("queries/build_claim_insert.sql");
 const RUN_GET: &str = include_str!("queries/build_run_get.sql");
 const RUN_LIST: &str = include_str!("queries/build_run_list.sql");
+const RUNNING_LIST: &str = include_str!("queries/build_runs_running.sql");
 const ACTIVE_GET: &str = include_str!("queries/build_run_active_get.sql");
 const RUN_FINISH: &str = include_str!("queries/build_run_finish.sql");
 const RECONCILE_ORPHANS: &str = include_str!("queries/build_run_reconcile_orphans.sql");
@@ -102,7 +104,11 @@ fn run_from_row(row: &Row) -> Result<BuildRun, TicketStorageError> {
 }
 
 /// Atomically inserts a running claim. False means a conflicting row exists.
-pub(super) async fn claim(config_dir: &Path, run: &BuildRun) -> Result<bool, TicketStorageError> {
+pub(super) async fn claim(
+    config_dir: &Path,
+    run: &BuildRun,
+    session: Option<DiscussSessionId>,
+) -> Result<bool, TicketStorageError> {
     let database = open_local_db(config_dir).await?;
     let mut connection = connect_database(&database).await?;
     let tx = connection.transaction().await?;
@@ -117,12 +123,30 @@ pub(super) async fn claim(config_dir: &Path, run: &BuildRun) -> Result<bool, Tic
                 run.workspace_identity.clone(),
                 run.build_work_item_id.to_string(),
                 run.build_name.clone(),
-                run.started_at
+                run.started_at,
+                session.map(|id| id.to_string())
             ],
         )
         .await?;
     tx.commit().await?;
     Ok(changed == 1)
+}
+
+/// One entry per active build, with a session only for attributed runs.
+pub(super) async fn running(config_dir: &Path) -> Result<Vec<Option<DiscussSessionId>>, TicketStorageError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection.query(RUNNING_LIST, ()).await?;
+    let mut sessions = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let session = row
+            .get::<Option<String>>(0)?
+            .map(|id| serde_json::from_value(serde_json::Value::String(id)))
+            .transpose()
+            .map_err(|_| TicketStorageError::InvalidBuildRecord)?;
+        sessions.push(session);
+    }
+    Ok(sessions)
 }
 
 /// Read one run.

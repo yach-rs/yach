@@ -256,6 +256,7 @@ pub enum TicketRequestPayload {
     /// Execute an authorized build in the verified local executor workspace.
     #[serde(skip)]
     ExecutorRunBuild {
+        session_id: DiscussSessionId,
         build_id: Uuid,
         build_name: String,
         steps: Vec<BuildStep>,
@@ -276,6 +277,9 @@ pub enum TicketRequestPayload {
     #[privileged(reason = "Only the user may read private build output")]
     #[serde(skip)]
     ListBuildRuns { ticket_id: TicketId },
+    #[privileged(reason = "Running build attribution is private session data")]
+    #[serde(skip)]
+    ListRunningBuilds,
     #[privileged(reason = "Only the user may read private build output")]
     #[serde(skip)]
     ReadBuildRun { run_id: Uuid },
@@ -493,6 +497,9 @@ mod responses {
         BuildRunsListed {
             runs: Vec<BuildRun>,
         },
+        RunningBuildsListed {
+            sessions: Vec<Option<DiscussSessionId>>,
+        },
         BuildRunRead {
             run: BuildRun,
         },
@@ -541,6 +548,7 @@ mod responses {
         },
         PermissionSetsListed {
             permission_sets: Vec<PermissionSet>,
+            references: std::collections::BTreeMap<String, Vec<String>>,
         },
         PermissionSetAdded {
             permission_set: PermissionSet,
@@ -553,6 +561,7 @@ mod responses {
         CapabilityAssignmentSet,
         CapabilityAssignmentResolved {
             permission_sets: Vec<PermissionSet>,
+            direct_set_ids: Vec<String>,
         },
         FlowPermissionGrantSet {
             grant: FlowPermissionGrant,
@@ -605,7 +614,7 @@ pub use responses::{
     PermissionSetAddedOutput, PermissionSetsListedOutput, PreparedCommitMessageRecordedOutput,
     ProjectCapabilitiesAttachedOutput, ProjectCapabilitiesResolvedOutput, ProjectTicketIdsListedOutput,
     PublicationContextReadOutput, RemoteBuildAuthorizedOutput, ReviewRetriedOutput, SequencesReconciledOutput,
-    SessionDriverFoundOutput, SessionHandedOverOutput, SessionStageResolvedOutput, SessionTakenBackOutput,
+    RunningBuildsListedOutput, SessionDriverFoundOutput, SessionHandedOverOutput, SessionStageResolvedOutput, SessionTakenBackOutput,
     SessionTicketStateReadOutput, StageApprovedOutput, StageBaseRefreshedOutput, StageLaunchedOutput,
     StagePlacementSetOutput, StageRenamedOutput, TakeoffOverrideSetOutput, TicketArchiveRequestedOutput,
     TicketCancellationRequestedOutput, TicketCreatedOutput, TicketDetailFoundOutput, TicketFoundOutput,
@@ -627,7 +636,7 @@ pub enum TicketBroadcast {
     },
     /// A local build run's recorded state or output changed.
     BuildRunChanged {
-        ticket_id: TicketId,
+        ticket_id: Option<TicketId>,
         run_id: Uuid,
     },
     /// A session's control or continuity evidence changed.

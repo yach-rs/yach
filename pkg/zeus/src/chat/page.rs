@@ -496,6 +496,7 @@ pub(crate) struct ChatPage {
     _sessions_unit: Option<Subscription>,
     /// Follows the store's Discuss catalog, which supplies the agent picker's team leaders.
     _catalog_unit: Option<Subscription>,
+    _running_builds_unit: Option<Subscription>,
     _acp_registry: Task<()>,
     /// The project details docked in the sidebar, opened from the about bar.
     project_panel: Option<Entity<ProjectFlyover>>,

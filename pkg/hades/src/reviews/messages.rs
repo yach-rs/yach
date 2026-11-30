@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::domain::ReviewDomain;
 use super::types::{
     DecisionKind, Finding, FindingDraft, FindingFields, FindingId, Review, ReviewBinding, ReviewDetail, ReviewError,
-    ReviewField, ReviewId, ReviewSchema, ReviewSchemaId, ReviewSummary, ReviewTask,
+    ReviewField, ReviewFinalizationMessage, ReviewId, ReviewSchema, ReviewSchemaId, ReviewSummary, ReviewTask,
 };
 use crate::tasks::{TaskId, TaskSchemaId};
 use crate::ticket::TicketId;
@@ -33,6 +33,8 @@ pub enum ReviewRequestPayload {
         task_schema_id: Option<TaskSchemaId>,
         #[serde(default)]
         allow_parent: bool,
+        #[serde(default)]
+        finalization_message: Option<ReviewFinalizationMessage>,
     },
     /// Remove a reusable review schema. Reviews keep their own snapshot of it, and a phase that named it as its
     /// default opens new reviews without a schema.

@@ -224,7 +224,7 @@ impl WorkshopPage {
         cx: &mut Context<Self>,
     ) -> Option<Entity<ChatPage>> {
         let id = self.manage.sessions[index]?;
-        let inputs = if index == APP_CHAT || self.researcher_full {
+        let inputs = if self.researcher_full {
             self.manage.full_chat_inputs.as_ref()
         } else {
             self.manage.chat_inputs.as_ref()

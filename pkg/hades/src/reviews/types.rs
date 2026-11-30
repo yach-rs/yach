@@ -50,6 +50,14 @@ pub enum ReviewFieldKind {
     Reviewer,
 }
 
+/// Extra text to send when the user finalizes a review.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ReviewFinalizationMessage {
+    Prompt(String),
+    Command(Uuid),
+}
+
 /// The current catalog revision of a reusable review schema.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -61,6 +69,8 @@ pub struct ReviewSchema {
     pub task_schema_id: Option<TaskSchemaId>,
     #[serde(default)]
     pub allow_parent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finalization_message: Option<ReviewFinalizationMessage>,
     /// Last saved time in Unix milliseconds, unknown for older records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<i64>,

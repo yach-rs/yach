@@ -12,6 +12,7 @@ use aves::tasks::{ShellOutputFiles, ShellRunSpec, ShellTerminalCause, run_shell}
 use cap_fs_ext::DirExt;
 use cap_std::{ambient_authority, fs::Dir};
 use chrono::Utc;
+use corv::DiscussSessionId;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use uuid::Uuid;
@@ -38,6 +39,7 @@ const BUILD_RESULT_WAIT: Duration = Duration::from_secs(150);
 pub(super) enum BuildAdmission {
     User,
     Agent {
+        session_id: DiscussSessionId,
         stage_number: u32,
         project_id: ProjectId,
         child: Box<ChildSource>,
@@ -58,7 +60,7 @@ pub(super) struct BuildExecution {
     config_dir: PathBuf,
     run_id: Uuid,
     ticket_id: Option<TicketId>,
-    broadcasts: Option<mpsc::Sender<TicketBroadcast>>,
+    broadcasts: mpsc::Sender<TicketBroadcast>,
     workspace: PathBuf,
     output: ShellOutputFiles,
     steps: Vec<BuildStep>,
@@ -198,6 +200,7 @@ impl Actor {
             child,
             flow_id,
             execution_id,
+            ..
         } = admission
         else {
             return Ok(());
@@ -378,9 +381,13 @@ impl Actor {
             }
             return Err(TicketError::BuildClaimUnavailable);
         }
+        let session = match &request.admission {
+            BuildAdmission::User => None,
+            BuildAdmission::Agent { session_id, .. } => Some(*session_id),
+        };
         let mut claimed = false;
         for _ in 0..3 {
-            if build_store::claim(&config, &run).await? {
+            if build_store::claim(&config, &run, session).await? {
                 claimed = true;
                 break;
             }
@@ -398,7 +405,7 @@ impl Actor {
         }
         let _ = broadcasts
             .send(TicketBroadcast::BuildRunChanged {
-                ticket_id: before.id.clone(),
+                ticket_id: Some(before.id.clone()),
                 run_id: run.run_id,
             })
             .await;
@@ -420,7 +427,7 @@ impl Actor {
                     config_dir: config,
                     run_id: run.run_id,
                     ticket_id: run.ticket_id.clone(),
-                    broadcasts: Some(broadcasts),
+                    broadcasts,
                     output: {
                         let (stdout, stderr) =
                             build_log_paths(&workspace, project_record.build_log_dir.as_deref(), run.run_id);
@@ -447,7 +454,7 @@ impl Actor {
                 .await?;
                 let _ = broadcasts
                     .send(TicketBroadcast::BuildRunChanged {
-                        ticket_id: before.id.clone(),
+                        ticket_id: Some(before.id.clone()),
                         run_id: run.run_id,
                     })
                     .await;
@@ -458,6 +465,9 @@ impl Actor {
 
     async fn read_runs(config: &Path, payload: TicketRequestPayload) -> Result<TicketResponse, TicketError> {
         match payload {
+            TicketRequestPayload::ListRunningBuilds => Ok(TicketResponse::RunningBuildsListed {
+                sessions: build_store::running(config).await?,
+            }),
             TicketRequestPayload::ListBuildRuns { ticket_id } => {
                 let runs = build_store::list(config, &ticket_id).await?;
                 Ok(TicketResponse::BuildRunsListed { runs })
@@ -488,19 +498,20 @@ fn confined(root: &Path, relative: &Path) -> std::io::Result<PathBuf> {
 }
 
 impl BuildExecution {
-    pub(super) fn new(
+    pub(super) fn for_executor(
         config_dir: PathBuf,
         run_id: Uuid,
         workspace: PathBuf,
         steps: Vec<BuildStep>,
         log_dir: Option<&str>,
+        broadcasts: mpsc::Sender<TicketBroadcast>,
     ) -> Self {
         let (stdout, stderr) = build_log_paths(&workspace, log_dir, run_id);
         Self {
             config_dir,
             run_id,
             ticket_id: None,
-            broadcasts: None,
+            broadcasts,
             workspace,
             output: ShellOutputFiles { stdout, stderr },
             steps,
@@ -525,7 +536,7 @@ impl BuildExecution {
             .await
             {
                 tracing::error!(%error, "Could not release failed build claim");
-            } else if let (Some(ticket_id), Some(broadcasts)) = (ticket_id, broadcasts) {
+            } else {
                 let _ = broadcasts
                     .send(TicketBroadcast::BuildRunChanged { ticket_id, run_id })
                     .await;
@@ -599,14 +610,12 @@ impl BuildExecution {
         Ok(())
     }
 
-    async fn announce(&self) {
-        if let (Some(ticket_id), Some(broadcasts)) = (&self.ticket_id, &self.broadcasts) {
-            let _ = broadcasts
-                .send(TicketBroadcast::BuildRunChanged {
-                    ticket_id: ticket_id.clone(),
-                    run_id: self.run_id,
-                })
-                .await;
-        }
+    pub(super) async fn announce(&self) {
+        let _ = self.broadcasts
+            .send(TicketBroadcast::BuildRunChanged {
+                ticket_id: self.ticket_id.clone(),
+                run_id: self.run_id,
+            })
+            .await;
     }
 }

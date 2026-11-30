@@ -14,8 +14,9 @@ use crate::application::shell::services::DomainServices;
 use crate::components::reviews_rail::{ReviewCallbacks, ReviewsRail};
 use crate::utils::reviews as review_store;
 use hades::gate::{DecisionKind, DecisionSigner, GateIdentity, VoteDecision};
-use hades::reviews::{ListReviewSchemasInput, ReviewResult, dispatch_list_review_schemas};
+use hades::reviews::{ListReviewSchemasInput, ReviewFinalizationMessage, ReviewResult, dispatch_list_review_schemas};
 use hades::ticket::{GateReadView, ReconciliationStatus, ReviewPurpose, ReviewStatus, TicketId};
+use hades::utils::response_template::{ResponseContext, expand};
 use hermes::{DiscussBridge, GlobalUnit};
 use {
     crate::application::shell::YachUserInterface, crate::commands::CommandContext, crate::components::Button,
@@ -110,7 +111,30 @@ pub(crate) fn reviews_rail(
                         stages.iter().find(|stage| stage.stage_number == stage_number)?.session_id
                     })
                 {
-                    bridge.enqueue_turn(session, crate::labels::reviews::finalized_message(review.id), Vec::new());
+                    let finalization_message = review_store::detail(&domains.store, &ticket, review.id)
+                        .await
+                        .ok()
+                        .and_then(|review| review.schema.as_ref()?.finalization_message.clone());
+                    let addition = match finalization_message {
+                        Some(ReviewFinalizationMessage::Prompt(prompt)) => Some(prompt),
+                        Some(ReviewFinalizationMessage::Command(id)) => domains.store.saved_responses()
+                            .and_then(Result::ok)
+                            .and_then(|commands| {
+                                let command = commands.iter().find(|command| command.id == id)?;
+                                let projects = domains.store.projects().and_then(Result::ok);
+                                let ticket = &detail.view.ticket;
+                                let project = projects.as_ref().and_then(|projects| {
+                                    projects.iter().find(|project| project.id == ticket.project_id.0)
+                                });
+                                Some(expand(&command.message, &ResponseContext { ticket: Some(ticket), project }))
+                            }),
+                        None => None,
+                    };
+                    bridge.enqueue_turn(
+                        session,
+                        crate::labels::reviews::finalized_message(review.id, addition.as_deref()),
+                        Vec::new(),
+                    );
                 }
                 Ok(())
             })

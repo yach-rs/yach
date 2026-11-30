@@ -8,7 +8,8 @@ use gpui::{App, Context, Div, Entity, EventEmitter, IntoElement, Render, Window,
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _,
     button::ButtonVariants as _,
-    input::{Input, InputContentType, InputEvent, InputState},
+    input::{Input, InputContentType, InputEvent, InputState, Textarea, TextareaState},
+    switch::Switch,
 };
 use serde_json::{Value, json};
 use tokio::{runtime::Handle, sync::oneshot};
@@ -101,7 +102,7 @@ pub(crate) async fn configured_providers(context: &BusRpcContext) -> Result<Conf
 }
 
 /// Builds the ACP stdio provider for a discovered launch through typed SDK constructors.
-fn discovered_provider(launch: &ProviderLaunch) -> AcpProvider {
+pub(super) fn discovered_provider(launch: &ProviderLaunch) -> AcpProvider {
     let env = launch
         .env
         .iter()
@@ -184,6 +185,8 @@ pub(crate) struct ProviderEditor {
     runtime: Handle,
     context: BusRpcContext,
     inputs: Vec<(String, Entity<InputState>)>,
+    custom_args: Option<Entity<TextareaState>>,
+    custom_env: Vec<(Entity<InputState>, Entity<InputState>)>,
     /// Yach's own image folder for this provider; `None` until it has loaded.
     image_dir: Option<String>,
     _subscriptions: Vec<gpui::Subscription>,
@@ -200,6 +203,10 @@ pub(crate) enum ProviderEditEvent {
 impl EventEmitter<ProviderEditEvent> for ProviderEditor {}
 
 impl ProviderEditor {
+    pub(super) fn is_saving(&self) -> bool {
+        self.saving
+    }
+
     fn new(name: String, value: Value, runtime: &Handle, context: BusRpcContext) -> Self {
         let default_config_text = value
             .get("default_session_config")
@@ -227,6 +234,8 @@ impl ProviderEditor {
             runtime: runtime.clone(),
             context,
             inputs: Vec::new(),
+            custom_args: None,
+            custom_env: Vec::new(),
             image_dir: None,
             _subscriptions: Vec::new(),
         }
@@ -290,11 +299,36 @@ impl ProviderEditor {
         if !can_submit(self.saving, self.pending_confirmation.is_some()) {
             return;
         }
-        let fields = self
+        let mut fields: Vec<_> = self
             .inputs
             .iter()
             .filter(|(key, _)| matches!(key.as_str(), "args" | "env" | "headers" | "application_mcp_enabled"))
-            .map(|(key, input)| (key.as_str(), input.read(cx).value().to_string()));
+            .map(|(key, input)| (key.as_str(), input.read(cx).value().to_string()))
+            .collect();
+        if let Some(args) = &self.custom_args {
+            if self.draft["command"].as_str().is_none_or(|command| command.trim().is_empty()) {
+                self.field_error = Some(labels::PROVIDER_COMMAND_REQUIRED.to_owned());
+                cx.notify();
+                return;
+            }
+            let args = args.read(cx).value().to_string();
+            fields.push(("args", json!(args.lines().filter(|line| !line.is_empty()).collect::<Vec<_>>()).to_string()));
+            let mut env = Vec::new();
+            for (name, value) in &self.custom_env {
+                let name = name.read(cx).value();
+                let value = value.read(cx).value();
+                if name.trim().is_empty() {
+                    if value.is_empty() {
+                        continue;
+                    }
+                    self.field_error = Some(labels::PROVIDER_ENV_NAME_REQUIRED.to_owned());
+                    cx.notify();
+                    return;
+                }
+                env.push(json!({"name": name.trim(), "value": value.as_str()}));
+            }
+            fields.push(("env", json!(env).to_string()));
+        }
         let (provider, expected) = match assemble_provider(
             &self.provider_name,
             &self.draft,
@@ -543,8 +577,9 @@ impl Render for ProviderEditor {
                 cx,
             )
         });
-        let args = is_stdio.then(|| self.input("args", self.draft["args"].to_string(), window, cx));
-        let env = is_stdio.then(|| self.input("env", self.draft["env"].to_string(), window, cx));
+        let structured = is_stdio && self.is_new;
+        let args = (is_stdio && !structured).then(|| self.input("args", self.draft["args"].to_string(), window, cx));
+        let env = (is_stdio && !structured).then(|| self.input("env", self.draft["env"].to_string(), window, cx));
         let url = (!is_stdio && !is_acp).then(|| {
             self.input(
                 "url",
@@ -566,12 +601,7 @@ impl Render for ProviderEditor {
                 cx,
             )
         });
-        let tools = self.input(
-            "application_mcp_enabled",
-            self.draft["application_mcp_enabled"].to_string(),
-            window,
-            cx,
-        );
+        let tools_enabled = self.draft["application_mcp_enabled"].as_bool().unwrap_or(false);
         let id = self.provider_name.clone();
         let mut root = div()
             .w_full()
@@ -584,8 +614,20 @@ impl Render for ProviderEditor {
             |input| field(labels::PROVIDER_IDENTIFIER, Input::new(&input), cx),
         );
         root = root.child(identifier_view);
-        let mut fields = vec![(labels::SERVER_NAME, name, false)];
-        if let Some(input) = command {
+        if structured {
+            root = root.child(
+                div().flex().gap_3()
+                    .child(div().flex_1().min_w_0().child(field(labels::SERVER_NAME, Input::new(&name), cx)))
+                    .children(command.as_ref().map(|input| {
+                        div().flex_1().min_w_0().child(field(labels::COMMAND, Input::new(input), cx))
+                    })),
+            ).child(self.custom_launch_fields(window, cx));
+        }
+        let mut fields = Vec::new();
+        if !structured {
+            fields.push((labels::SERVER_NAME, name, false));
+        }
+        if let Some(input) = command.filter(|_| !structured) {
             fields.push((labels::COMMAND, input, false));
         }
         if let Some(input) = args {
@@ -603,7 +645,6 @@ impl Render for ProviderEditor {
         if let Some(input) = server_id {
             fields.push((labels::SERVER_ID, input, false));
         }
-        fields.push((labels::TOOLS_ACCESS, tools, false));
         if let Some(dir) = self.image_dir.clone() {
             let input = self.input("provider_image_dir", dir, window, cx);
             fields.push((labels::PROVIDER_IMAGE_DIR, input, false));
@@ -622,7 +663,17 @@ impl Render for ProviderEditor {
         let copy_sources = self.sources_input(window, cx);
         root = root
             .child(field(labels::DEFAULT_SESSION_CONFIG, Input::new(&session_config), cx))
-            .child(field(labels::WORKSPACE_COPY_SOURCES, Input::new(&copy_sources), cx));
+            .child(field(labels::WORKSPACE_COPY_SOURCES, Input::new(&copy_sources), cx))
+            .child(
+                Switch::new("provider-application-tools")
+                    .label(labels::TOOLS_ACCESS)
+                    .checked(tools_enabled)
+                    .disabled(self.saving)
+                    .on_change(cx.listener(|editor, enabled: &bool, _, cx| {
+                        editor.draft["application_mcp_enabled"] = Value::Bool(*enabled);
+                        cx.notify();
+                    })),
+            );
         if let Some(error) = &self.field_error {
             root = root.child(div().text_color(cx.theme().danger).child(error.clone()));
         }
@@ -655,9 +706,9 @@ impl Render for ProviderEditor {
                     .label(if self.saving {
                         labels::PENDING
                     } else {
-                        labels::SAVE_PROVIDER
+                        if self.is_new { labels::ADD_PROVIDER } else { labels::SAVE_PROVIDER }
                     })
-                    .disabled(self.pending_confirmation.is_some())
+                    .disabled(self.saving || self.pending_confirmation.is_some())
                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
             )
             .pt(px(4.0)),
@@ -671,6 +722,37 @@ fn field(label: &'static str, control: Input, cx: &App) -> Div {
 }
 
 impl ProviderEditor {
+    fn custom_launch_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let args = self.custom_args.get_or_insert_with(|| {
+            cx.new(|cx| TextareaState::new(window, cx).rows(3))
+        });
+        div().flex().flex_col().gap_2()
+            .child(labeled(labels::ARGUMENTS_LINES, Textarea::new(args), cx))
+            .child(labels::ENVIRONMENT_ROWS)
+            .children(self.custom_env.iter().enumerate().map(|(index, (name, value))| {
+                div().flex().items_center().gap_2()
+                    .child(div().flex_1().min_w_0().child(Input::new(name).aria_label(labels::ENV_NAME)))
+                    .child(div().flex_1().min_w_0().child(
+                        Input::new(value).aria_label(labels::ENV_VALUE)
+                            .content_type(InputContentType::Password).mask_toggle(),
+                    ))
+                    .child(Button::new(("provider-env-remove", index)).outline().label(labels::REMOVE)
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            if index < editor.custom_env.len() {
+                                editor.custom_env.remove(index);
+                                cx.notify();
+                            }
+                        })))
+            }))
+            .child(div().flex().child(Button::new("provider-env-add").outline().label(labels::ADD_ENV)
+                .on_click(cx.listener(|editor, _, window, cx| {
+                    let name = cx.new(|cx| InputState::new(window, cx).placeholder(labels::ENV_NAME));
+                    let value = cx.new(|cx| InputState::new(window, cx).placeholder(labels::ENV_VALUE).masked(true));
+                    editor.custom_env.push((name, value));
+                    cx.notify();
+                }))))
+    }
+
     fn json_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         self.input("default_session_config", self.default_config_text.clone(), window, cx)
     }

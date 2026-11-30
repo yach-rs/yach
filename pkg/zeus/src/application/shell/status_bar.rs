@@ -136,6 +136,7 @@ pub(crate) struct StatusBar {
     _chat_watch: Option<Subscription>,
     _identity_watch: Option<Subscription>,
     _sessions_watch: Option<Subscription>,
+    _builds_watch: Option<Subscription>,
     _project_watch: Option<Subscription>,
     _tickets_watch: Option<Subscription>,
     _machine_watches: [Option<Subscription>; 2],
@@ -167,6 +168,7 @@ impl StatusBar {
             _chat_watch: None,
             _identity_watch: None,
             _sessions_watch: sessions_watch,
+            _builds_watch: ProjectStore::watch_global(GlobalUnit::RunningBuilds, cx, |_, cx| cx.notify()),
             _project_watch: project_watch,
             _tickets_watch: tickets_watch,
             // The machine and identity groups come from the store's machine and enclave units.
@@ -529,6 +531,21 @@ impl Render for StatusBar {
         }
 
         let agents = self.agents_group(cx);
+        let build_count = self
+            .domains
+            .as_ref()
+            .and_then(|domains| domains.store.running_builds())
+            .and_then(Result::ok)
+            .map(|builds| builds.count);
+        let builds_label = build_count.map_or_else(|| labels::BUILDS_UNAVAILABLE.to_owned(), labels::builds_running);
+        let builds = group("status-builds", builds_label.clone())
+            .flex_none()
+            .child(div().size(px(8.0)).rounded_full().bg(if build_count.is_some_and(|count| count > 0) {
+                cx.theme().blue
+            } else {
+                cx.theme().muted_foreground
+            }))
+            .child(div().text_color(cx.theme().foreground).child(builds_label));
 
         let (machine_name, machine_state, peer_text) = match &self.facts.machines {
             Fact::Available(facts) => (
@@ -639,6 +656,8 @@ impl Render for StatusBar {
             .children(session)
             .when(has_session, |bar| bar.child(divider(cx)))
             .child(agents)
+            .child(divider(cx))
+            .child(builds)
             .child(divider(cx))
             .child(machines)
             .child(divider(cx))

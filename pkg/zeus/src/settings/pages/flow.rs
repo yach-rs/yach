@@ -14,11 +14,13 @@ use tokio::{
     sync::{oneshot, watch},
 };
 
-use crate::components::{layout, project_store::ProjectStore};
+use crate::components::{
+    layout::{self, action, hint},
+    project_store::ProjectStore,
+};
 use aves::bus::BusRpcContext;
 use aves::config::{ConfigError, SaveConfigSectionInput, dispatch_save_config_section};
 use aves::flow::FlowSettings;
-use hades::app::YachBackend;
 use hades::project::{ProjectSudoService, SetBuildLogDirInput};
 use hades::ticket::DEFAULT_BUILD_LOG_DIR;
 
@@ -32,9 +34,7 @@ use hades::utils::config::{
 use hades::utils::error::YachError;
 use {crate::components::Button, crate::labels::settings as labels};
 
-use super::types::{Area, AreaView, action, hint};
-
-pub(super) const AREA: Area = Area::Flow;
+use super::types::AreaView;
 
 const SECTION: &str = "flow";
 
@@ -339,14 +339,10 @@ impl Render for RetentionField {
             .gap(px(8.0))
             .child(
                 div()
-                    .w_full()
                     .flex()
                     .flex_row()
                     .flex_wrap()
                     .items_center()
-                    .justify_between()
-                    .gap(px(16.0))
-                    .child(text.title)
                     .child(
                         div()
                             .flex()
@@ -578,18 +574,18 @@ impl Render for ExecutionFolderField {
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(labels::EXECUTION_FOLDER)
-            .child(hint(labels::EXECUTION_FOLDER_HINT, cx))
             .child(
                 div()
                     .w_full()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .gap(px(8.0))
                     .child(
-                        Input::new(&input)
-                            .aria_label(labels::EXECUTION_FOLDER)
-                            .w_full(),
+                        div()
+                            .flex_1()
+                            .min_w(px(160.0))
+                            .child(Input::new(&input).aria_label(labels::EXECUTION_FOLDER)),
                     )
                     .child(
                         Button::new("settings-execution-folder-pick")
@@ -608,7 +604,7 @@ impl Render for ExecutionFolderField {
     }
 }
 
-/// Tickets area: the phase workspaces folder, then routine and discarded-record retention.
+/// Workspace and retention preferences presented in Workshop’s Machines section.
 struct FlowArea {
     completed: Entity<RetentionField>,
     discarded: Entity<RetentionField>,
@@ -621,7 +617,7 @@ impl FlowArea {
         runtime: &Handle,
         context: BusRpcContext,
         data_dir: &Path,
-        application: &YachBackend,
+        project: Arc<dyn ProjectSudoService>,
         cx: &mut Context<Self>,
     ) -> Self {
         let context = Arc::new(context);
@@ -634,7 +630,7 @@ impl FlowArea {
             folder,
             logs: cx.new(|cx| BuildLogField {
                 runtime: runtime.clone(),
-                service: application.project_sudo_service(),
+                service: project,
                 project: None,
                 input: None,
                 saving: false,
@@ -646,28 +642,38 @@ impl FlowArea {
 }
 
 impl Render for FlowArea {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(24.0))
-            .child(self.folder.clone())
-            .child(self.logs.clone())
-            .child(self.completed.clone())
-            .child(self.discarded.clone())
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        layout::settings_page(
+            [
+                layout::settings_section(
+                    labels::EXECUTION_FOLDER,
+                    Some(labels::EXECUTION_FOLDER_HINT.into()),
+                    self.folder.clone(),
+                    cx,
+                ),
+                layout::settings_section(
+                    labels::BUILD_LOG_FOLDER,
+                    Some(labels::BUILD_LOG_HINT.into()),
+                    self.logs.clone(),
+                    cx,
+                ),
+                layout::settings_section(Retention::Completed.text().title, None, self.completed.clone(), cx),
+                layout::settings_section(Retention::Discarded.text().title, None, self.discarded.clone(), cx),
+            ],
+            cx,
+        )
     }
 }
 
-/// Creates a Tickets area that reads and saves the owners' typed Config sections.
-pub(super) fn view(
+/// Creates the Workshop preferences view using the existing configuration owners.
+pub(in crate::settings) fn view(
     cx: &mut App,
     runtime: &Handle,
     context: BusRpcContext,
     data_dir: &Path,
-    application: &YachBackend,
+    project: Arc<dyn ProjectSudoService>,
 ) -> AreaView {
-    cx.new(|cx| FlowArea::new(runtime, context, data_dir, application, cx))
+    cx.new(|cx| FlowArea::new(runtime, context, data_dir, project, cx))
         .into()
 }
 
@@ -808,8 +814,6 @@ impl Render for BuildLogField {
             .flex()
             .flex_col()
             .gap_2()
-            .child(labels::BUILD_LOG_FOLDER)
-            .child(hint(labels::BUILD_LOG_HINT, cx))
             .child(div().flex().child(picker))
             .children(
                 self.input
@@ -818,11 +822,15 @@ impl Render for BuildLogField {
                     .map(|input| {
                         div()
                             .flex()
+                            .flex_wrap()
                             .gap_2()
                             .child(
                                 div()
                                     .flex_1()
-                                    .child(Input::new(input).disabled(self.saving)),
+                                    .min_w(px(160.0))
+                                    .child(
+                                        Input::new(input).aria_label(labels::BUILD_LOG_FOLDER).disabled(self.saving),
+                                    ),
                             )
                             .child(
                                 Button::new("settings-build-log-choose-folder")

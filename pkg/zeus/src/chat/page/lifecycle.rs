@@ -143,6 +143,7 @@ impl ChatPage {
         let catalog_unit = ProjectStore::watch_global(GlobalUnit::DiscussCatalog, cx, |page: &mut Self, cx| {
             page.read_sessions(cx)
         });
+        let running_builds_unit = ProjectStore::watch_global(GlobalUnit::RunningBuilds, cx, |_, cx| cx.notify());
         let surface = SessionSurface::new(bridge.clone(), runtime.clone(), bus.clone(), reading.0, reading.1, cx);
         let mut page = Self {
             bridge,
@@ -245,6 +246,7 @@ impl ChatPage {
             _tickets_unit: tickets_unit,
             _sessions_unit: sessions_unit,
             _catalog_unit: catalog_unit,
+            _running_builds_unit: running_builds_unit,
             _acp_registry: crate::utils::bus_watch::follow_acp_registry(cx, |_, _| {}),
         };
         page.load_providers(cx);

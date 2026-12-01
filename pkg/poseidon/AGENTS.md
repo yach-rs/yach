@@ -25,6 +25,16 @@ Owns the `yach` binary entry, desktop lifecycle, configuration-directory setup, 
 - Each crate owns its display text catalog; Poseidon CLI text lives in `src/desktop/cli_labels.rs`. Keep machine names, socket paths, protocol identifiers, and configuration keys stable and non-translatable.
 - Validation gate: `direnv exec . make zedy` (runs fmt, check, lint, test, build). Use Makefile targets only, never bare `cargo` commands; see the [root rules](../../AGENTS.md).
 
+## Mobile entry and packaging
+
+- `src/main.rs` routes by target: iOS calls `mobile::main`; Android uses the cdylib's `android_main` in `src/lib.rs`, which calls `mobile::run_android`. Desktop code is not compiled for either target.
+- Mobile startup order is fixed: resolve platform roots, install logging once, open the platform credential store, recover any staged adoption with that store, then construct and start the backend with the same store injected as `credential_store`. Shut the backend down if its start fails.
+- Android exits after staged adoption and the user relaunches. iOS restarts the backend in-process. Do not add a second restart path.
+- One `PipeBridge` consumer is active per backend's `MachinePeerServices`. Desktop installs it in `desktop/application.rs`; mobile installs it in `mobile/controller.rs`, and installs again after an iOS in-process backend restart creates a new backend. Registering replaces the previous consumer.
+- The scanner stays platform-native: Google Code Scanner on Android, and an intentional `Unavailable` on iOS until a native scanner exists. Yach never decodes camera frames.
+- Packaging is Makefile-only: `make build_mobile_android` (cargo-ndk into `mobile/android/app/src/main/jniLibs`) and `make build_mobile_ios IOS_PROFILE=debug|release`, which the iOS project's build phase invokes. `make zedy` builds neither; run them only when packaging is in scope, and never as a validation substitute.
+- Mobile sources compile only for their targets, so desktop `make test` does not run their tests. Evidence limits are in [machine pairing](../../docs/engineering/architecture/machine-pairing-and-removal.md#mobile-pairing-and-connectivity-proof).
+
 ## CLI
 
 - `cli.rs` owns parsing and machine commands; executor/backend lifetime remains in `application.rs`. Parse before startup: help, `--version`, and `version` do not construct the backend.

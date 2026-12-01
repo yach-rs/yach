@@ -6,7 +6,6 @@ use crate::labels::{
     workshop as workshop_labels,
 };
 use crate::ticket::commands::{gate_controls, stage_run};
-use aves::flow::FlowExecutionId;
 use corv::DiscussSessionId;
 use gpui::{Anchor, AnyElement, Context, Div, IntoElement, ParentElement as _, div, prelude::*, px};
 use gpui_kit::component::{
@@ -136,9 +135,9 @@ impl ChatPage {
         let approvable = link.approvable_entry().and_then(|index| {
             let entry = view.ticket.entries.get(index)?;
             (view.ticket.state == TicketState::Active && matches!(entry.definition, SequenceDefinition::Stage { .. }))
-                .then_some((entry.stage_number, entry.execution_id))
+                .then_some(entry.stage_number)
         });
-        if let Some((stage, execution)) = approvable {
+        if let Some(stage) = approvable {
             let ticket = view.ticket.id.clone();
             let project = view.ticket.project_id.clone();
             let busy = self.approving.as_ref() == Some(&ticket);
@@ -153,7 +152,7 @@ impl ChatPage {
                 .label(command_labels::APPROVE)
                 .disabled(busy)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.approve_stage(ticket.clone(), project.clone(), stage, execution, cx)
+                    this.approve_stage(ticket.clone(), project.clone(), stage, cx)
                 }));
             if let Some(reason) = error {
                 approve = approve.tooltip(reason);
@@ -323,7 +322,6 @@ impl ChatPage {
         ticket: TicketId,
         project: ProjectId,
         stage: u32,
-        execution: Option<FlowExecutionId>,
         cx: &mut Context<Self>,
     ) {
         let Some(domains) = self.workshop_domains.clone() else {
@@ -347,10 +345,8 @@ impl ChatPage {
                 .entries
                 .iter()
                 .find(|entry| entry.stage_number == stage);
-            if detail.view.ticket.project_id != project
-                || controls.stage_number != stage
-                || current.and_then(|entry| entry.execution_id) != execution
-            {
+            // The phase must still be the one shown; its run comes from the fresh read, not the held copy.
+            if detail.view.ticket.project_id != project || controls.stage_number != stage {
                 return Err(command_labels::UNAVAILABLE);
             }
             if !controls.approve_enabled {

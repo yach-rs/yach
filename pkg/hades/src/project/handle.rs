@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use tokio::sync::{broadcast, mpsc, watch};
 
-use crate::app::ProfileRoots;
+use crate::app::{PeerInputsSlot, ProfileRoots};
 use crate::enclave::{EnclaveBroadcast, EnclaveManagementService, EnclaveRootSigningService, ReadRotationBundleInput};
 use crate::gate::GateSudoService;
 use crate::publishing::PublishingSharedRecordsService;
@@ -105,6 +105,13 @@ fn after_start(mut started: watch::Receiver<bool>, work: impl Future<Output = ()
 pub(super) fn delegation_peer(facade: &mut ConstructionFacade<'_, EventBus<YachBroadcast>>) -> Option<DelegationPeer> {
     let pairing_owner = facade.input::<PairingOwner>().cloned();
     let machine = facade.input::<MachinePeerServices>().cloned();
+    if let (Some(slot), Some(machine), Some(pairing)) = (
+        facade.input::<PeerInputsSlot>(),
+        machine.as_ref(),
+        pairing_owner.as_ref(),
+    ) {
+        let _ = slot.0.set((machine.clone(), pairing.clone()));
+    }
     let auth = facade.reader::<dyn AuthSudoService>();
     DelegationPeer::new(pairing_owner, machine, auth)
 }

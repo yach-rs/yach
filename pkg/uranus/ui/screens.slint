@@ -1,0 +1,33 @@
+export component Action inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    height: 44px;
+    background: #24283b;
+    border-width: 1px;
+    border-color: #414868;
+    border-radius: 4px;
+    Text { text: root.label; color: #c0caf5; horizontal-alignment: center; vertical-alignment: center; }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+export component ProgressMark inherits Rectangle {
+    in property <float> fill;
+    width: 96px;
+    height: 96px;
+    Image {
+        width: parent.width; height: parent.height;
+        source: @image-url("../../content/logos/yach_mark_dark.svg");
+        colorize: #24283b;
+    }
+    Rectangle {
+        y: parent.height * (1 - clamp(root.fill, 0, 1));
+        width: parent.width;
+        height: parent.height * clamp(root.fill, 0, 1);
+        clip: true;
+        Image {
+            y: -parent.y; width: 96px; height: 96px;
+            source: @image-url("../../content/logos/yach_mark_dark.svg");
+            colorize: #7dcfff;
+        }
+    }
+}

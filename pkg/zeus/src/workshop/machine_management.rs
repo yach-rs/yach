@@ -1,8 +1,9 @@
 use std::future::Future;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{Context, Entity, EventEmitter, IntoElement, Render, Subscription, Task, Window, div, px};
+use gpui::{Context, Entity, EventEmitter, IntoElement, ObjectFit, Render, Subscription, Task, Window, div, img, px};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _,
     button::ButtonVariants as _,
@@ -10,25 +11,26 @@ use gpui_kit::component::{
 };
 use tokio::{
     runtime::Handle,
-    sync::{broadcast, oneshot},
+    sync::{broadcast, oneshot, watch::Receiver},
 };
 
 use aves::auth::{AuthSudoService, MachineIssuerId, PairingInvitation};
 use aves::bus::{BusSudoService, SetPeerConnectivityInput};
 use aves::machine::MachineStatus;
 use aves::messages::{CreateInvitationInput, FirstContactInput, ListPairingCandidatesInput};
-use hermes::GlobalUnit;
+use hermes::{GlobalUnit, PeerProof};
 
 use crate::application::shell::services::DomainServices;
 use crate::application::theme::mono_text;
 use crate::components::layout::{action, hint, settings_section};
-use crate::components::{machine_row::stored_machine_status, project_store::ProjectStore};
+use crate::components::{bill_art_path, machine_row::stored_machine_status, project_store::ProjectStore, qr_code};
 use crate::labels::identity as identity_labels;
 use hades::enclave::{EnclaveManagementService, ReadRootStateInput, RootStatus};
 use hades::project::{
     ConfirmConnectionInput, ConnectionIntent, ListMachineRemovalsInput, ProjectBroadcast, ProjectSudoService,
     RemovalStatus, StagePairingAdoptionInput, StartMachineRemovalInput,
 };
+use hades::user::BillScene;
 use hades::utils::events::YachBroadcast;
 use {crate::components::Button, crate::labels::machines as labels};
 
@@ -38,12 +40,15 @@ enum PairState {
     Invitation {
         invitation: PairingInvitation,
         existing: Vec<MachineIssuerId>,
+        expires: Instant,
     },
     Candidate {
         peer: MachineIssuerId,
         require_root: bool,
     },
-    Complete,
+    Complete {
+        peer: MachineIssuerId,
+    },
     RemovalStarted,
     RestartRequired,
     AdoptionFailed {
@@ -72,6 +77,7 @@ pub(super) struct MachineServices {
     pub(super) auth: Arc<dyn AuthSudoService>,
     pub(super) bus: Arc<dyn BusSudoService>,
     pub(super) project: Arc<dyn ProjectSudoService>,
+    pub(super) peer_proof: Receiver<Option<PeerProof>>,
 }
 
 /// Workshop view for pairing and removing admitted machines.
@@ -85,11 +91,15 @@ pub(super) struct MachinesView {
     bus: Arc<dyn BusSudoService>,
     project: Arc<dyn ProjectSudoService>,
     pairing: PairState,
+    celebrated_peer: Option<MachineIssuerId>,
+    previous_proof: Option<PeerProof>,
+    peer_proof: Receiver<Option<PeerProof>>,
     removals: Vec<RemovalStatus>,
     invite_allowed: bool,
     invite_generation: u64,
     load_generation: u64,
     _broadcast_watch: Task<()>,
+    _proof_watch: Task<()>,
     _store_watches: [Option<Subscription>; 2],
 }
 
@@ -107,6 +117,7 @@ impl MachinesView {
             auth,
             bus,
             project,
+            peer_proof,
         } = services;
         let watch = cx.spawn(async move |weak, app| {
             loop {
@@ -128,6 +139,29 @@ impl MachinesView {
                 }
             }
         });
+        let mut proofs = peer_proof.clone();
+        let proof_watch = cx.spawn(async move |weak, app| {
+            while proofs.changed().await.is_ok() {
+                let proof = proofs.borrow_and_update().clone();
+                if weak
+                    .update(app, |view, cx| {
+                        if let (PairState::Complete { peer }, Some(proof)) = (&view.pairing, proof)
+                            && *peer == proof.peer
+                            && !view
+                                .previous_proof
+                                .as_ref()
+                                .is_some_and(|old| old.attempt == proof.attempt)
+                        {
+                            view.celebrated_peer = Some(proof.peer);
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         let mut view = Self {
             runtime: domains.runtime.clone(),
             domains,
@@ -138,11 +172,15 @@ impl MachinesView {
             bus,
             project,
             pairing: PairState::Idle,
+            celebrated_peer: None,
+            previous_proof: None,
+            peer_proof,
             removals: Vec::new(),
             invite_allowed: false,
             invite_generation: 0,
             load_generation: 0,
             _broadcast_watch: watch,
+            _proof_watch: proof_watch,
             _store_watches: [
                 ProjectStore::watch_global(GlobalUnit::Machine, cx, Self::load),
                 ProjectStore::watch_global(GlobalUnit::Enclave, cx, Self::refresh_invite),
@@ -167,10 +205,36 @@ impl MachinesView {
             let result = rx.await;
             let _ = weak.update(app, |this, cx| {
                 this.pairing = match result {
+                    Ok(Ok(PairState::Invitation { expires, .. })) if Instant::now() >= expires => {
+                        PairState::Failed(labels::INVITATION_EXPIRED.to_owned())
+                    }
                     Ok(Ok(state)) => state,
                     Ok(Err(error)) => PairState::Failed(error),
                     Err(_) => PairState::Failed(labels::OPERATION_INTERRUPTED.to_owned()),
                 };
+                if let PairState::Complete { peer } = &this.pairing
+                    && this.peer_proof.borrow().as_ref().is_some_and(|proof| {
+                        &proof.peer == peer && !this.previous_proof.as_ref().is_some_and(|old| old.attempt == proof.attempt)
+                    })
+                {
+                    this.celebrated_peer = Some(peer.clone());
+                }
+                if let PairState::Invitation { expires, .. } = &this.pairing {
+                    let expires = *expires;
+                    let task = this.runtime.spawn(async move {
+                        tokio::time::sleep(expires.saturating_duration_since(Instant::now())).await;
+                    });
+                    cx.spawn(async move |weak, cx| {
+                        let _ = task.await;
+                        let _ = weak.update(cx, |view, cx| {
+                            if matches!(&view.pairing, PairState::Invitation { expires: current, .. } if *current == expires) {
+                                view.pairing = PairState::Failed(labels::INVITATION_EXPIRED.to_owned());
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                }
                 if matches!(this.pairing, PairState::RestartRequired) {
                     cx.quit();
                 }
@@ -185,6 +249,8 @@ impl MachinesView {
     }
 
     fn invite(&mut self, cx: &mut Context<Self>) {
+        self.celebrated_peer = None;
+        self.previous_proof = self.peer_proof.borrow().clone();
         let enclave = Arc::clone(&self.enclave);
         let auth = Arc::clone(&self.auth);
         let bus = Arc::clone(&self.bus);
@@ -205,23 +271,34 @@ impl MachinesView {
                     .await
                     .map_err(|e| e.to_string())?
                     .candidates;
+                let expires = Instant::now() + Duration::from_secs(15 * 60);
                 let invitation = auth
                     .create_invitation(CreateInvitationInput { ttl_seconds: 15 * 60 })
                     .await
                     .map_err(|e| e.to_string())?
                     .invitation;
-                Ok(PairState::Invitation { invitation, existing })
+                Ok(PairState::Invitation {
+                    invitation,
+                    existing,
+                    expires,
+                })
             },
             cx,
         );
     }
 
     fn check_candidates(&mut self, cx: &mut Context<Self>) {
-        let PairState::Invitation { invitation, existing } = &self.pairing else {
+        let PairState::Invitation {
+            invitation,
+            existing,
+            expires,
+        } = &self.pairing
+        else {
             return;
         };
         let invitation = invitation.clone();
         let existing = existing.clone();
+        let expires = *expires;
         let auth = Arc::clone(&self.auth);
         self.run_pair(
             async move {
@@ -239,7 +316,11 @@ impl MachinesView {
                             peer,
                             require_root: true,
                         },
-                        None => PairState::Invitation { invitation, existing },
+                        None => PairState::Invitation {
+                            invitation,
+                            existing,
+                            expires,
+                        },
                     },
                 )
             },
@@ -310,7 +391,7 @@ impl MachinesView {
                     });
                 }
                 if require_root {
-                    Ok(PairState::Complete)
+                    Ok(PairState::Complete { peer })
                 } else {
                     Ok(
                         match project
@@ -548,6 +629,13 @@ impl MachinesView {
                     .disabled(busy || !self.invite_allowed)
                     .on_click(cx.listener(|this, _, _, cx| this.invite(cx))),
             ))
+            .child(action(
+                Button::new("settings-machines-pair-mobile")
+                    .outline()
+                    .label(labels::PAIR_MOBILE)
+                    .disabled(busy || !self.invite_allowed)
+                    .on_click(cx.listener(|this, _, _, cx| this.invite(cx))),
+            ))
             .child(hint(labels::ACCEPT_WARNING, cx).mt(px(16.0)))
             .child(
                 div()
@@ -578,7 +666,30 @@ impl MachinesView {
             PairState::Idle => panel,
             PairState::Busy => panel.child(labels::PAIRING_BUSY),
             PairState::Failed(error) => panel.child(error.clone()),
-            PairState::Complete => panel.child(labels::TRANSPORT_PAIRED),
+            PairState::Complete { peer } => {
+                if self.celebrated_peer.as_ref() == Some(peer) {
+                    panel.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .child(
+                                img(bill_art_path(BillScene::Welcome))
+                                    .size(px(120.0))
+                                    .object_fit(ObjectFit::Contain),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(labels::MOBILE_CONNECTED)
+                                    .child(peer.to_string()),
+                            ),
+                    )
+                } else {
+                    panel.child(labels::TRANSPORT_PAIRED)
+                }
+            }
             PairState::RemovalStarted => panel.child(labels::REMOVAL_STARTED),
             PairState::RestartRequired => panel.child(labels::ADOPTION_RESTART_REQUIRED),
             PairState::AdoptionFailed { peer, error } => {
@@ -604,15 +715,28 @@ impl MachinesView {
                         .on_click(cx.listener(move |this, _, _, cx| this.trust(peer.clone(), require_root, cx))),
                 )
             }
-            PairState::Invitation { invitation, .. } => panel
-                .child(labels::INVITATION_SECRET_WARNING)
-                .child(invitation.to_string())
-                .child(
-                    Button::new("settings-machines-candidates")
-                        .text()
-                        .label(labels::CHECK_CANDIDATES)
-                        .on_click(cx.listener(|this, _, _, cx| this.check_candidates(cx))),
-                ),
+            PairState::Invitation { invitation, .. } => {
+                let text = invitation.to_string();
+                let visual = match qr_code(&text) {
+                    Ok(qr) => div().flex_shrink_0().child(qr),
+                    Err(_) => div().child(labels::QR_FAILED),
+                };
+                panel
+                    .child(labels::INVITATION_SECRET_WARNING)
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(16.0))
+                            .child(visual)
+                            .child(div().min_w_0().child(text)),
+                    )
+                    .child(
+                        Button::new("settings-machines-candidates")
+                            .text()
+                            .label(labels::CHECK_CANDIDATES)
+                            .on_click(cx.listener(|this, _, _, cx| this.check_candidates(cx))),
+                    )
+            }
             PairState::Candidate { peer, require_root } => {
                 let peer = peer.clone();
                 let require_root = *require_root;

@@ -1,5 +1,7 @@
 // The application spinner: the yak mark in the floating tone, filling bottom-to-top with the Active role.
 // `fill` runs from 0 to 1 and follows real step completion; the caller sets it, never a timer.
+export { MobileApp } from "app.slint";
+
 export component Spinner inherits Window {
     in property <float> fill: 0;
     background: #1a1b26;

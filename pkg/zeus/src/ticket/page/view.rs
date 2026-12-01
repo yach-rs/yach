@@ -454,7 +454,8 @@ impl TicketPage {
                     },
                 );
             }
-            if facts.stage_number == ticket.current_stage && facts.merge_back_fenced
+            if facts.stage_number == ticket.current_stage
+                && facts.merge_back_fenced
                 && let Some(attempt) = facts.merge_back_attempt_id
             {
                 actions.insert(

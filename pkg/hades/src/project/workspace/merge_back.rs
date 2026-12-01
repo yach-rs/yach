@@ -103,12 +103,19 @@ pub(in crate::project) fn verify_result(
             .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
             .to_thread_local();
         let destination = if destination.is_empty() {
-            let head = repo.head_name().map_err(|error| WorkspaceError::Jj(Box::new(error)))?
+            let head = repo
+                .head_name()
+                .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
                 .ok_or(WorkspaceError::MergeBackDestinationMissing)?;
             let name = std::str::from_utf8(head.as_bstr()).map_err(|_| WorkspaceError::MergeBackDestinationMissing)?;
-            name.strip_prefix("refs/heads/").ok_or(WorkspaceError::MergeBackDestinationMissing)?.to_owned()
+            name.strip_prefix("refs/heads/")
+                .ok_or(WorkspaceError::MergeBackDestinationMissing)?
+                .to_owned()
         } else {
-            destination.strip_prefix("refs/heads/").unwrap_or(&destination).to_owned()
+            destination
+                .strip_prefix("refs/heads/")
+                .unwrap_or(&destination)
+                .to_owned()
         };
         if phase_ref(&input.ticket_id, input.stage_number).as_ref() == Some(&destination) {
             return Err(WorkspaceError::MergeBackDestinationMissing.into());
@@ -128,7 +135,10 @@ pub(in crate::project) fn verify_result(
         .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
         .to_thread_local();
     let commit = verify_result_file(project_root, linked.git_dir(), &input.attempt_id.to_string())?;
-    Ok(ProjectResponse::MergeBackResultVerified { commit, destination: None })
+    Ok(ProjectResponse::MergeBackResultVerified {
+        commit,
+        destination: None,
+    })
 }
 
 fn verify_result_file(project_root: &Path, git_dir: &Path, attempt_id: &str) -> Result<String, WorkspaceError> {

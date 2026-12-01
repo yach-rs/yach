@@ -5,20 +5,50 @@ use std::fs;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 use aves::auth::MachineIssuerId;
-use aves::coordination::{DomainId, UserId};
+use aves::coordination::{DomainId, GenesisDescriptor, SignedBody, UserId};
+use keyring_core::api::CredentialStore;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 use crate::enclave::AdoptionKeyring;
 use crate::enclave::certificates::{PairingBundle, verify_certificates, verify_creator_descriptor};
+use crate::labels::pairing as labels;
 use crate::user::{reset_for_adoption, write_adopted_user};
 use crate::utils::error::YachError;
 use crate::utils::migrations::apply_all_migrations;
 
 const MARKER: &str = "pending-adoption.json";
 const BUNDLE: &str = "bundle.json";
+const PAIRED_HOST: &str = "paired-host.json";
+
+/// Replaces the phone's authenticated host record without changing enrollment.
+pub fn write_paired_host(data_dir: &Path, host: &MachineIssuerId) -> io::Result<()> {
+    let write = || -> io::Result<()> {
+        let mut pending = NamedTempFile::new_in(data_dir)?;
+        serde_json::to_writer(&mut pending, host).map_err(io::Error::other)?;
+        pending.flush()?;
+        pending.as_file().sync_all()?;
+        pending
+            .persist(data_dir.join(PAIRED_HOST))
+            .map_err(|error| error.error)?;
+        sync_directory(data_dir)
+    };
+    write().map_err(|error| io::Error::new(error.kind(), labels::HOST_WRITE))
+}
+
+/// Reads the pinned host, distinguishing an absent record from an invalid one.
+pub fn read_paired_host(data_dir: &Path) -> io::Result<Option<MachineIssuerId>> {
+    match fs::read(data_dir.join(PAIRED_HOST)) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, labels::HOST_INVALID)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io::Error::new(error.kind(), labels::HOST_READ)),
+    }
+}
 
 /// Identity facts verified by the pairing exchange before the user confirms history loss.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -62,8 +92,7 @@ pub(crate) fn persist_pairing_bundle(
     }
     if let Some(bytes) = &bundle.creator_descriptor {
         verify_creator_descriptor(&bundle.anchor, bytes).map_err(io::Error::other)?;
-        let signed: aves::coordination::SignedBody<aves::coordination::GenesisDescriptor> =
-            serde_json::from_slice(bytes).map_err(io::Error::other)?;
+        let signed: SignedBody<GenesisDescriptor> = serde_json::from_slice(bytes).map_err(io::Error::other)?;
         if signed.body.owner_user != bundle.user_id {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -132,7 +161,15 @@ fn sync_directory(config_dir: &Path) -> io::Result<()> {
 
 /// Resumes the confirmed adoption before constructing any backend domain.
 pub async fn recover_pending_adoption(config_dir: &Path) -> Result<(), YachError> {
-    recover_with_keyring(config_dir, &AdoptionKeyring::native(config_dir), || Ok(())).await
+    recover_pending_adoption_with_store(config_dir, None).await
+}
+
+/// Resumes adoption using the initialized platform credential store when supplied.
+pub async fn recover_pending_adoption_with_store(
+    config_dir: &Path,
+    store: Option<Arc<CredentialStore>>,
+) -> Result<(), YachError> {
+    recover_with_keyring(config_dir, &AdoptionKeyring::native(config_dir, store), || Ok(())).await
 }
 
 async fn recover_with_keyring(
@@ -163,8 +200,7 @@ async fn recover_with_keyring(
         verify_certificates(&bundle.anchor, bundle.user_id, &bundle.bindings, &bundle.unbindings)?;
         if let Some(bytes) = &bundle.creator_descriptor {
             verify_creator_descriptor(&bundle.anchor, bytes)?;
-            let signed: aves::coordination::SignedBody<aves::coordination::GenesisDescriptor> =
-                serde_json::from_slice(bytes).map_err(io::Error::other)?;
+            let signed: SignedBody<GenesisDescriptor> = serde_json::from_slice(bytes).map_err(io::Error::other)?;
             if signed.body.owner_user != bundle.user_id {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -209,12 +245,50 @@ async fn recover_with_keyring(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::ProfileRoots;
     use crate::enclave::certificates::{Anchor, PairingBill, PairingProfile};
     use crate::ticket::ProjectId;
-    use crate::user::{BillNumber, ViewKey};
-    use aves::coordination::{MachineId, MachineUnbound, PublicKey, SignedBody};
+    use crate::user::{BillNumber, UserState, ViewKey};
+    use aves::coordination::{MachineId, MachineUnbound, PublicKey};
     use ed25519_dalek::{Signer, SigningKey};
     use keyring_core::api::CredentialStoreApi;
+    use keyring_core::mock::Store;
+
+    #[test]
+    fn paired_host_is_replaced_without_touching_adoption() {
+        let directory = tempfile::tempdir().unwrap();
+        let first: MachineIssuerId = iroh::SecretKey::generate().public().into();
+        let second: MachineIssuerId = iroh::SecretKey::generate().public().into();
+        assert!(read_paired_host(directory.path()).unwrap().is_none());
+        fs::write(directory.path().join(MARKER), b"unchanged").unwrap();
+        write_paired_host(directory.path(), &first).unwrap();
+        assert_eq!(read_paired_host(directory.path()).unwrap(), Some(first));
+        write_paired_host(directory.path(), &second).unwrap();
+        assert_eq!(read_paired_host(directory.path()).unwrap(), Some(second));
+        assert_eq!(fs::read(directory.path().join(MARKER)).unwrap(), b"unchanged");
+        fs::write(directory.path().join(PAIRED_HOST), b"invalid").unwrap();
+        assert!(read_paired_host(directory.path()).is_err());
+    }
+
+    #[tokio::test]
+    async fn adoption_recovery_uses_the_injected_store() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::new().unwrap();
+        let incoming = bundle();
+        let peer = iroh::SecretKey::generate().public().into();
+        persist_pairing_bundle(directory.path(), peer, &incoming).unwrap();
+        recover_pending_adoption_with_store(directory.path(), Some(store.clone()))
+            .await
+            .unwrap();
+        let service = ProfileRoots::keyring_service_for(directory.path(), "yach.enclave");
+        let bytes = store
+            .build(&service, "certificate-anchor-v1", None)
+            .unwrap()
+            .get_secret()
+            .unwrap();
+        let anchor: Anchor = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(anchor, incoming.anchor);
+    }
 
     fn bundle() -> PairingBundle {
         let key = SigningKey::from_bytes(&[8; 32]);
@@ -292,9 +366,7 @@ mod tests {
     #[test]
     fn verified_descriptor_is_pinned_during_import() {
         use crate::enclave::certificates::CreatorDescriptorState;
-        use aves::coordination::{
-            AUTHORITY_RULES_VERSION, ChainKind, GenesisDescriptor, PublicKey, RegisteredTransaction,
-        };
+        use aves::coordination::{AUTHORITY_RULES_VERSION, ChainKind, PublicKey, RegisteredTransaction};
         let mut incoming = bundle();
         let key = SigningKey::from_bytes(&[8; 32]);
         let creator = PublicKey([4; 32]);
@@ -319,7 +391,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let peer = iroh::SecretKey::generate().public().into();
         persist_pairing_bundle(directory.path(), peer, &incoming).unwrap();
-        let store = keyring_core::mock::Store::new().unwrap();
+        let store = Store::new().unwrap();
         let keyring = AdoptionKeyring::isolated(store.clone());
         keyring.import(&incoming).unwrap();
         let bytes = store
@@ -414,7 +486,7 @@ mod tests {
             .await
             .unwrap();
         let json: String = rows.next().await.unwrap().unwrap().get(0).unwrap();
-        let state: crate::user::UserState = serde_json::from_str(&json).unwrap();
+        let state: UserState = serde_json::from_str(&json).unwrap();
         assert_eq!(state.public_id, Some(UserId([7; 32])));
         assert_eq!(state.display_name.as_deref(), Some("Ada"));
         assert_eq!(state.avatar_letter.as_deref(), Some("A"));
@@ -431,7 +503,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let config_dir = directory.path();
         apply_all_migrations(config_dir).await.unwrap();
-        let store = keyring_core::mock::Store::new().unwrap();
+        let store = Store::new().unwrap();
         let keyring = AdoptionKeyring::isolated(store.clone());
         let bundle = bundle();
         let peer = iroh::SecretKey::generate().public().into();
@@ -493,7 +565,7 @@ mod tests {
             .await
             .unwrap();
         let json: String = rows.next().await.unwrap().unwrap().get(0).unwrap();
-        let state: crate::user::UserState = serde_json::from_str(&json).unwrap();
+        let state: UserState = serde_json::from_str(&json).unwrap();
         assert_eq!(state.public_id, Some(bundle.user_id));
     }
 

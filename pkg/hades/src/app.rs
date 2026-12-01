@@ -1,9 +1,9 @@
 use std::io::{Error as IoError, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Instant;
 
-use aves::auth::AuthSudoService;
+use aves::auth::{AuthSudoService, PairingOwner};
 use aves::bus::{
     BusControlError, BusRpcContext, BusSudoService, DomainPublication, EventBus, McpRouteMetadata,
     RemoteOperationInstaller, RequestOperationDescriptor, TransportBindings,
@@ -16,8 +16,8 @@ use aves::flow::{
     FlowAppWorkspaceHook, FlowBootOptions, FlowDomain, FlowWorkspaceHookFactory, NodeRegistrationSupply,
     flow_operation_descriptors_with_root_error,
 };
-use aves::machine::MachineDomain;
 use aves::machine::messages::machine_operation_descriptors_with_root_error;
+use aves::machine::{MachineDomain, MachinePeerServices};
 use aves::runtime::{ConstructionInputs, DomainDescriptor, Runtime, RuntimeOptions};
 use aves::tasks::{TasksDomain as ScriptsDomain, generated_guest_rpc_factory};
 use aves_utils::{SubscriptionDomain, SubscriptionSudoService, subscription_operation_descriptors_with_root_error};
@@ -119,6 +119,8 @@ pub struct YachStartOptions {
     pub data_dir: PathBuf,
     /// Canonical cache root resolved by the embedding application.
     pub cache_dir: PathBuf,
+    /// Optional platform credential store for enclave custody.
+    pub credential_store: Option<Arc<keyring_core::api::CredentialStore>>,
     /// Channel senders supplied by the embedding harness.
     pub harness: YachHarnessPlug,
 }
@@ -137,6 +139,10 @@ pub struct YachHarnessConnection {
     /// Yach broadcast receiver.
     pub bus_broadcasts: broadcast::Receiver<YachBroadcast>,
 }
+
+/// Captures the optional peer inputs while domain construction can see them.
+#[derive(Clone, Default)]
+pub(crate) struct PeerInputsSlot(pub(crate) Arc<OnceLock<(MachinePeerServices, PairingOwner)>>);
 
 static CONFIG_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(config_operation_descriptors_with_root_error::<YachError>);
@@ -368,6 +374,7 @@ pub struct YachBackend {
     data_dir: PathBuf,
     workspace_hook: Arc<YachWorkspaceHook>,
     session_enqueue: SessionEnqueueHandle,
+    peer_inputs: PeerInputsSlot,
     runtime: Runtime<YachBroadcast>,
 }
 
@@ -378,6 +385,7 @@ impl YachBackend {
             config_dir: config_path,
             data_dir,
             cache_dir,
+            credential_store,
             harness,
         } = options;
         let roots = ProfileRoots::new(data_dir.clone(), cache_dir.clone());
@@ -411,6 +419,7 @@ impl YachBackend {
             UserSettings::from_config_and_home_dir(jj_config, None).expect("app-owned default jj settings are valid");
         let workspace_hook = Arc::new(YachWorkspaceHook::new(data_dir.clone(), jj_settings.clone()));
         let session_enqueue = SessionEnqueueHandle::default();
+        let peer_inputs = PeerInputsSlot::default();
         let flow_workspace_hook = workspace_hook.clone();
         let stage_node_kinds = StageNodeKinds::default();
         let boot_stage_node_kinds = stage_node_kinds.clone();
@@ -448,10 +457,12 @@ impl YachBackend {
             .with(jj_settings.clone())
             .with(workspace_hook.clone())
             .with(session_enqueue.clone())
+            .with(peer_inputs.clone())
             .with(YachStartOptions {
                 config_dir: config_path.clone(),
                 data_dir: data_dir.clone(),
                 cache_dir,
+                credential_store,
                 harness: harness.clone(),
             })
             .with(flow_options)
@@ -513,6 +524,7 @@ impl YachBackend {
             data_dir,
             workspace_hook,
             session_enqueue,
+            peer_inputs,
         })
     }
 
@@ -571,6 +583,16 @@ impl YachBackend {
     /// Returns the shared late-bound session enqueue handle.
     pub fn session_enqueue_handle(&self) -> SessionEnqueueHandle {
         self.session_enqueue.clone()
+    }
+
+    /// Returns the optional runtime peer transport services.
+    pub fn machine_peer_services(&self) -> Option<MachinePeerServices> {
+        self.peer_inputs.0.get().map(|(machine, _)| machine.clone())
+    }
+
+    /// Returns the optional runtime pairing owner.
+    pub fn pairing_owner(&self) -> Option<PairingOwner> {
+        self.peer_inputs.0.get().map(|(_, pairing)| pairing.clone())
     }
 
     /// Returns the bus-only connection for the native harness.

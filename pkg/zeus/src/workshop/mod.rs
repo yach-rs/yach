@@ -1171,6 +1171,7 @@ impl WorkshopPage {
                         auth,
                         bus,
                         project: domains.project.clone(),
+                        peer_proof: domains.peer_proof.clone(),
                     },
                     domains.subscribe(),
                     cx,

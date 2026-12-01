@@ -1,0 +1,54 @@
+import { Action, ProgressMark } from "screens.slint";
+import { MobileLabels } from "labels.slint";
+
+// State and actions are supplied by the mobile host; no pairing logic lives here.
+export component MobileApp inherits Window {
+    in property <int> screen: 0;
+    in property <float> fill: 0;
+    in property <string> host-name;
+    in property <string> scan-error;
+    in property <string> failure-message;
+    in property <string> progress-message;
+    callback scan();
+    callback confirm();
+    callback cancel();
+    callback retry();
+    background: #1a1b26;
+
+    VerticalLayout {
+        padding: 32px;
+        spacing: 20px;
+        alignment: center;
+
+        if root.screen == 0: ProgressMark { fill: root.fill; }
+        if root.screen == 0: Text { text: root.progress-message; color: #c0caf5; horizontal-alignment: center; wrap: word-wrap; }
+
+        if root.screen == 1: Text { text: MobileLabels.pair-phone; color: #c0caf5; font-size: 24px; horizontal-alignment: center; }
+        if root.screen == 1: Text { text: MobileLabels.scan-instruction; color: #a9b1d6; horizontal-alignment: center; wrap: word-wrap; }
+        if root.screen == 1 && root.scan-error != "": Text { text: root.scan-error; color: #f7768e; horizontal-alignment: center; wrap: word-wrap; }
+        if root.screen == 1: Action { label: MobileLabels.scan-code; clicked => { root.scan(); } }
+
+        if root.screen == 2: Text { text: MobileLabels.confirm-host; color: #c0caf5; font-size: 24px; horizontal-alignment: center; }
+        if root.screen == 2: Text { text: root.host-name; color: #c0caf5; horizontal-alignment: center; wrap: word-wrap; }
+        if root.screen == 2: Text { text: MobileLabels.confirm-instruction; color: #a9b1d6; horizontal-alignment: center; wrap: word-wrap; }
+        if root.screen == 2: Action { label: MobileLabels.confirm; clicked => { root.confirm(); } }
+        if root.screen == 2: Action { label: MobileLabels.cancel; clicked => { root.cancel(); } }
+
+        if root.screen == 3: Text { text: MobileLabels.finishing-setup; color: #c0caf5; font-size: 24px; horizontal-alignment: center; }
+        if root.screen == 3: Text { text: MobileLabels.restart-instruction; color: #a9b1d6; horizontal-alignment: center; wrap: word-wrap; }
+
+        if root.screen == 4: Text { text: MobileLabels.waiting-for-host; color: #c0caf5; font-size: 24px; horizontal-alignment: center; wrap: word-wrap; }
+        if root.screen == 4: Text { text: MobileLabels.waiting-instruction; color: #a9b1d6; horizontal-alignment: center; wrap: word-wrap; }
+        if root.screen == 4: Text { text: root.host-name; color: #a9b1d6; horizontal-alignment: center; wrap: word-wrap; }
+
+        if root.screen == 5: ProgressMark { fill: root.fill; }
+        if root.screen == 5: Text { text: root.progress-message; color: #c0caf5; horizontal-alignment: center; wrap: word-wrap; }
+
+        if root.screen == 6: Text { text: MobileLabels.connection-failed; color: #f7768e; font-size: 24px; horizontal-alignment: center; }
+        if root.screen == 6: Text { text: root.failure-message; color: #c0caf5; horizontal-alignment: center; wrap: word-wrap; }
+        if root.screen == 6: Action { label: MobileLabels.retry; clicked => { root.retry(); } }
+
+        if root.screen == 7: Image { source: @image-url("../../content/logos/bill/bill-welcome.png"); width: 220px; height: 220px; image-fit: contain; }
+        if root.screen == 7: Text { text: root.host-name; color: #c0caf5; horizontal-alignment: center; wrap: word-wrap; }
+    }
+}

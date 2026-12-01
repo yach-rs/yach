@@ -11,3 +11,12 @@ pub(crate) use fonts::{
 };
 pub(crate) use terminal::{TerminalStyle, terminal_font, terminal_font_override, terminal_paint, terminal_style};
 pub(crate) use themes::{CATALOG as THEME_CHOICES, active_choice as active_theme_choice};
+
+/// QR codes need fixed, high-contrast colours regardless of the active theme.
+#[expect(
+    clippy::disallowed_types,
+    reason = "QR rendering requires fixed high-contrast colours"
+)]
+pub(crate) fn qr_colors() -> (gpui::Hsla, gpui::Hsla) {
+    (gpui::black(), gpui::white())
+}

@@ -40,6 +40,7 @@ image-webp = { workspace = true }
 linkme = { workspace = true }
 markdown = { workspace = true }
 merman = { workspace = true }
+qrcode = { workspace = true }
 resvg = { workspace = true }
 roxmltree = { workspace = true }
 url = { workspace = true }

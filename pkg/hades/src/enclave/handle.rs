@@ -1,6 +1,9 @@
+use std::sync::Arc;
+
 use aves::bus::{BusRpcContext, EventBus};
 use aves::runtime::ServicePublisher;
 use aves::utils::buffers::DEFAULT_BUFFER_SIZE;
+use keyring_core::api::CredentialStore;
 use tokio::sync::mpsc;
 
 use crate::utils::events::YachBroadcast;
@@ -20,6 +23,7 @@ pub(super) async fn new(
     signing_publisher: ServicePublisher<dyn EnclaveRootSigningService>,
     context: BusRpcContext,
     keyring_service: String,
+    store: Option<Arc<CredentialStore>>,
 ) -> EnclaveGeneratedHandler<YachBroadcast, EnclaveBroadcast> {
     let channels = bus.register::<EnclaveDomain, EnclaveRequest, EnclaveBroadcast>();
     let (actor_tasks, actor_tasks_rx) = mpsc::channel::<EnclaveRequest>(DEFAULT_BUFFER_SIZE);
@@ -28,7 +32,7 @@ pub(super) async fn new(
     let (signing_service, signing_rx) = EnclaveRootSigningServiceImpl::channel(DEFAULT_BUFFER_SIZE);
 
     tokio::spawn(run_actor(Actor::new(
-        RootKeyring::with_store(keyring_service, None),
+        RootKeyring::with_store(keyring_service, store),
         context,
         actor_tasks_rx,
         broadcasts,

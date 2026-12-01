@@ -133,9 +133,9 @@ pub(crate) struct AdoptionKeyring(keystore::RootKeyring);
 
 impl AdoptionKeyring {
     /// Creates native keyring access for pre-actor adoption; construction is infallible, but later operations can fail.
-    pub(crate) fn native(data_dir: &Path) -> Self {
+    pub(crate) fn native(data_dir: &Path, store: Option<std::sync::Arc<keyring_core::api::CredentialStore>>) -> Self {
         let service = ProfileRoots::keyring_service_for(data_dir, keystore::ROOT_SERVICE);
-        Self(keystore::RootKeyring::with_store(service, None))
+        Self(keystore::RootKeyring::with_store(service, store))
     }
 
     #[cfg(test)]

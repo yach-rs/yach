@@ -3,7 +3,7 @@ use aves::config::BootDirectories;
 use aves::runtime::{ConstructionFacade, DomainCallbacks, DomainDescriptorFactory, DomainFuture, ServicePublisher};
 use aves::utils::errors::SharedInfraError;
 
-use crate::app::ProfileRoots;
+use crate::app::{ProfileRoots, YachStartOptions};
 use crate::utils::events::YachBroadcast;
 
 use super::RootRecordSignedOutput;
@@ -103,7 +103,10 @@ where
                 .get()
                 .expect("Config boot directories must be published");
             let keyring_service = ProfileRoots::keyring_service_for(&directories.data_dir, ROOT_SERVICE);
-            let future = handle::new(facade.bus_mut(), service, signing, context, keyring_service);
+            let store = facade
+                .input::<YachStartOptions>()
+                .and_then(|options| options.credential_store.clone());
+            let future = handle::new(facade.bus_mut(), service, signing, context, keyring_service, store);
             Box::pin(async move {
                 let handler = future.await;
                 tokio::spawn(async move { handler.run().await });

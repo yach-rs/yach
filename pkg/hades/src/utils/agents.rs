@@ -15,13 +15,11 @@ const PHASE_RESEARCHER_DESCRIPTION: &str = "Vera helps you shape phases, tasks, 
 
 const CONTEXT_RESEARCHER_NAME: &str = "Clara";
 const CONTEXT_RESEARCHER_TITLE: &str = "Project context researcher";
-const CONTEXT_RESEARCHER_DESCRIPTION: &str =
-    "Clara helps you manage vaults, workbooks and ticket workbook schemas.";
+const CONTEXT_RESEARCHER_DESCRIPTION: &str = "Clara helps you manage vaults, workbooks and ticket workbook schemas.";
 
 const MACHINES_RESEARCHER_NAME: &str = "Mira";
 const MACHINES_RESEARCHER_TITLE: &str = "Project machines researcher";
-const MACHINES_RESEARCHER_DESCRIPTION: &str =
-    "Mira helps you manage machine placement and workspace settings.";
+const MACHINES_RESEARCHER_DESCRIPTION: &str = "Mira helps you manage machine placement and workspace settings.";
 
 const CANVAS_BUILDER_TITLE: &str = "Canvas builder";
 const CANVAS_BUILDER_DESCRIPTION: &str = "Author and upload Yach ticket and project canvas layouts.";

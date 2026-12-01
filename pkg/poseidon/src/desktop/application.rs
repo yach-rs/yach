@@ -15,6 +15,7 @@ use aves::utils::buffers::DEFAULT_BUFFER_SIZE;
 use hades::app::{ProfileRoots, YachBackend, YachHarnessPlug, YachStartOptions};
 use hades::utils::credentials::{CredentialOwner, CredentialSupplyState};
 use hades::utils::pair::recover_pending_adoption;
+use hermes::{PeerProof, PipeBridge};
 use zeus::UserInterfaceInputs;
 use zeus::app::{WindowRunOptions, WindowServices, run_yach_window};
 use zeus::labels::diagnostics;
@@ -35,6 +36,8 @@ use hades::utils::error::YachError;
 struct Services {
     app: Arc<YachBackend>,
     bridges: Bridges,
+    _pipe: Option<PipeBridge>,
+    peer_proof: watch::Receiver<Option<PeerProof>>,
     notifications: watch::Receiver<bool>,
     config_watches: ConfigWatches,
     credential_owner: Arc<CredentialOwner>,
@@ -56,6 +59,7 @@ impl Services {
             config_dir,
             data_dir: roots.data_dir().to_path_buf(),
             cache_dir: roots.cache_dir().to_path_buf(),
+            credential_store: None,
             harness: YachHarnessPlug { discuss_stream_tx },
         };
         let (enabled, notifications) = watch::channel(true);
@@ -102,6 +106,24 @@ impl Services {
 
         tracing::debug!("startup: backend started; starting bridges");
         let app = Arc::new(app);
+        let pipe = app
+            .machine_peer_services()
+            .map(|services| PipeBridge::new(&services));
+        let (proofs, peer_proof) = watch::channel(None);
+        if let Some(bridge) = &pipe {
+            let mut received = bridge.subscribe_proofs();
+            tokio::spawn(async move {
+                loop {
+                    match received.recv().await {
+                        Ok(proof) => {
+                            proofs.send_replace(Some(proof));
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+        }
         let bridges = Bridges::new(
             Arc::clone(&app),
             &Handle::current(),
@@ -117,6 +139,8 @@ impl Services {
         Ok(Some(Self {
             app,
             bridges,
+            _pipe: pipe,
+            peer_proof,
             notifications,
             config_watches,
             credential_owner,
@@ -130,6 +154,7 @@ impl Services {
             Arc::clone(&self.app),
             self.bridges.discuss(),
             self.bridges.store(),
+            self.peer_proof.clone(),
             (
                 runtime,
                 self.notifications.clone(),

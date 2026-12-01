@@ -13,6 +13,10 @@ pub(crate) const NO_PEERS: &str = "No other machines are admitted.";
 pub(crate) const PLAINTEXT_ROOT_GUIDANCE: &str =
     "A plaintext root is not protected by an app password. Add one to protect this identity.";
 pub(crate) const PAIR: &str = "Pair another machine";
+pub(crate) const PAIR_MOBILE: &str = "Pair mobile";
+pub(crate) const MOBILE_CONNECTED: &str = "Connected with your machine";
+pub(crate) const QR_FAILED: &str = "The invitation could not be encoded as a QR code.";
+pub(crate) const INVITATION_EXPIRED: &str = "The invitation expired. Create a new one to pair.";
 pub(crate) const INVITE_ROOT_REQUIRED: &str =
     "To invite a machine, unlock a root protected by at least one security mechanism.";
 pub(crate) const ACCEPT_ROOT_REQUIRED: &str =

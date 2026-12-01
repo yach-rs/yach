@@ -34,7 +34,7 @@ use hades::workshop::{
     LinkRow, LinkedStageSet, ListLinkedStageDefinitionsInput, ListWorkshopLinksInput, WorkshopSudoService,
     dispatch_list_linked_stage_definitions, dispatch_list_workshop_links,
 };
-use hermes::{DiscussBridge, GlobalUnit, Scope, SharedProjects};
+use hermes::{DiscussBridge, GlobalUnit, PeerProof, Scope, SharedProjects};
 use {
     crate::settings::store::AppearanceSettings, crate::settings::store::AssistantReadingSettings,
     crate::settings::store::ConfigWatches, crate::settings::store::KeybindingOverridesSettings,
@@ -330,6 +330,7 @@ pub(crate) async fn stored_global_workbooks(store: &SharedProjects) -> Result<Ve
 #[derive(Clone)]
 pub(crate) struct DomainServices {
     pub(crate) machine_pairing: Option<(Arc<dyn aves::auth::AuthSudoService>, Arc<dyn aves::bus::BusSudoService>)>,
+    pub(crate) peer_proof: watch::Receiver<Option<PeerProof>>,
     pub(crate) requests: BusRpcContext,
     pub(crate) project: Arc<dyn ProjectSudoService>,
     pub(crate) ticket: Arc<dyn TicketSudoService>,
@@ -363,6 +364,7 @@ impl DomainServices {
         let (broadcasts, _) = broadcast::channel(16);
         Self {
             machine_pairing: None,
+            peer_proof: watch::channel(None).1,
             project: hades::project::unavailable_test_service(),
             ticket: hades::ticket::unavailable_test_service(),
             gate: hades::gate::unavailable_test_service(),
@@ -408,6 +410,7 @@ impl UserInterfaceInputs {
         application: Arc<YachBackend>,
         discuss: DiscussBridge,
         store: SharedProjects,
+        peer_proof: watch::Receiver<Option<PeerProof>>,
         runtime_inputs: (
             Handle,
             watch::Receiver<bool>,
@@ -432,6 +435,7 @@ impl UserInterfaceInputs {
         let requests = application.harness_connection().bus_requests;
         let domains = DomainServices {
             machine_pairing: Some((application.auth_sudo_service(), application.bus_sudo_service())),
+            peer_proof,
             store,
             requests,
             project: application.project_sudo_service(),

@@ -14,6 +14,14 @@ build:
 build_mobile:
 	direnv exec . cargo build --package=uranus --profile=release
 
+.PHONY: build_mobile_ios build_mobile_android
+
+build_mobile_ios:
+	direnv exec . cargo build --package=poseidon --target aarch64-apple-ios --bin yach $(if $(filter release,$(IOS_PROFILE)),--release)
+
+build_mobile_android:
+	direnv exec . cargo ndk -t arm64-v8a -o pkg/poseidon/mobile/android/app/src/main/jniLibs build -p poseidon --lib
+
 build_desktop:
 	direnv exec . cargo build --profile=release
 

@@ -513,7 +513,10 @@ mod step_directory_tests {
     fn absolute_directory_does_not_use_workspace() {
         let workspace = tempfile::tempdir().unwrap();
         let external = tempfile::tempdir().unwrap();
-        assert_eq!(build_step_directory(workspace.path(), external.path()).unwrap(), external.path());
+        assert_eq!(
+            build_step_directory(workspace.path(), external.path()).unwrap(),
+            external.path()
+        );
     }
 
     #[test]
@@ -521,7 +524,10 @@ mod step_directory_tests {
         let workspace = tempfile::tempdir().unwrap();
         let child = workspace.path().join("build");
         std::fs::create_dir(&child).unwrap();
-        assert_eq!(build_step_directory(workspace.path(), Path::new("build")).unwrap(), child);
+        assert_eq!(
+            build_step_directory(workspace.path(), Path::new("build")).unwrap(),
+            child
+        );
         assert!(build_step_directory(workspace.path(), Path::new("..")).is_err());
     }
 }

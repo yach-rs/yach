@@ -4,6 +4,7 @@
 
 mod discuss;
 mod errors;
+mod pipe;
 mod projects;
 
 pub use discuss::{
@@ -11,6 +12,8 @@ pub use discuss::{
     SessionRevision, SessionSnapshot, SnapshotRef,
 };
 pub use errors::BridgeError;
+pub use errors::PipeError;
+pub use pipe::{PeerProof, PipeAttempt, PipeBridge};
 pub use projects::{
     Avatar, BuildLogs, BuildRunFeed, CanvasContext, FLOWS_KEY, GlobalUnit, Landings, MessageRecipient,
     MessageRecipientAddress, ModelCatalog, ProjectFacts, ProjectList, RunningBuilds, Scope, SharedProjects,

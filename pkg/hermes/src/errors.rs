@@ -9,6 +9,20 @@ use hades::project::ProjectError;
 use hades::ticket::TicketError;
 use hades::utils::error::YachError;
 
+/// Retryable peer-pipe and protocol failures.
+#[derive(Debug, Error)]
+pub enum PipeError {
+    /// The peer's pipe was lost or is not available.
+    #[error("peer pipe is not ready")]
+    NotReady,
+    /// The bounded operation did not complete in time.
+    #[error("peer pipe operation timed out")]
+    Timeout,
+    /// The peer sent an invalid frame.
+    #[error("invalid peer pipe frame")]
+    InvalidFrame,
+}
+
 #[derive(Debug, Error)]
 pub enum BridgeError {
     #[error("Discuss streaming service is unavailable")]

@@ -1,8 +1,8 @@
 ---
 title: Context Bundles
-description: How agents file ticket planning documents with fileTicketDocument, how the Ticket, Project and Workshop Context surfaces show them, and what is not built yet.
+description: How agents file ticket planning documents with fileTicketDocument, how the Ticket Context, Project Context (Agent load) and Workshop Vault surfaces show them, how task injection differs from what the pages show, and what is not built yet.
 type: guide
-updated: 2026-11-25
+updated: 2026-12-01
 references:
   - pkg/hades/src/documents/messages.rs
   - pkg/hades/src/documents/filing.rs
@@ -12,13 +12,17 @@ references:
   - pkg/hades/src/project/promotion.rs
   - pkg/hades/src/project/workbooks.rs
   - pkg/hades/src/project/instructions.rs
+  - pkg/hades/src/project/actor.rs
   - pkg/hades/src/tasks/actor.rs
-  - pkg/zeus/src/project/context/switch.rs
-  - pkg/zeus/src/project/context/workbooks.rs
-  - pkg/zeus/src/components/docs_browser.rs
+  - pkg/zeus/src/project/context/agent_load.rs
+  - pkg/zeus/src/project/context/mod.rs
+  - pkg/zeus/src/workshop/context/mod.rs
+  - pkg/zeus/src/components/file_reader.rs
+  - pkg/zeus/src/components/workbook_editor.rs
   - pkg/zeus/src/ticket/context_wall.rs
   - pkg/zeus/src/ticket/context_reader.rs
   - pkg/zeus/src/labels/context.rs
+  - pkg/zeus/src/labels/agent_load.rs
 ---
 
 # Context Bundles
@@ -96,13 +100,18 @@ Everything below is informational; none of it changes gate or flow behavior.
 
 **Ticket Context** (native, not a canvas): a slot wall on the full page and compact rows in the flyover. Empty slots name what belongs there. Filled slots show version, excerpt, filer, timestamp and estimated size. The reader (`context_reader.rs`) shows location, version navigation and comparison.
 
-**Project Context** (`pkg/zeus/src/project/context/switch.rs`), three sections, opening on Workbooks:
+**Project Context, "Agent load"** (`pkg/zeus/src/project/context/agent_load.rs`) shows what an agent in the project loads. It has no sidebar and no switch:
 
-- **Workbooks**: the project's workbooks for tasks (below).
-- **Docs**: router and tree, in-place reader, and an inspector showing a document's references and an **Add to workbooks** multiselect over this project's workbooks. There is no usage tracking.
-- **Instructions**: a preview of the instruction files that apply to a selected folder. These files are not verified as inserted into any session and are not delivered to agents. They are distinct from pullable knowledge.
+- **Always read**: the project's instruction files at the project root (`listProjectInstructions` with no folder), with their token estimates.
+- **Workbook chips**: one toggle per project workbook; several may be on. Turning a chip on adds that workbook's docs and exemplars to the budget bar and panels. A file several on workbooks bring counts once.
+- **Editor**: `+ New` and **Edit** replace the bar with the workbook editor (name, description, Docs, Exemplars, a Vault and Repository Add panel). Save uses `saveWorkbook`; the chip menu's Delete uses `deleteWorkbook`. Rename edits the title in place. The ten-colour strip stores the hue in the icon-tone store, not in the workbook.
+- Clicking a bar segment or row opens the file in the sidebar file viewer over the page.
 
-**Workshop Context**: Docs only (vault list, cross-vault search, browser). Its inspector's **Add to workbooks** lists global workbooks, then every project's, grouped by project. Workshop → Phases → Workbooks holds **Schemas** (the entries ticket workbooks hold) and the global **Workbooks**; the phase editor picks a schema with Writes/Reads and attaches global workbooks.
+Chip state is page state. It is off by default, not persisted, and changes only this page's view. The bar and panels are an estimate of what turning the chips on would add. They are not a record of what any task or session was given. Task delivery is covered in [Global and project workbooks](#global-and-project-workbooks). No task path reads instruction files: the instruction inventory is consumed only by its list operation and this page.
+
+**Workshop Vault** (`pkg/zeus/src/workshop/context/mod.rs`) is the user's one personal vault in the Files layout: caret tree, search, front-matter table and read-only documents. It lists no project vaults and runs no cross-vault search. Vault management stays in Workshop → Context → Settings.
+
+Workshop → Phases → Workbooks holds **Schemas** (the entries ticket workbooks hold) and the global **Workbooks**; the phase editor picks a schema with Writes/Reads and attaches global workbooks.
 
 ## Global and project workbooks
 
@@ -112,7 +121,7 @@ A task schema field of kind **Workbooks** holds a list of ids as strings. `getSt
 
 ## Promotion
 
-Promotion **copies** a vault note between **personal** and **project** scope. `project/promotion.rs` reads the source and creates the target. It never moves or deletes the source. The Workshop Docs view exposes it. The Project Docs view does not expose promotion in this build. No other scope is supported.
+Promotion **copies** a vault note between **personal** and **project** scope. `project/promotion.rs` reads the source and creates the target. It never moves or deletes the source. `PromoteVaultNote` is a privileged Project operation (`ProjectPrivilegedPromoteVaultNote` in `domain.rs`). `actor.rs` handles it before the `actor_dispatch` fallback. It is a sudo-path operation, not an agent RPC or MCP tool. No Zeus control calls it in this build: the Workshop Docs view that exposed it was replaced by the Workshop Vault page, and Project Context has no promotion control. No other scope is supported.
 
 ## Estimates
 

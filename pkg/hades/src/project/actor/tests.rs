@@ -89,6 +89,197 @@ fn promotion_mock() -> PromotionMock {
 }
 
 #[test]
+fn blame_reports_runs_and_unavailable_reasons() {
+    use crate::project::blame::{BlameResult, BlameUnavailableReason};
+    use std::path::Path;
+    use std::process::Command;
+
+    fn blame(root: &Path, path: &Path) -> Result<BlameResult, ProjectError> {
+        let root = root.to_path_buf();
+        let path = path.to_path_buf();
+        let cache = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async move {
+            tokio::task::spawn_blocking(move || crate::project::blame::blame(&root, &path, cache.path()))
+                .await
+                .unwrap()
+        })
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("file.txt");
+    std::fs::write(&file, "first\nsecond\n").unwrap();
+    assert_eq!(
+        blame(root.path(), Path::new("file.txt")).unwrap(),
+        BlameResult::Unavailable {
+            reason: BlameUnavailableReason::NotGitRepository
+        }
+    );
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(root.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git fixture failed: {:?}", output.stderr);
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "add",
+        "file.txt",
+    ]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "initial",
+    ]);
+    let id = git(&["rev-parse", "HEAD"]);
+    let BlameResult::Runs { runs } = blame(root.path(), Path::new("file.txt")).unwrap() else {
+        panic!("expected runs")
+    };
+    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        (runs[0].first_line, runs[0].len, runs[0].commit_id.as_str()),
+        (0, 2, id.as_str())
+    );
+    std::fs::write(&file, "first\nsecond\nnew\n").unwrap();
+    let BlameResult::Runs { runs } = blame(root.path(), Path::new("file.txt")).unwrap() else {
+        panic!("expected runs")
+    };
+    assert_eq!(runs.len(), 2);
+    assert_eq!(
+        (runs[0].first_line, runs[0].len, runs[0].commit_id.as_str()),
+        (0, 2, id.as_str())
+    );
+    assert_eq!((runs[1].first_line, runs[1].len), (2, 1));
+    assert!(runs[1].commit_id.chars().all(|c| c == '0'));
+    std::fs::write(root.path().join("other"), "untracked").unwrap();
+    assert_eq!(
+        blame(root.path(), Path::new("other")).unwrap(),
+        BlameResult::Unavailable {
+            reason: BlameUnavailableReason::Untracked
+        }
+    );
+    std::fs::write(&file, b"binary\0data").unwrap();
+    assert_eq!(
+        blame(root.path(), Path::new("file.txt")).unwrap(),
+        BlameResult::Unavailable {
+            reason: BlameUnavailableReason::Binary
+        }
+    );
+    std::fs::write(&file, vec![b'x'; 1024 * 1024 + 1]).unwrap();
+    assert_eq!(
+        blame(root.path(), Path::new("file.txt")).unwrap(),
+        BlameResult::Unavailable {
+            reason: BlameUnavailableReason::Oversized
+        }
+    );
+    assert!(matches!(
+        blame(root.path(), Path::new("../outside")),
+        Err(ProjectError::InvalidContextPath)
+    ));
+}
+
+#[test]
+fn blame_source_serialization_requires_project_identity() {
+    use crate::project::BlameSource;
+    let source = BlameSource::Project {
+        root: "project-1".into(),
+    };
+    let encoded = serde_json::to_value(source).unwrap();
+    assert!(
+        matches!(serde_json::from_value::<BlameSource>(encoded).unwrap(), BlameSource::Project { root } if root == std::path::Path::new("project-1"))
+    );
+    assert!(serde_json::from_value::<BlameSource>(json!({"Project": {}})).is_err());
+    assert!(matches!(
+        serde_json::from_value::<BlameSource>(json!("Personal")).unwrap(),
+        BlameSource::Personal
+    ));
+}
+
+#[test]
+fn repository_tree_excludes_vault_and_vcs_entries() {
+    use crate::project::repository_tree::{RepositoryEntryKind, tree};
+    let root = tempfile::tempdir().unwrap();
+    for folder in ["notes", ".git", "src/.jj"] {
+        std::fs::create_dir_all(root.path().join(folder)).unwrap();
+        std::fs::write(root.path().join(folder).join("hidden"), "x").unwrap();
+    }
+    std::fs::write(root.path().join("src/main.rs"), "x").unwrap();
+    let vault = std::fs::canonicalize(root.path().join("notes")).unwrap();
+    let (mut entries, truncated) = tree(root.path(), Some(&vault)).unwrap();
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    assert!(!truncated);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].path, "src");
+    assert_eq!(entries[0].kind, RepositoryEntryKind::Directory);
+    assert_eq!(entries[1].path, "src/main.rs");
+    assert_eq!(entries[1].kind, RepositoryEntryKind::File);
+    let encoded = serde_json::to_string(&entries).unwrap();
+    let decoded: Vec<crate::project::RepositoryEntry> = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded, entries);
+}
+
+#[cfg(unix)]
+#[test]
+fn repository_tree_skips_symlinks_to_external_and_internal_directories() {
+    use crate::project::repository_tree::tree;
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("inside")).unwrap();
+    std::fs::write(outside.path().join("secret"), "x").unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.path().join("escape")).unwrap();
+    std::os::unix::fs::symlink(root.path(), root.path().join("inside/cycle")).unwrap();
+    let vault = root.path().join("docs");
+    let (entries, truncated) = tree(root.path(), Some(&vault)).unwrap();
+    assert!(!truncated);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].path, "inside");
+}
+
+#[test]
+fn repository_tree_reports_entry_limit() {
+    use crate::project::repository_tree::tree;
+    let root = tempfile::tempdir().unwrap();
+    for index in 0..501 {
+        std::fs::write(root.path().join(index.to_string()), "x").unwrap();
+    }
+    let (entries, truncated) = tree(root.path(), Some(&root.path().join("docs"))).unwrap();
+    assert_eq!(entries.len(), 500);
+    assert!(truncated);
+}
+
+#[test]
+fn repository_tree_without_vault_keeps_docs() {
+    use crate::project::repository_tree::tree;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("docs")).unwrap();
+    std::fs::write(root.path().join("docs/note.md"), "x").unwrap();
+    let (mut entries, truncated) = tree(root.path(), None).unwrap();
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    assert!(!truncated);
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect::<Vec<_>>(),
+        ["docs", "docs/note.md"]
+    );
+}
+
+#[test]
 fn vault_selection_targets_global_or_project() {
     use crate::project::ProjectVaultSelection;
     assert_eq!(ProjectVaultSelection::Personal.id("project"), None);

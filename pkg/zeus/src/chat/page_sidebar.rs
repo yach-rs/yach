@@ -10,7 +10,8 @@ use hades::{
     user::WorkshopRoom,
 };
 
-use crate::application::{shell::services::file_loader, theme::section_heading};
+use crate::application::shell::services::{attribution_loader, file_loader, reader_settings};
+use crate::application::theme::section_heading;
 use crate::chat::{
     builds_rail::BuildsRail,
     composer::Composer,
@@ -21,12 +22,13 @@ use crate::chat::{
     workbook_rail::{WorkbookRail, WorkbookRailEvent},
 };
 use crate::components::{
-    file_viewer::{FileSource, HostsFileViewer, OpenAttributedTask, ViewerHost},
+    file_viewer::{FileSource, HostsFileViewer, OpenAttributedTask, ViewerHost, ViewerInputs},
     project_store::ProjectStore,
     rail::{RailDetail, scroll_panel},
 };
 use crate::labels::{chat as labels, reviews as reviews_labels, workshop as workshop_labels};
 use crate::project::flyover::{ProjectFlyover, ProjectFlyoverEvent};
+use crate::settings::store::ReaderScope;
 use crate::ticket::{TicketFlyover, TicketFlyoverEvent, TicketPageEvent, review::reviews_rail};
 use crate::workshop::WorkshopDestination;
 
@@ -256,8 +258,14 @@ impl ChatPage {
         });
         let attribution = open_task
             .as_ref()
-            .map(|_| crate::application::shell::services::attribution_loader(domains.clone()));
-        ViewerHost::open(self, source, reading, file_loader(domains), attribution, open_task, cx);
+            .map(|_| attribution_loader(domains.clone()));
+        let inputs = ViewerInputs {
+            load: file_loader(domains.clone()),
+            attribution,
+            open_task,
+            settings: reader_settings(&domains, ReaderScope::SidebarViewer),
+        };
+        ViewerHost::open(self, source, reading, inputs, cx);
     }
 
     /// Lays the file viewer over the right of `root`, resizable from its left edge; the width is remembered.

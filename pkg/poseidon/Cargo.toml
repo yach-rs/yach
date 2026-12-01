@@ -19,6 +19,7 @@ qa = [
     "zeus/qa",
     "hades/qa",
     "dep:anyhow",
+    "dep:gix",
     "dep:gpui",
     "dep:gpui-kit",
     "dep:gpui_platform",
@@ -58,6 +59,7 @@ tracing-appender = { workspace = true }
 zeroize = { workspace = true }
 # Used only by the QA harness.
 anyhow = { workspace = true, optional = true }
+gix = { workspace = true, optional = true }
 log = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }

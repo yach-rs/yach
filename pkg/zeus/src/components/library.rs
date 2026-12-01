@@ -114,11 +114,11 @@ impl OrderState {
         }
     }
 
-    fn tone(&self, key: &str) -> IconTone {
+    pub(crate) fn tone(&self, key: &str) -> IconTone {
         self.tones.get(key).copied().unwrap_or_default()
     }
 
-    fn set_tone(&mut self, key: String, tone: IconTone, cx: &mut Context<Self>) {
+    pub(crate) fn set_tone(&mut self, key: String, tone: IconTone, cx: &mut Context<Self>) {
         self.tones.insert(key.clone(), tone);
         let _ = self.writes.send(LibraryWrite::Tone(key, tone));
         cx.notify();
@@ -171,6 +171,7 @@ pub(crate) enum IconTone {
     Sky,
     Text,
     Muted,
+    Green,
 }
 
 impl IconTone {
@@ -185,11 +186,33 @@ impl IconTone {
         Self::Magenta,
         Self::Sky,
         Self::Text,
-        Self::Muted,
+        Self::Green,
     ];
 
+    /// Workbook colours in their assigned order, independent of the icon picker order.
+    pub(crate) const fn workbook_hues() -> [Self; 8] {
+        [
+            Self::Blue,
+            Self::Magenta,
+            Self::Green,
+            Self::Orange,
+            Self::Cyan,
+            Self::Sky,
+            Self::Violet,
+            Self::Red,
+        ]
+    }
+
+    /// Choose the first unused workbook colour, returning to blue once all are used.
+    pub(crate) fn next_workbook_hue(used: &[Self]) -> Self {
+        Self::workbook_hues()
+            .into_iter()
+            .find(|tone| !used.contains(tone))
+            .unwrap_or(Self::Blue)
+    }
+
     #[expect(clippy::disallowed_types, reason = "Resolves the saved role in the active theme")]
-    fn color(self, cx: &App) -> gpui::Hsla {
+    pub(crate) fn color(self, cx: &App) -> gpui::Hsla {
         let theme = cx.theme();
         match self {
             Self::Cyan => theme.cyan,
@@ -202,6 +225,63 @@ impl IconTone {
             Self::Sky => theme.cyan_light,
             Self::Text => theme.foreground,
             Self::Muted => theme.muted_foreground,
+            Self::Green => theme.colors.success,
+        }
+    }
+
+    /// The same theme hue at a deeper shade for workbook exemplars.
+    #[expect(
+        clippy::disallowed_types,
+        reason = "Derives the exemplar shade from the active theme role"
+    )]
+    pub(crate) fn exemplar_color(self, cx: &App) -> gpui::Hsla {
+        let mut color = self.color(cx);
+        color.l *= 0.7;
+        color
+    }
+}
+
+#[cfg(test)]
+mod icon_tone_tests {
+    use super::IconTone;
+
+    #[test]
+    fn workbook_hues_choose_first_unused_and_wrap() {
+        let hues = IconTone::workbook_hues();
+        assert!(
+            hues == [
+                IconTone::Blue,
+                IconTone::Magenta,
+                IconTone::Green,
+                IconTone::Orange,
+                IconTone::Cyan,
+                IconTone::Sky,
+                IconTone::Violet,
+                IconTone::Red
+            ]
+        );
+        assert!(IconTone::next_workbook_hue(&[]) == IconTone::Blue);
+        assert!(IconTone::next_workbook_hue(&hues[..2]) == IconTone::Green);
+        assert!(IconTone::next_workbook_hue(&hues) == IconTone::Blue);
+    }
+
+    #[test]
+    fn icon_tone_names_remain_compatible() {
+        for (tone, name) in [
+            (IconTone::Cyan, "cyan"),
+            (IconTone::Violet, "violet"),
+            (IconTone::Yellow, "yellow"),
+            (IconTone::Blue, "blue"),
+            (IconTone::Orange, "orange"),
+            (IconTone::Magenta, "magenta"),
+            (IconTone::Red, "red"),
+            (IconTone::Sky, "sky"),
+            (IconTone::Text, "text"),
+            (IconTone::Muted, "muted"),
+            (IconTone::Green, "green"),
+        ] {
+            assert_eq!(serde_json::to_value(tone).unwrap(), name);
+            assert!(serde_json::from_value::<IconTone>(name.into()).unwrap() == tone);
         }
     }
 }
@@ -210,9 +290,9 @@ impl IconTone {
 /// share it, so recolouring either recolours both.
 #[derive(Clone)]
 pub(crate) struct IconKey {
-    tab: &'static str,
-    id: String,
-    order: Entity<OrderState>,
+    pub(crate) tab: &'static str,
+    pub(crate) id: String,
+    pub(crate) order: Entity<OrderState>,
 }
 
 impl IconKey {
@@ -448,21 +528,6 @@ impl Cards {
         self.insert(id, title, row.on_click(open), menu);
     }
 
-    /// A card that leads into another view instead of choosing a detail (a vault opening its documents): a click
-    /// follows it, but it takes no part in first-card opening or ↑/↓. It reorders like any other card.
-    pub(crate) fn push_leading(
-        &mut self,
-        id: String,
-        title: impl Into<SharedString>,
-        row: CardRow,
-        follow: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-        menu: CardMenu,
-    ) {
-        let mut row = row.on_click(follow);
-        row.open = None;
-        self.insert(id, title, row, menu);
-    }
-
     /// The ⋮ actions and icon colour of a pushed card, for the same item's detail header.
     pub(crate) fn actions(&self, id: &str) -> Option<ItemActions> {
         self.cards
@@ -490,6 +555,7 @@ impl Cards {
         let actions = ItemActions {
             menu: Rc::new(menu),
             icon,
+            show_tones: false,
         };
         self.cards.push((
             id,
@@ -818,9 +884,18 @@ pub(crate) fn footer_size(button: Button) -> Button {
 pub(crate) struct ItemActions {
     menu: Rc<CardMenu>,
     icon: IconKey,
+    show_tones: bool,
 }
 
 impl ItemActions {
+    /// Item actions with the shared colour strip in their menu.
+    pub(crate) fn with_tones(menu: CardMenu, icon: IconKey) -> Self {
+        Self {
+            menu: Rc::new(menu),
+            icon,
+            show_tones: true,
+        }
+    }
     /// Rename and the item's own actions, then Remove apart so it always comes last.
     fn buttons(&self, cx: &App) -> (Vec<Button>, Option<Button>) {
         let menu = &self.menu;
@@ -832,16 +907,28 @@ impl ItemActions {
             })
         };
         let mut items = Vec::new();
-        if let ItemAction::Offered(run) = &menu.rename {
+        if !self.show_tones
+            && let ItemAction::Offered(run) = &menu.rename
+        {
             items.push(item("library-rename".into(), labels::LIBRARY_RENAME.into(), run));
         }
         for (index, entry) in menu.more.iter().enumerate() {
             let id = ElementId::NamedInteger("library-more-item".into(), index as u64);
             items.push(item(id, entry.label.clone(), &entry.run).disabled(entry.disabled));
         }
+        if self.show_tones
+            && let ItemAction::Offered(run) = &menu.rename
+        {
+            items.push(item("library-rename".into(), labels::LIBRARY_RENAME.into(), run));
+        }
         let remove = match &menu.remove {
             ItemAction::Offered(run) => {
-                Some(item("library-remove".into(), labels::LIBRARY_REMOVE.into(), run).text_color(cx.theme().danger))
+                let label = if self.show_tones {
+                    crate::labels::agent_load::DELETE
+                } else {
+                    labels::LIBRARY_REMOVE
+                };
+                Some(item("library-remove".into(), label.into(), run).text_color(cx.theme().danger))
             }
             ItemAction::NotOffered => None,
         };
@@ -1138,6 +1225,51 @@ pub(crate) fn sidebar_with(
     cx: &App,
 ) -> Sidebar {
     let border = cx.theme().border;
+    let header = div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_3()
+        .border_b_1()
+        .border_color(border)
+        .child(sidebar_title(title, create))
+        .child(search)
+        .children(switch.map(LibrarySwitch::render));
+    sidebar_frame(id, header, rows, cx)
+}
+
+/// A library sidebar with a fixed title and caller-composed scrolling body.
+pub(crate) fn sidebar_titled(id: impl Into<ElementId>, title: &'static str, body: Div, cx: &App) -> Sidebar {
+    let header = div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_3()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(sidebar_title(title, div()));
+    sidebar_frame(id, header, body, cx)
+}
+
+fn sidebar_title(title: &'static str, create: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .child(section_heading(title)),
+        )
+        .child(div().max_w_full().flex_none().child(create))
+}
+
+fn sidebar_frame(id: impl Into<ElementId>, header: Div, rows: Div, cx: &App) -> Sidebar {
     Sidebar(
         div()
             .flex()
@@ -1146,34 +1278,8 @@ pub(crate) fn sidebar_with(
             .flex_shrink_0()
             .min_h_0()
             .border_r_1()
-            .border_color(border)
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_3()
-                    .border_b_1()
-                    .border_color(border)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .child(section_heading(title)),
-                            )
-                            .child(div().max_w_full().flex_none().child(create)),
-                    )
-                    .child(search)
-                    .children(switch.map(LibrarySwitch::render)),
-            )
+            .border_color(cx.theme().border)
+            .child(header)
             .child(
                 div()
                     .id(id.into())
@@ -1204,7 +1310,7 @@ pub(crate) fn new_button_elsewhere(id: &'static str, action: &'static str, reaso
 }
 
 /// The detail header's ⋮: the same item actions as its card, without the list's move items.
-fn item_menu(actions: ItemActions) -> Popover {
+pub(crate) fn item_menu(actions: ItemActions) -> Popover {
     Popover::new("library-item-menu")
         .anchor(Anchor::TopRight)
         .trigger(
@@ -1217,11 +1323,17 @@ fn item_menu(actions: ItemActions) -> Popover {
         .overlay_closable(true)
         .content(move |_, _, cx| {
             let (items, remove) = actions.buttons(cx);
+            let tone = actions.icon.order.read(cx).tone(&actions.icon.saved());
             div()
                 .flex()
                 .flex_col()
                 .gap_1()
                 .children(items)
+                .children(
+                    actions
+                        .show_tones
+                        .then(|| tone_strip(&actions.icon, tone, cx)),
+                )
                 .children(remove)
                 .into_any_element()
         })
@@ -1297,14 +1409,17 @@ fn icon_slot(icon: CardIcon, key: Option<&IconKey>, surface: &'static str, cx: &
 }
 
 /// The horizontal strip of the palette's ten colours; the current one is ringed and ticked.
-fn tone_strip(key: &IconKey, current: IconTone, cx: &mut Context<PopoverState>) -> Div {
+pub(crate) fn tone_strip(key: &IconKey, current: IconTone, cx: &mut Context<PopoverState>) -> Div {
     let popover = cx.entity().downgrade();
     let ring = cx.theme().foreground;
     let mut strip = div().flex().items_center().gap_2();
     for (index, tone) in IconTone::ALL.into_iter().enumerate() {
         let (key, popover) = (key.clone(), popover.clone());
+        let key_keyboard = key.clone();
+        let popover_keyboard = popover.clone();
         let swatch = div()
             .id(("library-icon-tone", index))
+            .focusable()
             .size(rems(1.5))
             .flex()
             .items_center()
@@ -1318,6 +1433,15 @@ fn tone_strip(key: &IconKey, current: IconTone, cx: &mut Context<PopoverState>) 
                         .with_size(px(14.0))
                         .text_color(cx.theme().background),
                 )
+            })
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "enter" || event.keystroke.key == "space" {
+                    key_keyboard
+                        .order
+                        .update(cx, |order, cx| order.set_tone(key_keyboard.saved(), tone, cx));
+                    let _ = popover_keyboard.update(cx, |state, cx| state.dismiss(window, cx));
+                    cx.stop_propagation();
+                }
             })
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();

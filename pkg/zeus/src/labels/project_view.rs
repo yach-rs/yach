@@ -32,8 +32,11 @@ pub(crate) const NEW_TICKET_CREATING: &str = "Creating the ticket…";
 pub(crate) const NEW_TICKET_TITLE_REQUIRED: &str = "Give the ticket a title.";
 pub(crate) const NEW_TICKET_STAGE_REQUIRED: &str = "Choose a phase set.";
 pub(crate) const UNNAMED_FLOW: &str = "Unnamed flow";
-pub(crate) const ABOUT: &str = "About";
+pub(crate) const ABOUT: &str = "Now";
 pub(crate) const CHANGES: &str = "Work";
+pub(crate) const FILES: &str = "Files";
+pub(crate) const MACHINES: &str = "Machines";
+pub(crate) const PROJECT_SHARING: &str = "Project sharing";
 pub(crate) const CHANGE_MAP: &str = "Change map";
 pub(crate) const CONTEXT: &str = "Context";
 pub(crate) const MANAGE: &str = "Manage";
@@ -309,7 +312,6 @@ pub(crate) const MOVE_HERE_PATH: &str = "Project folder";
 pub(crate) const MOVE_HERE_SAVED: &str = "Project folder bound.";
 
 pub(crate) mod terrain_sharing {
-    pub const TITLE: &str = "Project sharing";
     pub const SHOW_DETAILS: &str = "Show details";
     pub const HIDE_DETAILS: &str = "Hide details";
     pub const DISABLED: &str = "Sharing is off for this project.";

@@ -11,26 +11,26 @@ use gpui_kit::component::{
     button::ButtonVariants as _,
 };
 
-use crate::application::shell::services::file_loader;
+use crate::application::shell::services::{file_loader, reader_settings};
 use crate::chat::EmbeddedAction;
 use crate::chat::{ChatPage, ChatPageEvent};
-use crate::components::file_viewer::{FileSource, HostsFileViewer, ViewerHost};
+use crate::components::file_viewer::{FileSource, HostsFileViewer, ViewerHost, ViewerInputs};
 use crate::components::layout;
 use crate::components::project_store::ProjectStore;
 use crate::components::sonya_bar::SonyaBar;
 use crate::components::workbook_editor::OpenFile;
-use crate::components::workbook_editor::WorkbookEditor;
-use crate::project::context::{Instructions, ProjectDocs, ProjectDocsEvent, Section};
-use crate::settings::store::{AssistantReadingSettings, Workspace, save_assistant_reading_settings};
+use crate::project::context::AgentLoad;
+use crate::project::files::FilesView;
+use crate::settings::store::{AssistantReadingSettings, ReaderScope, Workspace, save_assistant_reading_settings};
 use crate::ticket::page::Tab as TicketTab;
 use hades::project::canvas::{
     CanvasSelection, CanvasSelectionKind, CanvasSession, CanvasSurface, ProjectCanvasContext,
 };
 use hades::project::{
     CanvasTab, EnsureMode, EnsureSonyaScopeSessionInput, ExecutionDisposition, ListExecutionRecordsInput,
-    OpenExecutionRecordInput, Project, ProjectExecutionRecord, ProjectTaskView, RecordColumns, ScriptSurface,
-    SetProjectTicketOrderInput, SonyaScope, dispatch_ensure_sonya_scope_session, dispatch_list_execution_records,
-    dispatch_open_execution_record, dispatch_set_project_ticket_order,
+    OpenExecutionRecordInput, Project, ProjectExecutionRecord, ProjectMachineKind, ProjectTaskView, RecordColumns,
+    ScriptSurface, SetProjectTicketOrderInput, SonyaScope, dispatch_ensure_sonya_scope_session,
+    dispatch_list_execution_records, dispatch_open_execution_record, dispatch_set_project_ticket_order,
 };
 use hades::ticket::{ProjectId, TicketDetail, TicketError, TicketId, TicketReadView};
 use hades::user::{MarkViewVisitedInput, UserState, ViewKey};
@@ -118,14 +118,18 @@ pub(crate) enum ProjectTab {
     Now,
     /// Tickets and tasks, then the change map.
     Changes,
+    Files,
     Context,
+    Machines,
     Manage,
 }
 
-const ALL_TABS: [ProjectTab; 4] = [
-    ProjectTab::Now,
+const ALL_TABS: [ProjectTab; 6] = [
     ProjectTab::Changes,
+    ProjectTab::Files,
     ProjectTab::Context,
+    ProjectTab::Machines,
+    ProjectTab::Now,
     ProjectTab::Manage,
 ];
 
@@ -135,7 +139,7 @@ impl ProjectTab {
         match self {
             Self::Now => Some(ViewKey::Now),
             Self::Context => Some(ViewKey::Context),
-            Self::Changes | Self::Manage => None,
+            Self::Changes | Self::Files | Self::Machines | Self::Manage => None,
         }
     }
 }
@@ -216,11 +220,8 @@ pub(crate) struct ProjectView {
     _project_unit: Option<Subscription>,
     pub(crate) canvases: [Entity<ProjectCanvas>; 1],
     _canvas_events: Vec<Subscription>,
-    context_docs: Entity<ProjectDocs>,
-    context_workbooks: Entity<WorkbookEditor>,
-    context_instructions: Entity<Instructions>,
-    context_section: Section,
-    _context_events: Subscription,
+    files: Entity<FilesView>,
+    context: Entity<AgentLoad>,
     sonya_session: Option<corv::DiscussSessionId>,
     open_sonya_when_ready: bool,
     _watch: Option<Subscription>,
@@ -229,24 +230,12 @@ pub(crate) struct ProjectView {
 impl EventEmitter<ProjectViewEvent> for ProjectView {}
 
 impl ProjectView {
-    fn select_context_section(&mut self, section: Section, cx: &mut Context<Self>) {
-        if self.context_section != section {
-            self.context_section = section;
-            match section {
-                Section::Workbooks => self
-                    .context_workbooks
-                    .update(cx, |view, cx| view.refresh(cx)),
-                Section::Docs => self
-                    .context_docs
-                    .update(cx, |view, cx| view.refresh_workbooks(cx)),
-                Section::Instructions => {}
-            }
-            cx.notify();
-        }
-    }
-
     pub(crate) fn refresh_sharing(&mut self, cx: &mut Context<Self>) {
         self.sharing.update(cx, |sharing, cx| sharing.refresh(cx));
+    }
+
+    pub(crate) fn refresh_files(&mut self, cx: &mut Context<Self>) {
+        self.files.update(cx, |files, cx| files.refresh(cx));
     }
 
     pub(crate) fn new(
@@ -292,28 +281,12 @@ impl ProjectView {
             view.store_changed(cx);
             cx.notify();
         });
-        let context_docs = cx.new(|cx| ProjectDocs::new(project_id.0.clone(), domains.clone(), window, cx));
         let page = cx.weak_entity();
         let open_file: OpenFile = Rc::new(move |source: FileSource, _: &mut Window, cx: &mut gpui::App| {
             let _ = page.update(cx, |view, cx| view.open_file(source, cx));
         });
-        let context_workbooks = cx.new(|cx| {
-            let mut view =
-                WorkbookEditor::new(Some(project_id.0.clone()), domains.clone(), cx).with_file_viewer(open_file);
-            view.refresh(cx);
-            view
-        });
-        let context_instructions = cx.new(|cx| Instructions::new(project_id.0.clone(), domains.clone(), window, cx));
-        let context_events = cx.subscribe(&context_docs, |view: &mut Self, _, event, cx| match event {
-            ProjectDocsEvent::AskSonya(text) => {
-                view.ask_sonya(text.clone(), cx);
-                if let Some(id) = view.sonya_session {
-                    cx.emit(ProjectViewEvent::OpenSession(id));
-                } else {
-                    view.open_sonya_when_ready = true;
-                }
-            }
-        });
+        let context = cx.new(|cx| AgentLoad::new(project_id.0.clone(), None, domains.clone(), open_file, cx));
+        let files = cx.new(|cx| FilesView::new(project_id.0.clone(), domains.clone(), window, cx));
         let sharing =
             cx.new(|cx| crate::project::machines::sharing::View::new(project_id.clone(), domains.clone(), window, cx));
         let builds = cx.new(|cx| crate::project::machines::builds::View::new(project_id.clone(), domains.clone(), cx));
@@ -365,11 +338,8 @@ impl ProjectView {
             _project_unit: project_unit,
             canvases,
             _canvas_events: canvas_events,
-            context_docs,
-            context_workbooks,
-            context_instructions,
-            context_section: Section::default(),
-            _context_events: context_events,
+            files,
+            context,
             sonya_session: None,
             open_sonya_when_ready: false,
             _watch: watch,
@@ -701,6 +671,13 @@ impl ProjectView {
         self.records = None;
         self.records_generation = self.records_generation.wrapping_add(1);
         self.tab = tab;
+        if tab == ProjectTab::Files {
+            self.refresh_files(cx);
+        }
+        if tab == ProjectTab::Machines {
+            self.builds.update(cx, |view, cx| view.refresh(cx));
+            self.refresh_sharing(cx);
+        }
         cx.notify();
     }
 
@@ -825,9 +802,16 @@ impl ProjectView {
     fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut tabs = frame::tab_group(cx);
         for (index, (id, label, tab, icon)) in [
-            ("now", labels::ABOUT, ProjectTab::Now, frame::TabIcon::Now),
             ("changes", labels::CHANGES, ProjectTab::Changes, frame::TabIcon::Changes),
+            ("files", labels::FILES, ProjectTab::Files, frame::TabIcon::Files),
             ("context", labels::CONTEXT, ProjectTab::Context, frame::TabIcon::Context),
+            (
+                "machines",
+                labels::MACHINES,
+                ProjectTab::Machines,
+                frame::TabIcon::Machines,
+            ),
+            ("now", labels::ABOUT, ProjectTab::Now, frame::TabIcon::Now),
             ("manage", labels::MANAGE, ProjectTab::Manage, frame::TabIcon::Manage),
         ]
         .into_iter()
@@ -1346,7 +1330,13 @@ impl ProjectView {
             .map(|inputs| inputs.reading.borrow().clone())
             .unwrap_or_default();
         let domains = self.domains.clone();
-        ViewerHost::open(self, source, reading, file_loader(domains), None, None, cx);
+        let inputs = ViewerInputs {
+            load: file_loader(domains.clone()),
+            attribution: None,
+            open_task: None,
+            settings: reader_settings(&domains, ReaderScope::SidebarViewer),
+        };
+        ViewerHost::open(self, source, reading, inputs, cx);
     }
 }
 
@@ -1356,21 +1346,30 @@ impl ProjectView {
         #[derive(Clone, Copy)]
         enum Action {
             Setup,
-            Builds,
-            Sharing,
             Archives,
+            Vault,
         }
         [
             ("manage-workspace-setup", labels::SETUP_COMMAND, Action::Setup),
-            ("manage-build-access", labels::BUILD_ACCESS, Action::Builds),
-            (
-                "manage-project-sharing",
-                labels::terrain_sharing::TITLE,
-                Action::Sharing,
-            ),
             ("manage-execution-records", labels::RECORDS_COMMAND, Action::Archives),
+            (
+                "manage-project-vault",
+                crate::labels::project_vault::TITLE,
+                Action::Vault,
+            ),
         ]
         .into_iter()
+        .filter(|(_, _, action)| {
+            !matches!(action, Action::Vault)
+                || self.project.as_ref().is_some_and(|project| {
+                    project.machine_kind == ProjectMachineKind::UserRepository
+                        && project
+                            .local_binding
+                            .as_ref()
+                            .and_then(|binding| binding.root.as_ref())
+                            .is_some()
+                })
+        })
         .map(|(id, label, action)| {
             let page = cx.weak_entity();
             EmbeddedAction {
@@ -1379,15 +1378,24 @@ impl ProjectView {
                 on_click: Rc::new(move |window, cx| {
                     let _ = page.update(cx, |view, cx| match action {
                         Action::Setup => view.edit_setup(window, cx),
-                        Action::Builds => {
-                            view.builds.update(cx, |builds, cx| builds.refresh(cx));
-                            view.open_manage_dialog(label, view.builds.clone(), window, cx);
-                        }
-                        Action::Sharing => {
-                            view.refresh_sharing(cx);
-                            view.open_manage_dialog(label, view.sharing.clone(), window, cx);
-                        }
                         Action::Archives => view.open_archives_dialog(window, cx),
+                        Action::Vault => {
+                            if let Some(root) = view
+                                .project
+                                .as_ref()
+                                .filter(|project| project.machine_kind == ProjectMachineKind::UserRepository)
+                                .and_then(|project| project.local_binding.as_ref())
+                                .and_then(|binding| binding.root.clone())
+                            {
+                                crate::project::vault_modal::open(
+                                    window,
+                                    cx,
+                                    view.domains.clone(),
+                                    view.project_id.clone(),
+                                    root,
+                                );
+                            }
+                        }
                     });
                 }),
             }
@@ -1493,10 +1501,7 @@ impl Render for ProjectView {
                 .local_binding
                 .as_ref()
                 .and_then(|binding| binding.root.clone());
-            let remote = root.is_none();
-            self.context_docs
-                .update(cx, |view, cx| view.set_project_root(root.clone(), remote, cx));
-            self.context_instructions
+            self.context
                 .update(cx, |view, cx| view.set_project_root(root, cx));
         }
         let toolbar = self.toolbar(cx);

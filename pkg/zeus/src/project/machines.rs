@@ -8,7 +8,10 @@ use gpui::{Context, Window, prelude::*};
 use hades::ticket::TicketId;
 use hermes::merge_ticket_order;
 
-use {crate::project::page::ProjectRow, crate::project::page::ProjectView, crate::project::page::ProjectViewEvent};
+use {
+    crate::project::page::ProjectRow, crate::project::page::ProjectTab, crate::project::page::ProjectView,
+    crate::project::page::ProjectViewEvent,
+};
 use {crate::ticket::ContinueIn, crate::ticket::WorkLocation};
 
 impl ProjectView {
@@ -36,6 +39,13 @@ impl ProjectView {
         }
         if shown && self.stale {
             self.refresh(cx);
+        }
+        if shown && self.current_tab() == ProjectTab::Files {
+            self.refresh_files(cx);
+        }
+        if shown && self.current_tab() == ProjectTab::Machines {
+            self.builds.update(cx, |builds, cx| builds.refresh(cx));
+            self.refresh_sharing(cx);
         }
     }
 

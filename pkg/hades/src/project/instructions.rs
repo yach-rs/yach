@@ -1,14 +1,54 @@
+use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use tokio::fs;
 
 use super::actor::Actor;
 use super::types::ProjectError;
 use super::vaults::resolve_root;
 use crate::documents::estimate_tokens;
+use crate::labels::project as labels;
 
-const TEXT_LIMIT: u64 = 1024 * 1024;
+/// Maximum size of a repository text file read for display or attribution.
+pub const TEXT_LIMIT: u64 = 1024 * 1024;
+
+/// A confined repository read failed or exceeded the text limit.
+#[derive(Debug, Error)]
+pub enum RepositoryTextError {
+    /// The file exceeded the maximum size.
+    #[error("{}", labels::REPOSITORY_TEXT_OVERSIZED)]
+    Oversized,
+    /// The path or file could not be read.
+    #[error("{0}")]
+    Project(#[from] ProjectError),
+}
+
+/// Read bounded bytes from a project-relative path on a blocking worker.
+pub fn read_repository_text(root: &Path, path: &Path) -> Result<Vec<u8>, RepositoryTextError> {
+    let target = confined(root, path).map_err(RepositoryTextError::Project)?;
+    let file = File::open(target).map_err(|error| RepositoryTextError::Project(error.into()))?;
+    let mut bytes = Vec::new();
+    file.take(TEXT_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| RepositoryTextError::Project(error.into()))?;
+    if bytes.len() as u64 > TEXT_LIMIT {
+        return Err(RepositoryTextError::Oversized);
+    }
+    Ok(bytes)
+}
+
+/// Read a linked or phase file confined to its handed-over root.
+pub async fn read_confined_file(root: &Path, path: &str) -> Result<String, ProjectError> {
+    let root = fs::canonicalize(root).await?;
+    let target = fs::canonicalize(root.join(path)).await?;
+    if !target.starts_with(&root) {
+        return Err(ProjectError::InvalidContextPath);
+    }
+    Ok(fs::read_to_string(target).await?)
+}
 
 /// An instruction file's role in a folder preview.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
@@ -153,5 +193,28 @@ impl Actor {
         })
         .await
         .map_err(|_| ProjectError::ContextUnavailable)?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use super::{ProjectError, RepositoryTextError, labels};
+
+    #[test]
+    fn repository_text_errors_preserve_display_and_project_source() {
+        let error = RepositoryTextError::from(ProjectError::InvalidContextPath);
+        assert_eq!(error.to_string(), ProjectError::InvalidContextPath.to_string());
+        assert!(
+            error
+                .source()
+                .is_some_and(|source| source.is::<ProjectError>())
+        );
+        assert_eq!(
+            RepositoryTextError::Oversized.to_string(),
+            labels::REPOSITORY_TEXT_OVERSIZED
+        );
+        assert!(RepositoryTextError::Oversized.source().is_none());
     }
 }

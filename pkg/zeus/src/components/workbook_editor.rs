@@ -82,12 +82,6 @@ impl WorkbookEditor {
         }
     }
 
-    /// Opens clicked files in the host page's file viewer.
-    pub(crate) fn with_file_viewer(mut self, open_file: OpenFile) -> Self {
-        self.open_file = Some(open_file);
-        self
-    }
-
     /// The host page's view switch, drawn under the search field.
     pub(crate) fn set_switch(&mut self, switch: Option<library::LibrarySwitch>) {
         self.switch = switch;

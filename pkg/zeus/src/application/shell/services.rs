@@ -5,21 +5,32 @@ use std::{
 };
 
 use aves::bus::BusRpcContext;
+use aves::config::{GetConfigSectionInput, dispatch_get_config_section};
 use aves_utils::SubscriptionSudoService;
 use corv::DiscussStreamingService;
 use gpui::{App, AppContext as _, Context, Entity, Task, Window};
-use serde_json::{Value, json};
+use serde_json::{Value, from_value, json};
 use tokio::{
     runtime::Handle,
     sync::{broadcast, watch},
+    task::spawn_blocking,
 };
 
+use crate::components::file_reader::{Document, DocumentError, ReaderDocument, ReaderInputs};
 use crate::components::file_viewer::{AttributionLoad, FileLoad, FileSnapshot, FileSource};
+use crate::components::reading_settings::ReadingSettingsInputs;
+use crate::components::vault_search::SearchVault;
+use crate::settings::store::{ReaderScope, save_reader_settings};
 use crate::settings::{ApplicationSettings, KeyboardShortcuts};
+use crate::utils::vault_docs::{merged_vault_search, vault_document};
 use hades::app::{ProfileRoots, YachBackend, discuss_context_operation};
 use hades::documents::{ReadTicketDocumentVersionsInput, dispatch_read_ticket_document_versions};
 use hades::enclave::EnclaveManagementService;
 use hades::gate::GateSudoService;
+use hades::project::{
+    BlameSource, RepositoryEntry, RepositoryTextError, blame, read_confined_file, read_repository_text,
+    repository_tree as walk_repository_tree,
+};
 use hades::project::{
     ListWorkbooksInput, ProjectSudoService, ReadLandedAttributionInput, ReadLandedFileInput, ReadWorkLocationInput,
     ResolveWorkbooksInput, Workbook, WorkbookLevel, dispatch_list_workbooks, dispatch_resolve_workbooks,
@@ -35,11 +46,15 @@ use hades::workshop::{
     dispatch_list_linked_stage_definitions, dispatch_list_workshop_links,
 };
 use hermes::{DiscussBridge, GlobalUnit, PeerProof, Scope, SharedProjects};
+use kea::{KnowledgeConfig, KnowledgeError};
 use {
-    crate::settings::store::AppearanceSettings, crate::settings::store::AssistantReadingSettings,
-    crate::settings::store::ConfigWatches, crate::settings::store::KeybindingOverridesSettings,
-    crate::settings::store::NotificationRouteSettings, crate::settings::store::ShellStateSettings,
-    crate::settings::store::TerminalSettings,
+    crate::settings::store::AppearanceSettings,
+    crate::settings::store::AssistantReadingSettings,
+    crate::settings::store::ConfigWatches,
+    crate::settings::store::KeybindingOverridesSettings,
+    crate::settings::store::NotificationRouteSettings,
+    crate::settings::store::ShellStateSettings,
+    crate::settings::store::{ReaderWatches, TerminalSettings},
 };
 use {crate::utils::bus_watch::watch_bridge_with, crate::utils::bus_watch::watch_bus};
 
@@ -49,17 +64,159 @@ use super::view::YachUserInterface;
 
 pub(crate) type SettingsSurfaceClose = Box<dyn Fn(&mut Window, &mut App)>;
 
-/// Reads a linked file only when it resolves inside `root`: a relative link is joined to it, an absolute one must
-/// already lie under it, and symlinks are followed before the check, so nothing outside the folder is read.
-async fn read_confined(root: &Path, path: &str) -> Result<String, ()> {
-    let root = tokio::fs::canonicalize(root).await.map_err(|_| ())?;
-    let target = tokio::fs::canonicalize(root.join(path))
-        .await
-        .map_err(|_| ())?;
-    if !target.starts_with(&root) {
-        return Err(());
+/// Builds the scope-specific live settings and serialized-save callback for a reader.
+pub(crate) fn reader_settings(domains: &DomainServices, scope: ReaderScope) -> ReadingSettingsInputs {
+    let requests = domains.requests.clone();
+    let runtime = domains.runtime.clone();
+    ReadingSettingsInputs {
+        watch: domains.readers.watch(scope),
+        save: Rc::new(move |settings| {
+            let requests = requests.clone();
+            runtime.spawn(async move {
+                save_reader_settings(&requests, scope, &settings)
+                    .await
+                    .map_err(|_| ())
+            })
+        }),
     }
-    tokio::fs::read_to_string(target).await.map_err(|_| ())
+}
+
+/// Builds the confined document and blame loaders used by a file reader.
+pub(crate) fn reader_inputs(domains: DomainServices, scope: ReaderScope) -> ReaderInputs {
+    let settings = reader_settings(&domains, scope);
+    let requests = domains.requests.clone();
+    let runtime = domains.runtime.clone();
+    let document = Rc::new(move |source| {
+        let requests = requests.clone();
+        match source {
+            ReaderDocument::Vault { vault, path, .. } => runtime.spawn(async move {
+                match vault_document(&requests, vault, path).await {
+                    Ok(doc) => Ok(Document {
+                        title: doc.title,
+                        text: doc.content,
+                        frontmatter: Some(doc.frontmatter),
+                    }),
+                    Err(KnowledgeError::VaultNotRegistered { .. } | KnowledgeError::VaultUnavailable { .. }) => {
+                        Err(DocumentError::Unavailable)
+                    }
+                    Err(_) => Err(DocumentError::Failed),
+                }
+            }),
+            ReaderDocument::Repository { root, path, .. } => {
+                let title = Path::new(&path)
+                    .file_name()
+                    .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned());
+                runtime.spawn_blocking(move || {
+                    let text = read_repository_file(&root, &path)?;
+                    Ok(Document {
+                        title,
+                        text,
+                        frontmatter: None,
+                    })
+                })
+            }
+        }
+    });
+    let requests = domains.requests.clone();
+    let runtime = domains.runtime.clone();
+    let cache = domains.roots.cache_dir().to_path_buf();
+    let data = domains.roots.data_dir().to_path_buf();
+    let blame = Rc::new(move |source, path| {
+        let requests = requests.clone();
+        let cache = cache.clone();
+        let data = data.clone();
+        runtime.spawn(async move {
+            let root = match source {
+                BlameSource::Project { root } => root,
+                BlameSource::Personal => {
+                    let output = dispatch_get_config_section(
+                        &requests,
+                        GetConfigSectionInput {
+                            section: "knowledge".to_owned(),
+                        },
+                    )
+                    .await
+                    .map_err(|_| ())?;
+                    let config: KnowledgeConfig = from_value(output.value).map_err(|_| ())?;
+                    config.root.unwrap_or_else(|| data.join("knowledge"))
+                }
+            };
+            spawn_blocking(move || blame(&root, Path::new(&path), &cache).map_err(|_| ()))
+                .await
+                .map_err(|_| ())?
+        })
+    });
+    ReaderInputs {
+        document,
+        blame,
+        settings,
+    }
+}
+
+/// Walk a project root on the runtime's blocking pool.
+pub(crate) async fn repository_tree(root: PathBuf, vault: Option<PathBuf>) -> Result<(Vec<RepositoryEntry>, bool), ()> {
+    spawn_blocking(move || walk_repository_tree(&root, vault.as_deref()).map_err(|_| ()))
+        .await
+        .map_err(|_| ())?
+}
+
+/// Read bounded, confined repository text.
+fn read_repository_file(root: &Path, path: &str) -> Result<String, DocumentError> {
+    let bytes = read_repository_text(root, Path::new(path)).map_err(|error| match error {
+        RepositoryTextError::Oversized => DocumentError::Oversized,
+        RepositoryTextError::Project(_) => DocumentError::Failed,
+    })?;
+    String::from_utf8(bytes).map_err(|_| DocumentError::Failed)
+}
+
+#[cfg(test)]
+mod repository_reader_tests {
+    use super::{DocumentError, read_repository_file};
+    use hades::project::TEXT_LIMIT;
+
+    #[test]
+    fn confined_reader_enforces_text_limit() {
+        let root = std::env::temp_dir().join(format!(
+            "yach-reader-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        for name in ["readme.md", "source.rs"] {
+            std::fs::write(root.join(name), "hello").unwrap();
+            assert_eq!(read_repository_file(&root, name).unwrap(), "hello");
+        }
+        std::fs::write(root.join("limit"), vec![b'a'; TEXT_LIMIT as usize]).unwrap();
+        assert_eq!(read_repository_file(&root, "limit").unwrap().len(), TEXT_LIMIT as usize);
+        std::fs::write(root.join("limit"), vec![b'a'; TEXT_LIMIT as usize + 1]).unwrap();
+        assert!(matches!(
+            read_repository_file(&root, "limit"),
+            Err(DocumentError::Oversized)
+        ));
+        std::fs::write(root.join("binary"), [0xff]).unwrap();
+        assert!(matches!(
+            read_repository_file(&root, "binary"),
+            Err(DocumentError::Failed)
+        ));
+        assert!(matches!(read_repository_file(&root, ".."), Err(DocumentError::Failed)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+/// Builds a vault-scoped search callback on the backend runtime.
+pub(crate) fn vault_search(domains: DomainServices, vault: Option<String>) -> SearchVault {
+    Rc::new(move |query, field| {
+        let requests = domains.requests.clone();
+        let vault = vault.clone();
+        domains.runtime.spawn(async move {
+            merged_vault_search(&requests, vault, query, field)
+                .await
+                .map_err(|_| ())
+        })
+    })
 }
 
 /// Resolve the exact phase's workspace. Never substitute the project folder for a missing agent workspace.
@@ -102,15 +259,16 @@ pub(crate) fn file_loader(domains: DomainServices) -> FileLoad {
         let project_service = domains.project.clone();
         domains.runtime.spawn(async move {
             let content = match source {
-                FileSource::Linked { root, path, .. } => read_confined(&root, &path).await,
+                FileSource::Linked { root, path, .. } => read_confined_file(&root, &path).await.map_err(|_| ()),
                 FileSource::Phase {
                     ticket, stage, path, ..
                 } => {
                     if let Some(root) = phase_file_root(&store, project_service.as_ref(), &ticket, stage).await? {
                         match tokio::fs::metadata(&root).await {
                             Ok(_) => {
-                                return read_confined(&root, &path)
+                                return read_confined_file(&root, &path)
                                     .await
+                                    .map_err(|_| ())
                                     .map(|content| FileSnapshot { content, binding: None });
                             }
                             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -347,6 +505,7 @@ pub(crate) struct DomainServices {
     pub(crate) runtime: Handle,
     pub(crate) roots: ProfileRoots,
     pub(crate) terminal_settings: watch::Receiver<Option<TerminalSettings>>,
+    pub(crate) readers: ReaderWatches,
     /// The shared store of projects, tickets, chat sessions and the user's own state; every surface reads them
     /// through it.
     pub(crate) store: SharedProjects,
@@ -381,6 +540,7 @@ impl DomainServices {
             runtime,
             roots: ProfileRoots::new(Default::default(), Default::default()),
             terminal_settings: watch::channel(None).1,
+            readers: ReaderWatches::for_test(),
             subscribe: Arc::new(move || broadcasts.subscribe()),
         }
     }
@@ -426,6 +586,7 @@ impl UserInterfaceInputs {
             assistant_reading,
             workshop_reading,
             terminal,
+            readers,
             _keybinding_overrides: keybinding_overrides,
             _shell_state: shell_state,
             notification_routes,
@@ -452,6 +613,7 @@ impl UserInterfaceInputs {
             runtime: runtime.clone(),
             roots,
             terminal_settings: terminal,
+            readers,
             subscribe: {
                 let application = Arc::clone(&application);
                 Arc::new(move || application.subscribe_broadcasts())

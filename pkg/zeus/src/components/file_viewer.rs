@@ -8,12 +8,12 @@ use std::rc::Rc;
 use gpui::{
     App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render,
-    SharedString, Styled as _, Subscription, Window, div, px,
+    SharedString, Styled as _, Subscription, Window, div, px, relative,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::input::{RangeDecoration, RangeDecorationStyle};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _,
+    ActiveTheme as _, Sizable as _,
     button::ButtonVariants as _,
     input::{Editor, EditorState},
 };
@@ -28,7 +28,9 @@ use crate::application::theme::section_heading;
 use crate::components::markdown::text_view;
 use crate::components::rail::scroll_panel;
 use crate::components::rail::{rail_code_box, rail_empty, rail_failure};
+use crate::components::reading_settings::{BlameAvailability, ReaderKind, ReadingSettings, ReadingSettingsInputs};
 use crate::components::{Button, Icon};
+use crate::labels::files_reading as reading_labels;
 use crate::labels::{chat as labels, workshop as workshop_labels};
 use crate::settings::store::AssistantReadingSettings;
 
@@ -149,24 +151,29 @@ impl FileSource {
         let Some(path) = self.path() else {
             return MARKDOWN;
         };
-        match Path::new(path)
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .unwrap_or_default()
-        {
-            "rs" => "rust",
-            "md" => MARKDOWN,
-            "ts" => "typescript",
-            "tsx" => "tsx",
-            "js" => "javascript",
-            "py" => "python",
-            "sh" => "bash",
-            "yml" | "yaml" => "yaml",
-            "toml" => "toml",
-            "json" => "json",
-            "sql" => "sql",
-            _ => "text",
-        }
+        language(path)
+    }
+}
+
+/// The syntax language associated with a file's extension.
+pub(crate) fn language(path: &str) -> &'static str {
+    match Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+    {
+        "rs" => "rust",
+        "md" => MARKDOWN,
+        "ts" => "typescript",
+        "tsx" => "tsx",
+        "js" => "javascript",
+        "py" => "python",
+        "sh" => "bash",
+        "yml" | "yaml" => "yaml",
+        "toml" => "toml",
+        "json" => "json",
+        "sql" => "sql",
+        _ => "text",
     }
 }
 
@@ -229,6 +236,13 @@ pub(crate) type AttributionLoad =
     Rc<dyn Fn(FileSource, String, LandedSnapshotBinding) -> JoinHandle<Result<Vec<LandedLineAttribution>, ()>>>;
 /// Opens an existing task from a line attributed to it.
 pub(crate) type OpenAttributedTask = Rc<dyn Fn(u32, TaskId, &mut App)>;
+
+pub(crate) struct ViewerInputs {
+    pub(crate) load: FileLoad,
+    pub(crate) attribution: Option<AttributionLoad>,
+    pub(crate) open_task: Option<OpenAttributedTask>,
+    pub(crate) settings: ReadingSettingsInputs,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 struct AttributedRange {
@@ -310,20 +324,19 @@ impl ViewerHost {
         page: &mut V,
         source: FileSource,
         reading: AssistantReadingSettings,
-        load: FileLoad,
-        attribution_load: Option<AttributionLoad>,
-        open_task: Option<OpenAttributedTask>,
+        inputs: ViewerInputs,
         cx: &mut Context<V>,
     ) {
         if let Some(viewer) = page.viewer_host().viewer.clone() {
             viewer.update(cx, |viewer, cx| {
-                viewer.attribution_load = attribution_load;
-                viewer.open_task = open_task;
+                viewer.load = inputs.load;
+                viewer.attribution_load = inputs.attribution;
+                viewer.open_task = inputs.open_task;
                 viewer.show(source, reading, cx);
             });
             return;
         }
-        let viewer = cx.new(|cx| FileViewer::new(source, reading, load, attribution_load, open_task, cx));
+        let viewer = cx.new(|cx| FileViewer::new(source, reading, inputs, cx));
         let events = cx.subscribe(&viewer, |page: &mut V, _, event: &FileViewerEvent, cx| match event {
             FileViewerEvent::Close => {
                 page.viewer_host().close();
@@ -416,6 +429,8 @@ pub(super) struct FileViewer {
     editor: Option<Entity<EditorState>>,
     editor_watch: Option<Subscription>,
     line_numbers: bool,
+    settings: Entity<ReadingSettings>,
+    _settings_watch: Subscription,
     /// The chat's reading settings, so Markdown reads as it does in a conversation.
     reading: AssistantReadingSettings,
     load: FileLoad,
@@ -474,25 +489,44 @@ impl FileViewer {
     pub(super) fn new(
         source: FileSource,
         reading: AssistantReadingSettings,
-        load: FileLoad,
-        attribution_load: Option<AttributionLoad>,
-        open_task: Option<OpenAttributedTask>,
+        inputs: ViewerInputs,
         cx: &mut Context<Self>,
     ) -> Self {
+        let (kind, blame) = Self::reader_options(&source, inputs.attribution.is_some());
+        let settings = cx.new(|cx| ReadingSettings::new(inputs.settings, kind, blame, cx));
+        let line_numbers = settings.read(cx).settings().show_line_numbers;
+        let settings_watch = cx.observe(&settings, |viewer: &mut Self, settings, cx| {
+            let values = settings.read(cx).settings().clone();
+            if viewer.line_numbers != values.show_line_numbers {
+                viewer.line_numbers = values.show_line_numbers;
+                viewer.editor = None;
+                viewer.editor_watch = None;
+            }
+            let blame = values.show_blame
+                && matches!(viewer.source, FileSource::Phase { .. })
+                && viewer.attribution_load.is_some()
+                && matches!(viewer.text, Some(Ok(_)));
+            if viewer.blame != blame {
+                viewer.toggle_blame(cx);
+            }
+            cx.notify();
+        });
         let mut viewer = Self {
             source,
             text: None,
             binding: None,
-            attribution_load,
+            attribution_load: inputs.attribution,
             attribution: Vec::new(),
-            open_task,
+            open_task: inputs.open_task,
             blame: false,
             attribution_generation: 0,
             editor: None,
             editor_watch: None,
-            line_numbers: true,
+            line_numbers,
+            settings,
+            _settings_watch: settings_watch,
             reading,
-            load,
+            load: inputs.load,
             generation: 0,
             focus: cx.focus_handle(),
             focus_pending: true,
@@ -505,8 +539,26 @@ impl FileViewer {
     pub(super) fn show(&mut self, source: FileSource, reading: AssistantReadingSettings, cx: &mut Context<Self>) {
         self.source = source;
         self.reading = reading;
+        let (kind, blame) = Self::reader_options(&self.source, self.attribution_load.is_some());
+        self.settings
+            .update(cx, |settings, cx| settings.set_reader(kind, blame, cx));
         self.focus_pending = true;
         self.load(cx);
+    }
+
+    fn reader_options(source: &FileSource, attribution_available: bool) -> (ReaderKind, BlameAvailability) {
+        let available = matches!(source, FileSource::Phase { .. }) && attribution_available;
+        let kind = if source.shows_source() || available {
+            ReaderKind::Source
+        } else {
+            ReaderKind::Markdown
+        };
+        let blame = if available {
+            BlameAvailability::Available
+        } else {
+            BlameAvailability::Unavailable(reading_labels::BLAME_NOT_REPOSITORY.to_owned())
+        };
+        (kind, blame)
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -529,6 +581,13 @@ impl FileViewer {
                         viewer.binding = snapshot.binding;
                         snapshot.content
                     }));
+                    if viewer.settings.read(cx).settings().show_blame
+                        && matches!(viewer.source, FileSource::Phase { .. })
+                        && viewer.attribution_load.is_some()
+                        && matches!(viewer.text, Some(Ok(_)))
+                    {
+                        viewer.toggle_blame(cx);
+                    }
                     cx.notify();
                 }
             });
@@ -602,6 +661,8 @@ impl FileViewer {
                     .right_0()
                     .top(px(clipped_top as f32))
                     .h(px((clipped_bottom - clipped_top) as f32))
+                    .border_l_1()
+                    .border_color(cx.theme().border)
                     .child(
                         Button::new(("file-blame-task", index))
                             .ghost()
@@ -664,39 +725,7 @@ impl Render for FileViewer {
                             .flex_none()
                             .items_center()
                             .gap_2()
-                            .children(self.editor.as_ref().map(|editor| {
-                                let editor = editor.clone();
-                                Button::new("file-viewer-line-numbers")
-                                    .outline()
-                                    .small()
-                                    .label(if self.line_numbers {
-                                        labels::HIDE_LINE_NUMBERS
-                                    } else {
-                                        labels::SHOW_LINE_NUMBERS
-                                    })
-                                    .on_click(cx.listener(move |viewer, _, window, cx| {
-                                        viewer.line_numbers = !viewer.line_numbers;
-                                        editor.update(cx, |state, cx| {
-                                            state.set_line_number(viewer.line_numbers, window, cx)
-                                        });
-                                        cx.notify();
-                                    }))
-                            }))
-                            .children(
-                                (matches!(self.source, FileSource::Phase { .. }) && self.attribution_load.is_some())
-                                    .then(|| {
-                                        Button::new("file-viewer-blame")
-                                            .outline()
-                                            .small()
-                                            .disabled(!matches!(&self.text, Some(Ok(_))))
-                                            .label(if self.blame {
-                                                labels::HIDE_BLAME
-                                            } else {
-                                                labels::SHOW_BLAME
-                                            })
-                                            .on_click(cx.listener(|viewer, _, _, cx| viewer.toggle_blame(cx)))
-                                    }),
-                            )
+                            .child(self.settings.clone())
                             .child(
                                 Button::new("chat-file-viewer-close")
                                     .ghost()
@@ -726,7 +755,9 @@ impl Render for FileViewer {
             Some(Ok(text)) => {
                 let id = ["chat-file-viewer-", &self.generation.to_string()].concat();
                 if !self.source.shows_source() && !self.blame {
-                    rail_code_box(text_view(id, text.clone(), Some(&self.reading)), cx).into_any_element()
+                    let mut reading = self.reading.clone();
+                    reading.content_width = f32::from(self.settings.read(cx).settings().content_width_percent) / 100.0;
+                    rail_code_box(text_view(id, text.clone(), Some(&reading)), cx).into_any_element()
                 } else {
                     rail_empty(workshop_labels::WORKBOOK_RAIL_FILE_LOADING, cx).into_any_element()
                 }
@@ -761,6 +792,9 @@ impl Render for FileViewer {
                     .flex_1()
                     .min_h_0()
                     .flex()
+                    .w(relative(
+                        f32::from(self.settings.read(cx).settings().content_width_percent) / 100.0,
+                    ))
                     .children(self.blame.then(|| self.attribution_gutter(editor, cx)))
                     .child(
                         div()

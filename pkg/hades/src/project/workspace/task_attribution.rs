@@ -1,19 +1,24 @@
+use std::fs::create_dir_all;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use aves::flow::{FlowExecutionId, FlowId};
 use aves::utils::database::connect_database;
 use gix::object::tree::EntryKind;
-use jj_lib::annotate::FileAnnotator;
+use jj_lib::annotate::{FileAnnotation, FileAnnotator};
 use jj_lib::backend::CommitId;
+use jj_lib::commit::Commit;
 use jj_lib::diff::{ContentDiff, DiffHunkKind};
 use jj_lib::git;
 use jj_lib::ref_name::WorkspaceName;
-use jj_lib::repo::Repo as _;
+use jj_lib::repo::{ReadonlyRepo, Repo};
 use jj_lib::repo_path::RepoPathBuf;
 use jj_lib::revset::ResolvedRevsetExpression;
 use jj_lib::settings::UserSettings;
 use jj_lib::workspace::Workspace;
 use serde::Deserialize;
+use tempfile::{TempDir, tempdir_in};
+use tokio::{runtime::Handle, task::spawn_blocking};
 use uuid::Uuid;
 
 use crate::project::actor::Actor;
@@ -52,7 +57,7 @@ impl Actor {
         let bound = bound.ok_or(ProjectError::ContextUnavailable)?;
         let BoundLanding { root, binding, .. } = bound;
         let commit = binding.landed_commit_id.clone();
-        let content = tokio::task::spawn_blocking(move || read_blob(&root, &commit, &path))
+        let content = spawn_blocking(move || read_blob(&root, &commit, &path))
             .await
             .ok()
             .flatten()
@@ -82,8 +87,8 @@ impl Actor {
         }
         let fallback = empty();
         let output_binding = bound.binding.clone();
-        let runtime = tokio::runtime::Handle::current();
-        let lines = tokio::task::spawn_blocking(move || {
+        let runtime = Handle::current();
+        let lines = spawn_blocking(move || {
             runtime.block_on(annotate(
                 &settings,
                 &cache,
@@ -217,30 +222,14 @@ async fn annotate(
     if retained.try_id()?.detach() != gix::ObjectId::from_hex(bound.head.as_bytes()).ok()? {
         return None;
     }
-    std::fs::create_dir_all(cache).ok()?;
-    let directory = tempfile::tempdir_in(cache).ok()?;
-    let (_workspace, repo) =
-        Workspace::init_external_git(settings, directory.path(), WorkspaceName::DEFAULT, git_repo.path())
-            .await
-            .ok()?;
     let head = CommitId::try_from_hex(&bound.head)?;
     let base = CommitId::try_from_hex(&bound.base)?;
-    git::get_git_backend(repo.store())
-        .ok()?
-        .import_head_commits([&head])
-        .ok()?;
-    let mut tx = repo.start_transaction();
-    let head_commit = tx.repo().store().get_commit_async(&head).await.ok()?;
-    tx.repo_mut().add_head(&head_commit).await.ok()?;
-    tx.repo_mut().rebase_descendants().await.ok()?;
-    let repo = tx.commit("load task history for attribution").await.ok()?;
+    let (_directory, repo, head_commit) = annotation_repo(settings, cache, git_repo.path(), &head).await?;
     let domain = ResolvedRevsetExpression::commit(head)
         .ancestors()
         .minus(&ResolvedRevsetExpression::commit(base).ancestors());
     let path = RepoPathBuf::from_relative_path(path).ok()?;
-    let mut annotator = FileAnnotator::from_commit(&head_commit, &path).await.ok()?;
-    annotator.compute(repo.as_ref(), &domain).await.ok()?;
-    let annotation = annotator.to_annotation();
+    let annotation = annotate_file(repo.as_ref(), &head_commit, &path, &domain).await?;
     let origins: Vec<_> = annotation
         .line_origins()
         .map(|(origin, _)| {
@@ -276,6 +265,42 @@ async fn annotate(
     )
 }
 
+/// Attributes each line in a commit over the requested history domain.
+pub(in crate::project) async fn annotate_file(
+    repo: &dyn Repo,
+    commit: &Commit,
+    path: &RepoPathBuf,
+    domain: &Arc<ResolvedRevsetExpression>,
+) -> Option<FileAnnotation> {
+    let mut annotator = FileAnnotator::from_commit(commit, path).await.ok()?;
+    annotator.compute(repo, domain).await.ok()?;
+    Some(annotator.to_annotation())
+}
+
+/// Opens an isolated temporary jj view over an existing Git commit.
+pub(in crate::project) async fn annotation_repo(
+    settings: &UserSettings,
+    cache: &Path,
+    git_dir: &Path,
+    head: &CommitId,
+) -> Option<(TempDir, Arc<ReadonlyRepo>, Commit)> {
+    create_dir_all(cache).ok()?;
+    let directory = tempdir_in(cache).ok()?;
+    let (_workspace, repo) = Workspace::init_external_git(settings, directory.path(), WorkspaceName::DEFAULT, git_dir)
+        .await
+        .ok()?;
+    git::get_git_backend(repo.store())
+        .ok()?
+        .import_head_commits([head])
+        .ok()?;
+    let mut tx = repo.start_transaction();
+    let head_commit = tx.repo().store().get_commit_async(head).await.ok()?;
+    tx.repo_mut().add_head(&head_commit).await.ok()?;
+    tx.repo_mut().rebase_descendants().await.ok()?;
+    let repo = tx.commit("load task history for attribution").await.ok()?;
+    Some((directory, repo, head_commit))
+}
+
 fn read_blob(root: &Path, commit: &str, path: &Path) -> Option<String> {
     if path.as_os_str().is_empty()
         || !path
@@ -299,7 +324,7 @@ fn read_blob(root: &Path, commit: &str, path: &Path) -> Option<String> {
 }
 
 /// Maps unchanged snapshot lines to their positions in the landed file.
-fn matching_lines(landed: &[u8], snapshot: &[u8]) -> Vec<Option<usize>> {
+pub(in crate::project) fn matching_lines(landed: &[u8], snapshot: &[u8]) -> Vec<Option<usize>> {
     let mut landed_line = 0;
     let mut result = Vec::new();
     for hunk in ContentDiff::by_line([landed, snapshot]).hunks() {

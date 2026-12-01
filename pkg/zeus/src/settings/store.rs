@@ -43,6 +43,74 @@ impl ReadingScope {
     }
 }
 
+/// Independent preferences for each file-reading surface.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ReaderScope {
+    Files,
+    WorkshopVault,
+    SidebarViewer,
+}
+
+impl ReaderScope {
+    fn section(self) -> &'static str {
+        match self {
+            Self::Files => "files_reader",
+            Self::WorkshopVault => "workshop_vault_reader",
+            Self::SidebarViewer => "sidebar_viewer_reader",
+        }
+    }
+}
+
+/// Persisted display preferences for a file reader.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub(crate) struct ReaderSettings {
+    pub(crate) show_line_numbers: bool,
+    pub(crate) show_blame: bool,
+    #[serde(deserialize_with = "reader_width_percent")]
+    pub(crate) content_width_percent: u8,
+}
+
+#[derive(Clone)]
+pub(crate) struct ReaderWatches {
+    files: watch::Receiver<ReaderSettings>,
+    workshop_vault: watch::Receiver<ReaderSettings>,
+    sidebar_viewer: watch::Receiver<ReaderSettings>,
+}
+
+impl ReaderWatches {
+    pub(crate) fn watch(&self, scope: ReaderScope) -> watch::Receiver<ReaderSettings> {
+        match scope {
+            ReaderScope::Files => self.files.clone(),
+            ReaderScope::WorkshopVault => self.workshop_vault.clone(),
+            ReaderScope::SidebarViewer => self.sidebar_viewer.clone(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        Self {
+            files: watch::channel(ReaderSettings::default()).1,
+            workshop_vault: watch::channel(ReaderSettings::default()).1,
+            sidebar_viewer: watch::channel(ReaderSettings::default()).1,
+        }
+    }
+}
+
+impl Default for ReaderSettings {
+    fn default() -> Self {
+        Self {
+            show_line_numbers: true,
+            show_blame: false,
+            content_width_percent: 100,
+        }
+    }
+}
+
+fn reader_width_percent<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
+    Ok(u64::deserialize(deserializer)?.clamp(5, 100) as u8)
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(transparent)]
 struct SidebarReadingSettings(AssistantReadingSettings);
@@ -117,13 +185,6 @@ async fn save_workshop_library(bus: &BusRpcContext, settings: &WorkshopOrderSett
     Ok(())
 }
 
-pub(crate) async fn save_workshop_library_opened(bus: &BusRpcContext, key: String, at: i64) -> Result<(), ConfigError> {
-    let _guard = WORKSHOP_ORDER_WRITE.lock().await;
-    let mut settings = read_workshop_order(bus).await?;
-    let last = settings.library_last_opened.entry(key).or_insert(at);
-    *last = (*last).max(at);
-    save_workshop_library(bus, &settings).await
-}
 use hades::utils::config::{
     CHAT_PROVIDER_SECTION, CONTINUE_IN_SECTION, ChatProviderSettings, ContinueSettings, EXECUTION_WORKSPACE_SECTION,
     ExecutionWorkspaceSettings, RECORD_RETENTION_SECTION, RecordRetentionSettings,
@@ -430,6 +491,7 @@ pub struct ConfigWatches {
     pub(crate) appearance: watch::Receiver<AppearanceSettings>,
     pub(crate) assistant_reading: watch::Receiver<AssistantReadingSettings>,
     pub(crate) workshop_reading: watch::Receiver<AssistantReadingSettings>,
+    pub(crate) readers: ReaderWatches,
     pub peer_connectivity: watch::Receiver<bool>,
     pub(crate) _keybinding_overrides: watch::Receiver<KeybindingOverridesSettings>,
     pub(crate) _shell_state: watch::Receiver<ShellStateSettings>,
@@ -438,6 +500,9 @@ pub struct ConfigWatches {
     appearance_sender: watch::Sender<AppearanceSettings>,
     assistant_reading_sender: watch::Sender<AssistantReadingSettings>,
     workshop_reading_sender: watch::Sender<AssistantReadingSettings>,
+    files_reader_sender: watch::Sender<ReaderSettings>,
+    workshop_vault_reader_sender: watch::Sender<ReaderSettings>,
+    sidebar_viewer_reader_sender: watch::Sender<ReaderSettings>,
     keybinding_sender: watch::Sender<KeybindingOverridesSettings>,
     shell_state_sender: watch::Sender<ShellStateSettings>,
     peer_connectivity_sender: watch::Sender<bool>,
@@ -520,6 +585,16 @@ pub async fn register(
     let (appearance_sender, appearance) = watch::channel(AppearanceSettings::default());
     let (assistant_reading_sender, assistant_reading) = watch::channel(AssistantReadingSettings::default());
     let (workshop_reading_sender, workshop_reading) = watch::channel(SidebarReadingSettings::default().0);
+    let (files_reader_sender, files_reader) = watch::channel(ReaderSettings::default());
+    let (workshop_vault_reader_sender, workshop_vault_reader) = watch::channel(ReaderSettings::default());
+    let (sidebar_viewer_reader_sender, sidebar_viewer_reader) = watch::channel(ReaderSettings::default());
+    for (scope, sender) in [
+        (ReaderScope::Files, files_reader_sender.clone()),
+        (ReaderScope::WorkshopVault, workshop_vault_reader_sender.clone()),
+        (ReaderScope::SidebarViewer, sidebar_viewer_reader_sender.clone()),
+    ] {
+        register_section(app, scope.section(), sender).await?;
+    }
     let (keybinding_sender, keybinding_overrides) = watch::channel(KeybindingOverridesSettings::current());
     let (shell_state_sender, shell_state) = watch::channel(ShellStateSettings::default());
     register_appearance_section(app, appearance_sender.clone()).await?;
@@ -549,12 +624,20 @@ pub async fn register(
         appearance,
         assistant_reading,
         workshop_reading,
+        readers: ReaderWatches {
+            files: files_reader,
+            workshop_vault: workshop_vault_reader,
+            sidebar_viewer: sidebar_viewer_reader,
+        },
         peer_connectivity: peer_connectivity_receiver,
         _keybinding_overrides: keybinding_overrides,
         _shell_state: shell_state,
         appearance_sender,
         assistant_reading_sender,
         workshop_reading_sender,
+        files_reader_sender,
+        workshop_vault_reader_sender,
+        sidebar_viewer_reader_sender,
         keybinding_sender,
         shell_state_sender,
         peer_connectivity_sender: peer_connectivity,
@@ -599,6 +682,13 @@ pub async fn load_config(
             .await?
             .0,
     );
+    for (scope, sender) in [
+        (ReaderScope::Files, &watches.files_reader_sender),
+        (ReaderScope::WorkshopVault, &watches.workshop_vault_reader_sender),
+        (ReaderScope::SidebarViewer, &watches.sidebar_viewer_reader_sender),
+    ] {
+        sender.send_replace(load_section::<ReaderSettings>(app, scope.section()).await?);
+    }
     watches
         .keybinding_sender
         .send_replace(load_keybinding_section(app).await?);
@@ -682,6 +772,25 @@ pub(crate) async fn save_reading_settings(
         Ok(())
     })
     .await
+}
+
+/// Saves one reader's settings without changing the other readers.
+pub(crate) async fn save_reader_settings(
+    context: &BusRpcContext,
+    scope: ReaderScope,
+    settings: &ReaderSettings,
+) -> Result<(), ConfigError> {
+    let mut settings = settings.clone();
+    settings.content_width_percent = settings.content_width_percent.clamp(5, 100);
+    dispatch_save_config_section(
+        context,
+        SaveConfigSectionInput {
+            section: scope.section().to_owned(),
+            value: serde_json::to_value(settings)?,
+        },
+    )
+    .await?;
+    Ok(())
 }
 
 async fn save_assistant_reading_with<Save, SaveFuture>(
@@ -898,10 +1007,37 @@ mod tests {
     use super::{
         AssistantColorization, AssistantLineBreaks, AssistantReadingSettings, AssistantTextAlignment,
         AssistantTypography, BindingOverride, DesktopSettings, KeybindingOverridesSettings, LastView, ProjectId,
-        ShellStateSettings, TerminalSettings, TicketId, Workspace, load_assistant_reading_with,
-        publish_registered_change, reset_legacy_keybinding_settings, save_assistant_reading_with,
-        update_keybinding_settings,
+        ReaderScope, ReaderSettings, ShellStateSettings, TerminalSettings, TicketId, Workspace,
+        load_assistant_reading_with, publish_registered_change, reset_legacy_keybinding_settings,
+        save_assistant_reading_with, update_keybinding_settings,
     };
+
+    #[test]
+    fn reader_defaults_and_partial_sections_are_backward_compatible() {
+        let defaults: ReaderSettings = serde_json::from_str("{}").unwrap();
+        assert!(defaults.show_line_numbers);
+        assert!(!defaults.show_blame);
+        assert_eq!(defaults.content_width_percent, 100);
+        let partial: ReaderSettings = serde_json::from_str(r#"{"show_blame":true}"#).unwrap();
+        assert!(partial.show_line_numbers);
+        assert!(partial.show_blame);
+        assert_eq!(partial.content_width_percent, 100);
+        for (value, expected) in [(0, 5), (75, 75), (999, 100)] {
+            let settings: ReaderSettings =
+                serde_json::from_value(serde_json::json!({"content_width_percent": value})).unwrap();
+            assert_eq!(settings.content_width_percent, expected);
+        }
+    }
+
+    #[test]
+    fn reader_scopes_have_independent_sections() {
+        assert_ne!(ReaderScope::Files.section(), ReaderScope::WorkshopVault.section());
+        assert_ne!(ReaderScope::Files.section(), ReaderScope::SidebarViewer.section());
+        assert_ne!(
+            ReaderScope::WorkshopVault.section(),
+            ReaderScope::SidebarViewer.section()
+        );
+    }
 
     #[test]
     fn terminal_chrome_defaults_and_round_trips() {

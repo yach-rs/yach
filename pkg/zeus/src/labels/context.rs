@@ -1,45 +1,6 @@
 //! Project Context display text.
 
-pub(crate) const DOCS: &str = "Docs";
-pub(crate) const WORKBOOKS: &str = "Workbooks";
-pub(crate) const INSTRUCTIONS: &str = "Instructions";
-pub(crate) const INSTRUCTION_AGENTS: &str = "Agent rules";
-pub(crate) const INSTRUCTION_DESIGN: &str = "Design";
-pub(crate) const INSTRUCTION_PRODUCT: &str = "Product";
-pub(crate) const CONTEXT_LOADING: &str = "Loading context…";
-pub(crate) const CONTEXT_UNAVAILABLE: &str = "Context is unavailable without a local project root.";
-pub(crate) const INSTRUCTIONS_EMPTY: &str = "No rule files found.";
-pub(crate) const CONTEXT_FAILED: &str = "Context could not be loaded.";
-pub(crate) const TRUNCATED: &str = "Some content is not shown.";
-pub(crate) const FOLDER_HINT: &str = "Rules for a folder…";
-pub(crate) const PROJECT_VAULT: &str = "Project";
 pub(crate) const PERSONAL_VAULT: &str = "Personal";
-pub(crate) const VAULTS: &str = "Vaults";
-pub(crate) const SEARCH_MODE: &str = "How the search matches";
-pub(crate) const SIMILARITY: &str = "Similarity";
-pub(crate) const FRONT_MATTER: &str = "Front matter";
-pub(crate) const FULL_TEXT: &str = "Full text";
-pub(crate) const LOADING: &str = "Loading documents…";
-pub(crate) const UNAVAILABLE: &str = "This vault is unavailable.";
-pub(crate) const EMPTY: &str = "This vault has no documents.";
-pub(crate) const READ_FAILED: &str = "This document could not be read.";
-pub(crate) const ASK_SONYA: &str = "Ask Sonya to update";
-pub(crate) const SEARCH_HINT: &str = "Search documents";
-pub(crate) const SEARCH_FAILED: &str = "Search failed.";
-pub(crate) const SEARCH_EMPTY: &str = "No matching documents.";
-pub(crate) const SELECT_DOCUMENT: &str = "Select a document to read it.";
-pub(crate) const INSPECTOR: &str = "Document inspector";
-pub(crate) const INSERTED: &str = "Inserted";
-pub(crate) const PULLABLE: &str = "Pullable";
-pub(crate) const REFERENCES: &str = "References";
-pub(crate) const REFERENCES_TRUNCATED: &str = "Some references are not shown.";
-pub(crate) const INSPECT_FAILED: &str = "Document inspection is unavailable.";
-pub(crate) const START_HERE: &str = "Start here";
-pub(crate) const REMOTE_UNAVAILABLE: &str = "Context is unavailable for a shared project on another machine.";
-
-pub(crate) fn ask_update(path: &str) -> String {
-    format!("Please update the document {path}.")
-}
 
 pub(crate) const WORKBOOKS_NOTE: &str = "A workbook gathers the docs and exemplars a task needs. Tasks name workbooks; the agent that reads the task gets their full text.";
 pub(crate) const WORKBOOKS_GLOBAL_NOTE: &str = "Global workbooks gather the docs and exemplars for how you want agents to work anywhere. Phases attach them to every task; list and dynamic tasks name them.";
@@ -66,8 +27,6 @@ pub(crate) const WORKBOOK_CONFIRM_DELETE: &str = "Delete workbook";
 pub(crate) const WORKBOOK_PICK_DOC: &str = "Choose docs from a vault";
 pub(crate) const WORKBOOK_PICK_EXEMPLAR: &str = "Choose exemplars from a project's folder";
 pub(crate) const WORKBOOK_SAVE_FAILED: &str = "The workbook could not be saved.";
-pub(crate) const ADD_TO_WORKBOOKS: &str = "Add to workbooks";
-pub(crate) const ADD_TO_WORKBOOKS_NONE: &str = "No workbooks to add to.";
 
 pub(crate) fn workbook_doc_vault(vault: Option<&str>, project: Option<&str>) -> String {
     match (vault, project) {
@@ -102,12 +61,6 @@ pub(crate) fn workbook_summary(docs: usize, exemplars: usize, tokens: usize) -> 
     )
 }
 
-pub(crate) fn add_to_workbooks_count(count: usize) -> String {
-    match count {
-        0 => ADD_TO_WORKBOOKS.to_owned(),
-        count => format!("{ADD_TO_WORKBOOKS} · {count}"),
-    }
-}
 pub(crate) const GALLERY_TITLE: &str = "Gallery";
 pub(crate) const GALLERY_EMPTY: &str = "No images filed yet.";
 pub(crate) const GALLERY_IMAGE_UNAVAILABLE: &str = "Gallery image unavailable.";

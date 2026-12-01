@@ -8,12 +8,21 @@ use gpui_kit::base::text::TextView;
 use markdown::{ParseOptions, mdast::Node, to_mdast};
 use url::Url;
 
+use super::front_matter;
 use crate::application::theme::TypographyPairing;
 use crate::settings::store::AssistantReadingSettings;
 
 /// Markdown text in the shared styling; its web links open in the browser and nothing else is followed.
 pub(crate) fn markdown(id: impl Into<ElementId>, text: String) -> AnyElement {
-    styled(TextView::markdown(id, text).on_link_click(open_web_link), None)
+    let (map, body) = front_matter::split(&text).map_or((None, text.as_str()), |(map, body)| (Some(map), body));
+    front_matter::with_table(
+        map,
+        None,
+        styled(
+            TextView::markdown(id, body.to_owned()).on_link_click(open_web_link),
+            None,
+        ),
+    )
 }
 
 /// Markdown for compact detail rows, retaining the author's line breaks.
@@ -22,8 +31,9 @@ pub(super) fn compact_markdown(id: impl Into<ElementId>, text: String) -> AnyEle
         text_scale: 13.0 / 16.0,
         ..AssistantReadingSettings::default()
     };
-    let view = TextView::markdown(id, preserve_line_breaks(&text).into_owned()).on_link_click(open_web_link);
-    styled(view, Some(&settings))
+    let (map, body) = front_matter::split(&text).map_or((None, text.as_str()), |(map, body)| (Some(map), body));
+    let view = TextView::markdown(id, preserve_line_breaks(body).into_owned()).on_link_click(open_web_link);
+    front_matter::with_table(map, None, styled(view, Some(&settings)))
 }
 
 /// Make soft breaks visible in the display copy without changing Markdown syntax.
@@ -76,7 +86,15 @@ fn collect_soft_breaks(node: &Node, source: &str, breaks: &mut Vec<usize>) {
 }
 
 pub(crate) fn text_view(id: String, markdown: String, settings: Option<&AssistantReadingSettings>) -> AnyElement {
-    styled(TextView::markdown(id, markdown).on_link_click(open_web_link), settings)
+    let (map, body) = front_matter::split(&markdown).map_or((None, markdown.as_str()), |(map, body)| (Some(map), body));
+    front_matter::with_table(
+        map,
+        None,
+        styled(
+            TextView::markdown(id, body.to_owned()).on_link_click(open_web_link),
+            settings,
+        ),
+    )
 }
 
 pub(crate) fn code_block_markdown(language: Option<&str>, source: &str) -> String {

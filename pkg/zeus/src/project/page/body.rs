@@ -1,5 +1,3 @@
-use std::rc::Rc;
-
 use aves::flow::{FlowDefinition, FlowId, ListFlowsInput, dispatch_list_flows};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
@@ -10,7 +8,6 @@ use gpui_kit::component::{Disableable as _, Selectable as _, button::ButtonVaria
 use crate::application::shell::services::DomainServices;
 use crate::components::frame::cycled;
 use crate::components::layout;
-use crate::components::library::LibrarySwitch;
 use crate::components::{Input, InputEvent, InputState, WindowExt as _};
 use hades::project::{AttachProjectTaskInput, dispatch_attach_project_routine};
 use hades::ticket::TicketId;
@@ -317,51 +314,26 @@ impl ProjectView {
                     .child(self.routines_body(cx))
                     .into_any_element()
             }
-            ProjectTab::Context => {
-                if self.failed && self.project.is_none() {
-                    return div().child(labels::FAILED).into_any_element();
-                }
-                // The view switch lives in the shown section's sidebar, under its search field.
-                let sections = crate::project::context::Section::ALL;
-                let page = cx.weak_entity();
-                let switch = LibrarySwitch {
-                    id: "project-context-switch",
-                    segments: sections.iter().map(|section| section.label()).collect(),
-                    current: sections
-                        .iter()
-                        .position(|section| *section == self.context_section)
-                        .unwrap_or_default(),
-                    on_select: Rc::new(move |index, _, cx| {
-                        if let Some(section) = sections.get(index).copied() {
-                            let _ = page.update(cx, |view, cx| view.select_context_section(section, cx));
-                        }
-                    }),
-                };
-                let content = match self.context_section {
-                    crate::project::context::Section::Workbooks => {
-                        self.context_workbooks
-                            .update(cx, |view, _| view.set_switch(Some(switch)));
-                        self.context_workbooks.clone().into_any_element()
-                    }
-                    crate::project::context::Section::Docs => {
-                        self.context_docs
-                            .update(cx, |view, cx| view.set_switch(switch, cx));
-                        self.context_docs.clone().into_any_element()
-                    }
-                    crate::project::context::Section::Instructions => {
-                        self.context_instructions
-                            .update(cx, |view, _| view.set_switch(switch));
-                        self.context_instructions.clone().into_any_element()
-                    }
-                };
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .child(content)
-                    .into_any_element()
-            }
+            ProjectTab::Files => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(self.files.clone())
+                .into_any_element(),
+            ProjectTab::Context => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(self.context.clone())
+                .into_any_element(),
+            ProjectTab::Machines => scroll("project-machines-scroll")
+                .child(layout::section_header(labels::BUILD_ACCESS, cx))
+                .child(self.builds.clone())
+                .child(layout::section_header(labels::PROJECT_SHARING, cx))
+                .child(self.sharing.clone())
+                .into_any_element(),
             ProjectTab::Now => {
                 let mut panel = scroll("project-canvas-scroll").child(self.canvases[0].clone());
                 if let Some(rows) = &self.rows

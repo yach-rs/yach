@@ -302,17 +302,10 @@ impl WorkshopPage {
             })
         });
         let order = library::OrderState::persisted(domains.as_ref(), cx);
-        let context = cx.new(|cx| context::WorkshopContext::new(domains.clone(), order.clone(), cx));
+        let context = cx.new(|cx| context::WorkshopContext::new(domains.clone(), cx));
         let order_watch = cx.observe(&order, |_, _, cx| cx.notify());
-        if let Some(domains) = &domains {
-            Self::load_library_settings(domains, cx);
-        }
         let context_events = cx.subscribe(&context, |page, _, event, cx| match event {
-            context::WorkshopContextEvent::AskResearcher(text) => cx.emit(WorkshopPageEvent::SendResearcherMessage {
-                room: WorkshopRoom::Context,
-                text: text.clone(),
-            }),
-            context::WorkshopContextEvent::VaultOpened(key) => page.record_library_opened(key.clone(), cx),
+            context::WorkshopContextEvent::OpenSettings => page.select(WorkshopDestination::VaultSettings, cx),
         });
         let workshop = cx.weak_entity();
         let mut page = Self {
@@ -388,10 +381,8 @@ impl WorkshopPage {
             .filter(|project| project.machine_kind == ProjectMachineKind::UserRepository)
             .map(|project| (project.id.clone(), project.name.clone()))
             .collect();
-        self.terrain_projects = Vec::clone(&vaults);
-        let projects = vaults;
-        self.context
-            .update(cx, |view, cx| view.refresh(projects, cx));
+        self.terrain_projects = vaults;
+        self.context.update(cx, |view, cx| view.refresh(cx));
         cx.notify();
     }
 

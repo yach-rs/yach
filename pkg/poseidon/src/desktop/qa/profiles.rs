@@ -1,12 +1,12 @@
 //! Named QA profiles: state a session starts from, seeded before its window opens.
 
 use std::collections::BTreeMap;
-use std::env::current_dir;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use aves::bus::BusRpcContext;
 use aves::utils::database::{DatabaseError, connect_database};
 use clap::ValueEnum;
+use gix::object::tree::EntryKind;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -47,7 +47,7 @@ const DASHBOARD_TICKETS: [&str; 12] = [
 /// A starting state for a QA session.
 #[derive(Clone, Copy, ValueEnum)]
 pub(super) enum Profile {
-    /// Onboarding finished, this repository as a project, and two unlaunched Just do it tickets.
+    /// Onboarding finished, a seeded QA project, and two unlaunched Just do it tickets.
     Onboarded,
     /// Onboarded with enough upcoming tickets to exercise the status strip overflow.
     DashboardStates,
@@ -87,7 +87,7 @@ async fn tasks(data_dir: &Path, requests: &BusRpcContext) -> Result<(), YachErro
     .await?;
     everything(data_dir, requests).await?;
     crate::workshop::write_qa_workshop(data_dir).await?;
-    let root = current_dir()?.canonicalize()?;
+    let root = qa_project_path(data_dir).canonicalize()?;
     let projects = dispatch_list_projects(requests, ListProjectsInput {})
         .await?
         .projects;
@@ -103,7 +103,7 @@ async fn tasks(data_dir: &Path, requests: &BusRpcContext) -> Result<(), YachErro
         .ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::NotFound,
-                "QA project for current directory not found",
+                "QA project for session directory not found",
             )
         })?;
     let project_id = ProjectId(project.id.clone());
@@ -300,7 +300,7 @@ async fn dashboard_states(data_dir: &Path, requests: &BusRpcContext) -> Result<(
     )
     .await?;
     onboarded(data_dir, requests).await?;
-    let root = current_dir()?.canonicalize()?;
+    let root = qa_project_path(data_dir).canonicalize()?;
     let projects = dispatch_list_projects(requests, ListProjectsInput {})
         .await?
         .projects;
@@ -316,7 +316,7 @@ async fn dashboard_states(data_dir: &Path, requests: &BusRpcContext) -> Result<(
         .ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::NotFound,
-                "QA project for current directory not found",
+                "QA project for session directory not found",
             )
         })?;
     for title in DASHBOARD_TICKETS {
@@ -358,9 +358,7 @@ async fn onboarded(data_dir: &Path, requests: &BusRpcContext) -> Result<(), Yach
     user.first_touch.finished = true;
     user.first_touch.provider_connected = true;
     user.first_touch.selected_provider = Some(PROVIDER.to_owned());
-    write_qa_user(data_dir, &user).await?;
-
-    let root_path = current_dir()?.to_string_lossy().into_owned();
+    let root_path = seed_qa_project(data_dir)?.to_string_lossy().into_owned();
     let project = dispatch_create_project(requests, CreateProjectInput { root_path })
         .await?
         .project;
@@ -376,5 +374,83 @@ async fn onboarded(data_dir: &Path, requests: &BusRpcContext) -> Result<(), Yach
         )
         .await?;
     }
+    write_qa_user(data_dir, &user).await?;
     Ok(())
+}
+
+fn qa_project_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("qa-project")
+}
+
+/// Seed a standalone repository without invoking Git or using a real identity.
+fn seed_qa_project(data_dir: &Path) -> Result<PathBuf, YachError> {
+    let root = qa_project_path(data_dir);
+    std::fs::create_dir(&root)?;
+    let repo = gix::ThreadSafeRepository::init_opts(
+        &root,
+        gix::create::Kind::WithWorktree,
+        gix::create::Options::default(),
+        gix::open::Options::isolated(),
+    )
+    .map_err(|error| std::io::Error::other(error.to_string()))?
+    .to_thread_local();
+    let files = [
+        (
+            "docs/architecture/overview.md",
+            "---\ntype: architecture\ntags: [reading, vault]\nsource: src/main.rs\ntopics: [projects, tickets, files, search]\n---\n# Architecture\n\nThe project brings its notes and source together.\n",
+        ),
+        (
+            "docs/guides/reading.md",
+            "---\ntype: guide\ntags: [reading, vault]\nsource: src/lib.rs\n---\n# Reading files\n\nBrowse the vault or open a source file.\n",
+        ),
+        (
+            "docs/notes/planning.md",
+            "---\ntype: note\ntags: [planning, project]\n---\n# Planning\n\nKeep the next steps close to the project.\n",
+        ),
+        ("src/main.rs", "fn main() {\n    println!(\"QA project\");\n}\n"),
+        (
+            "src/lib.rs",
+            "pub fn greeting() -> &'static str {\n    \"Hello from QA\"\n}\n",
+        ),
+        ("config/project.toml", "[project]\nname = \"QA project\"\n"),
+    ];
+    let mut tree = repo
+        .edit_tree(gix::ObjectId::empty_tree(repo.object_hash()))
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    for (path, content) in files {
+        let destination = root.join(path);
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(destination, content)?;
+        let blob = repo
+            .write_blob(content.as_bytes())
+            .map_err(|error| std::io::Error::other(error.to_string()))?
+            .detach();
+        tree.upsert(path, EntryKind::Blob, blob)
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+    }
+    let tree_id = tree
+        .write()
+        .map_err(|error| std::io::Error::other(error.to_string()))?
+        .detach();
+    let signature = gix::actor::SignatureRef {
+        name: "QA".into(),
+        email: "qa@example.invalid".into(),
+        time: "1700000000 +0000",
+    };
+    repo.commit_as(
+        signature,
+        signature,
+        "HEAD",
+        "Seed QA project",
+        tree_id,
+        std::iter::empty::<gix::ObjectId>(),
+    )
+    .map_err(|error| std::io::Error::other(error.to_string()))?;
+    repo.index_from_tree(&tree_id)
+        .map_err(|error| std::io::Error::other(error.to_string()))?
+        .write(Default::default())
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    Ok(root)
 }

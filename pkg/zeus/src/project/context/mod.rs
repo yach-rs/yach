@@ -1,9 +1,6 @@
 //! Native Project Context sections.
 
-mod docs;
-mod instructions;
-mod switch;
+mod agent_load;
+mod editor;
 
-pub(crate) use docs::{ProjectDocs, ProjectDocsEvent};
-pub(crate) use instructions::Instructions;
-pub(crate) use switch::Section;
+pub(crate) use agent_load::AgentLoad;

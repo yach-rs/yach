@@ -35,29 +35,9 @@ pub(crate) const WORKBOOK_HAS_GALLERY: &str = "Has gallery";
 pub(crate) const WORKBOOK_GALLERY: &str = "Gallery";
 pub(crate) const WORKBOOK_REPEATS: &str = "Repeats";
 pub(crate) const WORKBOOK_DESCRIPTION: &str = "Description";
-pub(crate) const CONTEXT_PROMOTE: &str = "Promote to…";
-pub(crate) const CONTEXT_PERSONAL: &str = "Personal vault";
-pub(crate) const CONTEXT_BACK_TO_VAULTS: &str = "All vaults";
-pub(crate) const CONTEXT_PROMOTION_FAILED: &str = "Could not promote the document.";
-pub(crate) const CONTEXT_PROMOTION_DONE: &str = "Document promoted.";
-pub(crate) const CONTEXT_SEARCH: &str = "Search vaults";
-pub(crate) const CONTEXT_SEARCH_SIMILARITY: &str = "Similarity";
-pub(crate) const CONTEXT_SEARCH_FRONT_MATTER: &str = "Front matter";
-pub(crate) const CONTEXT_SEARCH_FULL_TEXT: &str = "Full text";
-pub(crate) const CONTEXT_SEARCH_SIMILARITY_HELP: &str = "Matches by term similarity.";
-pub(crate) const CONTEXT_SEARCH_FRONT_MATTER_HELP: &str = "Exact front-matter matching; enter key=value.";
-pub(crate) const CONTEXT_SEARCH_FULL_TEXT_HELP: &str = "Word-level matching with typo tolerance.";
-pub(crate) const CONTEXT_SEARCH_INVALID: &str = "Enter a front-matter key and value separated by =.";
-pub(crate) const CONTEXT_SEARCH_UNAVAILABLE: &str = "Vault unavailable.";
-
-pub(crate) const CONTEXT_SEARCH_CLOSE: &str = "Close search";
-pub(crate) const CONTEXT_SEARCH_EMPTY: &str = "No matching documents.";
-pub(crate) const CONTEXT_VAULTS: &str = "Vaults";
-pub(crate) const CONTEXT_VAULTS_LOADING: &str = "Reading vaults…";
-pub(crate) const CONTEXT_PROJECT_VAULT: &str = "Project vault";
-pub(crate) const CONTEXT_PERSONAL_KIND: &str = "Yours, across every project";
-pub(crate) const CONTEXT_DOCUMENTS_UNAVAILABLE: &str = "Documents can't be counted";
-pub(crate) const CONTEXT_PROMOTE_TO: &str = "Promote to";
+pub(crate) const CONTEXT_VAULTS: &str = "Vault";
+pub(crate) const VAULT_EMPTY: &str = "No documents yet.";
+pub(crate) const VAULT_EMPTY_DETAIL: &str = "Your personal vault is empty. Agents add notes here with their knowledge tools, or choose another folder in Settings.";
 pub(crate) const CONTEXT_NONE: &str = "None yet.";
 pub(crate) const CONTEXT_GLOBAL_WORKBOOKS: &str = "Global";
 pub(crate) const CONTEXT_TICKET_WORKBOOKS: &str = "Ticket";
@@ -68,12 +48,6 @@ pub(crate) fn workbook_schema_revision(revision: i64) -> String {
 }
 pub(crate) const WORKBOOK_SELECT: &str = "Choose a schema, or start one from a template.";
 pub(crate) const WORKBOOK_ENTRIES: &str = "Entries";
-pub(crate) fn context_vault_total(count: &str) -> String {
-    format!("{count} vaults")
-}
-pub(crate) fn context_documents(count: &str) -> String {
-    format!("{count} documents")
-}
 pub(crate) fn workbook_document_count(count: usize) -> String {
     let noun = if count == 1 { "document" } else { "documents" };
     format!("{count} {noun}")

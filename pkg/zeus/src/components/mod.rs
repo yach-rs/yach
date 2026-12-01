@@ -4,10 +4,12 @@
 mod app_spinner;
 mod back_button;
 mod bill_art;
+pub(crate) mod caret_tree;
 pub(crate) mod diagram_layout;
-mod docs_browser;
+pub(crate) mod file_reader;
 pub(crate) mod file_viewer;
 pub(crate) mod frame;
+pub(crate) mod front_matter;
 pub(crate) mod layout;
 pub(crate) mod library;
 pub(crate) mod machine_row;
@@ -23,6 +25,7 @@ pub(crate) mod project_store;
 mod provider_mark;
 mod qr_code;
 pub(crate) mod rail;
+pub(crate) mod reading_settings;
 pub(crate) mod reviews;
 pub(crate) mod reviews_rail;
 mod rotation;
@@ -30,13 +33,13 @@ pub(crate) mod sonya_bar;
 pub(crate) mod task_order;
 pub(crate) mod task_workbooks;
 pub(crate) mod ticket_row;
+pub(crate) mod vault_search;
 pub(crate) mod workbook_editor;
 pub(crate) mod workbook_gallery;
 
 pub(crate) use app_spinner::{AppSpinner, YACH_MARK};
 pub(crate) use back_button::{Destination, nav_button};
 pub(crate) use bill_art::{BILL_SCENES, bill_art_path};
-pub(crate) use docs_browser::{DocsBrowser, DocsBrowserEvent, DocsLoad, WorkbookPicker};
 
 pub(crate) use gpui_kit::component::Icon;
 pub(crate) use gpui_kit::component::WindowExt;

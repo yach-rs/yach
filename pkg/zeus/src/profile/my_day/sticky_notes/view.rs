@@ -7,6 +7,7 @@ use hades::user::StickyNoteId;
 
 use super::{Editor, EditorKind, Issue, ListedNote, MyDay, State, StickyNotes, adapters};
 use crate::components::Button;
+use crate::components::{front_matter, markdown};
 use crate::labels::my_day as labels;
 
 impl StickyNotes {
@@ -108,11 +109,16 @@ impl StickyNotes {
         };
         let mut markdown_id = String::from("sticky-note-markdown-");
         markdown_id.push_str(&id.0.to_string());
-        row = row.child(crate::components::markdown::styled(
-            TextView::markdown(markdown_id, text.to_owned())
-                .on_link_click(crate::components::markdown::open_web_link)
-                .image_source(adapters::safe_image_source as fn(&SharedUri) -> ImageSource),
+        let (map, body) = front_matter::split(text).map_or((None, text), |(map, body)| (Some(map), body));
+        row = row.child(front_matter::with_table(
+            map,
             None,
+            markdown::styled(
+                TextView::markdown(markdown_id, body.to_owned())
+                    .on_link_click(markdown::open_web_link)
+                    .image_source(adapters::safe_image_source as fn(&SharedUri) -> ImageSource),
+                None,
+            ),
         ));
         if listed.fold_end.is_some() {
             row = row.child(

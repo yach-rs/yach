@@ -82,6 +82,7 @@ pub(crate) fn toolbar(
 pub(crate) enum TabIcon {
     Now,
     Changes,
+    Files,
     Context,
     Machines,
     Manage,
@@ -126,6 +127,7 @@ pub(crate) fn tab_segment(
     let data = match icon {
         TabIcon::Now => FILE_TEXT,
         TabIcon::Changes => FLOW_ARROW,
+        TabIcon::Files => FILE_TEXT,
         TabIcon::Context => STACK,
         TabIcon::Machines => MOUNTAINS,
         TabIcon::Manage => SLIDERS_HORIZONTAL,
@@ -158,6 +160,7 @@ pub(crate) fn icon_segment(
     let hue = match role {
         TabIcon::Now => theme.blue,
         TabIcon::Changes => theme.colors.success,
+        TabIcon::Files => theme.magenta,
         TabIcon::Context => theme.yellow,
         TabIcon::Machines => theme.cyan,
         TabIcon::Manage => theme.colors.warning,

@@ -11,7 +11,6 @@ use crate::application::shell::services::{DomainServices, stored_discuss_query, 
 use crate::components::machine_row::stored_machine_status;
 use crate::components::project_store::ProjectStore;
 use crate::labels::workshop as labels;
-use crate::settings::store::read_workshop_order;
 use hades::app::discuss_context_operation;
 use hades::documents::{
     GetWorkbookSchemaInput, ListWorkbookSchemasInput, WorkbookEntry, WorkbookSchema, dispatch_get_workbook_schema,
@@ -39,49 +38,6 @@ use hermes::{GlobalUnit, SharedProjects, StoreChange};
 use tokio::sync::broadcast::error::RecvError;
 
 use super::WorkshopPage;
-
-impl WorkshopPage {
-    /// Loads when each Workshop item was last opened. Card orders and icon colours load with the library's own
-    /// order state.
-    pub(super) fn load_library_settings(domains: &DomainServices, cx: &mut Context<Self>) {
-        let bus = domains.requests.clone();
-        let load = domains
-            .runtime
-            .spawn(async move { read_workshop_order(&bus).await });
-        cx.spawn(async move |page, cx| {
-            if let Ok(Ok(settings)) = load.await {
-                let _ = page.update(cx, |page, cx| {
-                    for (key, at) in settings.library_last_opened {
-                        page.set_library_opened(key, at, cx);
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
-    pub(super) fn record_library_opened(&mut self, key: String, cx: &mut Context<Self>) {
-        let at = chrono::Utc::now().timestamp_millis();
-        self.set_library_opened(key.clone(), at, cx);
-        if let Some(domains) = &self.data.domains {
-            let bus = domains.requests.clone();
-            domains.runtime.spawn(async move {
-                if let Err(error) = crate::settings::store::save_workshop_library_opened(&bus, key, at).await {
-                    tracing::warn!(%error, "could not persist Workshop item last-opened time");
-                }
-            });
-        }
-    }
-
-    fn set_library_opened(&mut self, key: String, at: i64, cx: &mut Context<Self>) {
-        if key.starts_with("vault:") {
-            self.context
-                .update(cx, |view, cx| view.record_opened(key, at, cx));
-        }
-        cx.notify();
-    }
-}
 
 #[derive(Clone)]
 pub(super) struct WorkshopData {

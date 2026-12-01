@@ -28,7 +28,7 @@ const DELETE: &str = include_str!("queries/workbook_delete.sql");
 const REMOVE_DOC: &str = include_str!("queries/workbook_remove_doc.sql");
 const NEXT_POSITION: &str = include_str!("queries/workbook_next_position.sql");
 const LIST_BOUND: &str = include_str!("queries/list_bound_vaults.sql");
-const KNOWLEDGE_SECTION: &str = "knowledge";
+pub(super) const KNOWLEDGE_SECTION: &str = "knowledge";
 const GLOBAL_EVENT: &str = "";
 
 /// Where a workbook is defined and which tasks may name it: global workbooks anywhere, project workbooks in their

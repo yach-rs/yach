@@ -12,7 +12,7 @@ use tokio::sync::watch;
 use super::context_wall::{ContextEvent, ContextWall};
 use super::tasks::TaskGraph;
 
-use crate::application::shell::services::stored_room_links;
+use crate::application::shell::services::{attribution_loader, file_loader, reader_settings, stored_room_links};
 use crate::components::project_store::ProjectStore;
 use crate::components::sonya_bar::SonyaBar;
 use crate::components::task_workbooks::TaskWorkbookChoices;
@@ -34,12 +34,12 @@ use {
     crate::components::machine_row, crate::components::reviews_rail::ReviewsRail,
 };
 use {
-    crate::application::shell::services::{DomainServices, file_loader},
+    crate::application::shell::services::DomainServices,
     crate::application::theme,
     crate::components::Input,
     crate::components::InputEvent,
     crate::components::InputState,
-    crate::components::file_viewer::{FileSource, ViewerHost},
+    crate::components::file_viewer::{FileSource, ViewerHost, ViewerInputs},
     crate::labels::tickets_ui as labels,
 };
 use {
@@ -47,7 +47,10 @@ use {
     crate::project::canvas::LiveSessionBuilder, crate::project::canvas::OpenSession,
     crate::project::canvas::SessionRouting,
 };
-use {crate::settings::store::AssistantReadingSettings, crate::settings::store::Workspace};
+use {
+    crate::settings::store::AssistantReadingSettings, crate::settings::store::ReaderScope,
+    crate::settings::store::Workspace,
+};
 
 mod view;
 
@@ -862,9 +865,12 @@ impl TicketPage {
             self,
             source,
             reading,
-            file_loader(domains.clone()),
-            Some(crate::application::shell::services::attribution_loader(domains)),
-            Some(open_task),
+            ViewerInputs {
+                load: file_loader(domains.clone()),
+                attribution: Some(attribution_loader(domains.clone())),
+                open_task: Some(open_task),
+                settings: reader_settings(&domains, ReaderScope::SidebarViewer),
+            },
             cx,
         );
     }

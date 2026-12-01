@@ -1,6 +1,7 @@
 mod actor;
 mod actor_dispatch;
 mod agent_project;
+mod blame;
 mod branches;
 mod build_remote;
 mod canvas_context;
@@ -44,6 +45,7 @@ mod messages;
 mod records;
 mod remote_records;
 mod removal;
+mod repository_tree;
 mod shared_records;
 pub use shared_records::{ReceivedAttestation, ReceivedCacheState, ReceivedStory, ReceivedStoryNotice};
 mod rotation_delivery;
@@ -95,8 +97,12 @@ pub(super) fn recording_test_service() -> (TestService, tokio::sync::mpsc::Recei
     (service, receiver)
 }
 
+pub use blame::{BlameResult, BlameRun, BlameSource, BlameUnavailableReason, blame};
 pub use doc_inspector::{DocClassification, DocInspection, DocReference, ProjectVaultSelection};
-pub use instructions::{InstructionEntry, InstructionInventory, InstructionKind, ProjectText};
+pub use instructions::{
+    InstructionEntry, InstructionInventory, InstructionKind, ProjectText, RepositoryTextError, TEXT_LIMIT,
+    read_confined_file, read_repository_text,
+};
 pub use messages::BindProjectRootInput;
 pub(crate) use messages::CheckRecordDependencyInput;
 pub(crate) use messages::EnsureResearcherProjectInput;
@@ -179,6 +185,7 @@ pub use messages::{ReadProjectChecksInput, dispatch_read_project_checks};
 pub use messages::{ReadProjectDirtyCountInput, dispatch_read_project_dirty_count};
 pub(crate) use messages::{ReadProjectGitHistoryInput, dispatch_read_project_git_history};
 pub use messages::{RespondToSharingInvitationInput, dispatch_respond_to_sharing_invitation};
+pub use repository_tree::{RepositoryEntry, RepositoryEntryKind, tree as repository_tree};
 pub use types::SharingInvitationResponse;
 pub use workbooks::{
     ResolvedWorkbooks, Workbook, WorkbookFile, WorkbookFileRef, WorkbookFileRole, WorkbookLevel, WorkbookLocation,

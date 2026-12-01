@@ -8,6 +8,7 @@ use gpui_kit::base::text::TextView;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, accordion::Accordion};
 
+use crate::components::{front_matter, markdown};
 use crate::settings::store::Workspace;
 use hades::project::canvas::{AccordionSection, CanvasBlock, CommandCall, CommandScope, GraphCommit, StatusKind};
 use {
@@ -67,12 +68,19 @@ pub(super) fn render_block(
             .child(section_header(text, cx))
             .into_any_element(),
         CanvasBlock::Text { text } => div().child(text).into_any_element(),
-        CanvasBlock::Markdown { text } => crate::components::markdown::styled(
-            TextView::markdown(["canvas-markdown-", &path].concat(), text)
-                .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
-                .link(|_, _| None),
-            None,
-        ),
+        CanvasBlock::Markdown { text } => {
+            let (map, body) = front_matter::split(&text).map_or((None, text.as_str()), |(map, body)| (Some(map), body));
+            front_matter::with_table(
+                map,
+                None,
+                markdown::styled(
+                    TextView::markdown(["canvas-markdown-", &path].concat(), body.to_owned())
+                        .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
+                        .link(|_, _| None),
+                    None,
+                ),
+            )
+        }
         CanvasBlock::Graph {
             direction,
             nodes,

@@ -53,6 +53,8 @@ use {
     crate::settings::store::AssistantReadingSettings,
 };
 
+use crate::components::front_matter;
+
 // Phosphor Icons 2.1.1: assets/regular/brain.svg.
 pub(super) const PHOSPHOR_BRAIN_SVG: &[u8] = br##"<!--
 MIT License
@@ -1064,6 +1066,8 @@ pub(super) fn markdown_view(
     image_dir: Option<&Path>,
     column_width: Option<Pixels>,
 ) -> AnyElement {
+    let (front_matter, markdown) =
+        front_matter::split(markdown).map_or((None, markdown), |(map, body)| (Some(map), body));
     let session = turn_session(&turn.identity);
     let table_action_id = element_key("chat-expand-table", &turn.identity, part_index);
     let on_expand: TranscriptExpansionHandler = {
@@ -1109,7 +1113,7 @@ pub(super) fn markdown_view(
         }
     });
     let on_diagram = Arc::clone(on_action);
-    styled_with_diagram_expansion(
+    let body = styled_with_diagram_expansion(
         with_code_sample_headers(view, settings),
         settings,
         Some(Arc::new(move |image, cx| {
@@ -1119,7 +1123,8 @@ pub(super) fn markdown_view(
             );
         })),
         markdown_state(&turn.lifecycle),
-    )
+    );
+    front_matter::with_table(front_matter, None, body)
 }
 
 fn markdown_state(lifecycle: &TurnLifecycle) -> MarkdownState {

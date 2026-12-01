@@ -66,7 +66,9 @@ impl DocumentsActor {
                 bundle: self.get_ticket_bundle(ticket_id).await?,
             }),
             DocumentsRequestPayload::OpenTicketGalleryImage { ticket_id, image_id } => {
-                Ok(DocumentsResponse::TicketGalleryImageOpened { png: self.gallery_png(&ticket_id, image_id).await? })
+                Ok(DocumentsResponse::TicketGalleryImageOpened {
+                    png: self.gallery_png(&ticket_id, image_id).await?,
+                })
             }
             DocumentsRequestPayload::GetTicketDocument { ticket_id, document_id } => {
                 Ok(DocumentsResponse::TicketDocumentRetrieved {
@@ -95,17 +97,31 @@ impl DocumentsActor {
                 let ticket_id = attribution.ticket_id.clone();
                 let result = match *payload {
                     DocumentsRequestPayload::AddTicketGalleryImage { path, label, caption } => self
-                        .add_gallery_image(attribution, path, label, caption).await
+                        .add_gallery_image(attribution, path, label, caption)
+                        .await
                         .map(|entry| DocumentsResponse::TicketGalleryImageAdded { entry }),
-                    DocumentsRequestPayload::ReadTicketGalleryImage { image_id } => return self
-                        .read_gallery_image(attribution, image_id).await
-                        .map(|image| DocumentsResponse::TicketGalleryImageRead { image, content: None, data: None }),
-                    DocumentsRequestPayload::ExportTicketGalleryImage { image_id, path } => return self
-                        .export_gallery(attribution, Some(image_id), path).await
-                        .map(|paths| DocumentsResponse::TicketGalleryImagesExported { paths }),
-                    DocumentsRequestPayload::ExportTicketGallery { directory } => return self
-                        .export_gallery(attribution, None, directory).await
-                        .map(|paths| DocumentsResponse::TicketGalleryImagesExported { paths }),
+                    DocumentsRequestPayload::ReadTicketGalleryImage { image_id } => {
+                        return self
+                            .read_gallery_image(attribution, image_id)
+                            .await
+                            .map(|image| DocumentsResponse::TicketGalleryImageRead {
+                                image,
+                                content: None,
+                                data: None,
+                            });
+                    }
+                    DocumentsRequestPayload::ExportTicketGalleryImage { image_id, path } => {
+                        return self
+                            .export_gallery(attribution, Some(image_id), path)
+                            .await
+                            .map(|paths| DocumentsResponse::TicketGalleryImagesExported { paths });
+                    }
+                    DocumentsRequestPayload::ExportTicketGallery { directory } => {
+                        return self
+                            .export_gallery(attribution, None, directory)
+                            .await
+                            .map(|paths| DocumentsResponse::TicketGalleryImagesExported { paths });
+                    }
                     payload => self.file_document(payload, attribution).await,
                 };
                 self.finish_filing(ticket_id, result).await
@@ -120,8 +136,15 @@ impl DocumentsActor {
             DocumentsRequestPayload::ListWorkbookSchemaTemplates {} => {
                 Ok(DocumentsResponse::WorkbookSchemaTemplatesListed { templates: templates() })
             }
-            DocumentsRequestPayload::SaveWorkbookSchema { id, name, entries, has_gallery } => {
-                let schema = self.save_workbook_schema(id, name, entries, has_gallery).await?;
+            DocumentsRequestPayload::SaveWorkbookSchema {
+                id,
+                name,
+                entries,
+                has_gallery,
+            } => {
+                let schema = self
+                    .save_workbook_schema(id, name, entries, has_gallery)
+                    .await?;
                 let _ = self
                     .broadcasts
                     .send(DocumentsBroadcast::WorkbookCatalogChanged)
@@ -140,7 +163,9 @@ impl DocumentsActor {
                 ticket_id,
                 workbook_ids,
             } => {
-                let (documents, gallery) = self.resolve_ticket_workbook(ticket_id, workbook_ids).await?;
+                let (documents, gallery) = self
+                    .resolve_ticket_workbook(ticket_id, workbook_ids)
+                    .await?;
                 Ok(DocumentsResponse::TicketWorkbookResolved { documents, gallery })
             }
         }

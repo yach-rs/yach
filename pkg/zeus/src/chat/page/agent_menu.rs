@@ -61,7 +61,7 @@ fn provider_label(name: &str) -> String {
 }
 
 #[derive(Default)]
-pub(super) struct AgentMenu {
+pub(in crate::chat) struct AgentMenu {
     trigger: String,
     option: Option<(DiscussSessionId, String, String)>,
     choices: Vec<OptionChoice>,
@@ -76,7 +76,7 @@ pub(super) struct AgentMenu {
     selected: usize,
     open: bool,
     /// Shows only the icon, with the agent's name as the tooltip.
-    pub(super) compact: bool,
+    pub(in crate::chat) compact: bool,
 }
 
 impl ChatPage {

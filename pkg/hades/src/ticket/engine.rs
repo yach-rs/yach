@@ -508,13 +508,13 @@ pub(super) async fn process(
             && entry.launch_failure != Some(LaunchFailure::LandingLost)
         {
             let ready = publication
-                    || settled != LandingOutcome::Accepted
-                    || matches!(
-                        effects
-                            .quiesce_writers(config_dir, context, &ticket, run)
-                            .await?,
-                        super::review::WritersState::Ready
-                    );
+                || settled != LandingOutcome::Accepted
+                || matches!(
+                    effects
+                        .quiesce_writers(config_dir, context, &ticket, run)
+                        .await?,
+                    super::review::WritersState::Ready
+                );
             if ready {
                 match super::settle::land(config_dir, context, effects, &ticket, entry, execution_id, settled).await {
                     Ok(true) => {

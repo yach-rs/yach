@@ -1,12 +1,13 @@
 use std::path::PathBuf;
 
 use aves::bus::BusRpcContext;
+use aves::runtime::ServiceReader;
 use tokio::sync::{mpsc, oneshot};
 
 use uuid::Uuid;
 
 use crate::documents::{ResolveTicketWorkbookInput, dispatch_resolve_ticket_workbook};
-use crate::project::{ResolveWorkbooksInput, dispatch_resolve_workbooks};
+use crate::project::{ProjectSudoService, ResolveWorkbooksInput, dispatch_resolve_workbooks};
 
 use super::messages::{
     AddStageTaskInput, CheckTaskSetupEligibilityInput, ListStageTasksInput, SaveTaskListInput, SaveTaskSchemaInput,
@@ -19,6 +20,7 @@ pub(super) struct TaskActor {
     pub(super) config_dir: PathBuf,
     pub(super) broadcasts: mpsc::Sender<TaskBroadcast>,
     context: Option<BusRpcContext>,
+    pub(super) project: Option<ServiceReader<dyn ProjectSudoService>>,
 }
 
 impl TaskActor {
@@ -27,12 +29,18 @@ impl TaskActor {
             config_dir,
             broadcasts,
             context: None,
+            project: None,
         }
     }
 
     /// Gives the actor the bus context it resolves task workbooks through.
     pub(super) fn with_context(mut self, context: BusRpcContext) -> Self {
         self.context = Some(context);
+        self
+    }
+
+    pub(super) fn with_project(mut self, project: ServiceReader<dyn ProjectSudoService>) -> Self {
+        self.project = Some(project);
         self
     }
 
@@ -108,6 +116,15 @@ impl TaskActor {
 
     async fn handle_message(&self, payload: TaskRequestPayload) -> Result<TaskResponse, TaskError> {
         match payload {
+            TaskRequestPayload::SetTaskSchemaCaptureField { schema_id, field_name } => {
+                self.set_capture_field(schema_id, field_name).await?;
+                self.schemas_changed().await;
+                Ok(TaskResponse::TaskSchemaCaptureFieldSet {})
+            }
+            TaskRequestPayload::ListTaskSchemaCaptureFields {} => {
+                let fields = self.capture_fields().await?;
+                Ok(TaskResponse::TaskSchemaCaptureFieldsListed { fields })
+            }
             TaskRequestPayload::SaveTaskSchema { id, name, fields } => {
                 let schema = self
                     .save_task_schema(SaveTaskSchemaInput { id, name, fields })
@@ -208,6 +225,23 @@ impl TaskActor {
                         progress,
                         superseded_by,
                     })
+                    .await?;
+                Ok(TaskResponse::TaskProgressSet { task })
+            }
+            TaskRequestPayload::AttributedCompletion {
+                task_id,
+                superseded_by,
+                completer,
+            } => {
+                let task = self
+                    .set_task_progress_attributed(
+                        SetTaskProgressInput {
+                            task_id,
+                            progress: super::types::TaskProgress::Completed,
+                            superseded_by,
+                        },
+                        completer,
+                    )
                     .await?;
                 Ok(TaskResponse::TaskProgressSet { task })
             }

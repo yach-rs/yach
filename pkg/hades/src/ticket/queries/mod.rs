@@ -6,8 +6,8 @@ use turso::{Connection, Row, transaction::TransactionBehavior};
 use uuid::Uuid;
 
 use super::types::{
-    MergeBackCleanupStatus, MergeBackRecord, MergeBackRefusal, MergeBackState,
-    StageApprovalRecord, StageTakeoffRecord, TicketError, TicketId,
+    MergeBackCleanupStatus, MergeBackRecord, MergeBackRefusal, MergeBackState, StageApprovalRecord, StageTakeoffRecord,
+    TicketError, TicketId,
 };
 
 pub(super) const MERGE_BACK_GET: &str = include_str!("merge_back_get.sql");
@@ -127,7 +127,6 @@ fn cleanup_from_db_str(value: &str) -> Result<MergeBackCleanupStatus, TicketErro
         _ => Err(TicketError::LaunchAmbiguous),
     }
 }
-
 
 fn decode_merge_back(row: &Row, ticket: &TicketId, stage: u32) -> Result<MergeBackRecord, TicketError> {
     let parse_uuid = |value: String| Uuid::parse_str(&value).map_err(|_| TicketError::LaunchAmbiguous);

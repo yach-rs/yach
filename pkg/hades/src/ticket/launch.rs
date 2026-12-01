@@ -418,7 +418,10 @@ async fn require_setup_approved(context: &BusRpcContext, project_id: &ProjectId)
     .await
     .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
     .commands;
-    if commands.iter().any(|command| command.hook != SetupHook::Background && !command.approved) {
+    if commands
+        .iter()
+        .any(|command| command.hook != SetupHook::Background && !command.approved)
+    {
         return Err(TicketError::SetupNotApproved);
     }
     Ok(())

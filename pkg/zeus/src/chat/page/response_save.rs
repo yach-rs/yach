@@ -138,7 +138,12 @@ impl Render for ResponseSaveForm {
 }
 
 impl ChatPage {
-    pub(super) fn open_response_save(&mut self, identity: TurnIdentity, message: String, cx: &mut Context<Self>) {
+    pub(in crate::chat) fn open_response_save(
+        &mut self,
+        identity: TurnIdentity,
+        message: String,
+        cx: &mut Context<Self>,
+    ) {
         if self
             .response_form
             .as_ref()

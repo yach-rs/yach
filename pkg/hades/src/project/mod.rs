@@ -1,4 +1,5 @@
 mod actor;
+mod actor_dispatch;
 mod agent_project;
 mod branches;
 mod build_remote;
@@ -8,11 +9,18 @@ mod doc_inspector;
 mod instructions;
 mod local_binding;
 mod machine_ops;
+mod member_work;
 mod move_here;
 mod my_day_routine;
+mod project_crud;
 mod promotion;
 mod prompts;
 mod session_messaging;
+mod sharing_invitation_ops;
+mod sharing_member_ops;
+mod sharing_recovery;
+mod sharing_response_ops;
+mod sharing_work;
 mod sonya_session;
 mod ticket_order;
 pub use agent_project::ensure_sonya_project;
@@ -27,6 +35,11 @@ pub mod delegation;
 mod domain;
 mod handle;
 pub(crate) mod knowledge_summary;
+#[expect(
+    clippy::disallowed_macros,
+    reason = "Aves-generated protocol diagnostics use format!"
+)]
+mod message_responses;
 mod messages;
 mod records;
 mod remote_records;
@@ -75,6 +88,13 @@ pub fn unavailable_test_service() -> TestService {
     service
 }
 
+/// A live service channel for recording privileged requests in isolated tests.
+#[cfg(test)]
+pub(super) fn recording_test_service() -> (TestService, tokio::sync::mpsc::Receiver<ProjectRequest>) {
+    let (service, receiver) = domain::ProjectSudoServiceImpl::channel(8);
+    (service, receiver)
+}
+
 pub use doc_inspector::{DocClassification, DocInspection, DocReference, ProjectVaultSelection};
 pub use instructions::{InstructionEntry, InstructionInventory, InstructionKind, ProjectText};
 pub use messages::BindProjectRootInput;
@@ -94,6 +114,10 @@ pub use messages::StagePairingAdoptionInput;
 pub(crate) use messages::{AcknowledgeDelegatedTrialInput, ReadDelegatedTrialInput};
 pub(crate) use messages::{ApplyTaskRevisionInput, RestoreTaskRevisionInput};
 pub use messages::{ApproveWorkspaceSetupCommandInput, ListWorkspaceSetupInput, dispatch_list_workspace_setup};
+pub use messages::{
+    CaptureTaskInput, LandExecutionInput, ReadLandedAttributionInput, ReadLandedFileInput, ReadStageLandingInput,
+    ReadWorkLocationInput, SaveWorkspaceIntentInput, SetWorkspaceCancelModeInput,
+};
 pub use messages::{
     CheckOutBranchInput, CreateBranchInput, DeleteBranchInput, SetBuildLogDirInput, SetProjectLogoInput,
 };
@@ -136,10 +160,6 @@ pub use messages::{
 };
 pub(crate) use messages::{InterruptDelegatedStageInput, LandDelegatedStageInput};
 pub use messages::{
-    LandExecutionInput, ReadStageLandingInput, ReadWorkLocationInput, SaveWorkspaceIntentInput,
-    SetWorkspaceCancelModeInput,
-};
-pub use messages::{
     ListExecutionRecordsInput, OpenExecutionRecordInput, dispatch_list_execution_records,
     dispatch_open_execution_record,
 };
@@ -174,6 +194,7 @@ pub use scripts::{CanvasTab, ResolvedCanvasScript, ScriptSurface};
 pub use scripts::{CanvasTabScripts, CapturedCanvasScripts, ProjectCanvasScripts, ProjectFlyoverSection};
 pub(crate) use types::SessionMessageSource;
 pub(crate) use types::StageReviewWorkspace;
+pub use types::{CaptureCompleter, LandedLineAttribution, LandedSnapshotBinding};
 pub use types::{CommitInstructions, Project, ProjectLandingState, ProjectWorkspaceIntent};
 pub use types::{
     MemberMachineCertificationState, MemberParticipationStatus, ProjectChecksRead, ProjectMachineKind,

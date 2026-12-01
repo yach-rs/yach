@@ -78,3 +78,6 @@ pub(crate) fn rail_subtitle(stage: &str, summary: &str) -> String {
 
 pub(crate) const STORAGE: &str = "Could not read or write task storage.";
 pub(crate) const SUPERSEDED_BY: &str = "Superseded by";
+pub(crate) const CAPTURE_FIELD: &str = "Capture files for task history";
+pub(crate) const CAPTURE_LOAD_FAILED: &str = "The capture field could not be loaded.";
+pub(crate) const CAPTURE_SAVE_FAILED: &str = "The capture field could not be changed.";

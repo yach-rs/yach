@@ -6,7 +6,10 @@ use corv::DiscussIdentityService;
 
 use super::handle;
 use super::messages::{DocumentsBroadcast, DocumentsRequest, DocumentsRequestPayload};
-use super::messages::{DocumentsPrivilegedOpenTicketGalleryImage, DocumentsSudoServicePrivilegeMapping, OpenTicketGalleryImageInput, TicketGalleryImageOpenedOutput};
+use super::messages::{
+    DocumentsPrivilegedOpenTicketGalleryImage, DocumentsSudoServicePrivilegeMapping, OpenTicketGalleryImageInput,
+    TicketGalleryImageOpenedOutput,
+};
 use super::types::DocumentsError;
 use crate::utils::events::YachBroadcast;
 

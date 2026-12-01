@@ -13,11 +13,13 @@ use gpui::{
 use gpui_kit::assets::IconName;
 use gpui_kit::base::input::{RangeDecoration, RangeDecorationStyle};
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Sizable as _,
     button::ButtonVariants as _,
     input::{Editor, EditorState},
 };
 use hades::documents::DocumentId;
+use hades::project::{LandedLineAttribution, LandedSnapshotBinding};
+use hades::tasks::TaskId;
 use hades::ticket::TicketId;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -216,7 +218,55 @@ fn source_target(text: &str, lines: SourceLines) -> (usize, Range<usize>) {
     (first, start..end)
 }
 
-pub(crate) type FileLoad = Rc<dyn Fn(FileSource) -> JoinHandle<Result<String, ()>>>;
+/// A loaded file and the immutable landing that supplied it, when available.
+pub(crate) struct FileSnapshot {
+    pub(crate) content: String,
+    pub(crate) binding: Option<LandedSnapshotBinding>,
+}
+
+pub(crate) type FileLoad = Rc<dyn Fn(FileSource) -> JoinHandle<Result<FileSnapshot, ()>>>;
+pub(crate) type AttributionLoad =
+    Rc<dyn Fn(FileSource, String, LandedSnapshotBinding) -> JoinHandle<Result<Vec<LandedLineAttribution>, ()>>>;
+/// Opens an existing task from a line attributed to it.
+pub(crate) type OpenAttributedTask = Rc<dyn Fn(u32, TaskId, &mut App)>;
+
+#[derive(Debug, PartialEq, Eq)]
+struct AttributedRange {
+    first: usize,
+    last: usize,
+    stage: u32,
+    task: TaskId,
+}
+
+/// Coalesce consecutive lines only when they point to the same valid task.
+fn attributed_ranges(lines: &[LandedLineAttribution]) -> Vec<AttributedRange> {
+    let mut ranges: Vec<AttributedRange> = Vec::new();
+    for line in lines {
+        let Some(task) = line
+            .task_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .map(TaskId)
+        else {
+            continue;
+        };
+        if let Some(previous) = ranges.last_mut()
+            && previous.last.checked_add(1) == Some(line.line)
+            && previous.stage == line.stage_number
+            && previous.task == task
+        {
+            previous.last = line.line;
+        } else {
+            ranges.push(AttributedRange {
+                first: line.line,
+                last: line.line,
+                stage: line.stage_number,
+                task,
+            });
+        }
+    }
+    ranges
+}
 
 /// Asks the page to close the viewer.
 pub(super) enum FileViewerEvent {
@@ -261,13 +311,19 @@ impl ViewerHost {
         source: FileSource,
         reading: AssistantReadingSettings,
         load: FileLoad,
+        attribution_load: Option<AttributionLoad>,
+        open_task: Option<OpenAttributedTask>,
         cx: &mut Context<V>,
     ) {
         if let Some(viewer) = page.viewer_host().viewer.clone() {
-            viewer.update(cx, |viewer, cx| viewer.show(source, reading, cx));
+            viewer.update(cx, |viewer, cx| {
+                viewer.attribution_load = attribution_load;
+                viewer.open_task = open_task;
+                viewer.show(source, reading, cx);
+            });
             return;
         }
-        let viewer = cx.new(|cx| FileViewer::new(source, reading, load, cx));
+        let viewer = cx.new(|cx| FileViewer::new(source, reading, load, attribution_load, open_task, cx));
         let events = cx.subscribe(&viewer, |page: &mut V, _, event: &FileViewerEvent, cx| match event {
             FileViewerEvent::Close => {
                 page.viewer_host().close();
@@ -351,7 +407,14 @@ impl ViewerHost {
 pub(super) struct FileViewer {
     source: FileSource,
     text: Option<Result<String, ()>>,
+    binding: Option<LandedSnapshotBinding>,
+    attribution_load: Option<AttributionLoad>,
+    attribution: Vec<AttributedRange>,
+    open_task: Option<OpenAttributedTask>,
+    blame: bool,
+    attribution_generation: u64,
     editor: Option<Entity<EditorState>>,
+    editor_watch: Option<Subscription>,
     line_numbers: bool,
     /// The chat's reading settings, so Markdown reads as it does in a conversation.
     reading: AssistantReadingSettings,
@@ -366,7 +429,9 @@ impl EventEmitter<FileViewerEvent> for FileViewer {}
 
 impl FileViewer {
     fn prepare_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Ok(text)) = self.text.take() else { return };
+        let Some(Ok(text)) = self.text.as_ref().cloned() else {
+            return;
+        };
         let target = self.source.line().map(|lines| source_target(&text, lines));
         let language = self.source.language().to_owned();
         let editor = cx.new(|cx| {
@@ -382,7 +447,9 @@ impl FileViewer {
             }
             state
         });
+        self.editor_watch = Some(cx.observe(&editor, |_, _, cx| cx.notify()));
         self.editor = Some(editor.clone());
+        cx.on_next_frame(window, |_, _, cx| cx.notify());
         if let Some((line, _)) = target {
             let generation = self.generation;
             cx.on_next_frame(window, move |viewer, _, cx| {
@@ -408,12 +475,21 @@ impl FileViewer {
         source: FileSource,
         reading: AssistantReadingSettings,
         load: FileLoad,
+        attribution_load: Option<AttributionLoad>,
+        open_task: Option<OpenAttributedTask>,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut viewer = Self {
             source,
             text: None,
+            binding: None,
+            attribution_load,
+            attribution: Vec::new(),
+            open_task,
+            blame: false,
+            attribution_generation: 0,
             editor: None,
+            editor_watch: None,
             line_numbers: true,
             reading,
             load,
@@ -437,14 +513,22 @@ impl FileViewer {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         self.text = None;
+        self.binding = None;
+        self.attribution_generation = self.attribution_generation.wrapping_add(1);
+        self.attribution.clear();
+        self.blame = false;
         self.editor = None;
+        self.editor_watch = None;
         let source = self.source.clone();
         let task = (self.load)(source);
         cx.spawn(async move |weak, cx| {
             let text = task.await.unwrap_or(Err(()));
             let _ = weak.update(cx, |viewer, cx| {
                 if viewer.generation == generation {
-                    viewer.text = Some(text);
+                    viewer.text = Some(text.map(|snapshot| {
+                        viewer.binding = snapshot.binding;
+                        snapshot.content
+                    }));
                     cx.notify();
                 }
             });
@@ -452,14 +536,102 @@ impl FileViewer {
         .detach();
         cx.notify();
     }
+
+    fn toggle_blame(&mut self, cx: &mut Context<Self>) {
+        self.blame = !self.blame;
+        if !self.blame && !self.source.shows_source() {
+            self.editor = None;
+            self.editor_watch = None;
+        }
+        self.attribution_generation = self.attribution_generation.wrapping_add(1);
+        let generation = self.attribution_generation;
+        self.attribution.clear();
+        if self.blame
+            && let (Some(load), Some(Ok(text)), Some(binding)) = (&self.attribution_load, &self.text, &self.binding)
+        {
+            let task = load(self.source.clone(), text.clone(), binding.clone());
+            cx.spawn(async move |weak, cx| {
+                let result = task.await;
+                let _ = weak.update(cx, |viewer, cx| {
+                    if viewer.attribution_generation == generation && viewer.blame {
+                        viewer.attribution = attributed_ranges(&result.ok().and_then(Result::ok).unwrap_or_default());
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// Controls occupy a separate column, so the editor keeps its own mouse handling.
+    fn attribution_gutter(&self, editor: &Entity<EditorState>, cx: &Context<Self>) -> Div {
+        let state = editor.read(cx);
+        let mut gutter = div()
+            .relative()
+            .flex_none()
+            .w(px(24.0))
+            .h_full()
+            .overflow_hidden();
+        let (Some(line_height), Some(text_bounds)) = (state.line_height(), state.text_bounds()) else {
+            return gutter;
+        };
+        let input_bounds = state.input_bounds();
+        let height = f64::from(f32::from(input_bounds.size.height));
+        let line_height = f64::from(f32::from(line_height));
+        let offset = f64::from(f32::from(text_bounds.origin.y - input_bounds.origin.y));
+        for (index, range) in self.attribution.iter().enumerate() {
+            let map = state.display_map();
+            let mut visible = (range.first..=range.last).filter_map(|line| map.buffer_line_to_display_row_range(line));
+            let Some(first) = visible.next() else { continue };
+            let last = visible.next_back().unwrap_or_else(|| first.clone());
+            let top = offset + first.start as f64 * line_height + state.scroll_y_f64();
+            let bottom = offset + last.end as f64 * line_height + state.scroll_y_f64();
+            if bottom <= 0.0 || top >= height {
+                continue;
+            }
+            let clipped_top = top.max(0.0);
+            let clipped_bottom = bottom.min(height);
+            let stage = range.stage;
+            let task = range.task;
+            let open = self.open_task.clone();
+            gutter = gutter.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(clipped_top as f32))
+                    .h(px((clipped_bottom - clipped_top) as f32))
+                    .child(
+                        Button::new(("file-blame-task", index))
+                            .ghost()
+                            .small()
+                            .w_full()
+                            .h(px((clipped_bottom - clipped_top) as f32))
+                            .icon(Icon::new(IconName::FileText))
+                            .accessibility_label(labels::OPEN_BLAME_TASK)
+                            .tooltip(labels::OPEN_BLAME_TASK)
+                            .on_click(move |_, _, cx| {
+                                if let Some(open) = &open {
+                                    open(stage, task, cx);
+                                }
+                            }),
+                    ),
+            );
+        }
+        gutter
+    }
 }
 
 impl Render for FileViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.source.shows_source() && self.editor.is_none() && matches!(&self.text, Some(Ok(_))) {
+        if (self.source.shows_source() || self.blame) && self.editor.is_none() && matches!(&self.text, Some(Ok(_))) {
             let generation = self.generation;
             cx.on_next_frame(window, move |viewer, window, cx| {
-                if viewer.generation == generation && viewer.editor.is_none() {
+                if viewer.generation == generation
+                    && viewer.editor.is_none()
+                    && (viewer.source.shows_source() || viewer.blame)
+                {
                     viewer.prepare_editor(window, cx);
                 }
             });
@@ -510,6 +682,21 @@ impl Render for FileViewer {
                                         cx.notify();
                                     }))
                             }))
+                            .children(
+                                (matches!(self.source, FileSource::Phase { .. }) && self.attribution_load.is_some())
+                                    .then(|| {
+                                        Button::new("file-viewer-blame")
+                                            .outline()
+                                            .small()
+                                            .disabled(!matches!(&self.text, Some(Ok(_))))
+                                            .label(if self.blame {
+                                                labels::HIDE_BLAME
+                                            } else {
+                                                labels::SHOW_BLAME
+                                            })
+                                            .on_click(cx.listener(|viewer, _, _, cx| viewer.toggle_blame(cx)))
+                                    }),
+                            )
                             .child(
                                 Button::new("chat-file-viewer-close")
                                     .ghost()
@@ -538,7 +725,7 @@ impl Render for FileViewer {
             .into_any_element(),
             Some(Ok(text)) => {
                 let id = ["chat-file-viewer-", &self.generation.to_string()].concat();
-                if !self.source.shows_source() {
+                if !self.source.shows_source() && !self.blame {
                     rail_code_box(text_view(id, text.clone(), Some(&self.reading)), cx).into_any_element()
                 } else {
                     rail_empty(workshop_labels::WORKBOOK_RAIL_FILE_LOADING, cx).into_any_element()
@@ -551,6 +738,12 @@ impl Render for FileViewer {
         }
         div()
             .track_focus(&self.focus)
+            .on_mouse_move(cx.listener(|viewer, _: &MouseMoveEvent, _, cx| {
+                // The editor scrollbar notifies its current view rather than the editor state.
+                if viewer.blame {
+                    cx.notify();
+                }
+            }))
             .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
                     cx.emit(FileViewerEvent::Close);
@@ -567,7 +760,16 @@ impl Render for FileViewer {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .child(Editor::new(editor).readonly(true).size_full())
+                    .flex()
+                    .children(self.blame.then(|| self.attribution_gutter(editor, cx)))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(Editor::new(editor).readonly(true).size_full()),
+                    )
                     .into_any_element()
             } else {
                 scroll_panel("chat-file-viewer-scroll", body, window, cx).into_any_element()
@@ -577,7 +779,8 @@ impl Render for FileViewer {
 
 #[cfg(test)]
 mod tests {
-    use super::{SourceLines, linked_location, source_target};
+    use super::{SourceLines, attributed_ranges, linked_location, source_target};
+    use hades::project::LandedLineAttribution;
 
     #[test]
     fn linked_ranges_keep_both_endpoints() {
@@ -594,5 +797,25 @@ mod tests {
             (1, 3..7)
         );
         assert_eq!(source_target("é\nb", SourceLines { first: 9, last: 10 }), (1, 3..4));
+    }
+
+    #[test]
+    fn attribution_groups_only_adjacent_lines_from_the_same_task() {
+        let task = uuid::Uuid::new_v4().to_string();
+        let line = |line, task_id: Option<String>| LandedLineAttribution {
+            line,
+            stage_number: 2,
+            task_id,
+        };
+        let ranges = attributed_ranges(&[
+            line(0, Some(task.clone())),
+            line(1, Some(task.clone())),
+            line(2, None),
+            line(3, Some(task)),
+            line(4, Some("invalid".into())),
+        ]);
+        assert_eq!(ranges.len(), 2);
+        assert_eq!((ranges[0].first, ranges[0].last), (0, 1));
+        assert_eq!((ranges[1].first, ranges[1].last), (3, 3));
     }
 }

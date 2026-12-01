@@ -43,9 +43,10 @@ pub(crate) fn reviews_rail(
     let decide_domains = domains.clone();
     let decide_ticket = ticket.clone();
     let finalize_ticket = ticket.clone();
-    let gallery = domains.documents.clone().map(|service| {
-        crate::components::workbook_gallery::GalleryReader::new(service, domains.runtime.clone())
-    });
+    let gallery = domains
+        .documents
+        .clone()
+        .map(|service| crate::components::workbook_gallery::GalleryReader::new(service, domains.runtime.clone()));
     let callbacks = ReviewCallbacks {
         refresh: Rc::new(move |selected| {
             let store = refresh_domains.store.clone();

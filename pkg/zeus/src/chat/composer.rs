@@ -21,9 +21,7 @@ use crate::utils::bus_watch::watch_bridge_with;
 use hermes::{DiscussBridge, SessionRevision};
 use {
     crate::application::shell::services::DomainServices, crate::chat::transcript::TranscriptExpansion,
-    crate::components::Button,
-    crate::labels::chat as labels,
-    crate::settings::store::AssistantReadingSettings,
+    crate::components::Button, crate::labels::chat as labels, crate::settings::store::AssistantReadingSettings,
 };
 
 use super::{

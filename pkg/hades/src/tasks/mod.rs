@@ -1,4 +1,5 @@
 mod actor;
+mod capture_ingress;
 mod catalog;
 mod domain;
 mod handle;
@@ -7,7 +8,7 @@ mod runtime;
 mod seam;
 mod types;
 
-pub use domain::TaskDomain;
+pub use domain::{TaskDomain, TaskSudoService};
 #[cfg(feature = "qa")]
 pub use messages::{AddStageTaskInput, SetTaskProgressInput, dispatch_add_stage_task, dispatch_set_task_progress};
 pub use messages::{
@@ -20,6 +21,10 @@ pub use messages::{
     dispatch_get_stage_task, dispatch_set_task_payload,
 };
 pub use messages::{
+    ListTaskSchemaCaptureFieldsInput, SetTaskSchemaCaptureFieldInput, TaskSchemaCaptureFieldSetOutput,
+    TaskSchemaCaptureFieldsListedOutput,
+};
+pub use messages::{
     dispatch_check_task_setup_eligibility, dispatch_list_stage_tasks, dispatch_list_task_lists,
     dispatch_list_task_schemas, dispatch_save_task_list, dispatch_save_task_schema,
     dispatch_set_task_schema_attachments,
@@ -30,6 +35,6 @@ pub use seam::{
 pub(crate) use seam::{insert_review_task, pin_review_task_schema, validate_review_task};
 pub use types::{
     StageTask, StageTaskDetail, StageTaskSetup, StageTasks, TaskEntryDependency, TaskEntryId, TaskError, TaskField,
-    TaskFieldKind, TaskId, TaskKind, TaskList, TaskListEntry, TaskListId, TaskProgress, TaskSchema, TaskSchemaId,
-    TaskSetupIssue, TaskValidationCode,
+    TaskFieldKind, TaskId, TaskKind, TaskList, TaskListEntry, TaskListId, TaskProgress, TaskSchema,
+    TaskSchemaCaptureField, TaskSchemaId, TaskSetupIssue, TaskValidationCode,
 };

@@ -595,6 +595,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "merge_back_automated_session",
         sql: include_str!("../../../migrations/0127_merge_back_automated_session.sql"),
     },
+    Migration {
+        version: 128,
+        name: "task_captures",
+        sql: include_str!("../../../migrations/0128_task_captures.sql"),
+    },
 ];
 
 pub(crate) async fn apply_all_migrations(config_dir: &Path) -> Result<(), DatabaseError> {

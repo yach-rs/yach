@@ -30,7 +30,9 @@ pub use messages::{
     GetTicketDocumentInput, ReadTicketDocumentVersionsInput, dispatch_get_ticket_document,
     dispatch_read_ticket_document_versions,
 };
-pub use types::{BundlePinState, DocumentSnapshot, DocumentSummary, FiledDocumentText, GalleryImage, TicketBundle, TicketDocument};
+pub use types::{
+    BundlePinState, DocumentSnapshot, DocumentSummary, FiledDocumentText, GalleryImage, TicketBundle, TicketDocument,
+};
 pub use types::{
     DocumentId, DocumentsError, StageWorkbook, UnresolvedSessionClass, WorkbookEntry, WorkbookSchema, WorkbookSchemaId,
     WorkbookSchemaTemplate,

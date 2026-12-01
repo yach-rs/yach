@@ -52,6 +52,7 @@ use super::messages::{
     ProjectPrivilegedListExecutorDelegations, ProjectPrivilegedRequestBuildAuthorization,
     RequestBuildAuthorizationInput,
 };
+use super::messages::{CaptureTaskInput, ProjectPrivilegedCaptureTask, TaskCaptureAdmittedOutput};
 use super::messages::{
     CleanupMergeBackInput, MergeBackCleanedUpOutput, MergeBackResultVerifiedOutput, MergeBackResultWrittenOutput,
     MergeBackWorktreePreparedOutput, PrepareMergeBackWorktreeInput, ProjectPrivilegedCleanupMergeBack,
@@ -65,6 +66,10 @@ use super::messages::{
     InterruptDelegatedStageInput, LandDelegatedStageInput, ProjectPrivilegedInterruptDelegatedStage,
     ProjectPrivilegedLandDelegatedStage,
 };
+use super::messages::{
+    LandedAttributionReadOutput, ProjectPrivilegedReadLandedAttribution, ReadLandedAttributionInput,
+};
+use super::messages::{LandedFileReadOutput, ProjectPrivilegedReadLandedFile, ReadLandedFileInput};
 use super::messages::{
     MissingResearcherSessionHandledOutput, ProjectPrivilegedReplaceMissingResearcherSession,
     ReplaceMissingResearcherSessionInput,
@@ -96,6 +101,8 @@ aves::domain! {
     authorization_hook = authorize_project_request;
 
     pub service ProjectSudoService {
+        ReadLandedFile => LandedFileRead,
+        ReadLandedAttribution => LandedAttributionRead,
         ConfirmConnection => ConnectionConfirmed,
         ApplyTaskRevision => TaskRevisionApplied,
         RestoreTaskRevision => TaskRevisionRestored,
@@ -140,6 +147,7 @@ aves::domain! {
         ReadStageLanding => StageLandingRead,
         LandExecution => LandingExecuted,
         ReadWorkLocation => WorkLocationRead,
+        CaptureTask => TaskCaptureAdmitted,
         ListExecutorDelegations => ExecutorDelegationsListed,
         RequestBuildAuthorization => BuildAuthorizationGranted,
         ResolveTicketCommit => TicketCommitResolved,
@@ -188,6 +196,7 @@ pub(super) fn authorize_project_request(
     }
     if let ProjectRequestPayload::AdoptProjectTask { controller, .. }
     | ProjectRequestPayload::DelegateFlow { controller, .. }
+    | ProjectRequestPayload::CaptureDelegatedTask { controller, .. }
     | ProjectRequestPayload::ReadDelegation { controller, .. }
     | ProjectRequestPayload::AcknowledgeDelegationResult { controller, .. }
     | ProjectRequestPayload::InterruptDelegation { controller, .. }

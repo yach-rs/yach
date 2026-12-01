@@ -33,7 +33,10 @@ pub(crate) enum RowAction {
     /// Records a manual return for the displayed phase's failed attempt.
     ConfirmManualMergeBack { stage: u32, attempt: uuid::Uuid },
     /// Re-runs the displayed phase's failed merge-back; offered on the full ticket page.
-    RerunMergeBack { stage: u32, destination_replaceable: bool },
+    RerunMergeBack {
+        stage: u32,
+        destination_replaceable: bool,
+    },
     ApproveSetup,
     Approve,
     GiveDirection,

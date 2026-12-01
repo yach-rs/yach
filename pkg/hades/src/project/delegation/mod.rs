@@ -155,6 +155,17 @@ pub struct DelegationResult {
     /// Older peers and migrated results may not yet have terminal evidence.
     #[serde(default)]
     pub terminal: Option<DelegationTerminalEvidence>,
+    /// The closed task capture chain included in this result, when present.
+    #[serde(default)]
+    pub task_capture: Option<DelegationTaskCapture>,
+}
+
+/// Identity of the task capture chain published with a delegated result.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct DelegationTaskCapture {
+    pub ticket_id: String,
+    pub stage_number: u32,
+    pub head: String,
 }
 
 /// The executor's durable first terminal observation for the delegated execution.

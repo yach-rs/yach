@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use uuid::Uuid;
 
-use super::super::hook_landing::ExecutionLandingRequest;
 use super::super::hook_release::{remove_execution_root, validate_release_root};
 use super::super::landing_worker;
 use super::super::record::DESCRIPTOR_FORMAT_VERSION;
@@ -38,13 +37,15 @@ use tokio::sync::mpsc;
 
 async fn run_landing_worker(
     hook: std::sync::Arc<YachWorkspaceHook>,
-    requests: mpsc::Receiver<ExecutionLandingRequest>,
+    requests: mpsc::UnboundedReceiver<landing_worker::LandingWork>,
+    sender: mpsc::UnboundedSender<landing_worker::LandingWork>,
     bus: BusRpcContext,
     config_dir: PathBuf,
 ) {
-    let (_sender, receiver) = mpsc::channel(1);
     let (_disable_sender, disable_receiver) = mpsc::channel(1);
-    landing_worker::run_landing_worker_with_results(hook, requests, receiver, disable_receiver, bus, config_dir, None)
+    let weak = sender.downgrade();
+    drop(sender);
+    landing_worker::run_landing_worker_with_results(hook, requests, weak, disable_receiver, bus, config_dir, None)
         .await;
 }
 
@@ -162,9 +163,15 @@ async fn landing_worker_startup_covers_authorized_controller_with_machine() {
     };
     let (sender, mut bus) = MockBus::new(4);
     let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("fixture".into()));
-    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let hook = Arc::new(YachWorkspaceHook::new(temp.path().to_path_buf(), settings()));
-    let worker = tokio::spawn(run_landing_worker(hook, rx, context, temp.path().to_path_buf()));
+    let worker = tokio::spawn(run_landing_worker(
+        hook,
+        rx,
+        tx.clone(),
+        context,
+        temp.path().to_path_buf(),
+    ));
     let wait = Duration::from_secs(5);
     let request = bus
         .expect_request::<MachineDomain, MachineRequest>(wait)
@@ -406,11 +413,17 @@ fn start_test_landing_worker(
     use aves::bus::BusRpcContext;
     use aves::utils::test_support::MockBus;
 
-    let (sender, receiver) = tokio::sync::mpsc::channel(4);
-    hook.set_landing_handoff(sender);
+    let (handoff, receiver) = tokio::sync::mpsc::unbounded_channel();
+    hook.set_landing_handoff(handoff.clone());
     let (sender, bus) = MockBus::new(4);
     let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("fixture".into()));
-    let worker = tokio::spawn(run_landing_worker(hook, receiver, context, config_dir.to_path_buf()));
+    let worker = tokio::spawn(run_landing_worker(
+        hook,
+        receiver,
+        handoff,
+        context,
+        config_dir.to_path_buf(),
+    ));
     (bus, worker)
 }
 
@@ -957,13 +970,14 @@ async fn accepted_non_ticket_work_keeps_execution_ref_after_release() {
     .await
     .unwrap();
     let hook = Arc::new(hook);
-    let (tx, rx) = tokio::sync::mpsc::channel(4);
-    hook.set_landing_handoff(tx);
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    hook.set_landing_handoff(tx.clone());
     let (sender, mut bus) = MockBus::new(4);
     let bus_context = BusRpcContext::authenticated(sender, Jwt::from_opaque("fixture".into()));
     let worker = tokio::spawn(run_landing_worker(
         hook.clone(),
         rx,
+        tx,
         bus_context,
         temp.path().to_path_buf(),
     ));
@@ -1133,13 +1147,14 @@ impl LandingWorkerFixture {
         use aves::utils::test_support::MockBus;
 
         let hook = std::sync::Arc::new(hook);
-        let (sender, receiver) = tokio::sync::mpsc::channel(4);
-        hook.set_landing_handoff(sender);
+        let (handoff, receiver) = tokio::sync::mpsc::unbounded_channel();
+        hook.set_landing_handoff(handoff.clone());
         let (sender, bus) = MockBus::new(4);
         let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("fixture".into()));
         let worker = tokio::spawn(run_landing_worker(
             hook.clone(),
             receiver,
+            handoff,
             context.clone(),
             config_dir.to_path_buf(),
         ));
@@ -2732,7 +2747,7 @@ async fn mismatched_status_fails_closed_and_keeps_first_evidence() {
         WorkspaceCancelMode::Discard,
     )
     .await;
-    let (handoff, mut requests) = tokio::sync::mpsc::channel(1);
+    let (handoff, mut requests) = tokio::sync::mpsc::unbounded_channel();
     hook.set_landing_handoff(handoff);
     let error = hook
         .landing(landing_context(&context, FlowExecutionStatus::Aborted, Vec::new()))
@@ -2766,7 +2781,7 @@ async fn finished_defers_archive_discard_refs_and_parquet_until_gate_decision() 
     let head_before = git_head(&project_root);
     let (broadcasts, mut receiver) = tokio::sync::mpsc::channel(2);
     hook.set_project_broadcasts(broadcasts);
-    let (handoff, mut requests) = tokio::sync::mpsc::channel(1);
+    let (handoff, mut requests) = tokio::sync::mpsc::unbounded_channel();
     hook.set_landing_handoff(handoff);
     hook.landing(landing_context(
         &context,
@@ -2802,14 +2817,16 @@ async fn publication_decision(status: FlowExecutionStatus) -> bool {
         WorkspaceCancelMode::Archive,
     )
     .await;
-    let (handoff, mut requests) = tokio::sync::mpsc::channel(1);
+    let (handoff, mut requests) = tokio::sync::mpsc::unbounded_channel();
     hook.set_landing_handoff(handoff);
     let archive = temp
         .path()
         .join("work")
         .join(context.execution_id.to_string());
     let observer = tokio::spawn(async move {
-        let request = requests.recv().await.expect("landing request");
+        let landing_worker::LandingWork::Landing(request) = requests.recv().await.expect("landing request") else {
+            panic!("expected landing request");
+        };
         assert!(!archive.exists());
         let accepted = matches!(request.decision, LandingOutcome::Accepted);
         let _ = request.reply.send(Ok(()));

@@ -24,12 +24,11 @@ use jj_lib::object_id::ObjectId as _;
 use jj_lib::settings::UserSettings;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
-use uuid::Uuid;
 
 use super::git_link::{initialize_worktree_index, register_worktree, remove_worktree, worktree_is_registered};
-use super::hook_landing::ExecutionLandingRequest;
 use super::hook_release::{cleanup_execution_workspace, remove_execution_root};
 use super::jj::{JjLanding, load_workspace_for_landing, sparse_keep_paths, takeoff_from_source};
+use super::landing_worker::LandingWork;
 use super::record::ExecutionEffectKind;
 use super::setup::{SetupHook, run_setup};
 use super::{
@@ -55,8 +54,7 @@ pub(crate) struct YachWorkspaceHook {
     settings: UserSettings,
     tickets: OnceLock<ServiceReader<dyn TicketSudoService>>,
     project_broadcasts: OnceLock<mpsc::Sender<ProjectBroadcast>>,
-    landing_handoff: OnceLock<mpsc::Sender<ExecutionLandingRequest>>,
-    delegated_results: OnceLock<mpsc::Sender<Uuid>>,
+    landing_handoff: OnceLock<mpsc::UnboundedSender<LandingWork>>,
     task_fence: OnceLock<(BusRpcContext, mpsc::Sender<(FlowId, String)>)>,
     execution_chain: OnceLock<(BusRpcContext, Option<ServiceReader<dyn CoordinationSigningService>>)>,
     certificate_anchor: OnceLock<ServiceReader<dyn EnclaveManagementService>>,
@@ -183,12 +181,8 @@ impl YachWorkspaceHook {
         self.project_broadcasts.get()
     }
 
-    pub(super) fn landing_handoff(&self) -> Option<&mpsc::Sender<ExecutionLandingRequest>> {
+    pub(super) fn landing_handoff(&self) -> Option<&mpsc::UnboundedSender<LandingWork>> {
         self.landing_handoff.get()
-    }
-
-    pub(super) fn delegated_results(&self) -> Option<&mpsc::Sender<Uuid>> {
-        self.delegated_results.get()
     }
 
     pub(super) fn task_fence(&self) -> Option<&(BusRpcContext, mpsc::Sender<(FlowId, String)>)> {
@@ -320,7 +314,6 @@ impl YachWorkspaceHook {
             tickets: OnceLock::new(),
             project_broadcasts: OnceLock::new(),
             landing_handoff: OnceLock::new(),
-            delegated_results: OnceLock::new(),
             task_fence: OnceLock::new(),
             execution_chain: OnceLock::new(),
             certificate_anchor: OnceLock::new(),
@@ -355,10 +348,6 @@ impl YachWorkspaceHook {
 
     pub(crate) fn set_ticket_reader(&self, tickets: ServiceReader<dyn TicketSudoService>) {
         let _ = self.tickets.set(tickets);
-    }
-
-    pub(crate) fn set_delegated_results(&self, sender: mpsc::Sender<Uuid>) {
-        let _ = self.delegated_results.set(sender);
     }
 
     pub(crate) fn set_task_fence(&self, bus: BusRpcContext, sender: mpsc::Sender<(FlowId, String)>) {
@@ -400,7 +389,7 @@ impl YachWorkspaceHook {
         enforce_task_owner(flow_id, owner.as_deref(), &local, trigger_id, sender)
     }
 
-    pub(crate) fn set_landing_handoff(&self, handoff: mpsc::Sender<ExecutionLandingRequest>) {
+    pub(crate) fn set_landing_handoff(&self, handoff: mpsc::UnboundedSender<LandingWork>) {
         let _ = self.landing_handoff.set(handoff);
     }
 
@@ -709,8 +698,14 @@ impl YachWorkspaceHook {
             let workspace = context.execution_root.clone();
             let project_root = record.project_root;
             tokio::spawn(async move {
-                if let Err(error) =
-                    run_setup(&data_dir, &project_id.0, &project_root, &workspace, SetupHook::Background).await
+                if let Err(error) = run_setup(
+                    &data_dir,
+                    &project_id.0,
+                    &project_root,
+                    &workspace,
+                    SetupHook::Background,
+                )
+                .await
                 {
                     tracing::warn!(project_id = %project_id.0, %error, "Background workspace setup failed");
                 }

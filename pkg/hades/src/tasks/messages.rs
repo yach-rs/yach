@@ -9,8 +9,9 @@ use crate::ticket::{ProjectId, TicketId};
 
 use super::domain::TaskDomain;
 use super::types::{
-    StageTask, StageTaskDetail, StageTaskSetup, StageTasks, TaskEntryDependency, TaskError, TaskField, TaskId,
-    TaskList, TaskListEntry, TaskListId, TaskPlanId, TaskProgress, TaskSchema, TaskSchemaId, TaskSetupIssue,
+    StageTask, StageTaskDetail, StageTaskSetup, StageTasks, TaskCompleter, TaskEntryDependency, TaskError, TaskField,
+    TaskId, TaskList, TaskListEntry, TaskListId, TaskPlanId, TaskProgress, TaskSchema, TaskSchemaCaptureField,
+    TaskSchemaId, TaskSetupIssue,
 };
 
 type TaskPayload = BTreeMap<String, Value>;
@@ -25,6 +26,17 @@ pub struct TaskRequest {
 #[aves::bus_requests(marker = TaskDomain, context = BusRpcContext, root_error = TaskError, domain_error = TaskError)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum TaskRequestPayload {
+    /// The user selects a file list for capture on the current revision.
+    #[privileged(reason = "only the user may designate a schema revision's capture field")]
+    #[serde(skip)]
+    SetTaskSchemaCaptureField {
+        schema_id: TaskSchemaId,
+        field_name: Option<String>,
+    },
+    /// Read the user-only current revision designations.
+    #[privileged(reason = "only the user may designate a schema revision's capture field")]
+    #[serde(skip)]
+    ListTaskSchemaCaptureFields {},
     /// Create or revise a task schema; omit id to create one.
     #[operation(name = "saveTaskSchema", kind = "mutation", response = TaskSchemaSavedOutput, response_variant = "TaskSchemaSaved")]
     SaveTaskSchema {
@@ -89,6 +101,13 @@ pub enum TaskRequestPayload {
         #[serde(default)]
         superseded_by: Option<TaskId>,
     },
+    /// Completion attributed by the authenticated ingress, never by a client.
+    #[serde(skip)]
+    AttributedCompletion {
+        task_id: TaskId,
+        superseded_by: Option<TaskId>,
+        completer: Option<TaskCompleter>,
+    },
     /// Read one task. When its Workbooks field names any of the project's workbooks, the response carries the
     /// full text of their docs and exemplars; read these before starting the task.
     #[operation(name = "getStageTask", kind = "query", response = StageTaskReadOutput, response_variant = "StageTaskRead")]
@@ -115,7 +134,8 @@ pub enum TaskRequestPayload {
 )]
 mod responses {
     use super::{
-        StageTask, StageTaskDetail, StageTasks, TaskList, TaskListId, TaskSchema, TaskSchemaId, TaskSetupIssue,
+        StageTask, StageTaskDetail, StageTasks, TaskList, TaskListId, TaskSchema, TaskSchemaCaptureField, TaskSchemaId,
+        TaskSetupIssue,
     };
     use serde::{Deserialize, Serialize};
 
@@ -123,6 +143,8 @@ mod responses {
     #[aves::bus_responses]
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub enum TaskResponse {
+        TaskSchemaCaptureFieldSet {},
+        TaskSchemaCaptureFieldsListed { fields: Vec<TaskSchemaCaptureField> },
         TaskSchemaSaved { schema: TaskSchema },
         TaskListSaved { list: TaskList },
         TaskSchemaAttachmentsSet { schema: TaskSchema },
@@ -144,8 +166,9 @@ mod responses {
 pub use responses::{
     StageTaskAddedOutput, StageTaskReadOutput, StageTasksListedOutput, TaskEditedOutput, TaskListDeletedOutput,
     TaskListSavedOutput, TaskListsListedOutput, TaskPayloadSetOutput, TaskProgressSetOutput, TaskResponse,
-    TaskSchemaAttachmentsSetOutput, TaskSchemaDeletedOutput, TaskSchemaSavedOutput, TaskSchemasListedOutput,
-    TaskSetupEligibilityCheckedOutput, WorkbookReferencesCountedOutput,
+    TaskSchemaAttachmentsSetOutput, TaskSchemaCaptureFieldSetOutput, TaskSchemaCaptureFieldsListedOutput,
+    TaskSchemaDeletedOutput, TaskSchemaSavedOutput, TaskSchemasListedOutput, TaskSetupEligibilityCheckedOutput,
+    WorkbookReferencesCountedOutput,
 };
 
 /// Outbound task changes.

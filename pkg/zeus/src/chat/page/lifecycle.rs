@@ -756,7 +756,7 @@ impl ChatPage {
         self.options_generation = self.options_sequence;
     }
 
-    pub(super) fn select_session(&mut self, session: DiscussSessionInfo, cx: &mut Context<Self>) {
+    pub(in crate::chat) fn select_session(&mut self, session: DiscussSessionInfo, cx: &mut Context<Self>) {
         let id = session.discuss_session_id;
         if self.embedded_session.is_none() {
             self.open_tab(id, cx);
@@ -958,7 +958,7 @@ impl ChatPage {
     }
 
     /// Loads the page of saved history before what `id` shows and puts it above; one page at a time.
-    pub(super) fn load_earlier(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
+    pub(in crate::chat) fn load_earlier(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
         let Some(cursor) = self.earlier_history.get(&id).copied() else {
             return;
         };
@@ -1383,7 +1383,7 @@ impl ChatPage {
         .detach();
     }
 
-    pub(super) fn set_config_option(
+    pub(in crate::chat) fn set_config_option(
         &mut self,
         id: DiscussSessionId,
         config_id: String,
@@ -1668,7 +1668,7 @@ impl ChatPage {
         cx.notify();
     }
 
-    pub(super) fn rename_session(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
+    pub(in crate::chat) fn rename_session(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
         if self.hosted_info_bar {
             return;
         }
@@ -1817,13 +1817,13 @@ impl ChatPage {
         cx.notify();
     }
 
-    pub(super) fn can_remove_session(&self, id: DiscussSessionId) -> bool {
+    pub(in crate::chat) fn can_remove_session(&self, id: DiscussSessionId) -> bool {
         self.builtin_sessions
             .as_ref()
             .is_some_and(|sessions| !sessions.contains(&id))
     }
 
-    pub(super) fn remove_session(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
+    pub(in crate::chat) fn remove_session(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
         if !self.can_remove_session(id) {
             return;
         }
@@ -1893,7 +1893,7 @@ impl ChatPage {
         .detach();
     }
 
-    pub(super) fn retry_restore(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
+    pub(in crate::chat) fn retry_restore(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
         let Some(session) = self
             .session_info(id)
             .filter(|_| self.session_id == Some(id))

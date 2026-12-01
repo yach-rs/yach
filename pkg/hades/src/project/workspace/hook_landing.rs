@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use aves::bus::BusRpcContext;
 use aves::coordination::{
     BlobHash, CoordinationExecutionId, ExecutionCancelled, ExecutionLanded, RecordHash, SignableMachineRecord,
@@ -7,21 +9,27 @@ use aves::machine::ContentRoot;
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
+use jj_lib::backend::CommitId;
 use jj_lib::object_id::ObjectId as _;
+use jj_lib::repo::Repo as _;
+use jj_lib::settings::UserSettings;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
 use super::hook::{YachWorkspaceHook, canonical_execution_blob_uri, evidence_error};
 use super::hook_release::{cleanup_execution_workspace, validate_release_root};
-use super::jj::JjLanding;
+use super::jj::{JjLanding, load_workspace_for_landing};
+use super::landing_worker::LandingWork;
 use super::record::{CaptureAbsentReason, DESCRIPTOR_FORMAT_VERSION, ExecutionEffectKind, LandingCapture, hex_id};
 use super::setup::{SetupHook, run_setup};
+use super::task_capture::{read_close, read_head, write_close};
 use super::{
     AgentIdentity, DELETE_CHECKPOINT_SQL, JobRecord, JobRecordStore, LOAD_FINISHED_EVIDENCE_SQL, NodeCorrelation,
     RootAssemblyRecord, RootStore, WorkIdentity, WorkspaceError, WorkspaceIntent, WorkspaceOwnerKind, archive_landing,
     checkpoint_jj, commit_back, record_first_terminal_evidence,
 };
-use crate::project::delegation::{adopt_terminal, read_by_flow};
+use crate::project::delegation::{adopt_terminal, find_by_execution, read, read_by_flow};
+use crate::project::types::created_at;
 use crate::project::{
     LandingOutcome, ProjectBroadcast, ProjectSchemaSnapshot, read_active_schema_snapshot,
     scripts::read_resolved_scripts, types::ProjectError,
@@ -154,10 +162,9 @@ impl YachWorkspaceHook {
             adopt_terminal(self.config_dir(), id, execution.flow_id, execution_id)
                 .await
                 .map_err(|error| WorkspaceError::RootRecord(Box::new(error)))?;
-            self.delegated_results()
+            self.landing_handoff()
                 .ok_or(WorkspaceError::LandingHandoffUnavailable)?
-                .send(id)
-                .await
+                .send(LandingWork::Publication(id))
                 .map_err(|_| WorkspaceError::LandingHandoffUnavailable)?;
         }
         if intent
@@ -185,13 +192,12 @@ impl YachWorkspaceHook {
         };
         let (reply, response) = oneshot::channel();
         handoff
-            .send(ExecutionLandingRequest {
+            .send(LandingWork::Landing(ExecutionLandingRequest {
                 execution_id,
                 decision,
                 commit_message: None,
                 reply,
-            })
-            .await
+            }))
             .map_err(|_| WorkspaceError::LandingHandoffUnavailable)?;
         response
             .await
@@ -264,6 +270,27 @@ impl YachWorkspaceHook {
             .await?
             .ok_or(WorkspaceError::RootRecordNotFound)?;
         validate_release_root(&root.mount_point, &root).await?;
+        let delegated = if intent.controller.is_none()
+            && let Some(materialization) = find_by_execution(self.config_dir(), execution_id)
+                .await
+                .map_err(evidence_error)?
+        {
+            let record = read(self.config_dir(), materialization.id)
+                .await
+                .map_err(evidence_error)?
+                .ok_or(WorkspaceError::LandingIncomplete)?;
+            if record.execution_id != Some(execution_id) || record.manifest.flow_id != flow_id {
+                return Err(WorkspaceError::JobRecordExecutionMismatch);
+            }
+            if decision == LandingOutcome::Accepted
+                && (materialization.local_materialization_phase != "ready" || record.result.is_none())
+            {
+                return Err(WorkspaceError::LandingIncomplete);
+            }
+            Some(record)
+        } else {
+            None
+        };
         let identity = if decision == LandingOutcome::Discarded {
             None
         } else {
@@ -276,14 +303,48 @@ impl YachWorkspaceHook {
                     {
                         return Err(WorkspaceError::BackingObjectsMissing(Box::new(error)));
                     }
+                    let remote_capture = delegated
+                        .as_ref()
+                        .and_then(|record| record.result.as_ref())
+                        .and_then(|result| result.task_capture.as_ref());
+                    let head = if let Some(capture) = remote_capture {
+                        let result = delegated
+                            .as_ref()
+                            .and_then(|record| record.result.as_ref())
+                            .ok_or(WorkspaceError::LandingIncomplete)?;
+                        let frozen = super::landing::frozen_record(self.config_dir(), flow_id, execution_id).await?;
+                        if capture.head != result.commit
+                            || !matches!(frozen.capture,
+                            Some(LandingCapture::Captured { ticket_id: Some(ref ticket), stage_number: Some(stage), .. })
+                                if ticket == &capture.ticket_id && stage == capture.stage_number)
+                        {
+                            return Err(WorkspaceError::LandingIncomplete);
+                        }
+                        close_delegated_capture(self.config_dir(), execution_id, Some(&capture.head)).await?
+                    } else if delegated.is_some() {
+                        close_delegated_capture(self.config_dir(), execution_id, None).await?
+                    } else {
+                        close_capture(self.config_dir(), execution_id).await?
+                    };
                     let settings = self.settings().clone();
                     let mount = root.mount_point.clone();
+                    let base = delegated
+                        .as_ref()
+                        .filter(|_| remote_capture.is_some())
+                        .map_or_else(|| root.commit_id.clone(), |record| record.manifest.base_commit.clone());
                     let message = self
                         .commit_message(flow_id, execution_id, commit_message)
                         .await;
                     let runtime = Handle::current();
                     let identity = tokio::task::spawn_blocking(move || {
-                        runtime.block_on(checkpoint_jj(&settings, &mount, message.as_deref()))
+                        runtime.block_on(async {
+                            match head {
+                                Some(head) => {
+                                    build_capture_landing(&settings, &mount, &base, &head, message.as_deref()).await
+                                }
+                                None => checkpoint_jj(&settings, &mount, message.as_deref()).await,
+                            }
+                        })
                     })
                     .await
                     .map_err(WorkspaceError::JobRecordWorker)?;
@@ -459,6 +520,8 @@ impl YachWorkspaceHook {
                     match frozen.capture {
                         Some(LandingCapture::Captured {
                             stage_ref: Some(stage_ref),
+                            ticket_id,
+                            stage_number,
                             ..
                         }) => {
                             commit_back(
@@ -469,6 +532,74 @@ impl YachWorkspaceHook {
                                 Some(&stage_ref),
                             )
                             .await?;
+                            if let (Some(ticket_id), Some(stage_number)) = (ticket_id, stage_number) {
+                                let db = open_local_db(self.config_dir()).await?;
+                                let connection = connect_database(&db).await?;
+                                let execution = execution_id.to_string();
+                                let head = match read_close(&connection, &execution)
+                                    .await
+                                    .map_err(evidence_error)?
+                                {
+                                    Some(head) => head,
+                                    None => {
+                                        // A landing frozen before capture support must keep its original identity.
+                                        let now = created_at().map_err(|_| WorkspaceError::RetentionClock)?;
+                                        write_close(&connection, &execution, None, now)
+                                            .await
+                                            .map_err(evidence_error)?;
+                                        read_close(&connection, &execution)
+                                            .await
+                                            .map_err(evidence_error)?
+                                            .ok_or(WorkspaceError::LandingIncomplete)?
+                                    }
+                                };
+                                if let Some(head) = &head {
+                                    super::commit_back::retain_task_history(
+                                        self.settings(),
+                                        &root.project_root,
+                                        &ticket_id,
+                                        stage_number,
+                                        execution_id,
+                                        head,
+                                    )
+                                    .await?;
+                                }
+                                let identity = super::landing::read_row(self.config_dir(), execution_id)
+                                    .await?
+                                    .and_then(|row| row.identity)
+                                    .ok_or(WorkspaceError::LandingIncomplete)?;
+                                let identity = super::landing::decode_identity(&identity)?;
+                                let base = if head.is_some() {
+                                    match find_by_execution(self.config_dir(), execution_id)
+                                        .await
+                                        .map_err(evidence_error)?
+                                    {
+                                        Some(materialization)
+                                            if materialization.local_materialization_phase == "ready" =>
+                                        {
+                                            read(self.config_dir(), materialization.id)
+                                                .await
+                                                .map_err(evidence_error)?
+                                                .ok_or(WorkspaceError::LandingIncomplete)?
+                                                .manifest
+                                                .base_commit
+                                        }
+                                        _ => root.commit_id.clone(),
+                                    }
+                                } else {
+                                    root.commit_id.clone()
+                                };
+                                super::landing::associate_capture(
+                                    &connection,
+                                    &ticket_id,
+                                    stage_number,
+                                    execution_id,
+                                    &identity.commit_id.hex(),
+                                    head.as_deref(),
+                                    &base,
+                                )
+                                .await?;
+                            }
                         }
                         _ if ticket_stage => return Err(WorkspaceError::LandingIncomplete),
                         _ => {
@@ -627,5 +758,309 @@ impl YachWorkspaceHook {
             work,
             capture,
         })
+    }
+}
+
+async fn close_capture(config_dir: &Path, execution_id: FlowExecutionId) -> Result<Option<String>, WorkspaceError> {
+    let db = open_local_db(config_dir).await?;
+    let connection = connect_database(&db).await?;
+    let execution = execution_id.to_string();
+    if let Some(head) = read_close(&connection, &execution)
+        .await
+        .map_err(evidence_error)?
+    {
+        return Ok(head);
+    }
+    let head = read_head(&connection, &execution)
+        .await
+        .map_err(evidence_error)?;
+    let now = created_at().map_err(|_| WorkspaceError::RetentionClock)?;
+    write_close(&connection, &execution, head.as_deref(), now)
+        .await
+        .map_err(evidence_error)?;
+    read_close(&connection, &execution)
+        .await
+        .map_err(evidence_error)?
+        .ok_or(WorkspaceError::LandingIncomplete)
+}
+
+async fn close_delegated_capture(
+    config_dir: &Path,
+    execution_id: FlowExecutionId,
+    head: Option<&str>,
+) -> Result<Option<String>, WorkspaceError> {
+    let db = open_local_db(config_dir).await?;
+    let connection = connect_database(&db).await?;
+    let execution = execution_id.to_string();
+    let now = created_at().map_err(|_| WorkspaceError::RetentionClock)?;
+    write_close(&connection, &execution, head, now)
+        .await
+        .map_err(evidence_error)?;
+    let closed = read_close(&connection, &execution)
+        .await
+        .map_err(evidence_error)?
+        .ok_or(WorkspaceError::LandingIncomplete)?;
+    if closed.as_deref() != head {
+        return Err(WorkspaceError::LandingIncomplete);
+    }
+    Ok(closed)
+}
+
+pub(super) async fn build_capture_landing(
+    settings: &UserSettings,
+    mount: &Path,
+    base: &str,
+    head: &str,
+    message: Option<&str>,
+) -> Result<JjLanding, WorkspaceError> {
+    let base = CommitId::try_from_hex(base).ok_or(WorkspaceError::RootGitCommitKeyInvalid)?;
+    let head = CommitId::try_from_hex(head).ok_or(WorkspaceError::RootGitCommitKeyInvalid)?;
+    let (_, repo) = load_workspace_for_landing(settings, mount).await?;
+    let captured = repo
+        .store()
+        .get_commit_async(&head)
+        .await
+        .map_err(evidence_error)?;
+    if !repo
+        .index()
+        .is_ancestor(&base, &head)
+        .await
+        .map_err(|_| WorkspaceError::LandingIncomplete)?
+    {
+        return Err(WorkspaceError::LandingIncomplete);
+    }
+    let mut tx = repo.start_transaction();
+    let commit = tx
+        .repo_mut()
+        .new_commit(vec![base], captured.tree())
+        .set_description(message.unwrap_or_default())
+        .write()
+        .await
+        .map_err(evidence_error)?;
+    tx.repo_mut()
+        .rebase_descendants()
+        .await
+        .map_err(evidence_error)?;
+    tx.commit("build task capture landing")
+        .await
+        .map_err(evidence_error)?;
+    Ok(JjLanding {
+        change_id: commit.change_id().clone(),
+        commit_id: commit.id().clone(),
+    })
+}
+
+#[cfg(test)]
+mod capture_landing_tests {
+    use aves::flow::FlowExecutionId;
+    use aves::utils::database::connect_database;
+    use jj_lib::backend::CommitId;
+    use jj_lib::config::{ConfigLayer, ConfigSource, StackedConfig};
+    use jj_lib::object_id::ObjectId as _;
+    use jj_lib::settings::UserSettings;
+    use uuid::Uuid;
+
+    use super::{build_capture_landing, close_capture, close_delegated_capture};
+    use crate::project::workspace::RootStore;
+    use crate::project::workspace::jj::takeoff;
+    use crate::project::workspace::task_capture::{CaptureIdentity, capture_files, write_close};
+    use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
+
+    #[tokio::test]
+    async fn retry_reuses_the_persisted_close() {
+        let dir = tempfile::tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let execution = FlowExecutionId(Uuid::new_v4());
+        let db = open_local_db(dir.path()).await.unwrap();
+        let connection = connect_database(&db).await.unwrap();
+        write_close(&connection, &execution.to_string(), Some("frozen-head"), 1)
+            .await
+            .unwrap();
+        drop(connection);
+        assert_eq!(
+            close_capture(dir.path(), execution)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("frozen-head")
+        );
+    }
+
+    #[tokio::test]
+    async fn delegated_close_is_first_wins_including_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let execution = FlowExecutionId(Uuid::new_v4());
+        assert_eq!(
+            close_delegated_capture(dir.path(), execution, Some("head"))
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("head")
+        );
+        assert_eq!(
+            close_delegated_capture(dir.path(), execution, Some("head"))
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("head")
+        );
+        assert!(
+            close_delegated_capture(dir.path(), execution, None)
+                .await
+                .is_err()
+        );
+        let empty = FlowExecutionId(Uuid::new_v4());
+        assert_eq!(
+            close_delegated_capture(dir.path(), empty, None)
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(
+            close_delegated_capture(dir.path(), empty, Some("head"))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn landed_commit_uses_capture_tree_and_takeoff_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        let mount = dir.path().join("execution");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&mount).unwrap();
+        let git = gix::init(&project).unwrap();
+        let tree = gix::ObjectId::empty_tree(git.object_hash());
+        let signature = gix::actor::SignatureRef {
+            name: "Fixture".into(),
+            email: "fixture@example.invalid".into(),
+            time: "1700000000 +0000",
+        };
+        let base = git
+            .commit_as(
+                signature,
+                signature,
+                "HEAD",
+                "base",
+                tree,
+                std::iter::empty::<gix::ObjectId>(),
+            )
+            .unwrap()
+            .detach()
+            .to_string();
+        let mut config = StackedConfig::with_defaults();
+        let mut user = ConfigLayer::empty(ConfigSource::User);
+        user.set_value("user.name", "Fixture").unwrap();
+        user.set_value("user.email", "fixture@example.invalid")
+            .unwrap();
+        config.add_layer(user);
+        let settings = UserSettings::from_config_and_home_dir(config, None).unwrap();
+        let execution = FlowExecutionId(Uuid::new_v4());
+        let root = RootStore::record(
+            aves::flow::FlowId(Uuid::new_v4()),
+            execution,
+            &project,
+            &mount,
+            None,
+            base.clone(),
+            false,
+        )
+        .unwrap();
+        let setup = root.clone();
+        let setup_settings = settings.clone();
+        let parent = CommitId::try_from_hex(&base).unwrap();
+        tokio::task::spawn_blocking(move || {
+            takeoff(&setup_settings, &setup.project_root, &setup.mount_point, parent, &[])
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        std::fs::write(mount.join("selected"), b"captured").unwrap();
+        std::fs::write(mount.join("unwanted"), b"excluded").unwrap();
+        let capture_root = root.clone();
+        let capture_settings = settings.clone();
+        let head = tokio::task::spawn_blocking(move || {
+            capture_files(
+                &capture_settings,
+                &capture_root,
+                None,
+                &["selected".into()],
+                &CaptureIdentity {
+                    ticket_id: "ticket".into(),
+                    stage_number: 1,
+                    task_id: "task".into(),
+                    subject: "work".into(),
+                    owners: vec![],
+                    completer: None,
+                },
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        let landing_mount = mount.clone();
+        let landing_base = base.clone();
+        let landing_head = head.clone();
+        let unrelated = git
+            .commit_as(
+                signature,
+                signature,
+                "refs/heads/unrelated",
+                "unrelated",
+                tree,
+                std::iter::empty::<gix::ObjectId>(),
+            )
+            .unwrap()
+            .detach()
+            .to_string();
+        let bad_settings = settings.clone();
+        let bad_mount = mount.clone();
+        let bad_head = head.clone();
+        let runtime = tokio::runtime::Handle::current();
+        assert!(
+            tokio::task::spawn_blocking(move || runtime.block_on(build_capture_landing(
+                &bad_settings,
+                &bad_mount,
+                &unrelated,
+                &bad_head,
+                None
+            )))
+            .await
+            .unwrap()
+            .is_err()
+        );
+        let runtime = tokio::runtime::Handle::current();
+        let landed = tokio::task::spawn_blocking(move || {
+            runtime.block_on(build_capture_landing(
+                &settings,
+                &landing_mount,
+                &landing_base,
+                &landing_head,
+                Some("phase message"),
+            ))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        let git = gix::open(&project).unwrap();
+        let landed_id = gix::ObjectId::from_hex(landed.commit_id.hex().as_bytes()).unwrap();
+        let head_id = gix::ObjectId::from_hex(head.as_bytes()).unwrap();
+        let commit = git.find_commit(landed_id).unwrap();
+        assert_eq!(commit.parent_ids().next().unwrap().to_string(), base);
+        assert_eq!(
+            commit.tree().unwrap().id,
+            git.find_commit(head_id).unwrap().tree().unwrap().id
+        );
+        assert!(
+            commit
+                .tree()
+                .unwrap()
+                .lookup_entry_by_path("unwanted")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(commit.message_raw().unwrap().to_string().trim_end(), "phase message");
     }
 }

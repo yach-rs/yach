@@ -30,9 +30,9 @@ use super::capabilities::CapabilityStore;
 use super::record_levels::{self, RecordDisplayLevel, TicketRecordView};
 use super::session::{SessionDriver, SessionStore};
 use super::types::{
-    ApprovalBehavior, ChildSource, CurrentFactText, EntryStatus, InstructionState, LandingNote,
-    LaunchFailure, MergeBackState, SequenceDefinition, StageLandingState, StageTakeoffRecord, Ticket, TicketEntry,
-    TicketError, TicketId,
+    ApprovalBehavior, ChildSource, CurrentFactText, EntryStatus, InstructionState, LandingNote, LaunchFailure,
+    MergeBackState, SequenceDefinition, StageLandingState, StageTakeoffRecord, Ticket, TicketEntry, TicketError,
+    TicketId,
 };
 use crate::utils::database::open_local_db;
 
@@ -275,10 +275,10 @@ async fn read_merge_back_facts(
         facts.returned_commit = record.returned_commit;
         facts.fenced = record.state != MergeBackState::Returned;
     }
-    if let Some(approval) = super::queries::get_approval(&connection, ticket_id, entry.stage_number).await? {
-        if facts.state.is_none() {
-            facts.destination = approval.destination_override;
-        }
+    if let Some(approval) = super::queries::get_approval(&connection, ticket_id, entry.stage_number).await?
+        && facts.state.is_none()
+    {
+        facts.destination = approval.destination_override;
     }
     Ok(facts)
 }

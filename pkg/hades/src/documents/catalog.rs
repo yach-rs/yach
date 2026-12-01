@@ -159,7 +159,13 @@ impl DocumentsActor {
         transaction
             .execute(
                 INSERT_REVISION,
-                (key.0.to_string(), revision, serde_json::to_string(&entries)?, now, i64::from(has_gallery.unwrap_or(previous_gallery))),
+                (
+                    key.0.to_string(),
+                    revision,
+                    serde_json::to_string(&entries)?,
+                    now,
+                    i64::from(has_gallery.unwrap_or(previous_gallery)),
+                ),
             )
             .await?;
         let schema = Self::read_schema(&transaction, key)

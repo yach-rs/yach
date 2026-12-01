@@ -782,7 +782,10 @@ impl InteractiveServices {
             )
             .await
             .map_err(shape_error)?;
-            if let Err(error) = self.apply_interactive_provider_preferences(&config.provider, session_id).await {
+            if let Err(error) = self
+                .apply_interactive_provider_preferences(&config.provider, session_id)
+                .await
+            {
                 tracing::warn!(%session_id, ?error, "Could not restore phase session provider preferences");
             }
             if let Some(prompt) = prompt.as_deref() {
@@ -865,7 +868,10 @@ impl InteractiveServices {
         )
         .await
         .map_err(shape_error)?;
-        if let Err(error) = self.apply_interactive_provider_preferences(&config.provider, session_id).await {
+        if let Err(error) = self
+            .apply_interactive_provider_preferences(&config.provider, session_id)
+            .await
+        {
             tracing::warn!(%session_id, ?error, "Could not restore phase session provider preferences");
         }
         let session_ms = began.elapsed().as_millis() as u64;
@@ -906,14 +912,22 @@ impl InteractiveServices {
             // The worker publishes capabilities separately from the modes reply.
             let mut retries = 3;
             loop {
-                match dispatch_set_config_option(bus, SetConfigOptionInput {
-                    discuss_session_id: id, config_id: config_id.clone(), value: value.clone(),
-                }).await {
+                match dispatch_set_config_option(
+                    bus,
+                    SetConfigOptionInput {
+                        discuss_session_id: id,
+                        config_id: config_id.clone(),
+                        value: value.clone(),
+                    },
+                )
+                .await
+                {
                     Err(DiscussError::UnsupportedCapability { capability })
-                        if capability == "set_config_option" && retries > 0 => {
-                            retries -= 1;
-                            tokio::time::sleep(Duration::from_millis(50)).await;
-                        }
+                        if capability == "set_config_option" && retries > 0 =>
+                    {
+                        retries -= 1;
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
                     result => break result,
                 }
             }

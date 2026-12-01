@@ -51,6 +51,7 @@ pub(crate) use compose::configure_graph_agents;
 pub use compose::single_node as qa_single_node;
 pub use compose::{InstructionEligibility, instruction_eligibility, interactive_child};
 pub use messages::AuthorizeRemoteBuildInput;
+pub use messages::CancelBuildRunInput;
 pub use messages::{
     BuildGrantsListedOutput, ClearBuildGrantInput, ListBuildGrantsInput, SetBuildGrantInput, dispatch_list_build_grants,
 };
@@ -58,7 +59,6 @@ pub use messages::{
     BuildRunReadOutput, ListBuildRunsInput, ListRunningBuildsInput, ReadBuildRunInput, RunBuildAsUserInput,
     RunningBuildsListedOutput,
 };
-pub use messages::CancelBuildRunInput;
 pub use messages::{CreateTicketInput, dispatch_create_ticket};
 pub use messages::{ListTicketsInput, dispatch_list_tickets};
 pub use messages::{RefreshStageBaseInput, dispatch_refresh_stage_base};

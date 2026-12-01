@@ -98,7 +98,7 @@ impl ChatPage {
 
     /// Starts the moment once Approve returned: a finished ticket celebrates at once; otherwise the yak
     /// fills while the next phase starts.
-    pub(super) fn begin_moment(
+    pub(in crate::chat) fn begin_moment(
         &mut self,
         view: &TicketReadView,
         stage: u32,
@@ -162,7 +162,10 @@ impl ChatPage {
         };
         if let Some(facts) = self.moment_merge_back(moment) {
             if facts.merge_back_state == Some(MergeBackState::FailedPreserved) {
-                let why = facts.merge_back_refusal_reason.as_deref().unwrap_or(crate::labels::ticket::MB_FAILED);
+                let why = facts
+                    .merge_back_refusal_reason
+                    .as_deref()
+                    .unwrap_or(crate::labels::ticket::MB_FAILED);
                 if let Some(moment) = self.approve_moment.as_mut() {
                     moment.failure = Some(why.to_owned());
                 }
@@ -242,11 +245,24 @@ impl ChatPage {
     }
 
     fn moment_merge_back(&self, moment: &ApproveMoment) -> Option<TicketStageDetail> {
-        let stored = self.workshop_domains.as_ref()?.store.ticket(&moment.ticket)?;
-        let approved = stored.view.ticket.entries.get(moment.next.checked_sub(1)?)?;
-        stored.detail.as_ref()?.stages.as_ref()?.iter().find(|facts| {
-            facts.stage_number == approved.stage_number && facts.merge_back_fenced
-        }).cloned()
+        let stored = self
+            .workshop_domains
+            .as_ref()?
+            .store
+            .ticket(&moment.ticket)?;
+        let approved = stored
+            .view
+            .ticket
+            .entries
+            .get(moment.next.checked_sub(1)?)?;
+        stored
+            .detail
+            .as_ref()?
+            .stages
+            .as_ref()?
+            .iter()
+            .find(|facts| facts.stage_number == approved.stage_number && facts.merge_back_fenced)
+            .cloned()
     }
 
     fn moment_progress(&self, view: &TicketReadView) -> Option<Progress> {
@@ -423,7 +439,11 @@ impl ChatPage {
         let returning = self.moment_merge_back(moment).is_some() || progress.is_none();
         let labels_in_order = [
             labels::MOMENT_STEP_GATE,
-            if returning { labels::MOMENT_STEP_RETURN } else { labels::MOMENT_STEP_PHASE },
+            if returning {
+                labels::MOMENT_STEP_RETURN
+            } else {
+                labels::MOMENT_STEP_PHASE
+            },
             labels::MOMENT_STEP_SESSION,
         ];
         let count = if chat { 3 } else { 2 };
@@ -452,7 +472,12 @@ impl ChatPage {
             .child(labels::moment_step_line(labels_in_order[current.min(count - 1)]))
             .into_any_element();
         let failure = failure.map(|why| StepFailure {
-            what: if returning { crate::labels::ticket::MB_FAILED } else { labels::MOMENT_LAUNCH_FAILED }.into(),
+            what: if returning {
+                crate::labels::ticket::MB_FAILED
+            } else {
+                labels::MOMENT_LAUNCH_FAILED
+            }
+            .into(),
             why: why.into(),
             action: Button::new("chat-moment-failed-dismiss")
                 .outline()

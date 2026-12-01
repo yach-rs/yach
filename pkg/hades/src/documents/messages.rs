@@ -57,7 +57,11 @@ pub enum DocumentsRequestPayload {
     },
     /// File an image from the current phase's workspace into its ticket workbook gallery.
     #[operation(name = "addTicketGalleryImage", kind = "mutation", response = TicketGalleryImageAddedOutput, response_variant = "TicketGalleryImageAdded")]
-    AddTicketGalleryImage { path: String, label: String, caption: String },
+    AddTicketGalleryImage {
+        path: String,
+        label: String,
+        caption: String,
+    },
     /// View one image from the caller's ticket workbook gallery.
     #[operation(name = "readTicketGalleryImage", kind = "query", response = TicketGalleryImageReadOutput, response_variant = "TicketGalleryImageRead")]
     ReadTicketGalleryImage { image_id: Uuid },
@@ -113,8 +117,8 @@ pub enum DocumentsRequestPayload {
 )]
 mod responses {
     use super::{
-        DocsResource, DocsResourceContents, DocumentId, DocumentSnapshot, FiledDocumentText, GalleryImage, TicketBundle,
-        TicketDocument, WorkbookSchema, WorkbookSchemaId, WorkbookSchemaRevision, WorkbookSchemaTemplate,
+        DocsResource, DocsResourceContents, DocumentId, DocumentSnapshot, FiledDocumentText, GalleryImage,
+        TicketBundle, TicketDocument, WorkbookSchema, WorkbookSchemaId, WorkbookSchemaRevision, WorkbookSchemaTemplate,
     };
     use serde::{Deserialize, Serialize};
 
@@ -142,10 +146,20 @@ mod responses {
             document_id: DocumentId,
             version: i64,
         },
-        TicketGalleryImageAdded { entry: GalleryImage },
-        TicketGalleryImageRead { image: Vec<u8>, content: Option<String>, data: Option<GalleryImage> },
-        TicketGalleryImageOpened { png: Vec<u8> },
-        TicketGalleryImagesExported { paths: Vec<String> },
+        TicketGalleryImageAdded {
+            entry: GalleryImage,
+        },
+        TicketGalleryImageRead {
+            image: Vec<u8>,
+            content: Option<String>,
+            data: Option<GalleryImage>,
+        },
+        TicketGalleryImageOpened {
+            png: Vec<u8>,
+        },
+        TicketGalleryImagesExported {
+            paths: Vec<String>,
+        },
         WorkbookSchemasListed {
             schemas: Vec<WorkbookSchema>,
         },
@@ -173,9 +187,9 @@ pub use responses::{
     DocsResourceReadOutput, DocsResourcesListedOutput, DocumentsResponse, TicketBundleRetrievedOutput,
     TicketDocumentFiledOutput, TicketDocumentRetrievedOutput, TicketDocumentVersionsReadOutput,
     TicketGalleryImageAddedOutput, TicketGalleryImageOpenedOutput, TicketGalleryImageReadOutput,
-    TicketGalleryImagesExportedOutput,
-    TicketWorkbookResolvedOutput, WorkbookSchemaDeletedOutput, WorkbookSchemaRetrievedOutput,
-    WorkbookSchemaSavedOutput, WorkbookSchemaTemplatesListedOutput, WorkbookSchemasListedOutput,
+    TicketGalleryImagesExportedOutput, TicketWorkbookResolvedOutput, WorkbookSchemaDeletedOutput,
+    WorkbookSchemaRetrievedOutput, WorkbookSchemaSavedOutput, WorkbookSchemaTemplatesListedOutput,
+    WorkbookSchemasListedOutput,
 };
 
 /// Outbound bundle changes.

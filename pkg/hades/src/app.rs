@@ -44,7 +44,7 @@ use crate::project::{
 };
 use crate::publishing::{PublishingDomain, publishing_operation_descriptors_with_root_error};
 use crate::reviews::{ReviewDomain, ReviewSudoService, review_operation_descriptors_with_root_error};
-use crate::tasks::{TaskDomain, task_operation_descriptors_with_root_error};
+use crate::tasks::{TaskDomain, TaskSudoService, task_operation_descriptors_with_root_error};
 use crate::ticket::{ProjectId, TicketDomain, TicketSudoService, ticket_operation_descriptors_with_root_error};
 use crate::user::{LocalSonyaProjectId, UserDomain, UserSudoService, user_operation_descriptors_with_root_error};
 use crate::utils::agents as content_registry;
@@ -189,8 +189,12 @@ static MESSAGING_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcConte
     LazyLock::new(messaging_operation_descriptors_with_root_error::<YachError>);
 static SUBSCRIPTION_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(subscription_operation_descriptors_with_root_error::<YachError>);
-static PROJECT_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
-    LazyLock::new(project_operation_descriptors_with_root_error::<YachError>);
+static PROJECT_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> = LazyLock::new(|| {
+    project_operation_descriptors_with_root_error::<YachError>()
+        .into_iter()
+        .filter(|operation| operation.operation != "captureDelegatedTask")
+        .collect()
+});
 pub(crate) const REMOTE_PROJECT_NAMES: &[&str] = &[
     "ensureSonyaScopeSession",
     "listSonyaScopeSessions",
@@ -231,6 +235,7 @@ pub(crate) const REMOTE_PROJECT_NAMES: &[&str] = &[
     "getProject",
     "fetchRepositoryPack",
     "authorizeBuildRun",
+    "captureDelegatedTask",
     "delegateFlow",
     "readDelegation",
     "acknowledgeDelegationResult",
@@ -673,10 +678,20 @@ impl YachBackend {
             .expect("Review sudo service must be published")
     }
 
+    /// Returns the user-only task schema designation service.
+    pub fn tasks_sudo_service(&self) -> Arc<dyn TaskSudoService> {
+        self.runtime
+            .service_reader::<dyn TaskSudoService>()
+            .get()
+            .expect("Task sudo service must be published")
+    }
+
     /// Returns the native ticket workbook image service.
     pub fn documents_sudo_service(&self) -> Arc<dyn crate::documents::DocumentsSudoService> {
-        self.runtime.service_reader::<dyn crate::documents::DocumentsSudoService>()
-            .get().expect("Documents sudo service must be published")
+        self.runtime
+            .service_reader::<dyn crate::documents::DocumentsSudoService>()
+            .get()
+            .expect("Documents sudo service must be published")
     }
 
     /// Returns the runtime-owned enclave root-custody management service.
@@ -723,6 +738,26 @@ async fn disabled_listener(protocol: &'static str) -> Result<(), BusControlError
 #[cfg(test)]
 mod tests {
     use super::{agent_publications, remote_operations};
+
+    #[test]
+    fn delegated_capture_is_remote_only() {
+        let project = agent_publications()
+            .into_iter()
+            .find(|domain| domain.route_slug == "project")
+            .unwrap();
+        assert!(
+            !project
+                .operations
+                .iter()
+                .any(|operation| operation.operation == "captureDelegatedTask")
+        );
+        assert!(
+            remote_operations()
+                .into_iter()
+                .flatten()
+                .any(|operation| operation.operation == "captureDelegatedTask")
+        );
+    }
 
     #[test]
     fn reviews_are_published_locally_but_not_remotely() {

@@ -178,10 +178,8 @@ pub(crate) fn mb_commit(commit: &str) -> String {
 }
 pub(crate) const MB_RERUN: &str = "Re-run";
 pub(crate) const MB_ACTION_FAILED: &str = "The return action could not be completed.";
-pub(crate) const MB_RESOLVE: &str = "Resolve return";
 pub(crate) const MB_CONFIRM_MANUAL: &str = "I’ve merged this";
 pub(crate) const MB_CONFIRM_MANUAL_DETAIL: &str = "Confirm that you’ve already merged the phase into the destination branch. Yach will record the current branch tip and continue without running the script again.";
-pub(crate) const MB_RETURNED_COMMIT: &str = "Returned commit";
 pub(crate) const MB_BRANCH_FAILED: &str = "Local branches could not be loaded.";
 pub(crate) const MB_CHOOSE_BRANCH: &str = "Choose a local branch";
 pub(crate) const MB_DEFAULT: &str = "Use the default branch";

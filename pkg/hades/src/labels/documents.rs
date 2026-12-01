@@ -28,5 +28,6 @@ pub(crate) const DOCUMENT_NOT_FOUND: &str = "The document was not found.";
 pub(crate) const GALLERY_UNAVAILABLE: &str = "The gallery is not available to this phase.";
 pub(crate) const GALLERY_FULL: &str = "The ticket workbook gallery already holds 40 images.";
 pub(crate) const GALLERY_EXPORT_FAILED: &str = "Could not export the gallery image to a new file in the phase workspace. Check the destination and file name; existing files are not overwritten.";
-pub(crate) const GALLERY_INVALID_IMAGE: &str = "Choose a supported image inside the phase workspace and give it a label.";
+pub(crate) const GALLERY_INVALID_IMAGE: &str =
+    "Choose a supported image inside the phase workspace and give it a label.";
 pub(crate) const GALLERY_DUPLICATE_LABEL: &str = "An image already uses that label in this gallery.";

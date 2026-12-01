@@ -4,8 +4,8 @@ use std::path::Path;
 
 use aves::bus::BusRpcContext;
 use aves::flow::{
-    BlackboardBinding, CreateFlowInput, FlowDefinition, FlowError, FlowExecutionId, FlowId,
-    GetFlowInput, GraphNode, RuntimeConstraints, dispatch_create_flow, dispatch_get_flow,
+    BlackboardBinding, CreateFlowInput, FlowDefinition, FlowError, FlowExecutionId, FlowId, GetFlowInput, GraphNode,
+    RuntimeConstraints, dispatch_create_flow, dispatch_get_flow,
 };
 use aves::utils::database::connect_database;
 use serde_json::{Value, json};
@@ -115,7 +115,11 @@ pub(super) async fn recover_merge_back(
             Err(error) => {
                 let refusal = match &error {
                     ProjectError::BranchDirty => Some(MergeBackRefusal::CheckoutDirty),
-                    ProjectError::Workspace(source) if matches!(source.as_ref(), WorkspaceError::MergeBackOverrideMissing) => Some(MergeBackRefusal::OverrideMissing),
+                    ProjectError::Workspace(source)
+                        if matches!(source.as_ref(), WorkspaceError::MergeBackOverrideMissing) =>
+                    {
+                        Some(MergeBackRefusal::OverrideMissing)
+                    }
                     _ => None,
                 };
                 if let Some(refusal) = refusal
@@ -210,18 +214,25 @@ pub(super) async fn recover_merge_back(
             "phase_ref": (["yach/", ticket.id.0.as_str(), "/", &stage.stage_number.to_string()].concat()),
             "destination_branch": record.destination, "destination_tip": record.destination_tip, "worktree_path": path});
             let project_name = super::interactive_node::project_name(context, &ticket.project_id.0).await?;
-            let phase_subject = current.entries.iter().find_map(|entry| match &entry.definition {
-                SequenceDefinition::Stage { stage: definition } if entry.stage_number == stage.stage_number => {
-                    match &definition.child {
-                        ChildSource::Interactive { config: phase } if phase.provider == config.provider => phase.subject.clone(),
-                        ChildSource::Agent { config: phase } if phase.provider == config.provider && !phase.agent.is_empty() => {
-                            Some(CapabilitySubject::Agent(phase.agent.clone()))
+            let phase_subject = current
+                .entries
+                .iter()
+                .find_map(|entry| match &entry.definition {
+                    SequenceDefinition::Stage { stage: definition } if entry.stage_number == stage.stage_number => {
+                        match &definition.child {
+                            ChildSource::Interactive { config: phase } if phase.provider == config.provider => {
+                                phase.subject.clone()
+                            }
+                            ChildSource::Agent { config: phase }
+                                if phase.provider == config.provider && !phase.agent.is_empty() =>
+                            {
+                                Some(CapabilitySubject::Agent(phase.agent.clone()))
+                            }
+                            _ => None,
                         }
-                        _ => None,
                     }
-                }
-                _ => None,
-            });
+                    _ => None,
+                });
             let mut flow = compose_merge_back(flow_id, &config, path, values, phase_subject)?;
             flow.name = ticket.session_name(&project_name, crate::labels::ticket::MERGE_BACK_RECOVERY_SESSION);
             let root =
@@ -288,7 +299,13 @@ pub(super) fn compose_merge_back(
             .graph
             .root
     };
-    let mut flow = single_node(flow_id, "ShellNode", shell.clone(), RuntimeConstraints::default(), false);
+    let mut flow = single_node(
+        flow_id,
+        "ShellNode",
+        shell.clone(),
+        RuntimeConstraints::default(),
+        false,
+    );
     let defaults = context.as_object().ok_or(TicketError::LaunchAmbiguous)?;
     let bindings: Vec<_> = defaults
         .keys()
@@ -299,13 +316,17 @@ pub(super) fn compose_merge_back(
         .collect();
     let interactive = InteractiveConfig {
         provider: config.provider.clone(),
-        subject: if config.agent.is_empty() { phase_subject } else { Some({
-            if config.team_leader {
-                CapabilitySubject::Team(config.agent.clone())
-            } else {
-                CapabilitySubject::Agent(config.agent.clone())
-            }
-        }) },
+        subject: if config.agent.is_empty() {
+            phase_subject
+        } else {
+            Some({
+                if config.team_leader {
+                    CapabilitySubject::Team(config.agent.clone())
+                } else {
+                    CapabilitySubject::Agent(config.agent.clone())
+                }
+            })
+        },
         tooling: Default::default(),
         response_id: None,
     };
@@ -328,7 +349,9 @@ pub(super) fn compose_merge_back(
             leaf("ShellNode", shell.clone()),
             GraphNode::Sequence {
                 children: vec![
-                    GraphNode::AlwaysSucceed { child: Box::new(recovery(true)?) },
+                    GraphNode::AlwaysSucceed {
+                        child: Box::new(recovery(true)?),
+                    },
                     GraphNode::Selector {
                         children: vec![leaf("ShellNode", shell), recovery(false)?],
                     },

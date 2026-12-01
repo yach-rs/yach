@@ -29,7 +29,10 @@ pub(super) async fn run_merge_back(
         None
     };
     let clean = if matches!(&payload, ProjectRequestPayload::PrepareMergeBackWorktree { .. }) {
-        matches!(super::workspace::read_dirty_count(root.clone()).await?, super::workspace::ProjectDirtyCount::Available { files: 0 })
+        matches!(
+            super::workspace::read_dirty_count(root.clone()).await?,
+            super::workspace::ProjectDirtyCount::Available { files: 0 }
+        )
     } else {
         false
     };
@@ -48,23 +51,21 @@ pub(super) async fn run_merge_back(
                 managed_parent,
                 destination_override,
                 recorded_takeoff_branch,
-            } => {
-                merge_back::prepare(
-                    &root,
-                    checked_out,
-                    clean,
-                    PrepareMergeBackWorktreeInput {
-                        project_id,
-                        ticket_id,
-                        stage_number,
-                        attempt_id,
-                        worktree_id,
-                        managed_parent,
-                        destination_override,
-                        recorded_takeoff_branch,
-                    },
-                )
-            }
+            } => merge_back::prepare(
+                &root,
+                checked_out,
+                clean,
+                PrepareMergeBackWorktreeInput {
+                    project_id,
+                    ticket_id,
+                    stage_number,
+                    attempt_id,
+                    worktree_id,
+                    managed_parent,
+                    destination_override,
+                    recorded_takeoff_branch,
+                },
+            ),
             ProjectRequestPayload::WriteMergeBackResult {
                 project_id,
                 ticket_id,

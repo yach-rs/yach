@@ -9,10 +9,9 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::*, px,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-    button::ButtonVariants as _,
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, button::ButtonVariants as _,
 };
-use hades::project::canvas::{CanvasSelection, CanvasSelectionKind, CanvasSurface};
+use hades::project::canvas::{CanvasSelectionKind, CanvasSurface};
 use hades::ticket::{MergeBackState, SequenceDefinition, TicketDetail, TicketError};
 
 use super::{Tab, TicketPage, TicketPageEvent};
@@ -25,7 +24,7 @@ use crate::components::project_store::ProjectStore;
 use crate::components::rail::{RailDetail, rail_section};
 use crate::components::reviews_rail::ReviewsRail;
 use crate::components::ticket_row::{RowAction, action_buttons, ranked_actions};
-use crate::components::{Button, Input, InputState, frame, machine_row};
+use crate::components::{Button, frame, machine_row};
 use crate::labels::project_view::ticket_share as share_labels;
 use crate::labels::ticket as labels;
 use crate::labels::tickets_ui as ui_labels;
@@ -165,66 +164,54 @@ impl TicketPage {
             let detail = detail.clone();
             let destination = destination.clone();
             dialog.title(labels::MB_APPROVE).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        Button::new("merge-back-approve")
-                            .outline()
-                            .label(labels::MB_APPROVE)
-                            .on_click(move |_, window, cx| {
-                                window.close_dialog(cx);
-                                let _ = weak.update(cx, |page, cx| {
-                                    let task = ticket_commands::approve_current_stage(
-                                        page.domains.clone(),
-                                        &detail.view,
-                                        destination.clone(),
-                                        None,
-                                    );
-                                    cx.spawn(async move |weak, cx| {
-                                        let result = task.await;
-                                        let _ = weak.update(cx, |page, cx| {
-                                            page.setup_retry_error = (!matches!(result, Ok(Ok(()))))
-                                                .then(|| (stage, labels::MB_ACTION_FAILED.to_owned()));
-                                            page.refresh(cx);
-                                            cx.notify();
-                                        });
-                                    })
-                                    .detach();
-                                });
-                            }),
-                    ),
+                div().flex().flex_col().gap_3().child(
+                    Button::new("merge-back-approve")
+                        .outline()
+                        .label(labels::MB_APPROVE)
+                        .on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            let _ = weak.update(cx, |page, cx| {
+                                let task = ticket_commands::approve_current_stage(
+                                    page.domains.clone(),
+                                    &detail.view,
+                                    destination.clone(),
+                                    None,
+                                );
+                                cx.spawn(async move |weak, cx| {
+                                    let result = task.await;
+                                    let _ = weak.update(cx, |page, cx| {
+                                        page.setup_retry_error = (!matches!(result, Ok(Ok(()))))
+                                            .then(|| (stage, labels::MB_ACTION_FAILED.to_owned()));
+                                        page.refresh(cx);
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                            });
+                        }),
+                ),
             )
         });
     }
-    fn resolve_return(&mut self, stage: u32, attempt: uuid::Uuid, manual: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn resolve_return(&mut self, stage: u32, attempt: uuid::Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if window.has_active_dialog(cx) {
             return;
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(labels::MB_RETURNED_COMMIT));
         let page = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, _| {
-            let input = input.clone();
             let page = page.clone();
-            let title = if manual { labels::MB_CONFIRM_MANUAL } else { labels::MB_RESOLVE };
-            dialog.title(title).child(
+            dialog.title(labels::MB_CONFIRM_MANUAL).child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_3()
                     .child(labels::merge_back_attempt(&attempt.to_string()))
-                    .children(manual.then(|| div().child(labels::MB_CONFIRM_MANUAL_DETAIL)))
-                    .children((!manual).then(|| Input::new(&input)))
+                    .child(labels::MB_CONFIRM_MANUAL_DETAIL)
                     .child(
                         Button::new("merge-back-resolve-submit")
                             .outline()
-                            .label(title)
+                            .label(labels::MB_CONFIRM_MANUAL)
                             .on_click(move |_, window, cx| {
-                                let commit = input.read(cx).value().trim().to_owned();
-                                if !manual && commit.is_empty() {
-                                    return;
-                                }
                                 window.close_dialog(cx);
                                 let _ = page.update(cx, |page, cx| {
                                     let task = ticket_commands::resolve_merge_back(
@@ -232,7 +219,7 @@ impl TicketPage {
                                         page.ticket_id.clone(),
                                         stage,
                                         attempt,
-                                        commit,
+                                        String::new(),
                                     );
                                     cx.spawn(async move |weak, cx| {
                                         let result = task.await;
@@ -448,19 +435,25 @@ impl TicketPage {
             .position(|action| matches!(action, RowAction::Archive | RowAction::Cancel))
             .unwrap_or(actions.len());
         actions.splice(at..at, tail);
-        if !flyover && self.interactive() && !detail.archived
+        if !flyover
+            && self.interactive()
+            && !detail.archived
             && let Some(facts) = detail.stages.as_ref().and_then(|stages| {
-                stages.iter().find(|facts| {
-                    Some(facts.stage_number) == self.shown_stage()
-                        && facts.merge_back_state == Some(MergeBackState::FailedPreserved)
-                })
+                stages.iter().find(|facts| Some(facts.stage_number) == self.shown_stage())
             })
         {
-            actions.insert(0, RowAction::RerunMergeBack {
-                stage: facts.stage_number,
-                destination_replaceable: facts.merge_back_destination_replaceable,
-            });
-            if !facts.merge_back_destination_replaceable && let Some(attempt) = facts.merge_back_attempt_id {
+            let failed = facts.merge_back_state == Some(MergeBackState::FailedPreserved);
+            let recovering = facts.merge_back_state == Some(MergeBackState::Running)
+                && facts.merge_back_session_id.is_some();
+            if failed {
+                actions.insert(0, RowAction::RerunMergeBack {
+                    stage: facts.stage_number,
+                    destination_replaceable: facts.merge_back_destination_replaceable,
+                });
+            }
+            if (recovering || (failed && !facts.merge_back_destination_replaceable))
+                && let Some(attempt) = facts.merge_back_attempt_id
+            {
                 actions.insert(0, RowAction::ConfirmManualMergeBack { stage: facts.stage_number, attempt });
             }
         }
@@ -482,15 +475,14 @@ impl TicketPage {
         let context = command_context(&detail);
         let command = |id| TicketPageEvent::ExecuteCommand(id, context.clone());
         match action {
-            RowAction::ConfirmManualMergeBack { stage, attempt } => self.resolve_return(*stage, *attempt, true, window, cx),
+            RowAction::ConfirmManualMergeBack { stage, attempt } => self.resolve_return(*stage, *attempt, window, cx),
             RowAction::RerunMergeBack { stage, destination_replaceable } => {
                 if *destination_replaceable {
                     self.choose_branch(*stage, BranchPurpose::Rerun, window, cx);
                 } else {
                     let number = *stage;
-                    let task = ticket_commands::rerun_merge_back(
-                        self.domains.clone(), self.ticket_id.clone(), number, None,
-                    );
+                    let task =
+                        ticket_commands::rerun_merge_back(self.domains.clone(), self.ticket_id.clone(), number, None);
                     cx.spawn(async move |weak, cx| {
                         let result = task.await;
                         let _ = weak.update(cx, |page, cx| {
@@ -502,7 +494,8 @@ impl TicketPage {
                             page.refresh(cx);
                             cx.notify();
                         });
-                    }).detach();
+                    })
+                    .detach();
                 }
             }
             RowAction::ApproveSetup => crate::project::workspace_setup::open(
@@ -579,19 +572,7 @@ impl TicketPage {
                         .without_heading()
                         .without_create()
                         .with_open_task(move |stage, task, cx| {
-                            let _ = task_host.update(cx, |page, cx| {
-                                if page.shown_stage() != Some(stage) {
-                                    page.select(
-                                        Some(CanvasSelection {
-                                            stage_number: stage as usize,
-                                            kind: CanvasSelectionKind::Flow,
-                                        }),
-                                        cx,
-                                    );
-                                }
-                                page.tasks.open_linked(task);
-                                cx.notify();
-                            });
+                            let _ = task_host.update(cx, |page, cx| page.open_linked_task(stage, task, cx));
                         })
                         .with_open_location(move |path, cx| {
                             let source = FileSource::phase(file_ticket.clone(), stage, &path);
@@ -749,22 +730,6 @@ impl TicketPage {
             }
             if let Some(reason) = &facts.merge_back_refusal_reason {
                 section = section.child(div().text_color(cx.theme().danger).child(reason.clone()));
-            }
-            if page
-                && self.interactive()
-                && !detail.archived
-                && facts.merge_back_state == Some(MergeBackState::Running)
-                && let Some(attempt) = facts.merge_back_attempt_id
-            {
-                section = section.child(
-                    Button::new("merge-back-resolve")
-                        .outline()
-                        .small()
-                        .label(labels::MB_RESOLVE)
-                        .on_click(
-                            cx.listener(move |page, _, window, cx| page.resolve_return(number, attempt, false, window, cx)),
-                        ),
-                );
             }
             Some(section)
         });

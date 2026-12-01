@@ -14,17 +14,18 @@ use tokio::{
     sync::{broadcast, watch},
 };
 
-use crate::components::file_viewer::{FileLoad, FileSource};
+use crate::components::file_viewer::{AttributionLoad, FileLoad, FileSnapshot, FileSource};
 use crate::settings::{ApplicationSettings, KeyboardShortcuts};
 use hades::app::{ProfileRoots, YachBackend, discuss_context_operation};
 use hades::documents::{ReadTicketDocumentVersionsInput, dispatch_read_ticket_document_versions};
 use hades::enclave::EnclaveManagementService;
 use hades::gate::GateSudoService;
 use hades::project::{
-    ListWorkbooksInput, ProjectSudoService, ReadWorkLocationInput, ResolveWorkbooksInput, Workbook, WorkbookLevel,
-    dispatch_list_workbooks, dispatch_resolve_workbooks,
+    ListWorkbooksInput, ProjectSudoService, ReadLandedAttributionInput, ReadLandedFileInput, ReadWorkLocationInput,
+    ResolveWorkbooksInput, Workbook, WorkbookLevel, dispatch_list_workbooks, dispatch_resolve_workbooks,
 };
 use hades::reviews::ReviewSudoService;
+use hades::tasks::TaskSudoService;
 use hades::ticket::{TicketId, TicketSudoService};
 use hades::user::{UserSudoService, WorkshopRoom};
 use hades::utils::credentials::{CredentialOwner, CredentialSupplyState};
@@ -67,7 +68,7 @@ async fn phase_file_root(
     project: &dyn ProjectSudoService,
     ticket: &TicketId,
     stage: u32,
-) -> Result<PathBuf, ()> {
+) -> Result<Option<PathBuf>, ()> {
     let detail = store.ticket_detail(ticket).await.map_err(|_| ())?;
     let ticket = &detail.view.ticket;
     let entry = ticket
@@ -76,13 +77,12 @@ async fn phase_file_root(
         .find(|entry| entry.stage_number == stage)
         .ok_or(())?;
     if entry.definition.user_workspace() {
-        return store
+        return Ok(store
             .project(&ticket.project_id.0)
             .await
             .map_err(|_| ())?
             .local_binding
-            .and_then(|binding| binding.root)
-            .ok_or(());
+            .and_then(|binding| binding.root));
     }
     let location = project
         .read_work_location(ReadWorkLocationInput {
@@ -92,7 +92,7 @@ async fn phase_file_root(
         })
         .await
         .map_err(|_| ())?;
-    location.workspace_path.map(PathBuf::from).ok_or(())
+    Ok(location.workspace_path.map(PathBuf::from))
 }
 
 /// Supplies the file viewer's existing store and confined-file reads on the backend runtime.
@@ -101,13 +101,34 @@ pub(crate) fn file_loader(domains: DomainServices) -> FileLoad {
         let store = domains.store.clone();
         let project_service = domains.project.clone();
         domains.runtime.spawn(async move {
-            match source {
+            let content = match source {
                 FileSource::Linked { root, path, .. } => read_confined(&root, &path).await,
                 FileSource::Phase {
                     ticket, stage, path, ..
                 } => {
-                    let root = phase_file_root(&store, project_service.as_ref(), &ticket, stage).await?;
-                    read_confined(&root, &path).await
+                    if let Some(root) = phase_file_root(&store, project_service.as_ref(), &ticket, stage).await? {
+                        match tokio::fs::metadata(&root).await {
+                            Ok(_) => {
+                                return read_confined(&root, &path)
+                                    .await
+                                    .map(|content| FileSnapshot { content, binding: None });
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(_) => return Err(()),
+                        }
+                    }
+                    let output = project_service
+                        .read_landed_file(ReadLandedFileInput {
+                            ticket_id: ticket,
+                            stage_number: stage,
+                            path: PathBuf::from(path),
+                        })
+                        .await
+                        .map_err(|_| ())?;
+                    return Ok(FileSnapshot {
+                        content: output.content,
+                        binding: Some(output.binding),
+                    });
                 }
                 FileSource::Workbook {
                     project,
@@ -167,7 +188,37 @@ pub(crate) fn file_loader(domains: DomainServices) -> FileLoad {
                         .map(|output| output.version.content.clone())
                         .map_err(|_| ())
                 }
+            }?;
+            Ok(FileSnapshot { content, binding: None })
+        })
+    })
+}
+
+/// Loads attribution only for the exact landed snapshot supplied by the viewer.
+pub(crate) fn attribution_loader(domains: DomainServices) -> AttributionLoad {
+    Rc::new(move |source, snapshot, binding| {
+        let project = domains.project.clone();
+        domains.runtime.spawn(async move {
+            let FileSource::Phase {
+                ticket, stage, path, ..
+            } = source
+            else {
+                return Err(());
+            };
+            let output = project
+                .read_landed_attribution(ReadLandedAttributionInput {
+                    ticket_id: ticket,
+                    stage_number: stage,
+                    path: PathBuf::from(path),
+                    snapshot,
+                    binding: Some(binding.clone()),
+                })
+                .await
+                .map_err(|_| ())?;
+            if output.binding.as_ref() != Some(&binding) {
+                return Err(());
             }
+            Ok(output.lines)
         })
     })
 }
@@ -285,6 +336,7 @@ pub(crate) struct DomainServices {
     pub(crate) gate: Arc<dyn GateSudoService>,
     pub(crate) subscription: Option<Arc<dyn SubscriptionSudoService>>,
     pub(crate) reviews: Arc<dyn ReviewSudoService>,
+    pub(crate) tasks: Arc<dyn TaskSudoService>,
     pub(crate) documents: Option<Arc<dyn hades::documents::DocumentsSudoService>>,
     pub(crate) user: Arc<dyn UserSudoService>,
     pub(crate) discuss: Option<Arc<dyn DiscussStreamingService>>,
@@ -316,6 +368,7 @@ impl DomainServices {
             gate: hades::gate::unavailable_test_service(),
             subscription: None,
             reviews: Arc::new(test_reviews::Unavailable),
+            tasks: Arc::new(test_tasks::Unavailable),
             documents: None,
             user: hades::user::unavailable_test_service(),
             discuss: None,
@@ -386,6 +439,7 @@ impl UserInterfaceInputs {
             gate: application.gate_sudo_service(),
             subscription: application.subscription_sudo_service(),
             reviews: application.reviews_sudo_service(),
+            tasks: application.tasks_sudo_service(),
             documents: Some(application.documents_sudo_service()),
             user: application.user_sudo_service(),
             discuss: Some(application.discuss_streaming_service()),
@@ -414,6 +468,42 @@ impl UserInterfaceInputs {
             keybinding_overrides,
             credential_owner,
             credential_supply,
+        }
+    }
+}
+
+#[cfg(test)]
+mod test_tasks {
+    use std::{future::Future, pin::Pin};
+
+    use hades::tasks::{
+        ListTaskSchemaCaptureFieldsInput, SetTaskSchemaCaptureFieldInput, TaskError, TaskSchemaCaptureFieldSetOutput,
+        TaskSchemaCaptureFieldsListedOutput, TaskSudoService,
+    };
+
+    pub(super) struct Unavailable;
+
+    impl TaskSudoService for Unavailable {
+        fn set_task_schema_capture_field<'a, 'b>(
+            &'a self,
+            _: SetTaskSchemaCaptureFieldInput,
+        ) -> Pin<Box<dyn Future<Output = Result<TaskSchemaCaptureFieldSetOutput, TaskError>> + Send + 'b>>
+        where
+            'a: 'b,
+            Self: 'b,
+        {
+            Box::pin(async { Err(TaskError::ChannelSend) })
+        }
+
+        fn list_task_schema_capture_fields<'a, 'b>(
+            &'a self,
+            _: ListTaskSchemaCaptureFieldsInput,
+        ) -> Pin<Box<dyn Future<Output = Result<TaskSchemaCaptureFieldsListedOutput, TaskError>> + Send + 'b>>
+        where
+            'a: 'b,
+            Self: 'b,
+        {
+            Box::pin(async { Err(TaskError::ChannelSend) })
         }
     }
 }

@@ -6,14 +6,14 @@ use crate::labels::chat as labels;
 
 /// Model ▾ beside Commands: one popover holding a select per provider-advertised option.
 #[derive(Default)]
-pub(super) struct ModelMenu {
+pub(in crate::chat) struct ModelMenu {
     selects: Vec<ModelSelect>,
     trigger: Option<String>,
     loading: bool,
     failed: bool,
     disconnected: bool,
     /// Shows only the icon, with the model and effort as the tooltip.
-    pub(super) compact: bool,
+    pub(in crate::chat) compact: bool,
 }
 
 impl ChatPage {

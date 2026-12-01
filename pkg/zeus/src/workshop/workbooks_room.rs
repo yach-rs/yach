@@ -423,9 +423,23 @@ impl WorkshopPage {
             // Each entry is a standard list row: its name over its description, its access on the right.
             let mut list = library::list_box(cx);
             let accesses = [Access::Write, Access::Read, Access::Hidden];
-            let rows = entries.iter().filter(|entry| entry.enabled).map(|entry| {
-                (entry.kind.as_str(), crate::labels::tasks::field_label(&entry.kind), Some(entry.description.clone().into()))
-            }).chain(schema.has_gallery.then(|| (hades::documents::GALLERY_ACCESS, labels::WORKBOOK_GALLERY.to_owned(), None)));
+            let rows = entries
+                .iter()
+                .filter(|entry| entry.enabled)
+                .map(|entry| {
+                    (
+                        entry.kind.as_str(),
+                        crate::labels::tasks::field_label(&entry.kind),
+                        Some(entry.description.clone().into()),
+                    )
+                })
+                .chain(schema.has_gallery.then(|| {
+                    (
+                        hades::documents::GALLERY_ACCESS,
+                        labels::WORKBOOK_GALLERY.to_owned(),
+                        None,
+                    )
+                }));
             for (number, (kind, title, description)) in rows.enumerate() {
                 let current = access_of(setup, kind);
                 let nexts = accesses.map(|access| with_access(setup, kind, access));
@@ -541,7 +555,13 @@ impl WorkbooksRoom {
             let rename = library::ItemAction::offered(move |window, cx| {
                 let _ = view.update(cx, |view, cx| {
                     if view.form.as_ref().and_then(|form| form.id) != Some(id) {
-                        view.edit(Some(id), renamed.0.clone(), (renamed.1.clone(), has_gallery), window, cx);
+                        view.edit(
+                            Some(id),
+                            renamed.0.clone(),
+                            (renamed.1.clone(), has_gallery),
+                            window,
+                            cx,
+                        );
                     }
                     if let Some(form) = &view.form {
                         library::focus_name(&form.name, window, cx);
@@ -654,16 +674,21 @@ impl WorkbooksRoom {
                 }
                 cx.notify();
             }));
-        div().flex().flex_col().gap_3()
-            .child(Switch::new("workbook-has-gallery")
-                .label(labels::WORKBOOK_HAS_GALLERY)
-                .checked(form.has_gallery)
-                .on_change(cx.listener(|view, on: &bool, _, cx| {
-                    if let Some(form) = &mut view.form {
-                        form.has_gallery = *on;
-                    }
-                    cx.notify();
-                })))
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                Switch::new("workbook-has-gallery")
+                    .label(labels::WORKBOOK_HAS_GALLERY)
+                    .checked(form.has_gallery)
+                    .on_change(cx.listener(|view, on: &bool, _, cx| {
+                        if let Some(form) = &mut view.form {
+                            form.has_gallery = *on;
+                        }
+                        cx.notify();
+                    })),
+            )
             .child(library::section(labels::WORKBOOK_ENTRIES, Some(add), entries, cx))
     }
 
@@ -682,7 +707,9 @@ impl WorkbooksRoom {
                             .cloned()
                     });
                     match saved {
-                        Some((schema, entries)) => view.edit(Some(schema.id), schema.name, (entries, schema.has_gallery), window, cx),
+                        Some((schema, entries)) => {
+                            view.edit(Some(schema.id), schema.name, (entries, schema.has_gallery), window, cx)
+                        }
                         None => view.form = None,
                     }
                     cx.notify();

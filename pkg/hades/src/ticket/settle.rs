@@ -64,16 +64,8 @@ pub(super) async fn land(
     }
     let delegation = stage_delegation(config_dir, ticket, entry.stage_number).await?;
     match delegation {
-        Some((id, executor)) => {
-            effects
-                .land_delegated(id, executor, decision, None)
-                .await?
-        }
-        None => {
-            effects
-                .land_execution(execution_id, decision)
-                .await?
-        }
+        Some((id, executor)) => effects.land_delegated(id, executor, decision, None).await?,
+        None => effects.land_execution(execution_id, decision).await?,
     };
     Ok(true)
 }

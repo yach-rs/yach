@@ -26,6 +26,7 @@ use crate::project::transfer::{
     FetchError, FetchPackRequest, PackIdentity, PackSource, PublishedRepositoryPack, TransferError, TransferOutcome,
     fetch_from_peer, publish_pack, store_path,
 };
+use crate::project::workspace::task_capture::{read_chain, read_close, read_head, write_close};
 use crate::project::workspace::{
     WorkspaceCancelMode, WorkspaceError, WorkspaceIntent, WorkspaceIntentSource, WorkspaceOwner, WorkspaceOwnerKind,
 };
@@ -519,6 +520,32 @@ where
         .ok_or(ProjectError::StartOutcomeUnknown)?;
     let database = open_local_db(config_dir).await?;
     let connection = connect_database(&database).await?;
+    let execution_key = execution.to_string();
+    let head = read_head(&connection, &execution_key).await?;
+    write_close(
+        &connection,
+        &execution_key,
+        head.as_deref(),
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .await?;
+    let closed = read_close(&connection, &execution_key)
+        .await?
+        .ok_or(ProjectError::TaskDataInvalid)?;
+    let capture = if let Some(head) = closed {
+        let chain = read_chain(&connection, &execution_key).await?;
+        let row = chain
+            .iter()
+            .find(|row| row.commit_id == head)
+            .ok_or(ProjectError::TaskDataInvalid)?;
+        Some(super::DelegationTaskCapture {
+            ticket_id: row.ticket_id.clone(),
+            stage_number: u32::try_from(row.stage_number).map_err(|_| ProjectError::TaskDataInvalid)?,
+            head,
+        })
+    } else {
+        None
+    };
     let mut evidence = connection
         .query(TERMINAL_CHECKPOINT, (execution.to_string(),))
         .await?;
@@ -529,7 +556,11 @@ where
     if row.get::<String>(0)? != record.manifest.flow_id.to_string() {
         return Err(ProjectError::TaskDataInvalid);
     }
-    let commit: String = row.get(1)?;
+    let checkpoint: String = row.get(1)?;
+    let commit = capture
+        .as_ref()
+        .map(|capture| capture.head.clone())
+        .unwrap_or(checkpoint);
     let terminal = DelegationTerminalEvidence {
         flow_id: record.manifest.flow_id,
         execution_id: execution,
@@ -556,6 +587,7 @@ where
                 Uuid::new_v4().to_string(),
                 execution_json,
                 serde_json::to_string(&terminal)?,
+                capture.as_ref().map(serde_json::to_string).transpose()?,
             ),
         )
         .await?
@@ -887,5 +919,90 @@ mod tests {
         assert!(record.trial_terminal.is_none());
         assert_eq!(record.result.unwrap().transfer_id, original);
         assert!(terminal_pending(dir.path()).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn publication_freezes_capture_head_and_retries_it() {
+        use crate::project::delegation::{DelegationPhase, advance, create, read};
+        use crate::project::transfer::PublishedRepositoryPack;
+        use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
+        use aves::flow::FlowExecutionId;
+        use aves::machine::ContentRoot;
+        use aves::utils::database::connect_database;
+
+        let dir = tempfile::tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let (manifest, _) = fixture();
+        let id = Uuid::new_v4();
+        let execution = FlowExecutionId(Uuid::new_v4());
+        create(dir.path(), id, &manifest).await.unwrap();
+        advance(
+            dir.path(),
+            id,
+            DelegationPhase::Prepared,
+            DelegationPhase::StartAttempted,
+            None,
+        )
+        .await
+        .unwrap();
+        advance(
+            dir.path(),
+            id,
+            DelegationPhase::StartAttempted,
+            DelegationPhase::Running,
+            Some(execution),
+        )
+        .await
+        .unwrap();
+        let db = open_local_db(dir.path()).await.unwrap();
+        let connection = connect_database(&db).await.unwrap();
+        connection.execute("INSERT INTO workspace_finished_evidence (execution_id, flow_id, status_json, correlations_json) VALUES (?1, ?2, ?3, ?4)", (execution.to_string(), manifest.flow_id.to_string(), "\"succeeded\"", "[]")).await.unwrap();
+        connection
+            .execute(
+                "INSERT INTO workspace_checkpoints (execution_id, change_id, commit_id) VALUES (?1, ?2, ?3)",
+                (execution.to_string(), "change", manifest.base_commit.as_str()),
+            )
+            .await
+            .unwrap();
+        let head = "b".repeat(40);
+        connection.execute("INSERT INTO task_captures (task_id, execution_id, ticket_id, stage_number, capture_index, capture_commit_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", ("task", execution.to_string(), "ticket", 2_i64, 0_i64, head.as_str(), 1_i64)).await.unwrap();
+        assert!(
+            super::publish_terminal_with(dir.path(), id, |_, _, _| async {
+                Err(crate::project::ProjectError::TaskDataInvalid)
+            })
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            crate::project::workspace::task_capture::read_close(&connection, &execution.to_string())
+                .await
+                .unwrap(),
+            Some(Some(head.clone()))
+        );
+        let expected = head.clone();
+        super::publish_terminal_with(dir.path(), id, move |transfer, commit, _| async move {
+            assert_eq!(commit, expected);
+            let hash = serde_json::from_value(json!(blake3::hash(b"ciphertext").to_hex().to_string())).unwrap();
+            Ok(PublishedRepositoryPack {
+                delegation_id: id,
+                transfer_id: transfer,
+                root: ContentRoot::Raw(hash),
+                format_version: 1,
+                envelopes: Vec::new(),
+            })
+        })
+        .await
+        .unwrap();
+        let capture = read(dir.path(), id)
+            .await
+            .unwrap()
+            .unwrap()
+            .result
+            .unwrap()
+            .task_capture
+            .unwrap();
+        assert_eq!(capture.ticket_id, "ticket");
+        assert_eq!(capture.stage_number, 2);
+        assert_eq!(capture.head, head);
     }
 }

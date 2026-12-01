@@ -1346,7 +1346,7 @@ impl ProjectView {
             .map(|inputs| inputs.reading.borrow().clone())
             .unwrap_or_default();
         let domains = self.domains.clone();
-        ViewerHost::open(self, source, reading, file_loader(domains), cx);
+        ViewerHost::open(self, source, reading, file_loader(domains), None, None, cx);
     }
 }
 

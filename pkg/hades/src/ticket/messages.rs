@@ -490,7 +490,9 @@ mod responses {
         BuildRunRead {
             run: BuildRun,
         },
-        BuildCancellationRequested { run_id: Uuid },
+        BuildCancellationRequested {
+            run_id: Uuid,
+        },
         BuildStarted {
             run: BuildRun,
         },
@@ -590,8 +592,8 @@ mod responses {
 }
 
 pub use responses::{
-    ArchivedTicketSessionsListedOutput, BuildGrantClearedOutput, BuildGrantSetOutput, BuildGrantsListedOutput,
-    BuildCancellationRequestedOutput, BuildResultAwaitedOutput, BuildRunReadOutput, BuildRunsListedOutput, BuildStartedOutput,
+    ArchivedTicketSessionsListedOutput, BuildCancellationRequestedOutput, BuildGrantClearedOutput, BuildGrantSetOutput,
+    BuildGrantsListedOutput, BuildResultAwaitedOutput, BuildRunReadOutput, BuildRunsListedOutput, BuildStartedOutput,
     CapabilityAssignmentResolvedOutput, CapabilityAssignmentSetOutput, CapabilityReferencesSetOutput,
     CurrentGateTargetReadOutput, FlowPermissionGrantSetOutput, FlowPermissionGrantedOutput,
     FlowPermissionGrantsListedOutput, FlowPermissionWithheldOutput, GlobalCapabilityReferencesSetOutput,
@@ -599,16 +601,16 @@ pub use responses::{
     InteractiveSessionStartedOutput, InteractiveSessionTickedOutput, JoinOutcomeFoundOutput, JoinOutcomeRecordedOutput,
     JustDoItCreatedOutput, JustDoItStageCheckedOutput, LandingCapturedOutput, MergeBackRerunOutput,
     MergeBackSessionResolvedOutput, MessagingApprovalRequestedOutput, MyWorkFoundOutput, PermissionRulesSetOutput,
-    PermissionSetAddedOutput, PermissionSetsListedOutput,
-    ProjectCapabilitiesAttachedOutput, ProjectCapabilitiesResolvedOutput, ProjectTicketIdsListedOutput,
-    PublicationContextReadOutput, RemoteBuildAuthorizedOutput, ReviewRetriedOutput, RunningBuildsListedOutput,
-    SequencesReconciledOutput, SessionDriverFoundOutput, SessionHandedOverOutput, SessionStageResolvedOutput,
-    SessionTakenBackOutput, SessionTicketStateReadOutput, StageApprovedOutput, StageBaseRefreshedOutput,
-    StageLaunchedOutput, StagePlacementSetOutput, StageRenamedOutput, TakeoffOverrideSetOutput,
-    TicketArchiveRequestedOutput, TicketCancellationRequestedOutput, TicketCreatedOutput, TicketDetailFoundOutput,
-    TicketFoundOutput, TicketRecordFoundOutput, TicketRenamedOutput, TicketResponse, TicketSessionsListedOutput,
-    TicketTagAddedOutput, TicketValueUpsertedOutput, TicketValuesCapturedOutput, TicketViewsListedOutput,
-    TicketsListedOutput, UpcomingStagesSetOutput,
+    PermissionSetAddedOutput, PermissionSetsListedOutput, ProjectCapabilitiesAttachedOutput,
+    ProjectCapabilitiesResolvedOutput, ProjectTicketIdsListedOutput, PublicationContextReadOutput,
+    RemoteBuildAuthorizedOutput, ReviewRetriedOutput, RunningBuildsListedOutput, SequencesReconciledOutput,
+    SessionDriverFoundOutput, SessionHandedOverOutput, SessionStageResolvedOutput, SessionTakenBackOutput,
+    SessionTicketStateReadOutput, StageApprovedOutput, StageBaseRefreshedOutput, StageLaunchedOutput,
+    StagePlacementSetOutput, StageRenamedOutput, TakeoffOverrideSetOutput, TicketArchiveRequestedOutput,
+    TicketCancellationRequestedOutput, TicketCreatedOutput, TicketDetailFoundOutput, TicketFoundOutput,
+    TicketRecordFoundOutput, TicketRenamedOutput, TicketResponse, TicketSessionsListedOutput, TicketTagAddedOutput,
+    TicketValueUpsertedOutput, TicketValuesCapturedOutput, TicketViewsListedOutput, TicketsListedOutput,
+    UpcomingStagesSetOutput,
 };
 
 /// Changes to ticket records.

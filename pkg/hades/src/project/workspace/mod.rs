@@ -29,6 +29,8 @@ mod record;
 mod retention;
 mod roots;
 mod setup;
+pub(super) mod task_attribution;
+pub(super) mod task_capture;
 pub(super) use agent_repository::ensure_agent_repository;
 #[cfg(test)]
 pub(crate) use commit_back::WorkspaceService;
@@ -49,7 +51,7 @@ pub(crate) use intent::{
 use jj::{archive_landing, checkpoint as checkpoint_jj, discard_workspace, takeoff as takeoff_jj};
 pub(in crate::project) use landing::begin as begin_landing;
 pub(in crate::project) use landing::record_first_terminal_evidence;
-pub(crate) use landing_worker::run_landing_worker_with_results;
+pub(crate) use landing_worker::{LandingWork, run_landing_worker_with_results};
 pub(crate) use recipient::issue_record_recipient;
 pub(super) use record::RecordReadContext;
 pub(crate) use record::read_columns;

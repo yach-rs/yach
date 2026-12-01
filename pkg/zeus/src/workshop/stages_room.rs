@@ -623,17 +623,29 @@ impl WorkshopPage {
             return;
         };
         let (_, _, _, index) = inputs.key;
-        let Some(step) = self.stages.edit.as_ref().and_then(|edit| {
-            Some(&edit.shapes.get(edit.shape)?.1.get(index)?.step)
-        }) else { return };
+        let Some(step) = self
+            .stages
+            .edit
+            .as_ref()
+            .and_then(|edit| Some(&edit.shapes.get(edit.shape)?.1.get(index)?.step))
+        else {
+            return;
+        };
         Self::sync_workspace_selects(data, step, index, &mut inputs.recovery_selects, window, cx);
     }
 
     fn sync_workspace_selects(
-        data: &WorkshopData, step: &StageStep, index: usize,
-        retained: &mut Option<PreparationSelects>, window: &mut Window, cx: &mut Context<Self>,
+        data: &WorkshopData,
+        step: &StageStep,
+        index: usize,
+        retained: &mut Option<PreparationSelects>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
-        let choice = step.merge_back.as_ref().filter(|config| config.enabled)
+        let choice = step
+            .merge_back
+            .as_ref()
+            .filter(|config| config.enabled)
             .map(|config| (&config.provider, &config.agent, &config.config_overrides));
         let Some((provider, agent, overrides, options)) = choice.and_then(|(provider, agent, overrides)| {
             Some((
@@ -663,7 +675,11 @@ impl WorkshopPage {
                     move |page, _, event: &SelectEvent<SearchableVec<OptionChoice<Option<String>>>>, cx| {
                         if let SelectEvent::Confirm(Some(value)) = event {
                             page.edit_stage(index, cx, |stage| {
-                                let overrides = stage.step.merge_back.as_mut().map(|config| &mut config.config_overrides);
+                                let overrides = stage
+                                    .step
+                                    .merge_back
+                                    .as_mut()
+                                    .map(|config| &mut config.config_overrides);
                                 if let Some(overrides) = overrides {
                                     if let Some(value) = value {
                                         overrides.insert(id.clone(), value.clone());
@@ -1999,8 +2015,7 @@ impl WorkshopPage {
             cx,
         )
         .when(stage.step.workspace == StageWorkspace::Agent, |body| {
-            body
-                .child(self.stages_merge_back(data, stage, index, cx))
+            body.child(self.stages_merge_back(data, stage, index, cx))
         })
     }
 

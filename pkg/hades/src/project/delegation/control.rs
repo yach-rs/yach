@@ -22,7 +22,7 @@ use super::{
 };
 use crate::project::messages::LandingOutcome;
 use crate::project::transfer::PublishedRepositoryPack;
-use crate::project::workspace::{ExecutionLandingRequest, WorkspaceIntent};
+use crate::project::workspace::{LandingWork, WorkspaceIntent};
 use crate::project::{ProjectError, actor::land_execution};
 use crate::utils::database::open_local_db;
 
@@ -59,7 +59,7 @@ pub(in crate::project) async fn acknowledge_result(
     config_dir: &Path,
     controller: &MachineIssuerId,
     id: Uuid,
-    landing: Option<mpsc::Sender<ExecutionLandingRequest>>,
+    landing: Option<mpsc::UnboundedSender<LandingWork>>,
 ) -> Result<DelegationRecord, ProjectError> {
     let record = read(config_dir, controller, id).await?;
     let trial = matches!(record.manifest.purpose, DelegationPurpose::WorkshopTrial { .. });

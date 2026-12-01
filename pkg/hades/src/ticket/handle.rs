@@ -14,8 +14,6 @@ use super::actor::{Actor, run_actor};
 use super::domain::{TicketDomain, TicketGeneratedHandler, TicketSudoService, TicketSudoServiceImpl};
 use super::messages::{TicketBroadcast, TicketRequest};
 
-
-
 pub(super) struct ServiceReaders {
     pub(super) gate: ServiceReader<dyn GateSudoService>,
     pub(super) discuss: ServiceReader<dyn DiscussStreamingService>,

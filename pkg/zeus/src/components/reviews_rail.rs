@@ -731,10 +731,15 @@ impl ReviewsRail {
     fn finding_value(&self, item: &FindingDetail, name: &str, index: usize, value: String) -> AnyElement {
         let field_id = ElementId::NamedInteger("finding-field".into(), index as u64);
         if let Some(ReviewFieldValue::GalleryImages(ids)) = item.finding.fields.get(name) {
-            return div().id(field_id).flex().flex_col().gap_2()
-                .children(self.gallery.iter().flat_map(|gallery| ids.iter().map(|id| {
-                    gallery.image(&self.ticket, *id).max_w_full()
-                })))
+            return div()
+                .id(field_id)
+                .flex()
+                .flex_col()
+                .gap_2()
+                .children(self.gallery.iter().flat_map(|gallery| {
+                    ids.iter()
+                        .map(|id| gallery.image(&self.ticket, *id).max_w_full())
+                }))
                 .into_any_element();
         }
         let Some(open) = &self.open_location else {

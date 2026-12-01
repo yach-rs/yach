@@ -210,11 +210,15 @@ pub(super) async fn fence_retired_preparations(
     stage_number: u32,
 ) -> Result<Vec<FlowId>, TicketError> {
     const FENCE: &str = include_str!("queries/commit_message_fence.sql");
-    let mut rows = connection.query(FENCE, (ticket_id.0.as_str(), i64::from(stage_number))).await?;
+    let mut rows = connection
+        .query(FENCE, (ticket_id.0.as_str(), i64::from(stage_number)))
+        .await?;
     let mut flows = Vec::new();
     while let Some(row) = rows.next().await? {
         if let Some(flow) = row.get::<Option<String>>(0)? {
-            flows.push(FlowId(Uuid::parse_str(&flow).map_err(|_| TicketError::LaunchAmbiguous)?));
+            flows.push(FlowId(
+                Uuid::parse_str(&flow).map_err(|_| TicketError::LaunchAmbiguous)?,
+            ));
         }
     }
     Ok(flows)

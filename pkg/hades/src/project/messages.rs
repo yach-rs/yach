@@ -1,8 +1,8 @@
 use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
 use aves::coordination::{
-    BlobHash, CoordinationEventId, DomainId, InvitationId, InvitationRecord, MachineBound, MachineId, MachineUnbound,
-    PublicKey, ScopedPublicationKey, ShareScope, SharingNoticeKey, SignedBody, UserId,
+    BlobHash, CoordinationEventId, DomainId, InvitationId, MachineBound, MachineId, MachineUnbound, PublicKey,
+    ScopedPublicationKey, ShareScope, SharingNoticeKey, SignedBody, UserId,
 };
 use aves::flow::{FlowDefinition, FlowExecutionId, FlowId, FlowTimestamp};
 use corv::{DiscussSessionId, SessionLaunchConfig};
@@ -14,28 +14,21 @@ use uuid::Uuid;
 
 use super::canvas::ProjectCanvasContext;
 use super::delegation::DelegationManifest;
-use super::doc_inspector::{DocInspection, ProjectVaultSelection};
+use super::doc_inspector::ProjectVaultSelection;
 use super::domain::ProjectDomain;
-use super::instructions::{InstructionInventory, ProjectText};
-use super::records::{SharedStory, SharedStoryDescriptor};
-use super::scripts::{CanvasTab, ProjectCanvasScripts, ResolvedCanvasScript, ScriptSurface};
-use super::shared_records::{ReceivedStory, ReceivedStoryNotice, ReceivedStoryRecord};
+use super::scripts::{CanvasTab, ProjectCanvasScripts, ScriptSurface};
 use super::sonya_session::{EnsureMode, SonyaScope};
 use super::transfer::PublishedRepositoryPack;
 use super::types::{
-    CommitInstructions, MemberMachineCertificationState, Project, ProjectChecksRead, ProjectCommitBack, ProjectError,
-    ProjectLandingState, ProjectMachineKind, ProjectMyCollectiveParticipation, ProjectPermissionSet,
-    ProjectRecordDependency, ProjectSharingNotice, ProjectSharingState, ProjectSlotDefinition, ProjectTaskView,
-    ProjectTicketCommit, ProjectWorkspaceIntent, PublicationProjectContext, SessionMessageDestination,
-    SessionMessageReply, SharingAcceptanceEvidence, SharingDecisionEvidence, SharingIdentityProof,
-    SharingInvitationReceipt, SharingInvitationResponse, SharingReceipt, StageReviewWorkspace,
+    CaptureCompleter, LandedSnapshotBinding, ProjectError, ProjectMachineKind, ProjectWorkspaceIntent,
+    SessionMessageDestination, SharingAcceptanceEvidence, SharingDecisionEvidence, SharingInvitationReceipt,
+    SharingInvitationResponse,
 };
-use super::workbooks::{ResolvedWorkbooks, Workbook, WorkbookFileRef, WorkbookFileRole, WorkbookLevel};
-use super::workspace::WorkspaceSetupCommand;
+use super::workbooks::{WorkbookFileRef, WorkbookFileRole, WorkbookLevel};
+
 use crate::enclave::certificates::{Anchor, RotationLink};
-use crate::project::workspace::{
-    ProjectDirtyCount, ProjectGitHistory, ProjectRefComparison, RecordColumns, WorkspaceCancelMode,
-};
+use crate::project::workspace::WorkspaceCancelMode;
+use crate::tasks::TaskId;
 use crate::ticket::{ProjectId, TicketId};
 use crate::user::WorkshopRoom;
 
@@ -112,6 +105,24 @@ pub struct ExecutorDelegation {
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ProjectRequestPayload {
+    /// Read the immutable file from the current stage landing.
+    #[privileged(reason = "Only the user's viewer may read landed file content")]
+    #[serde(skip)]
+    ReadLandedFile {
+        ticket_id: TicketId,
+        stage_number: u32,
+        path: PathBuf,
+    },
+    /// Attribute a viewer snapshot only when it carries its landed source binding.
+    #[privileged(reason = "Only the user's file viewer may read landed task attribution")]
+    #[serde(skip)]
+    ReadLandedAttribution {
+        ticket_id: TicketId,
+        stage_number: u32,
+        path: PathBuf,
+        snapshot: String,
+        binding: Option<LandedSnapshotBinding>,
+    },
     /// Queue a text message to an eligible session in the caller's project.
     #[operation(name = "queueSessionMessage", kind = "mutation", response = SessionMessageResultOutput, response_variant = "SessionMessageResult")]
     QueueSessionMessage {
@@ -486,6 +497,20 @@ pub enum ProjectRequestPayload {
         build_id: Option<Uuid>,
         build_name: Option<String>,
     },
+    /// Admit a capture from the controller of an adopted execution.
+    #[operation(name = "captureDelegatedTask", kind = "mutation", response = TaskCaptureAdmittedOutput, response_variant = "TaskCaptureAdmitted")]
+    CaptureDelegatedTask {
+        controller: MachineIssuerId,
+        delegation_id: Uuid,
+        execution_id: FlowExecutionId,
+        ticket_id: TicketId,
+        stage_number: u32,
+        task_id: TaskId,
+        paths: Vec<PathBuf>,
+        subject: String,
+        owners: Vec<String>,
+        completer: Option<CaptureCompleter>,
+    },
     #[privileged(reason = "Ticket correlates callers to this executor's active delegations")]
     #[serde(skip)]
     ListExecutorDelegations {},
@@ -850,6 +875,18 @@ pub enum ProjectRequestPayload {
         execution_root: PathBuf,
         project_id: ProjectId,
     },
+    /// Admits a best-effort capture for a completed stage task.
+    #[privileged(reason = "Only the Task domain may request internal task capture")]
+    #[serde(skip)]
+    CaptureTask {
+        ticket_id: TicketId,
+        stage_number: u32,
+        task_id: TaskId,
+        paths: Vec<PathBuf>,
+        subject: String,
+        owners: Vec<String>,
+        completer: Option<CaptureCompleter>,
+    },
     #[privileged(reason = "Ticket resolves a stage workspace and its project remote")]
     #[serde(skip)]
     ReadWorkLocation {
@@ -883,390 +920,19 @@ pub enum ProjectRequestPayload {
     },
 }
 
-#[expect(
-    clippy::disallowed_macros,
-    reason = "Aves-generated protocol diagnostics use format!"
-)]
-mod responses {
-    use super::super::delegation::DelegationRecord;
-    use super::super::records::DelegatedExecutionRecord;
-    use super::super::records::{ProjectExecutionRecord, PublicationSnapshot};
-    use super::super::removal::RemovalStatus;
-    use super::SignedEffect;
-    use super::{CommitInstructions, DiscussSessionId, ExecutorDelegation, SonyaScope, SonyaScopeSession};
-    use super::{DocInspection, InstructionInventory, ProjectText, ResolvedWorkbooks, Workbook, WorkbookFileRef};
-    use super::{
-        InvitationRecord, MachineIssuerId, MemberMachineCertificationState, Project, ProjectCanvasContext,
-        ProjectCanvasScripts, ProjectChecksRead, ProjectCommitBack, ProjectDirtyCount, ProjectGitHistory,
-        ProjectLandingState, ProjectMyCollectiveParticipation, ProjectPermissionSet, ProjectRecordDependency,
-        ProjectRefComparison, ProjectSharingNotice, ProjectSharingState, ProjectSlotDefinition, ProjectTaskView,
-        ProjectTicketCommit, PublicationProjectContext, ReceivedStory, ReceivedStoryNotice, ReceivedStoryRecord,
-        RecordColumns, ResolvedCanvasScript, SessionMessageReply, SharedStory, SharedStoryDescriptor,
-        SharingIdentityProof, SharingReceipt, StageReviewWorkspace, WorkspaceSetupCommand,
-    };
-    use crate::enclave::certificates::PairingBundle;
-    use crate::project::transfer::PublishedRepositoryPack;
-    use crate::ticket::{TicketDetail, TicketId};
-    use crate::workshop::BuildStep;
-    use aves::flow::FlowId;
-    use aves::machine::ContentEnvelope;
-    use serde::{Deserialize, Serialize};
-    use serde_json::Value;
-    use std::collections::BTreeMap;
-    use std::path::PathBuf;
-    use uuid::Uuid;
-
-    /// Responses to Project actor requests.
-    #[aves::bus_responses]
-    #[derive(Debug, Clone, Serialize, Deserialize)]
-    pub enum ProjectResponse {
-        SessionMessageResult {
-            result: SessionMessageReply,
-        },
-        SonyaScopeSessionEnsured {
-            session_id: DiscussSessionId,
-            provider: String,
-            deferred: bool,
-        },
-        SonyaScopeSessionsListed {
-            sessions: Vec<SonyaScopeSession>,
-        },
-        SonyaScopeForSessionFound {
-            scope: Option<SonyaScope>,
-        },
-        ProjectSharingRead {
-            state: ProjectSharingState,
-        },
-        SharingMemberInvited {
-            invitation: InvitationRecord,
-        },
-        SharingAcceptancesListed {
-            acceptances: Vec<InvitationRecord>,
-        },
-        SharingMemberDecision {
-            committed_height: u64,
-        },
-        SharingMemberRemoved {
-            committed_height: u64,
-            copies_notice: ProjectSharingNotice,
-        },
-        SharingMemberPowerSet {
-            committed_height: u64,
-        },
-        SharingChainPolicySet {
-            committed_height: u64,
-        },
-        MemberMachineRegistered {
-            certification: MemberMachineCertificationState,
-        },
-        MyValidatorSplitSet {
-            state: ProjectMyCollectiveParticipation,
-        },
-        MyCollectiveParticipationRead {
-            state: ProjectMyCollectiveParticipation,
-        },
-        ShareGrantSet {
-            committed_height: Option<u64>,
-        },
-        SharedStoriesListed {
-            stories: Vec<SharedStory>,
-        },
-        SharedStoryOpened {
-            story: SharedStoryDescriptor,
-        },
-        SharedRecipientEnvelopeRead {
-            envelope_reference: Vec<u8>,
-            envelope_digest: Vec<u8>,
-            envelope_bytes: Vec<u8>,
-        },
-        ReceivedStoriesListed {
-            stories: Vec<ReceivedStory>,
-        },
-        ReceivedStoryNoticesListed {
-            notices: Vec<ReceivedStoryNotice>,
-        },
-        ReceivedStoryNoticeDismissed,
-        ReceivedStoryOpened {
-            record: ReceivedStoryRecord,
-        },
-        ReceivedStoryDeleted,
-        SharingIdentityRead {
-            proof: SharingIdentityProof,
-        },
-        SharingInvitationDelivered,
-        SharingDecisionDelivered,
-        SharingAcceptanceSubmitted,
-        AddressedSharingStatusRead {
-            status: Option<InvitationRecord>,
-        },
-        SharingInvitationResponded {
-            revision: i64,
-        },
-        SharingReceiptsListed {
-            receipts: Vec<SharingReceipt>,
-        },
-        ConnectionConfirmed,
-        ResearcherProjectEnsured {
-            project: Project,
-        },
-        MissingResearcherSessionHandled,
-        PublicationContextRead {
-            context: PublicationProjectContext,
-        },
-        PublicationRecordsRead {
-            snapshot: PublicationSnapshot,
-        },
-        MachineRemovalStarted,
-        MachineRemovalsListed {
-            removals: Vec<RemovalStatus>,
-        },
-        RotationDeliveriesListed {
-            pending_peers: Vec<String>,
-        },
-        RuntimeStarted,
-        PairingBundleRead {
-            bundle: PairingBundle,
-        },
-        PairingAdoptionStaged,
-        MachineUnbindingApplied,
-        RotatedCertificatesApplied,
-        ProjectCreated {
-            project: Project,
-        },
-        KnownProjectRegistered {
-            project: Project,
-        },
-        ProjectRenamed {
-            project: Project,
-        },
-        ProjectTicketOrderSet {
-            ticket_ids: Vec<TicketId>,
-        },
-        ProjectTicketOrderListed {
-            ticket_ids: Vec<TicketId>,
-        },
-        ProjectBindingChanged {
-            project: Project,
-        },
-        ProjectsListed {
-            projects: Vec<Project>,
-        },
-        ProjectFound {
-            project: Project,
-        },
-        CommitInstructionsRead {
-            instructions: CommitInstructions,
-        },
-        CommitInstructionsSet,
-        ProjectVaultFound {
-            vault_id: String,
-            root: PathBuf,
-            exists: bool,
-        },
-        ProjectVaultRootSet,
-        BranchChanged,
-        ProjectInstructionsListed {
-            inventory: InstructionInventory,
-        },
-        ProjectInstructionRead {
-            document: ProjectText,
-        },
-        WorkbooksListed {
-            workbooks: Vec<Workbook>,
-        },
-        WorkbookSaved {
-            workbook: Workbook,
-        },
-        WorkbookDeleted,
-        DocumentWorkbooksSet,
-        WorkbooksResolved {
-            resolved: ResolvedWorkbooks,
-        },
-        WorkbookFileLocated {
-            file: WorkbookFileRef,
-        },
-        ProjectDocInspected {
-            inspection: DocInspection,
-        },
-        VaultNotePromoted {
-            path: String,
-        },
-        RepositoryPackPublished {
-            pack: PublishedRepositoryPack,
-        },
-        ExecutorDelegationsListed {
-            delegations: Vec<ExecutorDelegation>,
-        },
-        BuildAuthorizationGranted {
-            build_id: Uuid,
-            build_name: String,
-            steps: Vec<BuildStep>,
-            workspace: PathBuf,
-            log_dir: Option<String>,
-        },
-        BuildRunAuthorized {
-            build_id: Option<Uuid>,
-            build_name: String,
-            steps: Vec<BuildStep>,
-        },
-        DelegationUpdated {
-            record: DelegationRecord,
-        },
-        DelegatedStageLanded {
-            record: DelegationRecord,
-            signed_effect: Option<SignedEffect>,
-        },
-        DelegationReviewRead {
-            available: bool,
-        },
-        DelegationForFlowRead {
-            record: Option<DelegationRecord>,
-            delegation_id: Option<Uuid>,
-        },
-        ProjectTicketsListed {
-            ticket_ids: Vec<String>,
-        },
-        WorkspaceSetupListed {
-            commands: Vec<WorkspaceSetupCommand>,
-        },
-        WorkspaceSetupApproved,
-        TaskAdopted,
-        TaskRevisionApplied {
-            applied_revision: i64,
-            trigger_id: Uuid,
-        },
-        TaskRevisionRestored,
-        ProjectTaskAttached {
-            flow_id: FlowId,
-            trigger_id: Uuid,
-        },
-        ProjectTaskHandedOff,
-        ProjectTasksListed {
-            tasks: Vec<ProjectTaskView>,
-        },
-        ExecutionRecordsListed {
-            records: Vec<ProjectExecutionRecord>,
-            unavailable_peers: Vec<MachineIssuerId>,
-            truncated: bool,
-        },
-        ExecutionRecordOpened {
-            columns: RecordColumns,
-            detail: Option<TicketDetail>,
-        },
-        DelegatedExecutionRecordsListed {
-            records: Vec<DelegatedExecutionRecord>,
-            next_offset: Option<u32>,
-        },
-        DelegatedExecutionRecordOpened {
-            record: DelegatedExecutionRecord,
-            additional_envelopes: Vec<ContentEnvelope>,
-        },
-        ProjectGitHistoryRead {
-            history: ProjectGitHistory,
-        },
-        ProjectCanvasContextFound {
-            context: ProjectCanvasContext,
-        },
-        ProjectChecksRead {
-            checks: ProjectChecksRead,
-        },
-        ProjectTicketRefCompared {
-            comparison: ProjectRefComparison,
-        },
-        ProjectDirtyCountRead {
-            count: ProjectDirtyCount,
-        },
-        ProjectUserCopyCompared {
-            comparison: ProjectRefComparison,
-        },
-        ProjectSlotDefinitionUpserted {
-            definition: ProjectSlotDefinition,
-        },
-        ProjectSlotDefinitionsListed {
-            definitions: Vec<ProjectSlotDefinition>,
-        },
-        ProjectSlotValueUpserted {
-            name: String,
-            value: Value,
-        },
-        ProjectSlotValuesListed {
-            values: BTreeMap<String, Value>,
-        },
-        ProjectPermissionSetDefined {
-            permission_set: ProjectPermissionSet,
-        },
-        ProjectPermissionSetsListed {
-            permission_sets: Vec<ProjectPermissionSet>,
-        },
-        GlobalCanvasScriptsUploaded,
-        ProjectCanvasScriptsUploaded,
-        TicketCanvasScriptsUploaded,
-        CanvasScriptResolved {
-            result: ResolvedCanvasScript,
-        },
-        ProjectRootValidated {
-            name: String,
-            root_path: String,
-        },
-        WorkspaceIntentSaved,
-        WorkspaceCancelModeSet,
-        StageCommittedBack {
-            result: ProjectCommitBack,
-        },
-        MergeBackWorktreePrepared {
-            worktree_path: PathBuf,
-            managed_parent: PathBuf,
-            destination: String,
-            destination_tip: String,
-            phase_ref_oid: String,
-        },
-        MergeBackResultWritten,
-        MergeBackResultVerified {
-            commit: String,
-        },
-        MergeBackCleanedUp {
-            phase_ref_deleted: bool,
-            phase_ref_moved: bool,
-            worktree_released: bool,
-        },
-        StageReviewWorkspacePrepared {
-            workspace: StageReviewWorkspace,
-        },
-        StageLandingRead {
-            state: ProjectLandingState,
-        },
-        LandingExecuted,
-        WorkLocationRead {
-            workspace_path: Option<String>,
-            remote_url: Option<String>,
-        },
-        TicketCommitResolved {
-            commit: ProjectTicketCommit,
-        },
-        LandingColumnsRead {
-            columns: Option<RecordColumns>,
-        },
-        CurrentScriptsRead {
-            scripts: Option<ProjectCanvasScripts>,
-        },
-        RecordDependencyChecked {
-            state: ProjectRecordDependency,
-        },
-    }
-}
-
-pub use responses::{
+pub use super::message_responses::{
     AddressedSharingStatusReadOutput, BranchChangedOutput, BuildAuthorizationGrantedOutput, BuildRunAuthorizedOutput,
     CanvasScriptResolvedOutput, CommitInstructionsReadOutput, CommitInstructionsSetOutput, ConnectionConfirmedOutput,
     CurrentScriptsReadOutput, DelegatedExecutionRecordOpenedOutput, DelegatedExecutionRecordsListedOutput,
     DelegatedStageLandedOutput, DelegationForFlowReadOutput, DelegationReviewReadOutput, DelegationUpdatedOutput,
     DocumentWorkbooksSetOutput, ExecutionRecordOpenedOutput, ExecutionRecordsListedOutput,
     ExecutorDelegationsListedOutput, GlobalCanvasScriptsUploadedOutput, KnownProjectRegisteredOutput,
-    LandingColumnsReadOutput, LandingExecutedOutput, MachineRemovalStartedOutput, MachineRemovalsListedOutput,
-    MachineUnbindingAppliedOutput, MemberMachineRegisteredOutput, MergeBackCleanedUpOutput,
-    MergeBackResultVerifiedOutput, MergeBackResultWrittenOutput, MergeBackWorktreePreparedOutput,
-    MissingResearcherSessionHandledOutput, MyCollectiveParticipationReadOutput, MyValidatorSplitSetOutput,
-    PairingAdoptionStagedOutput, PairingBundleReadOutput, ProjectBindingChangedOutput, ProjectCanvasContextFoundOutput,
+    LandedAttributionReadOutput, LandedFileReadOutput, LandingColumnsReadOutput, LandingExecutedOutput,
+    MachineRemovalStartedOutput, MachineRemovalsListedOutput, MachineUnbindingAppliedOutput,
+    MemberMachineRegisteredOutput, MergeBackCleanedUpOutput, MergeBackResultVerifiedOutput,
+    MergeBackResultWrittenOutput, MergeBackWorktreePreparedOutput, MissingResearcherSessionHandledOutput,
+    MyCollectiveParticipationReadOutput, MyValidatorSplitSetOutput, PairingAdoptionStagedOutput,
+    PairingBundleReadOutput, ProjectBindingChangedOutput, ProjectCanvasContextFoundOutput,
     ProjectCanvasScriptsUploadedOutput, ProjectChecksReadOutput, ProjectCreatedOutput, ProjectDirtyCountReadOutput,
     ProjectDocInspectedOutput, ProjectFoundOutput, ProjectGitHistoryReadOutput, ProjectInstructionReadOutput,
     ProjectInstructionsListedOutput, ProjectPermissionSetDefinedOutput, ProjectPermissionSetsListedOutput,
@@ -1286,11 +952,11 @@ pub use responses::{
     SharingMemberDecisionOutput, SharingMemberInvitedOutput, SharingMemberPowerSetOutput, SharingMemberRemovedOutput,
     SharingReceiptsListedOutput, SonyaScopeForSessionFoundOutput, SonyaScopeSessionEnsuredOutput,
     SonyaScopeSessionsListedOutput, StageCommittedBackOutput, StageLandingReadOutput,
-    StageReviewWorkspacePreparedOutput, TaskAdoptedOutput, TaskRevisionAppliedOutput, TaskRevisionRestoredOutput,
-    TicketCanvasScriptsUploadedOutput, TicketCommitResolvedOutput, VaultNotePromotedOutput, WorkLocationReadOutput,
-    WorkbookDeletedOutput, WorkbookFileLocatedOutput, WorkbookSavedOutput, WorkbooksListedOutput,
-    WorkbooksResolvedOutput, WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput, WorkspaceSetupApprovedOutput,
-    WorkspaceSetupListedOutput,
+    StageReviewWorkspacePreparedOutput, TaskAdoptedOutput, TaskCaptureAdmittedOutput, TaskRevisionAppliedOutput,
+    TaskRevisionRestoredOutput, TicketCanvasScriptsUploadedOutput, TicketCommitResolvedOutput, VaultNotePromotedOutput,
+    WorkLocationReadOutput, WorkbookDeletedOutput, WorkbookFileLocatedOutput, WorkbookSavedOutput,
+    WorkbooksListedOutput, WorkbooksResolvedOutput, WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput,
+    WorkspaceSetupApprovedOutput, WorkspaceSetupListedOutput,
 };
 
 /// Project state changes for application-local observers.

@@ -346,15 +346,29 @@ async fn gallery_references_only_resolve_in_the_callers_ticket() {
     let (_dir, actor, _events) = setup().await;
     let lookups = Arc::new(Lookups::default());
     let id = Uuid::new_v4();
-    lookups.gallery.lock().unwrap().insert(ticket("ticket"), vec![GalleryImage {
-        id, label: "Comp".into(), caption: "Agreed layout".into(), filer_agent: "Designer".into(),
-        filer_provider: "fixture".into(), stage_number: 1, created_at: 1,
-    }]);
+    lookups.gallery.lock().unwrap().insert(
+        ticket("ticket"),
+        vec![GalleryImage {
+            id,
+            label: "Comp".into(),
+            caption: "Agreed layout".into(),
+            filer_agent: "Designer".into(),
+            filer_provider: "fixture".into(),
+            stage_number: 1,
+            created_at: 1,
+        }],
+    );
     let actor = actor.with_lookups(lookups);
     let field = ReviewFieldValue::GalleryImages(vec![id]);
     let ids = ReviewsActor::gallery_ids(std::iter::once(&field));
-    actor.validate_gallery_refs(&ticket("ticket"), ids.clone()).await.unwrap();
-    assert!(matches!(actor.validate_gallery_refs(&ticket("other"), ids).await, Err(ReviewError::FindingSchemaMismatch)));
+    actor
+        .validate_gallery_refs(&ticket("ticket"), ids.clone())
+        .await
+        .unwrap();
+    assert!(matches!(
+        actor.validate_gallery_refs(&ticket("other"), ids).await,
+        Err(ReviewError::FindingSchemaMismatch)
+    ));
 }
 
 #[tokio::test]

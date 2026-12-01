@@ -10,6 +10,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::documents::{FiledDocumentText, GalleryImage};
+use crate::labels::TASK_CAPTURE_FIELD_INVALID;
 use crate::project::ResolvedWorkbooks;
 use crate::ticket::{ProjectId, TicketId};
 
@@ -29,6 +30,8 @@ task_id!(TaskListId, "Identity of a task list.");
 task_id!(TaskEntryId, "Identity of an authored list entry.");
 task_id!(TaskPlanId, "Identity of a pinned stage plan.");
 task_id!(TaskId, "Identity of a stage task.");
+
+pub use crate::project::CaptureCompleter as TaskCompleter;
 
 /// References selected for a stage's task plan.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
@@ -79,6 +82,15 @@ pub struct TaskSchema {
     pub project_ids: Vec<ProjectId>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// A user-designated capture field on one schema revision.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskSchemaCaptureField {
+    pub schema_id: TaskSchemaId,
+    pub revision: i64,
+    pub field_name: String,
 }
 
 /// An authored list entry with object-valued fields.
@@ -273,6 +285,9 @@ pub enum TaskSetupIssue {
 /// Safe task operation failures.
 #[derive(Debug, Error, specta::Type)]
 pub enum TaskError {
+    /// The selected capture field is absent or is not a file list.
+    #[error("{}", TASK_CAPTURE_FIELD_INVALID)]
+    CaptureFieldInvalid,
     /// The requested record does not exist.
     #[error("The requested task record does not exist.")]
     NotFound,
@@ -361,6 +376,7 @@ impl TaskError {
     /// Returns the stable RPC classification.
     pub(crate) fn rpc_code(&self) -> &'static str {
         match self {
+            Self::CaptureFieldInvalid => "capture_field_invalid",
             Self::NotFound => "not_found",
             Self::InvalidInput => "invalid_input",
             Self::TitleRequired => "title_required",

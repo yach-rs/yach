@@ -63,10 +63,13 @@ impl ReferenceLookup for BusRpcContext {
 
 impl ReviewsActor {
     pub(super) fn gallery_ids<'a>(fields: impl Iterator<Item = &'a ReviewFieldValue>) -> HashSet<Uuid> {
-        fields.flat_map(|field| match field {
-            ReviewFieldValue::GalleryImages(ids) => ids.as_slice(),
-            _ => &[],
-        }).copied().collect()
+        fields
+            .flat_map(|field| match field {
+                ReviewFieldValue::GalleryImages(ids) => ids.as_slice(),
+                _ => &[],
+            })
+            .copied()
+            .collect()
     }
 
     /// Check authored image references against the verified caller's ticket before opening a writer.
@@ -78,8 +81,16 @@ impl ReviewsActor {
         if ids.is_empty() {
             return Ok(());
         }
-        let bundle = self.lookups.as_ref().ok_or(ReviewError::ChannelSend)?.bundle(ticket_id).await?;
-        if !ids.into_iter().all(|id| bundle.gallery.iter().any(|image| image.id == id)) {
+        let bundle = self
+            .lookups
+            .as_ref()
+            .ok_or(ReviewError::ChannelSend)?
+            .bundle(ticket_id)
+            .await?;
+        if !ids
+            .into_iter()
+            .all(|id| bundle.gallery.iter().any(|image| image.id == id))
+        {
             return Err(ReviewError::FindingSchemaMismatch);
         }
         Ok(())

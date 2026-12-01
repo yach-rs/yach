@@ -10,6 +10,7 @@ mod refined_terrain;
 mod review_schemas;
 mod rooms;
 mod stages_room;
+mod tasks_lists;
 mod tasks_room;
 mod workbooks_room;
 

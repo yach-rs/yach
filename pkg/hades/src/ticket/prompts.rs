@@ -19,4 +19,3 @@ pub(super) fn human_review_prompt(ticket: &str, stage: u32, execution: &str, fac
         "Please review ticket {ticket}, stage {stage}, execution {execution}. Change references and verification evidence not present in these facts are unavailable.\n{facts}"
     )
 }
-

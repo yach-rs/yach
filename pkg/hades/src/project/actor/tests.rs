@@ -1121,7 +1121,7 @@ async fn session_message_non_interactive_current_stage_cannot_send() {
     };
     ticket.entries.push(TicketEntry {
         stage_number: 1,
-        definition: SequenceDefinition::Stage { stage },
+        definition: SequenceDefinition::Stage { stage: Box::new(stage) },
         status: EntryStatus::Running,
         child_flow_id: None,
         execution_id: None,
@@ -3011,6 +3011,46 @@ fn pairing_actor(temp: &TempDir) -> Actor {
         context,
     )
     .with_auth(ServiceReader::from_published_test_service(auth))
+}
+
+#[tokio::test]
+async fn landed_reads_are_dispatched_to_background_reads() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut actor = pairing_actor(&temp);
+    let mut captures = JoinSet::new();
+    let mut reads = JoinSet::new();
+    let mut attaches = JoinSet::new();
+    let ticket_id = TicketId(Uuid::new_v4().to_string());
+    let requests = [
+        ProjectRequestPayload::ReadLandedFile {
+            ticket_id: ticket_id.clone(),
+            stage_number: 1,
+            path: "file".into(),
+        },
+        ProjectRequestPayload::ReadLandedAttribution {
+            ticket_id,
+            stage_number: 1,
+            path: "file".into(),
+            snapshot: "content\n".into(),
+            binding: None,
+        },
+    ];
+    for (index, payload) in requests.into_iter().enumerate() {
+        let (reply_to, _reply) = oneshot::channel();
+        timeout(
+            Duration::from_secs(5),
+            actor.handle_message(
+                ProjectRequest { payload, reply_to },
+                &mut captures,
+                &mut reads,
+                &mut attaches,
+            ),
+        )
+        .await
+        .expect("landed reads must return control to the mailbox");
+        assert_eq!(reads.len(), index + 1);
+    }
+    while reads.join_next().await.is_some() {}
 }
 
 async fn seed_sharing_decision(

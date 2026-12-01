@@ -245,6 +245,7 @@ async fn prepare(
         || project.ends_with(".lock")
         || project.contains("..")
         || ObjectId::from_hex(result.commit.as_bytes()).is_err()
+        || !capture_matches_commit(result)
     {
         return Err(ProjectError::TaskDataInvalid);
     }
@@ -263,6 +264,11 @@ async fn prepare(
                 reference.as_str(),
                 serde_json::to_string(&execution)?,
                 serde_json::to_string(terminal)?,
+                result
+                    .task_capture
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
             ),
         )
         .await?
@@ -289,6 +295,13 @@ async fn prepare(
         return Err(ProjectError::TaskDataInvalid);
     }
     Ok(())
+}
+
+fn capture_matches_commit(result: &DelegationResult) -> bool {
+    result
+        .task_capture
+        .as_ref()
+        .is_none_or(|capture| capture.head == result.commit)
 }
 
 async fn retry(
@@ -508,6 +521,39 @@ mod tests {
     use crate::utils::database::open_local_db;
     use crate::utils::migrations::apply_all_migrations;
     use aves::utils::database::connect_database;
+
+    #[test]
+    fn capture_head_must_equal_published_commit() {
+        use crate::project::delegation::{DelegationResult, DelegationTaskCapture};
+        use crate::project::transfer::PublishedRepositoryPack;
+        use aves::machine::ContentRoot;
+        use uuid::Uuid;
+        let id = Uuid::new_v4();
+        let transfer = Uuid::new_v4();
+        let hash = serde_json::from_value(serde_json::json!(blake3::hash(b"result").to_hex().to_string())).unwrap();
+        let mut result = DelegationResult {
+            commit: "a".repeat(40),
+            transfer_id: transfer,
+            descriptor: PublishedRepositoryPack {
+                delegation_id: id,
+                transfer_id: transfer,
+                root: ContentRoot::Raw(hash),
+                format_version: 1,
+                envelopes: Vec::new(),
+            },
+            terminal: None,
+            task_capture: None,
+        };
+        assert!(super::capture_matches_commit(&result));
+        result.task_capture = Some(DelegationTaskCapture {
+            ticket_id: "ticket".into(),
+            stage_number: 1,
+            head: "b".repeat(40),
+        });
+        assert!(!super::capture_matches_commit(&result));
+        result.task_capture.as_mut().unwrap().head = result.commit.clone();
+        assert!(super::capture_matches_commit(&result));
+    }
 
     #[tokio::test]
     async fn effect_is_frozen_and_recovered_until_exact_result_is_done() {

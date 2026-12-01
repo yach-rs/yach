@@ -10,14 +10,22 @@ use tokio::sync::mpsc;
 
 use super::hook::YachWorkspaceHook;
 use super::hook_landing::ExecutionLandingRequest;
+use super::task_capture::{CaptureItem, process_capture};
 use crate::project::delegation::launch::publish_terminal_result;
 use crate::project::delegation::{authorized_controllers, terminal_pending};
+
+/// Work whose admission order determines the workspace's final identity.
+pub(crate) enum LandingWork {
+    Capture(CaptureItem),
+    Landing(ExecutionLandingRequest),
+    Publication(uuid::Uuid),
+}
 
 /// Serializes landing decisions off the Project actor while retaining periodic expiry maintenance.
 pub(crate) async fn run_landing_worker_with_results(
     hook: Arc<YachWorkspaceHook>,
-    mut requests: mpsc::Receiver<ExecutionLandingRequest>,
-    mut delegated_results: mpsc::Receiver<uuid::Uuid>,
+    mut requests: mpsc::UnboundedReceiver<LandingWork>,
+    sender: mpsc::WeakUnboundedSender<LandingWork>,
     mut task_disables: mpsc::Receiver<(FlowId, String)>,
     bus: BusRpcContext,
     config_dir: PathBuf,
@@ -76,20 +84,13 @@ pub(crate) async fn run_landing_worker_with_results(
                 }
                 match terminal_pending(&config_dir).await {
                     Ok(ids) => for id in ids {
-                        if let Err(error) = publish_terminal_result(&config_dir, &bus, id).await {
-                            tracing::warn!(%id, %error, "delegated result publication deferred");
+                        if let Some(sender) = sender.upgrade() {
+                            let _ = sender.send(LandingWork::Publication(id));
                         }
                     },
                     Err(error) => tracing::warn!(%error, "delegated result recovery deferred"),
                 }
                 tracing::debug!(elapsed_ms = started.elapsed().as_millis(), "Project landing recovery checks finished");
-            }
-            result = delegated_results.recv() => {
-                if let Some(id) = result
-                    && let Err(error) = publish_terminal_result(&config_dir, &bus, id).await
-                {
-                    tracing::warn!(%id, %error, "delegated result publication deferred");
-                }
             }
             _ = maintenance.tick() => {
                 if let Err(error) = hook.reconcile_execution_effects().await {
@@ -103,6 +104,21 @@ pub(crate) async fn run_landing_worker_with_results(
             }
             request = requests.recv() => {
                 let Some(request) = request else { break };
+                let request = match request {
+                    LandingWork::Landing(request) => request,
+                    LandingWork::Capture(item) => {
+                        if let Err(error) = process_capture(&config_dir, hook.settings(), item).await {
+                            tracing::debug!(%error, "task capture skipped");
+                        }
+                        continue;
+                    }
+                    LandingWork::Publication(id) => {
+                        if let Err(error) = publish_terminal_result(&config_dir, &bus, id).await {
+                            tracing::warn!(%id, %error, "delegated result publication deferred");
+                        }
+                        continue;
+                    }
+                };
                 let result = hook.decide_landing(&bus, request.execution_id, request.decision, request.commit_message).await;
                 let landed = result.is_ok();
                 // Release before replying, so a landed workspace is gone once its landing is acknowledged.

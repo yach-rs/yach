@@ -34,6 +34,15 @@ pub(super) async fn new(
         context,
     ));
     let (service, service_rx) = DocumentsSudoServiceImpl::channel(DEFAULT_BUFFER_SIZE);
-    assert!(publisher.publish(service).is_ok(), "Documents service must publish once.");
-    DocumentsGeneratedHandler::new(forwarded_rx, requests, channels.broadcasts_tx, broadcasts_rx, service_rx)
+    assert!(
+        publisher.publish(service).is_ok(),
+        "Documents service must publish once."
+    );
+    DocumentsGeneratedHandler::new(
+        forwarded_rx,
+        requests,
+        channels.broadcasts_tx,
+        broadcasts_rx,
+        service_rx,
+    )
 }

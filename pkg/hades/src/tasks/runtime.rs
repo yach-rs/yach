@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
 
 use aves::utils::database::connect_database;
 use chrono::Utc;
@@ -6,7 +7,7 @@ use serde_json::Value;
 use turso::{Connection, Row, transaction::TransactionBehavior};
 use uuid::Uuid;
 
-use crate::project::ResolvedWorkbooks;
+use crate::project::{CaptureTaskInput, ResolvedWorkbooks};
 use crate::ticket::TicketId;
 use crate::utils::database::open_local_db;
 
@@ -15,8 +16,8 @@ use super::catalog::validate_payload;
 use super::messages::{AddStageTaskInput, ListStageTasksInput, SetTaskProgressInput, TaskBroadcast};
 use super::seam::{AffixedSnapshot, SchemaSnapshot};
 use super::types::{
-    StagePlanSummary, StageTask, StageTaskDetail, StageTasks, TaskDependency, TaskError, TaskFieldKind, TaskId,
-    TaskKind, TaskPlanId, TaskPlanMode, TaskProgress,
+    StagePlanSummary, StageTask, StageTaskDetail, StageTasks, TaskCompleter, TaskDependency, TaskError, TaskFieldKind,
+    TaskId, TaskKind, TaskPlanId, TaskPlanMode, TaskProgress,
 };
 
 const PLAN: &str = include_str!("queries/runtime_plan.sql");
@@ -165,12 +166,29 @@ impl TaskActor {
     }
 
     pub(super) async fn set_task_progress(&self, input: SetTaskProgressInput) -> Result<StageTask, TaskError> {
+        self.set_task_progress_attributed(input, None).await
+    }
+
+    pub(super) async fn set_task_progress_attributed(
+        &self,
+        input: SetTaskProgressInput,
+        completer: Option<TaskCompleter>,
+    ) -> Result<StageTask, TaskError> {
         let database = open_local_db(&self.config_dir).await?;
         let mut connection = connect_database(&database).await?;
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
         let key = input.task_id.0.to_string();
+        let previous = if input.progress == TaskProgress::Completed {
+            let mut rows = tx.query(TASK, (key.as_str(),)).await?;
+            rows.next()
+                .await?
+                .map(|row| row.get::<String>(4))
+                .transpose()?
+        } else {
+            None
+        };
         let replacement = input.superseded_by.map(|id| id.0.to_string());
         if let Some(replacement) = replacement.as_deref() {
             if input.progress != TaskProgress::Cancelled {
@@ -206,9 +224,79 @@ impl TaskActor {
         tx.commit().await?;
         let _ = self
             .broadcasts
-            .send(TaskBroadcast::TasksChanged { ticket_id })
+            .send(TaskBroadcast::TasksChanged {
+                ticket_id: ticket_id.clone(),
+            })
             .await;
+        if input.progress == TaskProgress::Completed
+            && previous.as_deref() != Some(TaskProgress::Completed.as_str())
+            && let Err(error) = self
+                .capture_completed_task(&connection, &task, completer)
+                .await
+        {
+            tracing::warn!(%error, "task capture could not be admitted");
+        }
         Ok(task)
+    }
+
+    async fn capture_completed_task(
+        &self,
+        connection: &Connection,
+        task: &StageTask,
+        completer: Option<TaskCompleter>,
+    ) -> Result<(), TaskError> {
+        let Some(project) = self.project.as_ref().and_then(|reader| reader.get()) else {
+            return Ok(());
+        };
+        let mut rows = connection
+            .query(TASK_CONTEXT, (task.id.0.to_string(),))
+            .await?;
+        let Some(row) = rows.next().await? else { return Ok(()) };
+        let ticket_id = TicketId(row.get(7)?);
+        let stage_number = u32::try_from(row.get::<i64>(8)?).map_err(|_| TaskError::InvalidInput)?;
+        let review = row
+            .get::<Option<String>>(11)?
+            .map(|s| serde_json::from_str::<SchemaSnapshot>(&s))
+            .transpose()?;
+        drop(rows);
+        let schema = if let Some(review) = review {
+            Some(review)
+        } else {
+            let mut rows = connection
+                .query(PLAN, (ticket_id.0.as_str(), i64::from(stage_number)))
+                .await?;
+            let Some(row) = rows.next().await? else { return Ok(()) };
+            match task.kind {
+                TaskKind::Dynamic => row
+                    .get::<Option<String>>(2)?
+                    .map(|s| serde_json::from_str::<SchemaSnapshot>(&s))
+                    .transpose()?,
+                TaskKind::Affixed => row
+                    .get::<Option<String>>(3)?
+                    .map(|s| serde_json::from_str::<AffixedSnapshot>(&s))
+                    .transpose()?
+                    .map(|s| s.schema),
+            }
+        };
+        let Some(schema) = schema else { return Ok(()) };
+        let Some((paths, owners)) = capture_values(&schema, task) else {
+            return Ok(());
+        };
+        if let Err(error) = project
+            .capture_task(CaptureTaskInput {
+                ticket_id,
+                stage_number,
+                task_id: task.id,
+                paths,
+                subject: task.title.clone(),
+                owners,
+                completer,
+            })
+            .await
+        {
+            tracing::warn!(%error, "task capture could not be admitted");
+        }
+        Ok(())
     }
 
     /// Reads one task, its project and the workbook ids its Workbooks fields name.
@@ -443,4 +531,66 @@ impl TaskActor {
             updated_at: row.get(6)?,
         })
     }
+}
+
+/// Extract only designated paths and agent fields from the pinned schema.
+pub(super) fn capture_values(schema: &SchemaSnapshot, task: &StageTask) -> Option<(Vec<PathBuf>, Vec<String>)> {
+    let values = task
+        .payload
+        .get(schema.capture_field.as_ref()?)?
+        .as_array()?;
+    let paths: Vec<_> = values
+        .iter()
+        .filter_map(Value::as_str)
+        .map(capture_path)
+        .fold(Vec::new(), |mut paths, path| {
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+            paths
+        });
+    if paths.is_empty() {
+        return None;
+    }
+    let mut owners = Vec::new();
+    for field in schema
+        .fields
+        .iter()
+        .filter(|field| field.kind == TaskFieldKind::Agent)
+    {
+        if let Some(value) = task.payload.get(&field.name).and_then(Value::as_str)
+            && !owners.iter().any(|owner| owner == value)
+        {
+            owners.push(value.to_owned());
+        }
+    }
+    Some((paths, owners))
+}
+
+/// Resolve the viewer's line-qualified file references to whole-file paths.
+fn capture_path(reference: &str) -> PathBuf {
+    let reference = reference.trim().trim_matches('`');
+    for (path, suffix) in reference
+        .rsplit_once("#L")
+        .into_iter()
+        .chain(reference.rsplit_once(':'))
+    {
+        let mut bounds = suffix.split(['-', '–']);
+        let positive = |value: &str| {
+            value
+                .trim_start_matches('L')
+                .parse::<u32>()
+                .ok()
+                .filter(|line| *line > 0)
+        };
+        if let Some(first) = bounds.next().and_then(positive)
+            && let Some(last) = bounds.next().map_or(Some(first), positive)
+            && last >= first
+            && bounds.next().is_none()
+            && !path.is_empty()
+        {
+            return PathBuf::from(path);
+        }
+    }
+    PathBuf::from(reference)
 }

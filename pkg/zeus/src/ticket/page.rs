@@ -3,7 +3,7 @@ use std::{rc::Rc, sync::Arc};
 use aves::machine::MachineStatus;
 use corv::SessionLaunchConfig;
 use gpui::{
-    AnyElement, Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement, KeyDownEvent,
+    AnyElement, App, Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, ScrollHandle, Styled as _, Subscription, Window, div, prelude::*, px,
 };
 use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip};
@@ -18,7 +18,9 @@ use crate::components::sonya_bar::SonyaBar;
 use crate::components::task_workbooks::TaskWorkbookChoices;
 use hades::project::canvas::{CanvasBuiltins, CanvasSelection, CanvasSelectionKind, CanvasSurface};
 use hades::project::{EnsureMode, EnsureSonyaScopeSessionInput, SonyaScope, dispatch_ensure_sonya_scope_session};
-use hades::tasks::{ListStageTasksInput, SetTaskPayloadInput, dispatch_list_stage_tasks, dispatch_set_task_payload};
+use hades::tasks::{
+    ListStageTasksInput, SetTaskPayloadInput, TaskId, dispatch_list_stage_tasks, dispatch_set_task_payload,
+};
 use hades::ticket::{
     EntryStatus, LaunchCurrentStageInput, LaunchFailure, RenameStageInput, RenameTicketInput, SequenceDefinition,
     Ticket, TicketDetail, TicketEntry, TicketError, TicketId, TicketState, dispatch_launch_current_stage,
@@ -849,7 +851,38 @@ impl TicketPage {
         }
         let reading = self.reading.borrow().clone();
         let domains = self.domains.clone();
-        ViewerHost::open(self, source, reading, file_loader(domains), cx);
+        let weak = cx.weak_entity();
+        let open_task = Rc::new(move |stage, task, cx: &mut App| {
+            let _ = weak.update(cx, |page, cx| {
+                page.viewer.close();
+                page.open_linked_task(stage, task, cx);
+            });
+        });
+        ViewerHost::open(
+            self,
+            source,
+            reading,
+            file_loader(domains.clone()),
+            Some(crate::application::shell::services::attribution_loader(domains)),
+            Some(open_task),
+            cx,
+        );
+    }
+
+    /// Opens a task reference in the existing stage task detail.
+    fn open_linked_task(&mut self, stage: u32, task: TaskId, cx: &mut Context<Self>) {
+        self.open_tab(Tab::Flows, cx);
+        if self.shown_stage() != Some(stage) {
+            self.select(
+                Some(CanvasSelection {
+                    stage_number: stage as usize,
+                    kind: CanvasSelectionKind::Flow,
+                }),
+                cx,
+            );
+        }
+        self.tasks.open_linked(task);
+        cx.notify();
     }
 
     /// Binds the "Ask Sonya" bar to the project's Sonya; tickets have no Sonya of their own.

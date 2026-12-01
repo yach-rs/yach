@@ -397,6 +397,12 @@ pub(crate) async fn read(config_dir: &Path, delegation_id: Uuid) -> Result<Optio
             transfer_id: Uuid::parse_str(&transfer).map_err(|_| DelegationError::Invalid)?,
             descriptor: serde_json::from_str(&descriptor).map_err(ProjectError::from)?,
             terminal,
+            task_capture: row
+                .get::<Option<String>>(8)
+                .map_err(ProjectError::from)?
+                .map(|value| serde_json::from_str(&value))
+                .transpose()
+                .map_err(ProjectError::from)?,
         }),
         (Some(commit), Some(transfer), None)
             if commit.len() == 40

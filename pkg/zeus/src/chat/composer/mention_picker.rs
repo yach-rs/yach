@@ -52,9 +52,12 @@ impl MentionPicker {
     pub(super) fn new(input: &Entity<TextareaState>, cx: &mut Context<Composer>) -> Self {
         let input_watch = cx.observe(input, |composer: &mut Composer, input, cx| {
             let input = input.read(cx);
-            if composer.mentions.dismissed.as_ref().is_some_and(|(draft, caret)| {
-                draft.as_str() != input.value().as_ref() || *caret != input.cursor()
-            }) {
+            if composer
+                .mentions
+                .dismissed
+                .as_ref()
+                .is_some_and(|(draft, caret)| draft.as_str() != input.value().as_ref() || *caret != input.cursor())
+            {
                 composer.mentions.dismissed = None;
                 composer.mentions.selected = 0;
             }
@@ -101,7 +104,12 @@ impl Composer {
         let input = self.input.read(cx);
         let draft = input.value().to_string();
         let caret = input.cursor();
-        if self.mentions.dismissed.as_ref().is_some_and(|(text, offset)| text == &draft && *offset == caret) {
+        if self
+            .mentions
+            .dismissed
+            .as_ref()
+            .is_some_and(|(text, offset)| text == &draft && *offset == caret)
+        {
             return None;
         }
         let (_, query) = mention_query(&draft, caret)?;
@@ -234,7 +242,13 @@ impl Composer {
                     } else {
                         labels::MENTION_NO_MATCHES
                     };
-                    list = list.child(div().px_3().py_1().text_color(theme.muted_foreground).child(hint));
+                    list = list.child(
+                        div()
+                            .px_3()
+                            .py_1()
+                            .text_color(theme.muted_foreground)
+                            .child(hint),
+                    );
                 }
                 for (index, recipient) in rows.iter().enumerate() {
                     let recipient = recipient.clone();
@@ -445,10 +459,14 @@ mod tests {
         visual.run_until_parked();
         visual.update_window_entity(&composer, |composer, window, cx| {
             assert_eq!(composer.input.read(cx).value().as_ref(), "ask @");
-            composer.input.update(cx, |input, cx| input.replace("pr", window, cx));
+            composer
+                .input
+                .update(cx, |input, cx| input.replace("pr", window, cx));
         });
         visual.run_until_parked();
-        visual.update_window_entity(&composer, |composer, _, cx| composer.update_mention_recipients(vec![ticket()]));
+        visual.update_window_entity(&composer, |composer, _, _| {
+            composer.update_mention_recipients(vec![ticket()])
+        });
         visual.dispatch_keystroke(window, gpui::Keystroke::parse("enter").unwrap());
         visual.run_until_parked();
         visual.update_window_entity(&composer, |composer, _, cx| {

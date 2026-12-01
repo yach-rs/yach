@@ -92,28 +92,57 @@ async fn gallery_is_pinned_and_caps_filings_without_overwriting() {
     let (_directory, actor) = setup().await;
     let mut conn = connection(&actor).await;
     seed_ticket(&conn).await;
-    let schema = actor.save_workbook_schema(None, "Design".into(), vec![], Some(true)).await.unwrap();
+    let schema = actor
+        .save_workbook_schema(None, "Design".into(), vec![], Some(true))
+        .await
+        .unwrap();
     pin(&mut conn, &[schema.id]).await;
-    actor.save_workbook_schema(Some(schema.id), "Design".into(), vec![], Some(false)).await.unwrap();
+    actor
+        .save_workbook_schema(Some(schema.id), "Design".into(), vec![], Some(false))
+        .await
+        .unwrap();
     let ticket = TicketId("ticket".into());
     let origin = FilingAttribution {
-        ticket_id: ticket.clone(), stage_number: 1, session_id: "session".into(),
-        provider: "provider".into(), agent: "designer".into(),
+        ticket_id: ticket.clone(),
+        stage_number: 1,
+        session_id: "session".into(),
+        provider: "provider".into(),
+        agent: "designer".into(),
     };
     for index in 0..40 {
-        actor.store_gallery_image(origin.clone(), &format!("Comp {index}"), String::new(), vec![index]).await.unwrap();
+        actor
+            .store_gallery_image(origin.clone(), &format!("Comp {index}"), String::new(), vec![index])
+            .await
+            .unwrap();
     }
-    assert!(matches!(actor.store_gallery_image(origin, "One more", String::new(), vec![99]).await, Err(DocumentsError::GalleryFull)));
+    assert!(matches!(
+        actor
+            .store_gallery_image(origin, "One more", String::new(), vec![99])
+            .await,
+        Err(DocumentsError::GalleryFull)
+    ));
     let bundle = actor.get_ticket_bundle(ticket.clone()).await.unwrap();
     assert!(bundle.has_gallery);
     assert_eq!(bundle.gallery.len(), 40);
-    let first = bundle.gallery.iter().find(|image| image.label == "Comp 0").unwrap();
+    let first = bundle
+        .gallery
+        .iter()
+        .find(|image| image.label == "Comp 0")
+        .unwrap();
     assert_eq!(first.filer_agent, "designer");
     assert_eq!(first.stage_number, 1);
     let id = first.id;
     assert_eq!(actor.gallery_png(&ticket, id).await.unwrap(), vec![0]);
-    assert!(matches!(actor.gallery_png(&TicketId("another-ticket".into()), id).await, Err(DocumentsError::GalleryUnavailable)));
-    let (documents, images) = actor.resolve_ticket_workbook(ticket, vec![bundle.workbook_id.unwrap()]).await.unwrap();
+    assert!(matches!(
+        actor
+            .gallery_png(&TicketId("another-ticket".into()), id)
+            .await,
+        Err(DocumentsError::GalleryUnavailable)
+    ));
+    let (documents, images) = actor
+        .resolve_ticket_workbook(ticket, vec![bundle.workbook_id.unwrap()])
+        .await
+        .unwrap();
     assert!(documents.is_empty());
     assert_eq!(images.len(), 40);
 }
@@ -125,13 +154,15 @@ async fn pinned_slots_are_ordered_and_immutable_after_catalog_changes() {
     second.enabled = false;
     second.description = "Plan details".into();
     second.repeats = true;
-    let schema = actor.save_workbook_schema(None, "Original".into(), vec![slot("requirements"), second], None)
+    let schema = actor
+        .save_workbook_schema(None, "Original".into(), vec![slot("requirements"), second], None)
         .await
         .unwrap();
     let mut conn = connection(&actor).await;
     seed_ticket(&conn).await;
     pin(&mut conn, &[schema.id]).await;
-    actor.save_workbook_schema(Some(schema.id), "Original".into(), vec![slot("changed")], None)
+    actor
+        .save_workbook_schema(Some(schema.id), "Original".into(), vec![slot("changed")], None)
         .await
         .unwrap();
     assert_eq!(
@@ -164,7 +195,8 @@ async fn missing_schema_is_unavailable() {
 #[tokio::test]
 async fn malformed_slots_are_unavailable() {
     let (_directory, actor) = setup().await;
-    let schema = actor.save_workbook_schema(None, "Schema".into(), vec![slot("plan")], None)
+    let schema = actor
+        .save_workbook_schema(None, "Schema".into(), vec![slot("plan")], None)
         .await
         .unwrap();
     let mut conn = connection(&actor).await;
@@ -223,10 +255,12 @@ async fn legacy_ticket_is_not_retroactively_pinned() {
 #[tokio::test]
 async fn revisions_are_append_only() {
     let (_directory, actor) = setup().await;
-    let first = actor.save_workbook_schema(None, "Planning".into(), vec![slot("requirements")], None)
+    let first = actor
+        .save_workbook_schema(None, "Planning".into(), vec![slot("requirements")], None)
         .await
         .unwrap();
-    let second = actor.save_workbook_schema(Some(first.id), "Planning".into(), vec![slot("plan")], None)
+    let second = actor
+        .save_workbook_schema(Some(first.id), "Planning".into(), vec![slot("plan")], None)
         .await
         .unwrap();
     let (head, revisions) = actor.get_workbook_schema(first.id).await.unwrap();
@@ -261,7 +295,9 @@ async fn validates_kinds_and_names() {
         Err(DocumentsError::DuplicateEntryKind)
     ));
     assert!(matches!(
-        actor.save_workbook_schema(None, "  ".into(), vec![], None).await,
+        actor
+            .save_workbook_schema(None, "  ".into(), vec![], None)
+            .await,
         Err(DocumentsError::WorkbookNameEmpty)
     ));
 }
@@ -331,9 +367,17 @@ fn only_the_attributed_gallery_operations_are_published() {
         "documents.exportTicketGalleryImage",
         "documents.exportTicketGallery",
     ] {
-        assert!(descriptors.iter().any(|operation| operation.qualified_operation == name));
+        assert!(
+            descriptors
+                .iter()
+                .any(|operation| operation.qualified_operation == name)
+        );
     }
-    assert!(!descriptors.iter().any(|operation| operation.qualified_operation == "documents.openTicketGalleryImage"));
+    assert!(
+        !descriptors
+            .iter()
+            .any(|operation| operation.qualified_operation == "documents.openTicketGalleryImage")
+    );
 }
 
 #[tokio::test]
@@ -443,7 +487,8 @@ fn filing_origin() -> crate::documents::types::FilingAttribution {
 async fn prepare_filing(actor: &DocumentsActor, repeats: bool) {
     let mut value = slot("plan");
     value.repeats = repeats;
-    let schema = actor.save_workbook_schema(None, "Filing".into(), vec![value], None)
+    let schema = actor
+        .save_workbook_schema(None, "Filing".into(), vec![value], None)
         .await
         .unwrap();
     let mut conn = connection(actor).await;

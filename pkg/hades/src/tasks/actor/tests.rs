@@ -11,11 +11,11 @@ use crate::tasks::messages::{
     SetTaskProgressInput, SetTaskSchemaAttachmentsInput, TaskBroadcast,
 };
 use crate::tasks::seam::{
-    attach_stage_tasks, detach_stage_tasks, reset_stage_tasks, restore_stage_tasks, take_stage_tasks,
+    SchemaSnapshot, attach_stage_tasks, detach_stage_tasks, reset_stage_tasks, restore_stage_tasks, take_stage_tasks,
 };
 use crate::tasks::types::{
-    StageTaskSetup, TaskEntryDependency, TaskEntryId, TaskError, TaskField, TaskFieldKind, TaskId, TaskList,
-    TaskListEntry, TaskListId, TaskPlanId, TaskProgress, TaskSchema, TaskSetupIssue, TaskValidationCode,
+    StageTaskSetup, StageTasks, TaskEntryDependency, TaskEntryId, TaskError, TaskField, TaskFieldKind, TaskId,
+    TaskList, TaskListEntry, TaskListId, TaskPlanId, TaskProgress, TaskSchema, TaskSetupIssue, TaskValidationCode,
 };
 use crate::ticket::{ProjectId, TicketId};
 use crate::utils::database::open_local_db;
@@ -31,6 +31,72 @@ fn field() -> TaskField {
 
 fn payload() -> BTreeMap<String, Value> {
     BTreeMap::from([("detail".to_string(), json!("value"))])
+}
+
+#[test]
+fn capture_values_follow_the_pinned_designation_and_all_agent_fields() {
+    use crate::tasks::runtime::capture_values;
+    use crate::tasks::types::{StageTask, TaskKind, TaskSchemaId};
+    let mut schema = SchemaSnapshot {
+        schema_id: TaskSchemaId(Uuid::new_v4()),
+        revision: 1,
+        fields: vec![
+            TaskField {
+                name: "first".into(),
+                kind: TaskFieldKind::Agent,
+                required: false,
+            },
+            TaskField {
+                name: "second".into(),
+                kind: TaskFieldKind::Agent,
+                required: false,
+            },
+            TaskField {
+                name: "third".into(),
+                kind: TaskFieldKind::Agent,
+                required: false,
+            },
+        ],
+        document: json!({}),
+        capture_field: Some("files".into()),
+    };
+    let mut task = StageTask {
+        id: TaskId(Uuid::new_v4()),
+        kind: TaskKind::Dynamic,
+        title: "work".into(),
+        payload: BTreeMap::from([
+            (
+                "files".into(),
+                json!(["src/a#L1", "`src/b:3-9`", "src/a:1", "src/b#L3-L9"]),
+            ),
+            ("first".into(), json!("alice")),
+            ("second".into(), json!("bob")),
+            ("third".into(), json!("alice")),
+        ]),
+        progress: TaskProgress::Completed,
+        superseded_by: None,
+        created_at: 0,
+        updated_at: 0,
+    };
+    let (paths, owners) = capture_values(&schema, &task).unwrap();
+    assert_eq!(
+        paths,
+        [std::path::PathBuf::from("src/a"), std::path::PathBuf::from("src/b")]
+    );
+    assert_eq!(owners, ["alice", "bob"]);
+    task.payload.insert(
+        "files".into(),
+        json!(["src/c#L2–L4", "src/d:0", "src/e:9-3", "src/f:1-2-3"]),
+    );
+    let (paths, _) = capture_values(&schema, &task).unwrap();
+    assert_eq!(
+        paths,
+        ["src/c", "src/d:0", "src/e:9-3", "src/f:1-2-3"].map(std::path::PathBuf::from)
+    );
+    task.payload.insert("files".into(), json!([]));
+    assert!(capture_values(&schema, &task).is_none());
+    schema.capture_field = None;
+    assert!(capture_values(&schema, &task).is_none());
 }
 
 fn entry(title: &str) -> TaskListEntry {
@@ -56,6 +122,273 @@ async fn setup() -> (tempfile::TempDir, TaskActor, mpsc::Receiver<TaskBroadcast>
     (dir, actor, receiver)
 }
 
+#[tokio::test]
+async fn completion_capture_is_admitted_once_and_failure_is_silent() {
+    use crate::project::{ProjectError, ProjectRequestPayload, ProjectResponse, recording_test_service};
+    use crate::tasks::types::TaskCompleter;
+    use aves::runtime::ServiceReader;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    let (_dir, actor, _events) = setup().await;
+    let (service, mut requests) = recording_test_service();
+    let actor = actor.with_project(ServiceReader::from_published_test_service(service));
+    seed(&actor).await;
+    let schema = actor
+        .save_task_schema(SaveTaskSchemaInput {
+            id: None,
+            name: "Capture".into(),
+            fields: vec![
+                TaskField {
+                    name: "files".into(),
+                    kind: TaskFieldKind::FileList,
+                    required: false,
+                },
+                TaskField {
+                    name: "owner".into(),
+                    kind: TaskFieldKind::Agent,
+                    required: false,
+                },
+                TaskField {
+                    name: "other".into(),
+                    kind: TaskFieldKind::Agent,
+                    required: false,
+                },
+            ],
+        })
+        .await
+        .unwrap();
+    attach_schema(&actor, &schema).await;
+    let setup = StageTaskSetup::Dynamic { schema_id: schema.id };
+    attach(&actor, 2, &setup).await;
+    actor
+        .set_capture_field(schema.id, Some("files".into()))
+        .await
+        .unwrap();
+    attach(&actor, 1, &setup).await;
+    let plan = read_stage(&actor, 1).await.plan.unwrap().plan_id;
+    let no_capture_plan = read_stage(&actor, 2).await.plan.unwrap().plan_id;
+    let create = |stage, plan_id, files| AddStageTaskInput {
+        ticket_id: ticket(),
+        stage_number: stage,
+        plan_id,
+        title: "Capture subject".into(),
+        payload: BTreeMap::from([
+            ("files".into(), files),
+            ("owner".into(), json!("alice")),
+            ("other".into(), json!("alice")),
+        ]),
+        depends_on: vec![],
+    };
+    let task = actor
+        .add_stage_task(create(1, plan, json!(["src/a.rs#L1", "src/b.rs:3-9", "src/a.rs:2"])))
+        .await
+        .unwrap();
+    let empty = actor
+        .add_stage_task(create(1, plan, json!([])))
+        .await
+        .unwrap();
+    let undesignated = actor
+        .add_stage_task(create(2, no_capture_plan, json!(["src/a.rs"])))
+        .await
+        .unwrap();
+    let failed = actor
+        .add_stage_task(create(1, plan, json!(["src/a.rs"])))
+        .await
+        .unwrap();
+    let complete = |task_id| SetTaskProgressInput {
+        task_id,
+        progress: TaskProgress::Completed,
+        superseded_by: None,
+    };
+    let completer = TaskCompleter {
+        provider: "provider".into(),
+        agent_name: "agent".into(),
+        session_id: "session".into(),
+    };
+    let respond = async {
+        let request = tokio::time::timeout(Duration::from_secs(2), requests.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match request.payload {
+            ProjectRequestPayload::CaptureTask {
+                ticket_id,
+                stage_number,
+                task_id,
+                paths,
+                subject,
+                owners,
+                completer,
+            } => {
+                assert_eq!(ticket_id, ticket());
+                assert_eq!(stage_number, 1);
+                assert_eq!(task_id, task.id);
+                assert_eq!(paths, [PathBuf::from("src/a.rs"), PathBuf::from("src/b.rs")]);
+                assert_eq!(subject, "Capture subject");
+                assert_eq!(owners, ["alice"]);
+                let completer = completer.unwrap();
+                assert_eq!(
+                    (
+                        completer.provider.as_str(),
+                        completer.agent_name.as_str(),
+                        completer.session_id.as_str()
+                    ),
+                    ("provider", "agent", "session")
+                );
+            }
+            _ => panic!("expected capture request"),
+        }
+        request
+            .reply_to
+            .send(Ok(ProjectResponse::TaskCaptureAdmitted))
+            .unwrap();
+    };
+    let (result, ()) = tokio::join!(
+        actor.set_task_progress_attributed(complete(task.id), Some(completer)),
+        respond
+    );
+    assert_eq!(result.unwrap().progress, TaskProgress::Completed);
+    for id in [task.id, empty.id, undesignated.id] {
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), actor.set_task_progress(complete(id)))
+                .await
+                .unwrap()
+                .unwrap()
+                .progress,
+            TaskProgress::Completed
+        );
+        assert!(requests.try_recv().is_err());
+    }
+    let respond_failure = async {
+        let request = tokio::time::timeout(Duration::from_secs(2), requests.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(request.payload, ProjectRequestPayload::CaptureTask { task_id, .. } if task_id == failed.id));
+        request.reply_to.send(Err(ProjectError::NotFound)).unwrap();
+    };
+    let (result, ()) = tokio::join!(actor.set_task_progress(complete(failed.id)), respond_failure);
+    assert_eq!(result.unwrap().progress, TaskProgress::Completed);
+}
+
+#[tokio::test]
+async fn completion_forward_resolves_identity_and_passes_other_requests_through() {
+    use crate::tasks::capture_ingress::forward;
+    use crate::tasks::messages::{TaskRequest, TaskRequestPayload};
+    use aves::auth::{AuthProjection, MachineIssuerId};
+    use aves::runtime::ServiceReader;
+    use corv::{DiscussError, DiscussIdentityService, ResolveSessionIdentityInput, SessionIdentityResolvedOutput};
+    use std::sync::Arc;
+    use tokio::sync::oneshot;
+
+    struct Identity {
+        reject: bool,
+    }
+    #[async_trait::async_trait]
+    impl DiscussIdentityService for Identity {
+        async fn resolve_session_identity(
+            &self,
+            input: ResolveSessionIdentityInput,
+        ) -> Result<SessionIdentityResolvedOutput, DiscussError> {
+            assert_eq!(input.subject, "verified-subject");
+            if self.reject {
+                return Err(DiscussError::SessionIdentityUnknown);
+            }
+            Ok(SessionIdentityResolvedOutput {
+                discuss_session_id: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+                agent_provider: "provider".into(),
+                agent_name: "agent".into(),
+                node_execution_id: None,
+            })
+        }
+    }
+    for reject in [false, true] {
+        let (sender, receiver) = mpsc::channel(4);
+        let (forwarded, mut passed) = mpsc::channel(4);
+        let (actor, mut attributed) = mpsc::channel(4);
+        let identity: ServiceReader<dyn DiscussIdentityService> =
+            ServiceReader::from_published_test_service(Arc::new(Identity { reject }));
+        let worker = tokio::spawn(forward(receiver, forwarded, actor, identity));
+        let projection = || {
+            AuthProjection::new(
+                MachineIssuerId::from(iroh::SecretKey::from_bytes(&[1; 32]).public()),
+                "verified-subject".into(),
+                Vec::new(),
+            )
+        };
+        let id = TaskId(Uuid::new_v4());
+        let (reply_to, _reply) = oneshot::channel();
+        sender
+            .send((
+                TaskRequest {
+                    payload: TaskRequestPayload::SetTaskProgress {
+                        task_id: id,
+                        progress: TaskProgress::Completed,
+                        superseded_by: None,
+                    },
+                    reply_to,
+                },
+                projection(),
+            ))
+            .await
+            .unwrap();
+        let request = attributed.recv().await.unwrap();
+        let TaskRequestPayload::AttributedCompletion { task_id, completer, .. } = request.payload else {
+            panic!("expected attributed completion")
+        };
+        assert_eq!(task_id, id);
+        if reject {
+            assert!(completer.is_none());
+        } else {
+            let completer = completer.unwrap();
+            assert_eq!(
+                (
+                    completer.provider.as_str(),
+                    completer.agent_name.as_str(),
+                    completer.session_id.as_str()
+                ),
+                ("provider", "agent", "00000000-0000-4000-8000-000000000001")
+            );
+        }
+        let (reply_to, _reply) = oneshot::channel();
+        sender
+            .send((
+                TaskRequest {
+                    payload: TaskRequestPayload::SetTaskProgress {
+                        task_id: id,
+                        progress: TaskProgress::Claimed,
+                        superseded_by: None,
+                    },
+                    reply_to,
+                },
+                projection(),
+            ))
+            .await
+            .unwrap();
+        let (request, auth) = passed.recv().await.unwrap();
+        assert!(
+            matches!(request.payload, TaskRequestPayload::SetTaskProgress { task_id, progress: TaskProgress::Claimed, superseded_by: None } if task_id == id)
+        );
+        assert_eq!(auth.sub, "verified-subject");
+        let (reply_to, _reply) = oneshot::channel();
+        sender
+            .send((
+                TaskRequest {
+                    payload: TaskRequestPayload::GetStageTask { task_id: id },
+                    reply_to,
+                },
+                projection(),
+            ))
+            .await
+            .unwrap();
+        let (request, _) = passed.recv().await.unwrap();
+        assert!(matches!(request.payload, TaskRequestPayload::GetStageTask { task_id } if task_id == id));
+        drop(sender);
+        worker.await.unwrap();
+    }
+}
+
 async fn schema(actor: &TaskActor) -> TaskSchema {
     actor
         .save_task_schema(SaveTaskSchemaInput {
@@ -65,6 +398,93 @@ async fn schema(actor: &TaskActor) -> TaskSchema {
         })
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn capture_designation_is_validated_and_revision_specific() {
+    let (_dir, actor, _receiver) = setup().await;
+    let files = TaskField {
+        name: "files".into(),
+        kind: TaskFieldKind::FileList,
+        required: false,
+    };
+    let first = actor
+        .save_task_schema(SaveTaskSchemaInput {
+            id: None,
+            name: "Capture".into(),
+            fields: vec![field(), files.clone()],
+        })
+        .await
+        .unwrap();
+    for invalid in ["missing", "detail"] {
+        assert!(matches!(
+            actor
+                .set_capture_field(first.id, Some(invalid.into()))
+                .await,
+            Err(TaskError::CaptureFieldInvalid)
+        ));
+    }
+    actor
+        .set_capture_field(first.id, Some("files".into()))
+        .await
+        .unwrap();
+    assert_eq!(actor.capture_fields().await.unwrap()[0].revision, first.revision);
+    attach_schema(&actor, &first).await;
+    seed(&actor).await;
+    let setup = StageTaskSetup::Dynamic { schema_id: first.id };
+    attach(&actor, 1, &setup).await;
+    let second = actor
+        .save_task_schema(SaveTaskSchemaInput {
+            id: Some(first.id),
+            name: "Capture".into(),
+            fields: vec![files],
+        })
+        .await
+        .unwrap();
+    assert!(actor.capture_fields().await.unwrap().is_empty());
+    attach(&actor, 2, &setup).await;
+    let db = open_local_db(&actor.config_dir).await.unwrap();
+    let conn = connect_database(&db).await.unwrap();
+    let mut rows = conn
+        .query(
+            "SELECT dynamic_schema FROM todo_stage_plans WHERE ticket_id = 'ticket' ORDER BY stage_number",
+            (),
+        )
+        .await
+        .unwrap();
+    let first_snapshot: Value = serde_json::from_str(
+        &rows
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap(),
+    )
+    .unwrap();
+    let second_snapshot: Value = serde_json::from_str(
+        &rows
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(first_snapshot["capture_field"], "files");
+    assert!(second_snapshot["capture_field"].is_null());
+    let mut legacy = first_snapshot;
+    legacy.as_object_mut().unwrap().remove("capture_field");
+    let legacy: SchemaSnapshot = serde_json::from_value(legacy).unwrap();
+    assert!(legacy.capture_field.is_none());
+    drop(rows);
+    actor
+        .set_capture_field(second.id, Some("files".into()))
+        .await
+        .unwrap();
+    actor.set_capture_field(second.id, None).await.unwrap();
+    assert!(actor.capture_fields().await.unwrap().is_empty());
 }
 
 async fn attach_schema(actor: &TaskActor, schema: &TaskSchema) {
@@ -116,7 +536,7 @@ async fn attach(actor: &TaskActor, stage: u32, setup: &StageTaskSetup) {
     tx.commit().await.unwrap();
 }
 
-async fn read_stage(actor: &TaskActor, stage: u32) -> crate::tasks::types::StageTasks {
+async fn read_stage(actor: &TaskActor, stage: u32) -> StageTasks {
     actor
         .list_stage_tasks(ListStageTasksInput {
             ticket_id: ticket(),

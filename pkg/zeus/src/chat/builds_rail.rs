@@ -259,7 +259,9 @@ impl BuildsRail {
         self.cancel_failed = None;
         let service = self.domains.ticket.clone();
         let task = self.domains.runtime.spawn(async move {
-            service.cancel_build_run(CancelBuildRunInput { run_id }).await
+            service
+                .cancel_build_run(CancelBuildRunInput { run_id })
+                .await
         });
         cx.spawn(async move |weak, cx| {
             if !matches!(task.await, Ok(Ok(_))) {
@@ -271,7 +273,8 @@ impl BuildsRail {
                     cx.notify();
                 });
             }
-        }).detach();
+        })
+        .detach();
         cx.notify();
     }
 
@@ -380,7 +383,10 @@ impl BuildsRail {
             BuildRunState::Failed => labels::BUILD_FAILED,
         };
         let mut status = vec![state.to_owned()];
-        if let Some(failure) = run.failure_category.filter(|failure| *failure != BuildFailure::Cancelled) {
+        if let Some(failure) = run
+            .failure_category
+            .filter(|failure| *failure != BuildFailure::Cancelled)
+        {
             status.push(labels::build_failure(failure).to_owned());
         }
         let tab = self
@@ -430,17 +436,17 @@ impl BuildsRail {
             );
         }
         view.child(status_row.render(cx))
-        .when(running && self.cancel_failed == Some(run.run_id), |view| {
-            view.child(rail_empty(labels::BUILD_CANCEL_FAILED, cx))
-        })
-        .child(switch)
-        .when(self.logs.unavailable, |view| {
-            view.child(rail_empty(labels::BUILD_LOGS_UNAVAILABLE, cx))
-        })
-        .when(self.logs.watch_failed, |view| {
-            view.child(rail_empty(labels::BUILD_LOG_WATCH_FAILED, cx))
-        })
-        .child(log)
+            .when(running && self.cancel_failed == Some(run.run_id), |view| {
+                view.child(rail_empty(labels::BUILD_CANCEL_FAILED, cx))
+            })
+            .child(switch)
+            .when(self.logs.unavailable, |view| {
+                view.child(rail_empty(labels::BUILD_LOGS_UNAVAILABLE, cx))
+            })
+            .when(self.logs.watch_failed, |view| {
+                view.child(rail_empty(labels::BUILD_LOG_WATCH_FAILED, cx))
+            })
+            .child(log)
     }
 }
 

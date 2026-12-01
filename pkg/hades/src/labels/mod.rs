@@ -4,3 +4,5 @@ pub(crate) mod project;
 pub(crate) mod reviews;
 pub(crate) mod ticket;
 pub(crate) mod user;
+
+pub(crate) const TASK_CAPTURE_FIELD_INVALID: &str = "The capture field must be an existing file list.";

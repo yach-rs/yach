@@ -37,6 +37,8 @@ pub(super) struct SchemaSnapshot {
     pub(super) revision: i64,
     pub(super) fields: Vec<TaskField>,
     pub(super) document: Value,
+    #[serde(default)]
+    pub(super) capture_field: Option<String>,
 }
 
 /// The immutable authored list and its pinned schema.
@@ -91,6 +93,7 @@ async fn schema_revision(
         revision,
         fields: serde_json::from_str(&row.get::<String>(0)?)?,
         document: serde_json::from_str(&row.get::<String>(1)?)?,
+        capture_field: row.get(2)?,
     }))
 }
 

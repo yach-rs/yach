@@ -158,7 +158,9 @@ impl SetupEditor {
     }
 
     fn pending(&self) -> impl Iterator<Item = &WorkspaceSetupCommand> {
-        self.commands.iter().filter(|command| command.hook != SetupHook::Background && !command.approved)
+        self.commands
+            .iter()
+            .filter(|command| command.hook != SetupHook::Background && !command.approved)
     }
 }
 

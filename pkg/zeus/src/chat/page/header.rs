@@ -29,7 +29,7 @@ use {
 
 /// The project and ticket a saved session works on.
 #[derive(Clone)]
-pub(super) struct SessionLink {
+pub(in crate::chat) struct SessionLink {
     label: String,
     project_name: String,
     view: TicketReadView,
@@ -38,20 +38,20 @@ pub(super) struct SessionLink {
 }
 
 impl SessionLink {
-    pub(super) fn ticket(&self) -> &Ticket {
+    pub(in crate::chat) fn ticket(&self) -> &Ticket {
         &self.view.ticket
     }
 
-    pub(super) fn project_name(&self) -> &str {
+    pub(in crate::chat) fn project_name(&self) -> &str {
         &self.project_name
     }
 
-    pub(super) fn view(&self) -> &TicketReadView {
+    pub(in crate::chat) fn view(&self) -> &TicketReadView {
         &self.view
     }
 
     /// Where this session sits on the ticket's track: its own entry, else the ticket's current stage.
-    pub(super) fn here(&self) -> Option<usize> {
+    pub(in crate::chat) fn here(&self) -> Option<usize> {
         self.entry.or_else(|| {
             self.view
                 .ticket
@@ -63,7 +63,7 @@ impl SessionLink {
 
     /// The entry index whose gate this session's Approve opens: its own stage, when that is the ticket's
     /// current stage, or the current stage for the ticket's Sonya conversation.
-    pub(super) fn approvable_entry(&self) -> Option<usize> {
+    pub(in crate::chat) fn approvable_entry(&self) -> Option<usize> {
         let current = self
             .view
             .ticket
@@ -83,19 +83,32 @@ pub(super) fn session_links(tickets: Vec<StoredTicket>) -> HashMap<DiscussSessio
         let view = ticket.view;
         let label = labels::session_link(&view.project_name, &view.ticket.title);
         for (index, entry) in view.ticket.entries.iter().enumerate() {
-            let recovery = ticket.detail.as_ref().and_then(|detail| detail.stages.as_ref())
-                .and_then(|stages| stages.iter().find(|facts| facts.stage_number == entry.stage_number));
+            let recovery = ticket
+                .detail
+                .as_ref()
+                .and_then(|detail| detail.stages.as_ref())
+                .and_then(|stages| {
+                    stages
+                        .iter()
+                        .find(|facts| facts.stage_number == entry.stage_number)
+                });
             for session in [
                 entry.session_id,
                 recovery.and_then(|facts| facts.merge_back_session_id),
                 recovery.and_then(|facts| facts.merge_back_automated_session_id),
-            ].into_iter().flatten() {
-                links.insert(session, SessionLink {
-                    label: label.clone(),
-                    project_name: view.project_name.clone(),
-                    view: view.clone(),
-                    entry: Some(index),
-                });
+            ]
+            .into_iter()
+            .flatten()
+            {
+                links.insert(
+                    session,
+                    SessionLink {
+                        label: label.clone(),
+                        project_name: view.project_name.clone(),
+                        view: view.clone(),
+                        entry: Some(index),
+                    },
+                );
             }
         }
     }
@@ -306,7 +319,7 @@ fn menu_item(id: &'static str, label: &'static str, icon: Option<IconName>, cx: 
 }
 
 impl ChatPage {
-    pub(super) fn follow_reading(
+    pub(in crate::chat) fn follow_reading(
         mut receiver: tokio::sync::watch::Receiver<super::AssistantReadingSettings>,
         cx: &mut Context<Self>,
     ) -> gpui::Task<()> {

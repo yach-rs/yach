@@ -151,9 +151,12 @@ fn verify_result_file(project_root: &Path, git_dir: &Path, attempt_id: &str) -> 
     repo.find_commit(commit)
         .map_err(|_| WorkspaceError::MergeBackObjectMissing)?;
     let name = ["refs/heads/", context.destination_branch.as_str()].concat();
-    if git_dir == repo.git_dir() && (repo.state().is_some()
-        || !repo.head_name().map_err(|error| WorkspaceError::Jj(Box::new(error)))?
-            .is_some_and(|head| head.as_bstr() == name.as_str()))
+    if git_dir == repo.git_dir()
+        && (repo.state().is_some()
+            || !repo
+                .head_name()
+                .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
+                .is_some_and(|head| head.as_bstr() == name.as_str()))
     {
         return Err(WorkspaceError::MergeBackResultInvalid);
     }
@@ -236,9 +239,14 @@ pub(in crate::project) fn cleanup(
         .map_err(|error| ProjectError::BranchGit(Box::new(error)))?;
     let mut repo = gix::open(project_root).map_err(|error| ProjectError::BranchGit(Box::new(error)))?;
     let legacy = input.managed_parent != project_root;
-    let old_worktree = legacy.then(|| owned_worktree(project_root, &input.managed_parent, input.worktree_id)).transpose()?;
-    if !legacy && repo.head_name().map_err(|error| ProjectError::BranchGit(Box::new(error)))?
-        .is_some_and(|head| head.as_bstr() == name.as_str())
+    let old_worktree = legacy
+        .then(|| owned_worktree(project_root, &input.managed_parent, input.worktree_id))
+        .transpose()?;
+    if !legacy
+        && repo
+            .head_name()
+            .map_err(|error| ProjectError::BranchGit(Box::new(error)))?
+            .is_some_and(|head| head.as_bstr() == name.as_str())
     {
         return Err(ProjectError::BranchProtected);
     }
@@ -249,7 +257,9 @@ pub(in crate::project) fn cleanup(
         tokio::runtime::Handle::current().block_on(super::hook_release::remove_execution_root(&worktree))?;
     } else {
         let path = repo.git_dir().join(CONTEXT_FILE);
-        if std::fs::read(&path).ok().and_then(|bytes| serde_json::from_slice::<MergeBackContext>(&bytes).ok())
+        if std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<MergeBackContext>(&bytes).ok())
             .is_some_and(|context| context.phase_ref == branch && context.worktree_path == project_root)
         {
             std::fs::remove_file(&path).map_err(|source| WorkspaceError::WorkspaceIo { path, source })?;
@@ -309,20 +319,24 @@ pub(in crate::project) fn prepare(
     input: PrepareMergeBackWorktreeInput,
 ) -> Result<ProjectResponse, ProjectError> {
     static PREPARE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = PREPARE.lock().map_err(|_| WorkspaceError::LandingHandoffUnavailable)?;
+    let _guard = PREPARE
+        .lock()
+        .map_err(|_| WorkspaceError::LandingHandoffUnavailable)?;
     if !super::git_reads::supported_root(root) {
         return Err(WorkspaceError::CommitBackProjectInvalid.into());
     }
-    let repo = gix::open::Options::isolated().open(root)
-        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?.to_thread_local();
+    let repo = gix::open::Options::isolated()
+        .open(root)
+        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
+        .to_thread_local();
     let phase = phase_ref(&input.ticket_id, input.stage_number).ok_or(WorkspaceError::CommitBackRefInvalid)?;
     let phase_oid = merge_back_branch_tip(&repo, &phase)?.ok_or(WorkspaceError::CommitBackRefInvalid)?;
     let git_dir = repo.git_dir();
     let path = git_dir.join(CONTEXT_FILE);
     let previous = match std::fs::read(&path) {
         Ok(bytes) => {
-            let context: MergeBackContext = serde_json::from_slice(&bytes)
-                .map_err(|_| WorkspaceError::MergeBackResultInvalid)?;
+            let context: MergeBackContext =
+                serde_json::from_slice(&bytes).map_err(|_| WorkspaceError::MergeBackResultInvalid)?;
             if context.phase_ref != phase || context.worktree_path != root {
                 return Err(WorkspaceError::MergeBackStaleAttempt.into());
             }
@@ -331,12 +345,20 @@ pub(in crate::project) fn prepare(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(source) => return Err(WorkspaceError::WorkspaceIo { path, source }.into()),
     };
-    let destination = input.destination_override.as_deref()
-        .or_else(|| previous.as_ref().map(|context| context.destination_branch.as_str()))
+    let destination = input
+        .destination_override
+        .as_deref()
+        .or_else(|| {
+            previous
+                .as_ref()
+                .map(|context| context.destination_branch.as_str())
+        })
         .or(input.recorded_takeoff_branch.as_deref())
         .or(checked_out.as_deref())
         .ok_or(WorkspaceError::MergeBackDestinationMissing)?;
-    let destination = destination.strip_prefix("refs/heads/").unwrap_or(destination);
+    let destination = destination
+        .strip_prefix("refs/heads/")
+        .unwrap_or(destination);
     if destination == phase {
         return Err(WorkspaceError::MergeBackDestinationMissing.into());
     }
@@ -347,16 +369,18 @@ pub(in crate::project) fn prepare(
     })?;
     let full = ["refs/heads/", &phase].concat();
     let on_phase = checked_out.as_deref() == Some(full.as_str());
-    let rebasing_phase = ["rebase-merge/head-name", "rebase-apply/head-name"].iter().any(|file| {
-        std::fs::read_to_string(git_dir.join(file)).is_ok_and(|head| head.trim() == full)
-    });
+    let rebasing_phase = ["rebase-merge/head-name", "rebase-apply/head-name"]
+        .iter()
+        .any(|file| std::fs::read_to_string(git_dir.join(file)).is_ok_and(|head| head.trim() == full));
     let resuming = previous.is_some() && (rebasing_phase || (on_phase && repo.state().is_none()));
     if !resuming {
         if !clean || repo.state().is_some() {
             return Err(ProjectError::BranchDirty);
         }
         if !on_phase {
-            let name = full.try_into().map_err(|_| WorkspaceError::CommitBackRefInvalid)?;
+            let name = full
+                .try_into()
+                .map_err(|_| WorkspaceError::CommitBackRefInvalid)?;
             super::super::branches::check_out(root, name, &phase)?;
         }
     }

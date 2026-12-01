@@ -30,6 +30,61 @@ use crate::ticket::{ProjectId, TicketError, TicketId};
 use crate::user::UserError;
 use crate::utils::error::YachError;
 
+/// Verified agent identity recorded when a task is completed.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct CaptureCompleter {
+    pub provider: String,
+    pub agent_name: String,
+    pub session_id: String,
+}
+
+/// Immutable execution and commit that supplied a viewer's landed snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LandedSnapshotBinding {
+    /// The execution whose landing supplied the file.
+    #[schemars(with = "String")]
+    pub execution_id: FlowExecutionId,
+    /// The landed Git commit containing the file.
+    pub landed_commit_id: String,
+}
+
+/// Attribution of one zero-based snapshot line, when its origin is known.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LandedLineAttribution {
+    pub line: usize,
+    pub stage_number: u32,
+    pub task_id: Option<String>,
+}
+
+impl LandedSnapshotBinding {
+    /// Returns whether a snapshot is bound to this exact execution and landed commit.
+    pub fn matches(&self, execution_id: FlowExecutionId, landed_commit_id: &str) -> bool {
+        self.execution_id == execution_id && self.landed_commit_id == landed_commit_id
+    }
+}
+
+#[cfg(test)]
+mod landed_snapshot_binding_tests {
+    use aves::flow::FlowExecutionId;
+    use uuid::Uuid;
+
+    use super::LandedSnapshotBinding;
+
+    #[test]
+    fn requires_both_execution_and_commit_to_match() {
+        let execution = FlowExecutionId(Uuid::from_u128(1));
+        let binding = LandedSnapshotBinding {
+            execution_id: execution,
+            landed_commit_id: "commit-a".into(),
+        };
+        assert!(binding.matches(execution, "commit-a"));
+        assert!(!binding.matches(execution, "commit-b"));
+        assert!(!binding.matches(FlowExecutionId(Uuid::from_u128(2)), "commit-a"));
+    }
+}
+
 /// A destination addressed without exposing a session identity.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]

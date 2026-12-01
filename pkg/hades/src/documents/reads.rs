@@ -123,8 +123,11 @@ impl DocumentsActor {
         let mut documents = Vec::new();
         let mut pin = connection.query(PIN, (ticket_id.0.as_str(),)).await?;
         let workbook = match pin.next().await? {
-            Some(row) => row.get::<Option<String>>(1)?.and_then(|id| Uuid::parse_str(&id).ok())
-                .filter(|id| workbook_ids.contains(id)).map(|id| (id, row.get::<i64>(2))),
+            Some(row) => row
+                .get::<Option<String>>(1)?
+                .and_then(|id| Uuid::parse_str(&id).ok())
+                .filter(|id| workbook_ids.contains(id))
+                .map(|id| (id, row.get::<i64>(2))),
             None => None,
         };
         drop(pin);
@@ -140,7 +143,11 @@ impl DocumentsActor {
                 });
             }
             drop(rows);
-            let gallery = if gallery? != 0 { super::gallery::list(&connection, &ticket_id).await? } else { Vec::new() };
+            let gallery = if gallery? != 0 {
+                super::gallery::list(&connection, &ticket_id).await?
+            } else {
+                Vec::new()
+            };
             return Ok((documents, gallery));
         }
         Ok((documents, Vec::new()))
@@ -151,7 +158,11 @@ impl DocumentsActor {
         let connection = connect_database(&database).await?;
         let mut rows = connection.query(PIN, (ticket_id.0.as_str(),)).await?;
         let (state, workbook_id, has_gallery) = match rows.next().await? {
-            Some(row) => (Some(row.get::<String>(0)?), row.get::<Option<String>>(1)?, row.get::<i64>(2)? != 0),
+            Some(row) => (
+                Some(row.get::<String>(0)?),
+                row.get::<Option<String>>(1)?,
+                row.get::<i64>(2)? != 0,
+            ),
             None => (None, None, false),
         };
         drop(rows);
@@ -197,7 +208,11 @@ impl DocumentsActor {
             other,
             estimated_total,
             has_gallery,
-            gallery: if has_gallery { super::gallery::list(&connection, &ticket_id).await? } else { Vec::new() },
+            gallery: if has_gallery {
+                super::gallery::list(&connection, &ticket_id).await?
+            } else {
+                Vec::new()
+            },
         })
     }
 }

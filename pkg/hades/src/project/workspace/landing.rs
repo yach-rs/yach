@@ -36,6 +36,28 @@ const LANDING_RECORD_SET_SQL: &str = include_str!("queries/landing_record_set.sq
 const LANDING_DESCRIPTOR_SET_SQL: &str = include_str!("queries/landing_descriptor_set.sql");
 const LANDING_LOCAL_DONE_SQL: &str = include_str!("queries/landing_local_done.sql");
 const LANDING_DONE_SQL: &str = include_str!("queries/landing_done.sql");
+const TASK_CAPTURE_ASSOCIATION_UPSERT_SQL: &str = include_str!("queries/task_capture_association_upsert.sql");
+
+/// Atomically replaces the attribution tuple for the accepted stage execution.
+pub(super) async fn associate_capture(
+    connection: &turso::Connection,
+    ticket: &str,
+    stage: u32,
+    execution: FlowExecutionId,
+    landed: &str,
+    head: Option<&str>,
+    base: &str,
+) -> Result<(), WorkspaceError> {
+    let now = created_at().map_err(|_| WorkspaceError::RetentionClock)?;
+    connection
+        .execute(
+            TASK_CAPTURE_ASSOCIATION_UPSERT_SQL,
+            (ticket, i64::from(stage), execution.to_string(), landed, head, base, now),
+        )
+        .await
+        .map_err(landing_error)?;
+    Ok(())
+}
 
 /// Records immutable terminal evidence, rejecting mismatched execution identities or replays.
 pub(in crate::project) async fn record_first_terminal_evidence(
@@ -438,7 +460,7 @@ mod tests {
     use tempfile::TempDir;
     use uuid::Uuid;
 
-    use super::{FrozenDiscard, begin, decide, freeze_capture, frozen_deadline};
+    use super::{FrozenDiscard, associate_capture, begin, decide, freeze_capture, frozen_deadline};
     use crate::project::LandingOutcome;
     use crate::project::ProjectLandingState;
     use crate::project::workspace::record::LandingCapture;
@@ -446,6 +468,31 @@ mod tests {
     use crate::utils::database::open_local_db;
     use crate::utils::migrations::apply_all_migrations;
     use aves::utils::database::connect_database;
+
+    #[tokio::test]
+    async fn association_replaces_the_whole_tuple_for_a_later_empty_execution() {
+        let temp = TempDir::new().unwrap();
+        apply_all_migrations(temp.path()).await.unwrap();
+        let db = open_local_db(temp.path()).await.unwrap();
+        let connection = connect_database(&db).await.unwrap();
+        let first = FlowExecutionId(Uuid::new_v4());
+        let second = FlowExecutionId(Uuid::new_v4());
+        associate_capture(&connection, "ticket", 2, first, "landed-a", Some("head-a"), "base-a")
+            .await
+            .unwrap();
+        associate_capture(&connection, "ticket", 2, second, "landed-b", None, "base-b")
+            .await
+            .unwrap();
+        let mut rows = connection.query(
+            "SELECT execution_id, landed_commit_id, head_commit_id, base_commit_id FROM task_capture_associations WHERE ticket_id = ?1 AND stage_number = ?2",
+            ("ticket", 2_i64),
+        ).await.unwrap();
+        let row = rows.next().await.unwrap().unwrap();
+        assert_eq!(row.get::<String>(0).unwrap(), second.to_string());
+        assert_eq!(row.get::<String>(1).unwrap(), "landed-b");
+        assert_eq!(row.get::<Option<String>>(2).unwrap(), None);
+        assert_eq!(row.get::<String>(3).unwrap(), "base-b");
+    }
 
     #[tokio::test]
     async fn association_is_frozen_with_the_first_capture() {

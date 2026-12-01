@@ -1,12 +1,17 @@
 use aves::bus::EventBus;
 use aves::config::BootDirectories;
-use aves::runtime::{ConstructionFacade, DomainCallbacks, DomainDescriptorFactory, DomainFuture};
+use aves::runtime::{ConstructionFacade, DomainCallbacks, DomainDescriptorFactory, DomainFuture, ServicePublisher};
 use aves::utils::errors::SharedInfraError;
 
 use crate::utils::events::YachBroadcast;
 
 use super::handle;
-use super::messages::{TaskBroadcast, TaskRequest, TaskRequestPayload};
+use super::messages::{
+    ListTaskSchemaCaptureFieldsInput, SetTaskSchemaCaptureFieldInput, TaskBroadcast,
+    TaskPrivilegedListTaskSchemaCaptureFields, TaskPrivilegedSetTaskSchemaCaptureField, TaskRequest,
+    TaskRequestPayload, TaskSchemaCaptureFieldSetOutput, TaskSchemaCaptureFieldsListedOutput,
+    TaskSudoServicePrivilegeMapping,
+};
 use super::types::TaskError;
 
 /// Marker for the task domain.
@@ -19,6 +24,11 @@ aves::domain! {
     transport = TaskError
     transport_error_path = SharedInfraError
     target = "ticket_tasks";
+    // Capture designation is user-only; the remaining Task operations stay public.
+    pub service TaskSudoService {
+        SetTaskSchemaCaptureField => TaskSchemaCaptureFieldSet,
+        ListTaskSchemaCaptureFields => TaskSchemaCaptureFieldsListed,
+    }
     outbound TaskBroadcast => TaskBroadcast {
         TasksChanged { ticket_id } => TasksChanged { ticket_id },
         SchemasChanged => SchemasChanged,
@@ -50,7 +60,10 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for TaskDomain {
                 .data_dir
                 .clone();
             let context = facade.root_context().clone();
-            let future = handle::new(facade.bus_mut(), config_dir, context);
+            let service: ServicePublisher<dyn TaskSudoService> = facade.publisher();
+            let identity = facade.reader::<dyn corv::DiscussIdentityService>();
+            let project = facade.reader::<dyn crate::project::ProjectSudoService>();
+            let future = handle::new(facade.bus_mut(), config_dir, context, service, identity, project);
             Box::pin(async move {
                 let handler = future.await;
                 tokio::spawn(async move { handler.run().await });

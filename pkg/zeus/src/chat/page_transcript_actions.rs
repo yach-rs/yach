@@ -1,0 +1,266 @@
+use std::sync::{Arc, Mutex};
+
+use corv::DiscussSessionId;
+use gpui::{App, Context, Entity, WeakEntity, Window, prelude::*};
+use gpui_kit::component::{
+    WindowExt,
+    button::ButtonVariant,
+    input::{InputEvent, InputState},
+};
+use hermes::SessionSnapshot;
+use tokio::sync::oneshot;
+
+use crate::chat::{
+    page::ChatPage,
+    page_surface::session_title,
+    transcript::{TranscriptAction, TranscriptInputs, TranscriptUiAction, TranscriptUiHandler},
+    view_model::{AcknowledgedUserTurn, TurnIdentity},
+};
+use crate::labels::chat as labels;
+
+impl ChatPage {
+    pub(super) fn rename_input(
+        &mut self,
+        id: DiscussSessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        let title = self
+            .session_info(id)
+            .map(session_title)
+            .unwrap_or(labels::DEFAULT_SESSION_NAME)
+            .to_owned();
+        if let Some(input) = &self.rename_input {
+            if self.rename_input_session != Some(id) {
+                self.rename_draft = title.clone();
+                input.update(cx, |state, cx| state.set_value(title.clone(), window, cx));
+                self.rename_input_session = Some(id);
+            }
+            return input.clone();
+        }
+        self.rename_draft = title.clone();
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_value(title.clone(), window, cx);
+            state
+        });
+        self.rename_subscription = Some(cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
+            InputEvent::Change => this.rename_draft = input.read(cx).value().to_string(),
+            InputEvent::PressEnter { .. } => {
+                if let Some(id) = this.rename_input_session {
+                    this.rename_session(id, cx);
+                }
+            }
+            _ => {}
+        }));
+        self.rename_input_session = Some(id);
+        self.rename_input = Some(input.clone());
+        input
+    }
+
+    fn transcript_action(&mut self, action: TranscriptAction, cx: &mut Context<Self>) {
+        let Some(session) = self.session_id else {
+            return;
+        };
+        let identity = match &action {
+            TranscriptAction::ToggleTools(identity)
+            | TranscriptAction::ToggleSubagents(identity)
+            | TranscriptAction::ToggleThoughts(identity) => identity,
+            TranscriptAction::ToggleTool(identity) | TranscriptAction::SelectTool(identity) => &identity.turn,
+        };
+        let owner = match identity {
+            TurnIdentity::Live { session, .. } | TurnIdentity::Persisted { session, .. } => *session,
+        };
+        if owner != session {
+            return;
+        }
+        // Selecting a tool puts its details in the sidebar, which shows one item at a time.
+        if matches!(
+            action,
+            TranscriptAction::ToggleTool(_) | TranscriptAction::SelectTool(_)
+        ) {
+            self.close_sidebar_panels();
+            if let Some(entry) = self.composers.get(&session) {
+                entry
+                    .view
+                    .update(cx, |composer, cx| composer.navigation_away(cx));
+            }
+        }
+        let selected = match &action {
+            TranscriptAction::ToggleTool(identity) | TranscriptAction::SelectTool(identity) => Some(identity.clone()),
+            _ => None,
+        };
+        let controls = self.transcript_controls.entry(session).or_default();
+        match action {
+            TranscriptAction::ToggleTools(identity) => controls.toggle_tools(identity),
+            TranscriptAction::ToggleSubagents(identity) => controls.toggle_subagents(identity),
+            TranscriptAction::ToggleThoughts(identity) => controls.toggle_thoughts(identity),
+            TranscriptAction::ToggleTool(identity) => controls.toggle_tool(identity),
+            TranscriptAction::SelectTool(identity) => controls.select_tool(identity),
+        }
+        // A subagent delegation opens on its chat; the Tool side of the switch shows the call itself.
+        let launched = selected.and_then(|identity| {
+            let tool = self.transcripts.get(&session)?.tool_call(&identity)?;
+            let records = self
+                .composers
+                .get(&session)?
+                .view
+                .read(cx)
+                .subagent_records();
+            records
+                .into_iter()
+                .find(|record| record.child_session_id.is_some() && tool.launched(record))
+                .map(|record| record.capture_id)
+        });
+        if let Some(capture) = launched {
+            self.open_subagent(session, &capture, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn sync_transcript(&mut self, id: DiscussSessionId) {
+        if let Ok(Some(session)) = self.bridge.session_snapshot(id) {
+            self.sync_session_transcript(&session);
+        }
+    }
+
+    /// Projects one already-taken session snapshot, so a bridge change copies the state once.
+    pub(super) fn sync_session_transcript(&mut self, session: &SessionSnapshot) {
+        let id = session.id;
+        if session.turn_active {
+            self.active_transcript_sessions.insert(id);
+        } else {
+            self.active_transcript_sessions.remove(&id);
+        }
+        let projection = self.transcripts.entry(id).or_default();
+        projection.consume_snapshot(
+            id,
+            session.connection_generation,
+            session.truncated_events,
+            session.epoch_start_offset,
+            &session.events,
+        );
+        self.transcript_controls
+            .entry(id)
+            .or_default()
+            .retain_projection(projection.items());
+    }
+
+    pub(super) fn acknowledge_transcript(&mut self, turn: AcknowledgedUserTurn, cx: &mut Context<Self>) {
+        self.sync_transcript(turn.session);
+        let Some(projection) = self.transcripts.get_mut(&turn.session) else {
+            return;
+        };
+        projection.acknowledge_outgoing(turn);
+        cx.notify();
+    }
+
+    pub(super) fn open_remove_confirmation(
+        &mut self,
+        id: DiscussSessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_remove_session(id) {
+            return;
+        }
+        let weak = cx.weak_entity();
+        let (confirmed, confirmation) = oneshot::channel();
+        let confirmed = Arc::new(Mutex::new(Some(confirmed)));
+        cx.spawn(async move |_, app| {
+            if confirmation.await.is_ok() {
+                let _ = weak.update(app, |this, cx| {
+                    if let Some(composer) = this.composers.get(&id) {
+                        composer.view.update(cx, |view, cx| view.retire_session(cx));
+                    } else {
+                        this.remove_session(id, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let on_confirm = Arc::clone(&confirmed);
+            alert
+                .title(labels::REMOVE_SESSION_TITLE)
+                .description(labels::REMOVE_SESSION_DESCRIPTION)
+                .confirm()
+                .ok_text(labels::REMOVE_SESSION)
+                .cancel_text(labels::CANCEL)
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, _| {
+                    if let Ok(mut confirmed) = on_confirm.lock()
+                        && let Some(confirmed) = confirmed.take()
+                    {
+                        let _ = confirmed.send(());
+                    }
+                    true
+                })
+        });
+    }
+    /// The transcript for `id`; rendered by its cached `TranscriptPane` so typing does not rebuild it.
+    pub(super) fn transcript_is_displayed(&self, id: DiscussSessionId) -> bool {
+        self.session_id == Some(id)
+    }
+
+    /// Routes transcript clicks for session `id` back to the page.
+    pub(super) fn transcript_handler(page: WeakEntity<Self>, id: DiscussSessionId) -> TranscriptUiHandler {
+        Arc::new(move |action, app| {
+            let _ = page.update(app, |page, cx| match action {
+                TranscriptUiAction::Action(action) => page.transcript_action(action, cx),
+                TranscriptUiAction::Expand(expansion) => page.surface.content_expansion(id, expansion, cx),
+                TranscriptUiAction::RetryHistory(id) => page.retry_restore(id, cx),
+                TranscriptUiAction::LoadEarlier(id) => page.load_earlier(id, cx),
+                TranscriptUiAction::RetryMessage(identity) => page.retry_message(id, &identity, cx),
+                TranscriptUiAction::SaveResponse(identity, text) => page.open_response_save(identity, text, cx),
+                TranscriptUiAction::OpenFile(path) => page.open_linked_file(id, path, cx),
+                TranscriptUiAction::CopyMarkdown(identity) => {
+                    let markdown = page
+                        .transcripts
+                        .get(&id)
+                        .and_then(|transcript| transcript.turn_markdown(&identity));
+                    if let Some(markdown) = markdown {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(markdown));
+                    }
+                }
+            });
+        })
+    }
+
+    /// What `render_history` renders `id` from, so the cached body can skip page changes that leave it alone.
+    pub(super) fn transcript_inputs(&self, id: DiscussSessionId, cx: &App) -> TranscriptInputs {
+        let session = self.session_info(id);
+        TranscriptInputs {
+            history: self.histories.get(&id).cloned(),
+            projection: self.transcripts.get(&id).cloned(),
+            controls: self.transcript_controls.get(&id).cloned(),
+            reading: self.surface.assistant_reading.clone(),
+            assistant_name: session.map_or_else(|| labels::DEFAULT_AGENT_NAME.to_owned(), labels::agent_display_name),
+            turn_active: self.active_transcript_sessions.contains(&id),
+            image_dir: session
+                .and_then(|session| self.image_dirs.get(&session.agent_name))
+                .cloned(),
+            subagents: self
+                .composers
+                .get(&id)
+                .map(|entry| entry.view.read(cx).subagent_records())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Resends the user text that preceded a failed reply through the composer's ordinary send path.
+    fn retry_message(&mut self, id: DiscussSessionId, identity: &TurnIdentity, cx: &mut Context<Self>) {
+        let Some(text) = self
+            .transcripts
+            .get(&id)
+            .and_then(|transcript| transcript.user_text_before(identity))
+        else {
+            return;
+        };
+        if let Some(composer) = self.composers.get(&id) {
+            composer
+                .view
+                .update(cx, |composer, cx| composer.send_text(&text, cx));
+        }
+    }
+}

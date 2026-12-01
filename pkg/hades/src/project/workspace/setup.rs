@@ -134,7 +134,11 @@ pub(super) async fn run_setup(
         return Err(WorkspaceError::SetupNotApproved { pending });
     }
     if pending > 0 {
-        tracing::warn!(project_id, pending, "Skipping unapproved background workspace setup commands");
+        tracing::warn!(
+            project_id,
+            pending,
+            "Skipping unapproved background workspace setup commands"
+        );
     }
     let project = project_root
         .to_str()
@@ -240,7 +244,12 @@ mod tests {
         assert_eq!(contents.takeoff, ["direnv allow"]);
         assert_eq!(contents.background, ["cargo fetch"]);
         assert!(contents.landing.is_empty());
-        assert!(toml::from_str::<SetupFileContents>("takeoff = []").unwrap().background.is_empty());
+        assert!(
+            toml::from_str::<SetupFileContents>("takeoff = []")
+                .unwrap()
+                .background
+                .is_empty()
+        );
         assert!(toml::from_str::<SetupFileContents>("[pre-start]\ncargo = \"x\"\n").is_err());
     }
 

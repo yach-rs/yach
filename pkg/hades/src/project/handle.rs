@@ -217,17 +217,14 @@ where
         flow_events,
         actor_broadcast_tx.clone(),
     ));
-    let (landing_tx, landing_rx) =
-        mpsc::channel::<crate::project::workspace::ExecutionLandingRequest>(DEFAULT_BUFFER_SIZE);
-    let (result_tx, result_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
+    let (landing_tx, landing_rx) = mpsc::unbounded_channel::<crate::project::workspace::LandingWork>();
     let (disable_tx, disable_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
     let landing_for_actor = landing_tx.clone();
     match hook.clone() {
         Some(hook) => {
             hook.set_project_broadcasts(actor_broadcast_tx.clone());
-            hook.set_landing_handoff(landing_tx);
+            hook.set_landing_handoff(landing_tx.clone());
             hook.set_task_fence(context.clone(), disable_tx);
-            hook.set_delegated_results(result_tx);
             let removal = super::removal::RemovalWorker {
                 enclave: enclave.clone(),
                 machine_signing: machine_signing.clone(),
@@ -239,7 +236,7 @@ where
                 run_landing_worker_with_results(
                     hook,
                     landing_rx,
-                    result_rx,
+                    landing_tx.downgrade(),
                     disable_rx,
                     context.clone(),
                     config_dir.clone(),
@@ -396,8 +393,11 @@ async fn enqueue_rotation(
 }
 
 /// Refuses landing handoffs when no workspace hook exists; a refusal is never reported as success.
-async fn refuse_landing_handoffs(mut requests: mpsc::Receiver<crate::project::workspace::ExecutionLandingRequest>) {
+async fn refuse_landing_handoffs(mut requests: mpsc::UnboundedReceiver<crate::project::workspace::LandingWork>) {
     while let Some(request) = requests.recv().await {
+        let crate::project::workspace::LandingWork::Landing(request) = request else {
+            continue;
+        };
         tracing::debug!(
             execution_id = %request.execution_id,
             decision = ?request.decision,

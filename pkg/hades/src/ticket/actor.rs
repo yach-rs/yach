@@ -302,7 +302,9 @@ impl Actor {
                     return;
                 }
                 TicketRequestPayload::CancelBuildRun { run_id } => {
-                    let result = work.build_cancels.get(run_id)
+                    let result = work
+                        .build_cancels
+                        .get(run_id)
                         .filter(|cancel| cancel.send(true).is_ok())
                         .map(|_| TicketResponse::BuildCancellationRequested { run_id: *run_id })
                         .ok_or(TicketError::NotFound);
@@ -1698,7 +1700,9 @@ impl Actor {
             },
             ActorEvent::Build(result) => {
                 work.build_cancels.retain(|_, cancel| !cancel.is_closed());
-                if let Some(Err(error)) = result && !error.is_cancelled() {
+                if let Some(Err(error)) = result
+                    && !error.is_cancelled()
+                {
                     tracing::error!(?error, "Build task failed");
                 }
             }

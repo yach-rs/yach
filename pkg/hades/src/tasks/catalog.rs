@@ -4,7 +4,7 @@ use aves::utils::database::connect_database;
 use chrono::Utc;
 use jsonschema::error::ValidationErrorKind;
 use serde_json::{Map, Value, json};
-use turso::{Connection, Row};
+use turso::{Connection, Row, transaction::TransactionBehavior};
 use uuid::Uuid;
 
 use crate::ticket::ProjectId;
@@ -16,7 +16,8 @@ use super::messages::{
 };
 use super::types::{
     StageTaskSetup, TaskEntryDependency, TaskEntryId, TaskError, TaskField, TaskFieldKind, TaskList, TaskListEntry,
-    TaskListId, TaskSchema, TaskSchemaId, TaskSetupIssue, TaskValidationCode, TaskValidationIssue,
+    TaskListId, TaskSchema, TaskSchemaCaptureField, TaskSchemaId, TaskSetupIssue, TaskValidationCode,
+    TaskValidationIssue,
 };
 
 const CURRENT_SCHEMA: &str = include_str!("queries/seam_current_schema.sql");
@@ -43,6 +44,9 @@ const DELETE_SCHEMA_REVISIONS: &str = include_str!("queries/catalog_delete_schem
 const DELETE_SCHEMA: &str = include_str!("queries/catalog_delete_schema.sql");
 const DELETE_LIST_REVISIONS: &str = include_str!("queries/catalog_delete_list_revisions.sql");
 const DELETE_LIST: &str = include_str!("queries/catalog_delete_list.sql");
+const CAPTURE_SET: &str = include_str!("queries/catalog_capture_field_set.sql");
+const CAPTURE_CLEAR: &str = include_str!("queries/catalog_capture_field_clear.sql");
+const CAPTURE_FIELDS: &str = include_str!("queries/catalog_capture_fields.sql");
 
 /// Validate a payload without exposing submitted values or validator diagnostics.
 pub(super) fn validate_payload(document: &Value, payload: &BTreeMap<String, Value>) -> Result<(), TaskError> {
@@ -93,6 +97,56 @@ pub(super) fn validate_payload(document: &Value, payload: &BTreeMap<String, Valu
 }
 
 impl TaskActor {
+    /// Designate a field on the current revision without changing the schema itself.
+    pub(super) async fn set_capture_field(
+        &self,
+        schema_id: TaskSchemaId,
+        field_name: Option<String>,
+    ) -> Result<(), TaskError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let mut connection = connect_database(&database).await?;
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let revision = Self::schema_revision_number(&tx, schema_id)
+            .await?
+            .ok_or(TaskError::NotFound)?;
+        let id = schema_id.0.to_string();
+        if let Some(field_name) = field_name {
+            let mut rows = tx.query(SCHEMA_REVISION, (id.as_str(), revision)).await?;
+            let row = rows.next().await?.ok_or(TaskError::NotFound)?;
+            let fields: Vec<TaskField> = serde_json::from_str(&row.get::<String>(0)?)?;
+            drop(rows);
+            if !fields
+                .iter()
+                .any(|field| field.name == field_name && field.kind == TaskFieldKind::FileList)
+            {
+                return Err(TaskError::CaptureFieldInvalid);
+            }
+            tx.execute(CAPTURE_SET, (id.as_str(), revision, field_name))
+                .await?;
+        } else {
+            tx.execute(CAPTURE_CLEAR, (id.as_str(), revision)).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Read current revision designations for the user-facing schema editor.
+    pub(super) async fn capture_fields(&self) -> Result<Vec<TaskSchemaCaptureField>, TaskError> {
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut rows = connection.query(CAPTURE_FIELDS, ()).await?;
+        let mut fields = Vec::new();
+        while let Some(row) = rows.next().await? {
+            fields.push(TaskSchemaCaptureField {
+                schema_id: TaskSchemaId(Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| TaskError::InvalidInput)?),
+                revision: row.get(1)?,
+                field_name: row.get(2)?,
+            });
+        }
+        Ok(fields)
+    }
     fn compose_schema(fields: &[TaskField]) -> Result<Value, TaskError> {
         let mut properties = Map::new();
         let mut required = Vec::new();

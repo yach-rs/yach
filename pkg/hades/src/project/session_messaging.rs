@@ -249,7 +249,11 @@ impl SessionMessaging {
         else {
             return Ok(None);
         };
-        if placement.machine.as_ref().is_some_and(|machine| machine != local) {
+        if placement
+            .machine
+            .as_ref()
+            .is_some_and(|machine| machine != local)
+        {
             return Ok(None);
         }
         let state =

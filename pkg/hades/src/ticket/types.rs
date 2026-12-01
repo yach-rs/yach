@@ -369,7 +369,6 @@ pub(super) struct StageApprovalRecord {
     pub(super) edited_commit_message: Option<String>,
 }
 
-
 /// Lifecycle of a merge-back attempt.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -388,7 +387,6 @@ pub(super) enum MergeBackCleanupStatus {
     NotStarted,
     Done,
 }
-
 
 /// Stable identities for refused merge-back attempts.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
@@ -854,7 +852,10 @@ impl Ticket {
             .iter()
             .find(|entry| entry.stage_number == self.current_stage)?;
         if entry.status != EntryStatus::Running
-            || !matches!(&entry.definition, SequenceDefinition::Stage { .. })
+            || !matches!(
+                &entry.definition,
+                SequenceDefinition::Stage { stage } if !matches!(&stage.child, ChildSource::Agent { .. })
+            )
         {
             return None;
         }

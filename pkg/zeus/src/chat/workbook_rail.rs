@@ -232,9 +232,10 @@ impl WorkbookRail {
                 if let Some(bundle) = loaded.bundle.as_ref().filter(|bundle| bundle.has_gallery)
                     && let Some(service) = self.domains.documents.clone()
                 {
-                    group = group.child(crate::components::workbook_gallery::GalleryReader::new(
-                        service, self.domains.runtime.clone(),
-                    ).list(&self.ticket, &bundle.gallery, cx));
+                    group = group.child(
+                        crate::components::workbook_gallery::GalleryReader::new(service, self.domains.runtime.clone())
+                            .list(&self.ticket, &bundle.gallery, cx),
+                    );
                 }
                 continue;
             }

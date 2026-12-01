@@ -11,11 +11,13 @@ See sessions operated by my Yach desktop and steer or make decisions while away.
 
 Mobile v1 provides the same functionality as the desktop Chat screen, in a phone-appropriate layout. Desktop Chat is the reference for what users can see and do, including its sidebars, live build output, and the file viewer and project overview where Chat opens them. This does not require copying the desktop layout or implementing unrelated workspaces. The Chat view scope is settled; planning should verify parity against the desktop screen rather than choose a subset of features.
 
-## Pairing topology — initial scope
+## Pairing and machine identity
 
-Pair the phone directly with each host the user wants to reach, using the existing Aves invitation and confirmation. Each host admits and can revoke the phone locally. Pairing with one host grants no access to another. The phone connects to the selected host for Chat; neither pairing nor Chat depends on the personal chain. Approve-once enrollment across hosts is deferred.
+**The phone is a normal same-user machine.** It keeps its own device key and follows the existing machine lifecycle: Aves invitation and confirmation, normal authentication, an enclave binding, personal-chain enrollment, and normal machine removal. None of these has a phone-specific path. The QR is a mobile pairing interface, not a different kind of enrollment. The phone's role as a remote interface does not change its machine identity.
 
-The Mobile Backend ticket covers the host and mobile backends and the pairing interfaces only. The host displays the invitation QR under **Machines → Pair mobile**; the phone scans it. Bill congratulates only after pairing is confirmed and the phone has successfully communicated with both the host bus and host Hermes. Revoking a phone uses existing peer-machine removal and disallows its Iroh connection. Mobile Chat UI and live build output are outside this ticket.
+The phone connects to the host the user selects. Pairing with one host does not by itself authorize a connection to another; existing peer admission rules apply.
+
+The Mobile Backend ticket proves the pipe and includes only the pairing interfaces needed to reach it. The host displays the invitation QR under **Machines → Pair mobile**; the phone scans it. After normal pairing confirmation, the phone first completes an authenticated bus-to-bus request/reply with the selected host, then phone Hermes sends a ping through the pipe and receives host Hermes's pong. Show a visual Bill celebration on both the phone and the desktop only once both checks succeed; it is not an earned award and does not change the user's profile. These checks prove connectivity; they do not replace or change machine enrollment. Mobile Chat data, actions and UI, and live build output are outside this ticket.
 
 ```mermaid
 flowchart LR
@@ -29,7 +31,7 @@ flowchart LR
 
 Uranus renders the remote session view and forwards user actions. Phone Hermes is the remote Chat client and talks directly to host Hermes. **One pairing, one authentication path, and one stream connection per selected host.** Reuse existing Aves peer pairing and JWT authentication. Mobile Chat does not depend on PRD 1028's messaging operations.
 
-**Entire Aves scope:** Machine gives phone and host Hermes the read/write halves of one bidirectional connection through the existing Iroh P2P gossip pipe. Nothing else in Aves changes.
+**Aves scope:** Machine gives phone and host Hermes one inbound and one outbound stream per connected paired machine, on the same existing Iroh P2P gossip connection. Together they form one Hermes pipe. The only other Aves change is replacing the legacy machine-key entry API with one `keyring-core` path for desktop and mobile. Desktop keeps `keyring`'s existing store selector; Android and iOS initialize their native stores. Existing installations must open the same OS credential store, namespace, and entry and recover the same machine key through the new API. No migration, key reset, or machine identity change.
 
 ### Ordinary domain data
 

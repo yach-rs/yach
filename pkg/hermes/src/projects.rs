@@ -31,8 +31,9 @@ use hades::project::{
 use hades::reviews::ReviewBroadcast;
 use hades::tasks::TaskBroadcast;
 use hades::ticket::{
-    GetTicketDetailInput, ListTicketViewsInput, TicketBroadcast, TicketDetail, TicketError, TicketId, TicketReadView,
-    TicketSudoService, dispatch_get_ticket_detail, dispatch_list_ticket_views,
+    EntryStatus, GetTicketDetailInput, ListTicketViewsInput, SequenceDefinition, TicketBroadcast, TicketDetail,
+    TicketError, TicketId, TicketReadView, TicketState, TicketSudoService, dispatch_get_ticket_detail,
+    dispatch_list_ticket_views,
 };
 use hades::user::UserBroadcast;
 use hades::utils::events::YachBroadcast;
@@ -804,22 +805,30 @@ impl SharedProjects {
     /// Marks and re-reads the unit one broadcast names.
     fn apply_event(&self, event: YachBroadcast) {
         match event {
-            YachBroadcast::Task(TaskBroadcast::TasksChanged { ticket_id })
-            | YachBroadcast::Documents(DocumentsBroadcast::DocumentsChanged { ticket_id })
-            | YachBroadcast::Reviews(ReviewBroadcast::ReviewsChanged { ticket_id })
-            | YachBroadcast::Ticket(TicketBroadcast::BuildRunChanged {
+            YachBroadcast::Ticket(TicketBroadcast::BuildRunChanged {
                 ticket_id: Some(ticket_id),
                 ..
             }) => {
-                let project_id = {
-                    let mut state = self.state();
-                    Self::mark_queries(&mut state, Scope::Ticket, Some(&ticket_id.0));
-                    state
-                        .tickets
-                        .get(&ticket_id)
-                        .and_then(|slot| Some(slot.ticket.as_ref()?.view.ticket.project_id.0.clone()))
-                };
-                self.announce(StoreChange::Ticket { ticket_id, project_id });
+                let needs_refresh = self.state().tickets.get(&ticket_id).is_none_or(|slot| {
+                    slot.ticket.as_ref().is_none_or(|stored| {
+                        let ticket = &stored.view.ticket;
+                        ticket.state != TicketState::Active
+                            || !ticket.entries.iter().any(|entry| {
+                                entry.stage_number == ticket.current_stage
+                                    && entry.status == EntryStatus::Running
+                                    && matches!(entry.definition, SequenceDefinition::Stage { .. })
+                            })
+                    })
+                });
+                self.invalidate_ticket_queries(ticket_id.clone());
+                if needs_refresh {
+                    self.refresh_ticket(ticket_id);
+                }
+            }
+            YachBroadcast::Task(TaskBroadcast::TasksChanged { ticket_id })
+            | YachBroadcast::Documents(DocumentsBroadcast::DocumentsChanged { ticket_id })
+            | YachBroadcast::Reviews(ReviewBroadcast::ReviewsChanged { ticket_id }) => {
+                self.invalidate_ticket_queries(ticket_id);
             }
             YachBroadcast::Workshop(
                 WorkshopBroadcast::Trials | WorkshopBroadcast::Suggestions | WorkshopBroadcast::Drafts,
@@ -897,6 +906,18 @@ impl SharedProjects {
             ) => self.read_ticket(TicketId(ticket_id), true),
             _ => {}
         }
+    }
+
+    fn invalidate_ticket_queries(&self, ticket_id: TicketId) {
+        let project_id = {
+            let mut state = self.state();
+            Self::mark_queries(&mut state, Scope::Ticket, Some(&ticket_id.0));
+            state
+                .tickets
+                .get(&ticket_id)
+                .and_then(|slot| Some(slot.ticket.as_ref()?.view.ticket.project_id.0.clone()))
+        };
+        self.announce(StoreChange::Ticket { ticket_id, project_id });
     }
 
     /// Broadcasts were missed, so nothing held can be trusted: everything is read again.

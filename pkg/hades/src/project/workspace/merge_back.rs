@@ -20,6 +20,7 @@ use super::WorkspaceError;
 
 const CONTEXT_FILE: &str = "yach-merge-back.json";
 const RESULT_FILE: &str = "yach-merge-back-result.json";
+static CONTEXT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Debug, Serialize, Deserialize)]
 struct MergeBackContext {
@@ -228,21 +229,22 @@ fn check_pinned_destination(context: &MergeBackContext, override_branch: Option<
     Ok(())
 }
 
-/// Removes only the recorded phase ref, then releases the validated merge-back worktree.
+/// Releases attempt context and, for a verified script return, its original phase ref.
 pub(in crate::project) fn cleanup(
     project_root: &Path,
     input: CleanupMergeBackInput,
 ) -> Result<ProjectResponse, ProjectError> {
     let branch = phase_ref(&input.ticket_id, input.stage_number).ok_or(WorkspaceError::CommitBackRefInvalid)?;
     let name = ["refs/heads/", &branch].concat();
-    let expected = gix::ObjectId::from_hex(input.recorded_phase_ref_oid.as_bytes())
-        .map_err(|error| ProjectError::BranchGit(Box::new(error)))?;
+    let expected = input.recorded_phase_ref_oid.as_deref().map(|oid| {
+        ObjectId::from_hex(oid.as_bytes()).map_err(|error| ProjectError::BranchGit(Box::new(error)))
+    }).transpose()?;
     let mut repo = gix::open(project_root).map_err(|error| ProjectError::BranchGit(Box::new(error)))?;
     let legacy = input.managed_parent != project_root;
-    let old_worktree = legacy
+    let old_worktree = (legacy && expected.is_some())
         .then(|| owned_worktree(project_root, &input.managed_parent, input.worktree_id))
         .transpose()?;
-    if !legacy
+    if expected.is_some() && !legacy
         && repo
             .head_name()
             .map_err(|error| ProjectError::BranchGit(Box::new(error)))?
@@ -250,26 +252,38 @@ pub(in crate::project) fn cleanup(
     {
         return Err(ProjectError::BranchProtected);
     }
-    let (phase_ref_deleted, phase_ref_moved) = delete_phase_ref(&mut repo, &name, expected)?;
+    let (phase_ref_deleted, phase_ref_moved) = match expected {
+        Some(expected) => delete_phase_ref(&mut repo, &name, expected)?,
+        None => (false, false),
+    };
 
     if let Some(worktree) = old_worktree {
         super::git_link::remove_worktree(project_root, &worktree)?;
         tokio::runtime::Handle::current().block_on(super::hook_release::remove_execution_root(&worktree))?;
-    } else {
-        let path = repo.git_dir().join(CONTEXT_FILE);
-        if std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<MergeBackContext>(&bytes).ok())
-            .is_some_and(|context| context.phase_ref == branch && context.worktree_path == project_root)
-        {
-            std::fs::remove_file(&path).map_err(|source| WorkspaceError::WorkspaceIo { path, source })?;
-        }
+    } else if !legacy {
+        clear_context(repo.git_dir(), project_root, &branch, input.attempt_id)?;
     }
     Ok(ProjectResponse::MergeBackCleanedUp {
         phase_ref_deleted,
         phase_ref_moved,
-        worktree_released: legacy,
+        worktree_released: legacy && expected.is_some(),
     })
+}
+
+fn clear_context(git_dir: &Path, root: &Path, branch: &str, attempt: Uuid) -> Result<(), WorkspaceError> {
+    let _guard = CONTEXT_LOCK.lock().map_err(|_| WorkspaceError::LandingHandoffUnavailable)?;
+    let path = git_dir.join(CONTEXT_FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(WorkspaceError::WorkspaceIo { path, source }),
+    };
+    let context: MergeBackContext =
+        serde_json::from_slice(&bytes).map_err(|_| WorkspaceError::MergeBackResultInvalid)?;
+    if context.attempt_id == attempt.to_string() && context.phase_ref == branch && context.worktree_path == root {
+        std::fs::remove_file(&path).map_err(|source| WorkspaceError::WorkspaceIo { path, source })?;
+    }
+    Ok(())
 }
 
 /// Compare under the ref lock; never follow symbolic refs or delete a changed target.
@@ -318,8 +332,7 @@ pub(in crate::project) fn prepare(
     clean: bool,
     input: PrepareMergeBackWorktreeInput,
 ) -> Result<ProjectResponse, ProjectError> {
-    static PREPARE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = PREPARE
+    let _guard = CONTEXT_LOCK
         .lock()
         .map_err(|_| WorkspaceError::LandingHandoffUnavailable)?;
     if !super::git_reads::supported_root(root) {
@@ -712,10 +725,10 @@ mod tests {
             project_id: "project".into(),
             ticket_id: "ticket".into(),
             stage_number: 1,
+            attempt_id: worktree_id,
             worktree_id,
             managed_parent: parent.clone(),
-            recorded_phase_ref_oid: "1111111111111111111111111111111111111111".into(),
-            returned_commit: "1111111111111111111111111111111111111111".into(),
+            recorded_phase_ref_oid: Some("1111111111111111111111111111111111111111".into()),
         };
         for _ in 0..2 {
             assert!(matches!(

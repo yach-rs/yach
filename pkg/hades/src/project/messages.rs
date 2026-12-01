@@ -831,10 +831,10 @@ pub enum ProjectRequestPayload {
         project_id: String,
         ticket_id: String,
         stage_number: u32,
+        attempt_id: Uuid,
         worktree_id: Uuid,
         managed_parent: PathBuf,
-        recorded_phase_ref_oid: String,
-        returned_commit: String,
+        recorded_phase_ref_oid: Option<String>,
     },
     #[privileged(reason = "Ticket hands the gate's landing decision to Project")]
     #[serde(skip)]

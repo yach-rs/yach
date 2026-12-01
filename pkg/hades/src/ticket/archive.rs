@@ -221,7 +221,6 @@ mod tests {
                     flow_id: aves::flow::FlowId(uuid::Uuid::new_v4()),
                 },
                 gate: GatePolicySelection::UserOpen,
-                permission_set_ids: Vec::new(),
                 task: StageTaskSetup::Unconfigured,
                 workbook: None,
                 global_workbooks: Vec::new(),

@@ -164,8 +164,6 @@ impl Actor {
                     ApplyFailure::InvalidBuild(_) => ApplyFailureReason::InvalidBuild,
                     ApplyFailure::InvalidStage => ApplyFailureReason::InvalidStage,
                     ApplyFailure::InvalidGate => ApplyFailureReason::InvalidGate,
-                    ApplyFailure::PermissionReadFailed => ApplyFailureReason::PermissionReadFailed,
-                    ApplyFailure::UnknownPermissionSet => ApplyFailureReason::UnknownPermissionSet,
                     ApplyFailure::TaskEligibilityReadFailed(_) => ApplyFailureReason::TaskEligibilityReadFailed,
                     ApplyFailure::TaskSchemasUnattached => ApplyFailureReason::TaskSchemasUnattached,
                     ApplyFailure::InvalidTerrain => ApplyFailureReason::InvalidTerrain,

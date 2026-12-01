@@ -11,6 +11,8 @@ use turso::Error as TursoError;
 use uuid::Uuid;
 
 use super::apply_builds::BuildValidationError;
+use super::permission_store::PermissionError;
+use crate::labels::user as labels;
 
 use crate::documents::StageWorkbook;
 use crate::gate::GatePolicySelection;
@@ -48,6 +50,33 @@ impl WorkshopRoom {
 /// Failures encountered while operating the Workshop.
 #[derive(Debug, Error, specta::Type)]
 pub enum WorkshopError {
+    /// Permission definition not found.
+    #[error("{}", labels::PERMISSION_SET_NOT_FOUND)]
+    PermissionSetNotFound,
+    /// Permission definition revision is stale.
+    #[error("{}", labels::PERMISSION_STALE)]
+    PermissionStaleRevision,
+    /// Harness cannot be altered.
+    #[error("{}", labels::PERMISSION_HARNESS_IMMUTABLE)]
+    PermissionHarnessImmutable,
+    /// Assignment harness differs from the set.
+    #[error("{}", labels::PERMISSION_HARNESS_MISMATCH)]
+    PermissionHarnessMismatch,
+    /// Assignment does not exist.
+    #[error("{}", labels::PERMISSION_ASSIGNMENT_NOT_FOUND)]
+    PermissionAssignmentNotFound,
+    /// A reorder must contain exactly one complete assignment scope.
+    #[error("{}", labels::PERMISSION_REORDER_SCOPE_MISMATCH)]
+    PermissionReorderScopeMismatch,
+    /// Revision is not in the assignment's lineage.
+    #[error("{}", labels::PERMISSION_VERSION_NOT_IN_LINEAGE)]
+    PermissionVersionNotInLineage,
+    /// Applying a revision must advance the assignment.
+    #[error("{}", labels::PERMISSION_VERSION_NOT_NEWER)]
+    PermissionVersionNotNewer,
+    /// An approved revision is absent.
+    #[error("{}", labels::PERMISSION_MISSING_REVISION)]
+    PermissionMissingApprovedRevision,
     /// The requested Workshop record does not exist.
     #[error("Workshop record was not found")]
     NotFound,
@@ -176,6 +205,15 @@ impl WorkshopError {
     /// Returns the stable RPC classification for this error.
     pub(crate) fn rpc_code(&self) -> &'static str {
         match self {
+            Self::PermissionSetNotFound => "permission_set_not_found",
+            Self::PermissionStaleRevision => "permission_stale_revision",
+            Self::PermissionHarnessImmutable => "permission_harness_immutable",
+            Self::PermissionHarnessMismatch => "permission_harness_mismatch",
+            Self::PermissionAssignmentNotFound => "permission_assignment_not_found",
+            Self::PermissionReorderScopeMismatch => "permission_reorder_scope_mismatch",
+            Self::PermissionVersionNotInLineage => "permission_version_not_in_lineage",
+            Self::PermissionVersionNotNewer => "permission_version_not_newer",
+            Self::PermissionMissingApprovedRevision => "permission_missing_approved_revision",
             Self::NotFound => "not_found",
             Self::InvalidInput => "invalid_input",
             Self::InvalidBuild(error) => error.as_str(),
@@ -208,6 +246,25 @@ impl WorkshopError {
             | Self::Knowledge(_)
             | Self::Ticket(_)
             | Self::Machine(_) => "infrastructure",
+        }
+    }
+}
+
+impl From<PermissionError> for WorkshopError {
+    fn from(error: PermissionError) -> Self {
+        match error {
+            PermissionError::SetNotFound => Self::PermissionSetNotFound,
+            PermissionError::StaleRevision => Self::PermissionStaleRevision,
+            PermissionError::HarnessImmutable => Self::PermissionHarnessImmutable,
+            PermissionError::HarnessMismatch => Self::PermissionHarnessMismatch,
+            PermissionError::AssignmentNotFound => Self::PermissionAssignmentNotFound,
+            PermissionError::ReorderScopeMismatch => Self::PermissionReorderScopeMismatch,
+            PermissionError::VersionNotInLineage => Self::PermissionVersionNotInLineage,
+            PermissionError::VersionNotNewer => Self::PermissionVersionNotNewer,
+            PermissionError::MissingApprovedRevision => Self::PermissionMissingApprovedRevision,
+            PermissionError::InvalidData => Self::InvalidInput,
+            PermissionError::Database(error) => error.into(),
+            PermissionError::Json(error) => error.into(),
         }
     }
 }
@@ -376,7 +433,6 @@ pub struct StageStep {
     pub name: Option<String>,
     pub child: FlowDefinition,
     pub gate: GatePolicySelection,
-    pub permission_set_ids: Vec<String>,
     #[serde(default, rename = "todo")]
     pub task: StageTaskSetup,
     #[serde(default, skip_serializing_if = "StageWorkspace::is_agent")]
@@ -909,8 +965,6 @@ pub enum ApplyFailureReason {
     InvalidBuild,
     InvalidStage,
     InvalidGate,
-    PermissionReadFailed,
-    UnknownPermissionSet,
     TaskEligibilityReadFailed,
     TaskSchemasUnattached,
     InvalidTerrain,

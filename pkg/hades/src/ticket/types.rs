@@ -11,7 +11,6 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::build_grants::BuildGrantDeny;
-use super::capabilities::CapabilitySubject;
 use super::storage_error::TicketStorageError;
 use crate::documents::{StageWorkbook, UnresolvedSessionClass};
 use crate::gate::GateError;
@@ -21,6 +20,14 @@ use crate::labels::ticket as ticket_labels;
 use crate::project::ProjectError;
 use crate::tasks::{StageTaskSetup, TaskError};
 use crate::workshop::WorkshopError;
+
+/// The agent or team selected to lead an interactive session.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CapabilitySubject {
+    Agent(String),
+    Team(String),
+}
 
 /// Stable identities used when creating ticket sessions and default steps.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
@@ -63,31 +70,6 @@ pub enum CurrentFactText {
     LandingPending,
     /// The current phase's interactive session failed; reconnecting it carries the phase on.
     SessionDisconnected,
-}
-
-/// Stable identity of a built-in permission set.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum PlatformPermission {
-    ReadOnly,
-    Build,
-    ForgeWrite,
-    RegistryPublish,
-    DestructiveGit,
-}
-
-impl PlatformPermission {
-    /// Resolve a reserved platform permission identity.
-    pub fn from_id(id: &str) -> Option<Self> {
-        match id {
-            "read-only" => Some(Self::ReadOnly),
-            "build" => Some(Self::Build),
-            "forge-write" => Some(Self::ForgeWrite),
-            "registry-publish" => Some(Self::RegistryPublish),
-            "destructive-git" => Some(Self::DestructiveGit),
-            _ => None,
-        }
-    }
 }
 
 /// Why a historical ticket record has limited availability.
@@ -557,9 +539,6 @@ pub struct StageDefinition {
     /// Task references for this stage.
     #[serde(default, rename = "todo")]
     pub task: StageTaskSetup,
-    /// Project-resolved permission sets attached to this stage's child Flow.
-    #[serde(default)]
-    pub permission_set_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "StageWorkspace::is_agent")]
     pub workspace: StageWorkspace,
     /// The workbook entries this stage writes and reads; left out of stored definitions when unset.

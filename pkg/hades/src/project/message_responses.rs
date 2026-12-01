@@ -30,7 +30,7 @@ use super::shared_records::{ReceivedStory, ReceivedStoryNotice, ReceivedStoryRec
 use super::sonya_session::SonyaScope;
 use super::types::{
     CommitInstructions, LandedLineAttribution, LandedSnapshotBinding, MemberMachineCertificationState, Project,
-    ProjectChecksRead, ProjectCommitBack, ProjectLandingState, ProjectMyCollectiveParticipation, ProjectPermissionSet,
+    ProjectChecksRead, ProjectCommitBack, ProjectLandingState, ProjectMyCollectiveParticipation,
     ProjectRecordDependency, ProjectSharingNotice, ProjectSharingState, ProjectSlotDefinition, ProjectTaskView,
     ProjectTicketCommit, PublicationProjectContext, SessionMessageReply, SharingIdentityProof, SharingReceipt,
     StageReviewWorkspace,
@@ -321,12 +321,6 @@ pub enum ProjectResponse {
     },
     ProjectSlotValuesListed {
         values: BTreeMap<String, Value>,
-    },
-    ProjectPermissionSetDefined {
-        permission_set: ProjectPermissionSet,
-    },
-    ProjectPermissionSetsListed {
-        permission_sets: Vec<ProjectPermissionSet>,
     },
     GlobalCanvasScriptsUploaded,
     ProjectCanvasScriptsUploaded,

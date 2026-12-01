@@ -1,3 +1,4 @@
+mod assignments;
 mod builtin;
 mod editor;
 mod import;
@@ -7,15 +8,15 @@ mod markdown;
 mod responses;
 
 use aves::bus::BusRpcContext;
-use gpui::{AppContext as _, Context, Div};
+use gpui::{Context, Div};
 use serde_json::{Error as JsonError, Value};
 use tokio::task::JoinError;
 
 use crate::workshop::WorkshopPage;
-use crate::workshop::permissions::AgentPermissions;
 use hades::app::discuss_context_operation;
 use hades::utils::error::YachError;
 
+use assignments::TeamAssignments;
 pub(in crate::workshop) use library::TeamState;
 
 #[derive(Debug, thiserror::Error)]
@@ -46,32 +47,4 @@ pub(crate) enum TeamSegment {
 
 pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div {
     library::render(segment, page, cx)
-}
-
-impl WorkshopPage {
-    pub(in crate::workshop) fn sync_agent_permissions(&mut self, cx: &mut Context<Self>) {
-        let (Some(agent), Some(domains), Some(Ok(data))) = (
-            self.team.selected.as_ref(),
-            self.data.domains.clone(),
-            self.data.data.as_ref(),
-        ) else {
-            self.agent_permissions = None;
-            return;
-        };
-        let projects: Vec<_> = data
-            .projects
-            .iter()
-            .filter(|project| project.machine_kind == hades::project::ProjectMachineKind::UserRepository)
-            .map(|project| (project.id.clone(), project.name.clone()))
-            .collect();
-        if self
-            .agent_permissions
-            .as_ref()
-            .is_some_and(|view| view.read(cx).matches(&agent.id, &projects))
-        {
-            return;
-        }
-        let id = agent.id.clone();
-        self.agent_permissions = Some(cx.new(|cx| AgentPermissions::new(domains, id, projects, cx)));
-    }
 }

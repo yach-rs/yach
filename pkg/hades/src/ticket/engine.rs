@@ -947,7 +947,6 @@ mod tests {
                 name: None,
                 child: ChildSource::Referenced { flow_id },
                 gate: GatePolicySelection::UserOpen,
-                permission_set_ids: Vec::new(),
                 task: StageTaskSetup::Unconfigured,
                 workbook: None,
                 global_workbooks: Vec::new(),

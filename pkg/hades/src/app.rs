@@ -257,8 +257,6 @@ pub(crate) const REMOTE_PROJECT_NAMES: &[&str] = &[
     "listProjectSlotDefinitions",
     "upsertProjectSlotValue",
     "listProjectSlotValues",
-    "defineProjectPermissionSet",
-    "listProjectPermissionSets",
     "uploadGlobalCanvasScripts",
     "uploadProjectCanvasScripts",
     "uploadTicketCanvasScripts",

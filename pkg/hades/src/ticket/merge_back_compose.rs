@@ -20,10 +20,10 @@ use crate::project::{
 };
 use crate::utils::database::open_local_db;
 
-use super::capabilities::CapabilitySubject;
 use super::compose::single_node;
 use super::queries::{self, MergeBackPreparation};
 use super::storage_error::TicketStorageError;
+use super::types::CapabilitySubject;
 use super::types::{
     ChildSource, InteractiveConfig, MergeBackConfig, MergeBackRefusal, MergeBackState, SequenceDefinition,
     StageIdentity, Ticket, TicketError, TicketState,

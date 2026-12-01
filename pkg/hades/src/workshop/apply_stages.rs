@@ -4,7 +4,6 @@ use async_trait::async_trait;
 use aves::bus::BusRpcContext;
 
 use crate::gate::{GatePolicySelection, ValidatePolicySelectionInput, dispatch_validate_policy_selection};
-use crate::project::{ListProjectPermissionSetsInput, dispatch_list_project_permission_sets};
 use crate::tasks::{
     CheckTaskSetupEligibilityInput, StageTaskSetup, TaskSetupIssue, dispatch_check_task_setup_eligibility,
 };
@@ -33,7 +32,6 @@ impl RoomApplier for StagesApplier {
 #[async_trait]
 pub(super) trait StageReads: Sync {
     async fn validate_gate(&self, project: &str, selection: &GatePolicySelection) -> Result<(), ApplyFailure>;
-    async fn permission_ids(&self, project: &str) -> Result<Vec<String>, ApplyFailure>;
     async fn check_task_setup_eligibility(
         &self,
         project: &str,
@@ -54,18 +52,6 @@ impl StageReads for BusRpcContext {
         .await
         .map_err(|_| ApplyFailure::InvalidGate)?;
         Ok(())
-    }
-
-    async fn permission_ids(&self, project: &str) -> Result<Vec<String>, ApplyFailure> {
-        let sets = dispatch_list_project_permission_sets(
-            self,
-            ListProjectPermissionSetsInput {
-                project_id: project.to_owned(),
-            },
-        )
-        .await
-        .map_err(|_| ApplyFailure::PermissionReadFailed)?;
-        Ok(sets.permission_sets.into_iter().map(|set| set.id).collect())
     }
 
     async fn check_task_setup_eligibility(
@@ -97,13 +83,9 @@ pub(super) async fn apply_with(
     if payload.stages.is_empty() {
         return Err(ApplyFailure::InvalidStage);
     }
-    let sets = reads.permission_ids(&link.project_id).await?;
     for stage in &payload.stages {
         if matches!(stage.gate, GatePolicySelection::Quorum { .. }) {
             reads.validate_gate(&link.project_id, &stage.gate).await?;
-        }
-        if stage.permission_set_ids.iter().any(|id| !sets.contains(id)) {
-            return Err(ApplyFailure::UnknownPermissionSet);
         }
     }
     let setups = payload
@@ -172,7 +154,6 @@ impl Actor {
                             provenance: Some(provenance.clone()),
                         },
                         gate: stage.gate,
-                        permission_set_ids: stage.permission_set_ids,
                         task: stage.task,
                         workspace: stage.workspace,
                         workbook: stage.workbook.map(Box::new),

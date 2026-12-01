@@ -26,7 +26,6 @@ use crate::project::{
 };
 use crate::publishing::{ItemResult, ListOutcomesInput, OperationRecord, OperationStatus, dispatch_list_outcomes};
 
-use super::capabilities::CapabilityStore;
 use super::record_levels::{self, RecordDisplayLevel, TicketRecordView};
 use super::session::{SessionDriver, SessionStore};
 use super::types::{
@@ -1092,10 +1091,6 @@ pub(super) async fn detail_with_revision(
     let sessions = SessionStore {
         config_dir: config_dir.to_path_buf(),
     };
-    let capabilities = CapabilityStore {
-        config_dir: config_dir.to_path_buf(),
-        bus_requests: context.clone(),
-    };
     let mut stages = Vec::new();
     let outcomes = if view
         .ticket
@@ -1128,18 +1123,6 @@ pub(super) async fn detail_with_revision(
         };
         let controller = match entry.session_id {
             Some(id) => Some(sessions.session_driver(id).await?),
-            None => None,
-        };
-        let grants = match entry.child_flow_id {
-            Some(id) => Some(
-                capabilities
-                    .flow_permission_grants(id)
-                    .await?
-                    .into_iter()
-                    .filter(|grant| grant.granted)
-                    .map(|grant| grant.permission_set_id)
-                    .collect(),
-            ),
             None => None,
         };
         let landing = match (entry.child_flow_id, entry.execution_id) {
@@ -1222,7 +1205,7 @@ pub(super) async fn detail_with_revision(
             session_id: entry.session_id,
             session_state: entry.session_state,
             controller,
-            capabilities: grants,
+            capabilities: None,
             landing,
             blocked_reason,
             merge_back_state: merge_back.state,
@@ -1648,7 +1631,6 @@ mod tests {
                 },
                 gate: crate::gate::GatePolicySelection::UserOpen,
                 task: Default::default(),
-                permission_set_ids: Vec::new(),
                 workspace: crate::ticket::types::StageWorkspace::User,
                 workbook: None,
                 global_workbooks: Vec::new(),

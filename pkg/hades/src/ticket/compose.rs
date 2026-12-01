@@ -9,9 +9,7 @@ use uuid::Uuid;
 use super::storage_error::TicketStorageError;
 const WORKSPACE_FLOW_ID: &str = "yach-workspace-agent";
 
-use super::capabilities::{CapabilityStore, CapabilitySubject};
 use super::interactive_node::INTERACTIVE_STAGE_IDENTITY_INPUT;
-use super::session_tooling::configure_agent_node;
 use super::types::{AgentConfig, ChildSource, InteractiveConfig, SequenceDefinition, StageIdentity, TicketError};
 
 /// The Flow node kind of an interactive session.
@@ -144,10 +142,8 @@ pub(super) async fn compose_child(
     names: ChildNames<'_>,
     flow_id: FlowId,
     stage: &StageIdentity,
-    store: &CapabilityStore,
-    project_id: &str,
 ) -> Result<FlowDefinition, TicketError> {
-    compose_child_with_instruction(context, source, names, flow_id, stage, store, (project_id, None)).await
+    compose_child_with_instruction(context, source, names, flow_id, stage, None).await
 }
 
 /// Prepare a child flow with the ticket's optional work instruction.
@@ -157,8 +153,7 @@ pub(super) async fn compose_child_with_instruction(
     names: ChildNames<'_>,
     flow_id: FlowId,
     stage: &StageIdentity,
-    store: &CapabilityStore,
-    (project_id, work_instruction): (&str, Option<&str>),
+    work_instruction: Option<&str>,
 ) -> Result<FlowDefinition, TicketError> {
     let identity = serde_json::to_value(stage)?;
     let work_instruction = if matches!(source, ChildSource::Interactive { .. }) {
@@ -207,25 +202,16 @@ pub(super) async fn compose_child_with_instruction(
         defaults.insert(WORK_INSTRUCTION_KEY.to_owned(), Value::String(instruction.to_owned()));
     }
     names.step.clone_into(&mut flow.name);
-    configure_graph_agents_with_instruction(store, project_id, flow_id, &mut flow.graph, work_instruction.is_some())
-        .await?;
+    configure_graph_agents_with_instruction(&mut flow.graph, work_instruction.is_some()).await?;
     Ok(flow)
 }
 
-/// Apply explicit agent assignments to every actual AgentNode in a graph, including nested children.
-pub(crate) async fn configure_graph_agents(
-    store: &CapabilityStore,
-    project_id: &str,
-    flow_id: FlowId,
-    ast: &mut FlowGraphAst,
-) -> Result<(), TicketError> {
-    configure_graph_agents_with_instruction(store, project_id, flow_id, ast, false).await
+/// Preserve explicit tooling on every agent node, including nested children.
+pub(crate) async fn configure_graph_agents(ast: &mut FlowGraphAst) -> Result<(), TicketError> {
+    configure_graph_agents_with_instruction(ast, false).await
 }
 
 async fn configure_graph_agents_with_instruction(
-    store: &CapabilityStore,
-    project_id: &str,
-    flow_id: FlowId,
     ast: &mut FlowGraphAst,
     inject_instruction: bool,
 ) -> Result<(), TicketError> {
@@ -245,21 +231,34 @@ async fn configure_graph_agents_with_instruction(
                     });
                 }
                 let mut config: AgentNodeConfig = serde_json::from_value(node.configuration.clone())?;
-                let tooling = config
+                let tooling: corv::SessionLaunchConfig = config
                     .launch_config
                     .clone()
                     .map(serde_json::from_value)
                     .transpose()?
                     .unwrap_or_default();
-                // Explicit assignments follow the node's actual agent, including referenced child flows.
-                let subject = CapabilitySubject::Agent(config.agent_name.clone());
-                configure_agent_node(store, project_id, flow_id, Some(&subject), &tooling, &mut config).await?;
+                config.launch_config = None;
+                if let Some(launch) = session_tooling(&tooling) {
+                    launch.set_on_agent_node(&mut config)?;
+                }
                 node.configuration = serde_json::to_value(config)?;
             }
             GraphNode::Leaf { .. } => {}
         }
     }
     Ok(())
+}
+
+/// Return only explicitly configured session tooling.
+pub(super) fn session_tooling(tooling: &corv::SessionLaunchConfig) -> Option<corv::SessionLaunchConfig> {
+    if tooling.mcp_servers.is_empty() && tooling.plugin_references.is_empty() && tooling.cli_tools.is_empty() {
+        return None;
+    }
+    Some(corv::SessionLaunchConfig {
+        mcp_servers: tooling.mcp_servers.clone(),
+        plugin_references: tooling.plugin_references.clone(),
+        cli_tools: tooling.cli_tools.clone(),
+    })
 }
 
 /// The child flow of an interactive-session stage: one session node running the given configuration.
@@ -320,20 +319,26 @@ pub fn single_node(
 
 #[cfg(test)]
 mod tests {
-    use std::any::TypeId;
-
-    use aves::auth::Jwt;
     use aves::bus::BusRpcContext;
-    use aves::config::{ConfigDomain, ConfigRequest, ConfigRequestPayload, ConfigResponse};
     use aves::flow::{AgentNodeConfig, FlowGraphAst, FlowId, GraphNode, RuntimeConstraints};
-    use aves::utils::database::connect_database;
-    use aves::utils::test_support::MockBus;
-    use corv::{Effect, Operation, SessionLaunchConfig};
-    use serde_json::{Value, json};
-    use tempfile::tempdir;
     use uuid::Uuid;
 
-    use super::{ChildNames, compose_child, configure_graph_agents, single_node};
+    use super::{ChildNames, compose_child, configure_graph_agents, session_tooling, single_node};
+    use crate::ticket::types::{AgentConfig, ChildSource, StageIdentity, TicketId};
+
+    #[test]
+    fn session_tooling_preserves_explicit_inputs_and_omits_empty_config() {
+        let empty = corv::SessionLaunchConfig::default();
+        assert!(session_tooling(&empty).is_none());
+        let tooling = corv::SessionLaunchConfig {
+            plugin_references: vec!["plugin".to_owned()],
+            ..Default::default()
+        };
+        let output = session_tooling(&tooling).unwrap();
+        assert_eq!(output.plugin_references, tooling.plugin_references);
+        assert!(output.mcp_servers.is_empty());
+        assert!(output.cli_tools.is_empty());
+    }
 
     fn names() -> ChildNames<'static> {
         ChildNames {
@@ -341,79 +346,10 @@ mod tests {
             session: "project | ticket | perform",
         }
     }
-    use crate::project::{ProjectDomain, ProjectRequest, ProjectRequestPayload, ProjectResponse};
-    use crate::ticket::CapabilityStore;
-    use crate::ticket::types::{AgentConfig, ChildSource, StageIdentity, TicketId};
-    use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
-
-    /// Answers the capability reads a composed agent triggers, without booting the application bus.
-    fn spawn_bus(mut bus: MockBus, settings: Value) {
-        tokio::spawn(async move {
-            while let Some(envelope) = bus.recv_request().await {
-                if envelope.test_target() == TypeId::of::<ConfigDomain>() {
-                    let request = envelope
-                        .test_downcast::<ConfigRequest>()
-                        .unwrap_or_else(|_| panic!("unexpected config request body"));
-                    assert!(matches!(request.payload, ConfigRequestPayload::GetConfigSection { .. }));
-                    let _ = request.reply_to.send(Ok(ConfigResponse::ConfigSection {
-                        value: settings.clone(),
-                    }));
-                } else if envelope.test_target() == TypeId::of::<ProjectDomain>() {
-                    let request = envelope
-                        .test_downcast::<ProjectRequest>()
-                        .unwrap_or_else(|_| panic!("unexpected project request body"));
-                    assert!(matches!(
-                        request.payload,
-                        ProjectRequestPayload::ListProjectPermissionSets { .. }
-                    ));
-                    let _ = request
-                        .reply_to
-                        .send(Ok(ProjectResponse::ProjectPermissionSetsListed {
-                            permission_sets: Vec::new(),
-                        }));
-                } else {
-                    panic!("unexpected bus request target");
-                }
-            }
-        });
-    }
 
     #[tokio::test]
-    async fn composed_agent_node_receives_its_assigned_restrictive_rules() {
-        let directory = tempdir().unwrap();
-        apply_all_migrations(directory.path()).await.unwrap();
-        {
-            let database = open_local_db(directory.path()).await.unwrap();
-            let connection = connect_database(&database).await.unwrap();
-            connection
-                .execute("INSERT INTO permission_sets VALUES ('writer', 'writer', 0, 0)", ())
-                .await
-                .unwrap();
-            connection
-                .execute(
-                    "INSERT INTO capability_assignments VALUES ('project', 'agent', 'leader', 'writer')",
-                    (),
-                )
-                .await
-                .unwrap();
-        }
-
-        let settings = json!({
-            "definitions": [{
-                "id": "writer",
-                "name": "writer",
-                "is_platform_default": false,
-                "created_at": 0,
-                "rules": [{ "operation": "write", "effect": "deny" }]
-            }]
-        });
-        let (sender, bus) = MockBus::new(8);
-        let requests = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
-        spawn_bus(bus, settings);
-        let store = CapabilityStore {
-            config_dir: directory.path().to_owned(),
-            bus_requests: requests.clone(),
-        };
+    async fn composed_agent_node_preserves_session_name() {
+        let requests = BusRpcContext::unavailable();
 
         let source = ChildSource::Agent {
             config: AgentConfig {
@@ -432,17 +368,7 @@ mod tests {
             ticket_id: TicketId("ticket".to_owned()),
             stage_number: 1,
         };
-        let Ok(flow) = compose_child(
-            &requests,
-            &source,
-            names(),
-            FlowId(Uuid::new_v4()),
-            &stage,
-            &store,
-            "project",
-        )
-        .await
-        else {
+        let Ok(flow) = compose_child(&requests, &source, names(), FlowId(Uuid::new_v4()), &stage).await else {
             panic!("composing the agent child must succeed");
         };
 
@@ -452,54 +378,10 @@ mod tests {
         };
         let config: AgentNodeConfig = serde_json::from_value(node.configuration).unwrap();
         assert_eq!(config.session_name.as_deref(), Some("project | ticket | perform"));
-        let launch: SessionLaunchConfig = serde_json::from_value(
-            config
-                .launch_config
-                .expect("assigned launch config must be present"),
-        )
-        .unwrap();
-        assert_eq!(launch.rule_sources.len(), 1);
-        let rule = &launch.rule_sources[0].rules[0];
-        assert!(matches!(rule.operation, Operation::Write));
-        assert!(matches!(rule.effect, Effect::Deny));
     }
 
     #[tokio::test]
-    async fn nested_agent_nodes_receive_only_their_own_assignment() {
-        let directory = tempdir().unwrap();
-        apply_all_migrations(directory.path()).await.unwrap();
-        {
-            let database = open_local_db(directory.path()).await.unwrap();
-            let connection = connect_database(&database).await.unwrap();
-            connection
-                .execute("INSERT INTO permission_sets VALUES ('writer', 'writer', 0, 0)", ())
-                .await
-                .unwrap();
-            connection
-                .execute(
-                    "INSERT INTO capability_assignments VALUES ('project', 'agent', 'leader', 'writer')",
-                    (),
-                )
-                .await
-                .unwrap();
-        }
-        let settings = json!({
-            "definitions": [{
-                "id": "writer",
-                "name": "writer",
-                "is_platform_default": false,
-                "created_at": 0,
-                "rules": [{ "operation": "write", "effect": "deny" }]
-            }]
-        });
-        let (sender, bus) = MockBus::new(8);
-        let requests = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
-        spawn_bus(bus, settings);
-        let store = CapabilityStore {
-            config_dir: directory.path().to_owned(),
-            bus_requests: requests.clone(),
-        };
-
+    async fn nested_agent_nodes_preserve_their_configuration() {
         let agent = |name: &str| {
             let node = AgentNodeConfig {
                 session_name: None,
@@ -530,9 +412,7 @@ mod tests {
                 children: vec![agent("leader"), agent("other")],
             },
         };
-        configure_graph_agents(&store, "project", FlowId(Uuid::new_v4()), &mut ast)
-            .await
-            .unwrap();
+        configure_graph_agents(&mut ast).await.unwrap();
 
         let GraphNode::Sequence { children } = ast.root else {
             panic!("nested sequence must survive composition");
@@ -545,38 +425,13 @@ mod tests {
         });
         let leader = configs.next().unwrap();
         let other = configs.next().unwrap();
-        let launch: SessionLaunchConfig = serde_json::from_value(
-            leader
-                .launch_config
-                .expect("assigned launch config must be present"),
-        )
-        .unwrap();
-        assert!(matches!(launch.rule_sources[0].rules[0].effect, Effect::Deny));
+        assert!(leader.launch_config.is_none());
         assert!(other.launch_config.is_none());
     }
 
     #[tokio::test]
     async fn agent_child_carries_the_sluice_mcp_lever_from_its_source() {
-        let directory = tempdir().unwrap();
-        apply_all_migrations(directory.path()).await.unwrap();
-        let (sender, bus) = MockBus::new(8);
-        let requests = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
-        spawn_bus(
-            bus,
-            json!({
-                "definitions": [{
-                    "id": "writer",
-                    "name": "writer",
-                    "is_platform_default": false,
-                    "created_at": 0,
-                    "rules": [{ "operation": "write", "effect": "deny" }]
-                }]
-            }),
-        );
-        let store = CapabilityStore {
-            config_dir: directory.path().to_owned(),
-            bus_requests: requests.clone(),
-        };
+        let requests = BusRpcContext::unavailable();
         for enabled in [true, false] {
             let source = ChildSource::Agent {
                 config: AgentConfig {
@@ -595,17 +450,7 @@ mod tests {
                 ticket_id: TicketId("ticket".to_owned()),
                 stage_number: 1,
             };
-            let Ok(flow) = compose_child(
-                &requests,
-                &source,
-                names(),
-                FlowId(Uuid::new_v4()),
-                &stage,
-                &store,
-                "project",
-            )
-            .await
-            else {
+            let Ok(flow) = compose_child(&requests, &source, names(), FlowId(Uuid::new_v4()), &stage).await else {
                 panic!("composing the agent child must succeed");
             };
             let GraphNode::Leaf { node } = flow.graph.root else {

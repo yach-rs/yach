@@ -1,0 +1,1 @@
+UPDATE workshop_permission_assignments SET approved_revision = ?2 WHERE id = ?1 AND EXISTS (SELECT 1 FROM workshop_permission_versions WHERE set_id = workshop_permission_assignments.set_id AND revision = ?2);

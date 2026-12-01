@@ -315,12 +315,6 @@ fn render_accepted(
                                 .child(labels::ROOM_GATE_QUORUM)
                                 .child(policy_id.clone()),
                         };
-                        for id in &stage.permission_set_ids {
-                            let name = hades::ticket::PlatformPermission::from_id(id)
-                                .map(crate::labels::ticket::platform_permission)
-                                .unwrap_or(id);
-                            projects = projects.child(name.to_owned());
-                        }
                     }
                     projects = projects
                         .child(room_rule(cx))

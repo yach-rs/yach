@@ -6,6 +6,7 @@ use uuid::Uuid;
 use super::domain::WorkshopDomain;
 // --- bill evidence (subtask 14) ---
 use super::bill_evidence::RoomBillEvidence;
+use super::permission_store::{PermissionAssignment, PermissionDefinition, PermissionTarget};
 use super::records::FinishedProjectWork;
 use super::types::{
     Attribution, BuildPayload, LinkRow, LinkedStageSet, ProjectBuild, ReadinessReport, ResearcherRow,
@@ -30,6 +31,58 @@ pub struct WorkshopRequest {
 #[aves::bus_requests(marker = WorkshopDomain, context = BusRpcContext, root_error = WorkshopError, domain_error = WorkshopError)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum WorkshopRequestPayload {
+    /// Create a permission set with its first immutable revision.
+    #[operation(name = "createWorkshopPermissionSet", kind = "mutation", response = PermissionSetCreatedOutput, response_variant = "PermissionSetCreated")]
+    CreateWorkshopPermissionSet {
+        name: String,
+        harness: String,
+        payload: Value,
+    },
+    /// Save a revision without changing any approved assignment.
+    #[operation(name = "saveWorkshopPermissionSetVersion", kind = "mutation", response = PermissionVersionSavedOutput, response_variant = "PermissionVersionSaved")]
+    SaveWorkshopPermissionSetVersion {
+        set_id: String,
+        payload: Value,
+        expected_revision: i64,
+        harness: Option<String>,
+    },
+    /// Read definitions, revision histories and approved assignments.
+    #[operation(name = "listWorkshopPermissionSets", kind = "query", response = PermissionSetsListedOutput, response_variant = "PermissionSetsListed")]
+    ListWorkshopPermissionSets {},
+    /// Resolve the applicable pinned policies for a target.
+    #[operation(name = "resolveWorkshopPermissionTarget", kind = "query", response = PermissionTargetResolvedOutput, response_variant = "PermissionTargetResolved")]
+    ResolveWorkshopPermissionTarget {
+        harness: String,
+        team_id: Option<String>,
+        agent_id: Option<String>,
+        project_id: Option<String>,
+    },
+    /// Approve a set at a target and position.
+    #[privileged(reason = "Only the user may approve permission assignments")]
+    #[serde(skip)]
+    #[operation(name = "attachWorkshopPermissionSet", kind = "mutation", response = PermissionSetAttachedOutput, response_variant = "PermissionSetAttached")]
+    AttachWorkshopPermissionSet {
+        target: PermissionTarget,
+        harness: String,
+        set_id: String,
+        revision: i64,
+        position: i64,
+    },
+    /// Remove an approved assignment.
+    #[privileged(reason = "Only the user may remove permission assignments")]
+    #[serde(skip)]
+    #[operation(name = "detachWorkshopPermissionSet", kind = "mutation", response = PermissionSetDetachedOutput, response_variant = "PermissionSetDetached")]
+    DetachWorkshopPermissionSet { assignment_id: String },
+    /// Approve a saved revision for an assignment.
+    #[privileged(reason = "Only the user may apply permission revisions")]
+    #[serde(skip)]
+    #[operation(name = "applyWorkshopPermissionVersion", kind = "mutation", response = PermissionVersionAppliedOutput, response_variant = "PermissionVersionApplied")]
+    ApplyWorkshopPermissionVersion { assignment_id: String, revision: i64 },
+    /// Reorder all assignments within one target and harness.
+    #[privileged(reason = "Only the user may reorder permission assignments")]
+    #[serde(skip)]
+    #[operation(name = "reorderWorkshopPermissionAssignments", kind = "mutation", response = PermissionAssignmentsReorderedOutput, response_variant = "PermissionAssignmentsReordered")]
+    ReorderWorkshopPermissionAssignments { assignment_ids: Vec<String> },
     /// List registered Flow leaf kinds and the available stage gate selection kinds.
     #[operation(name = "listStageBuildingBlocks", kind = "query", response = StageBuildingBlocksListedOutput, response_variant = "StageBuildingBlocksListed")]
     ListStageBuildingBlocks,
@@ -230,18 +283,50 @@ pub enum WorkshopRequestPayload {
     reason = "Aves-generated protocol diagnostics use format!"
 )]
 mod responses {
+    use super::super::permission_sets::PermissionProjectResolution;
     use super::LinkedPlacement;
     use super::ProjectPatchRow;
     use super::{
         FinishedProjectWork, LinkRow, LinkedStageSet, ProjectBuild, ReadinessReport, ResearcherRow, ResearcherSession,
         StageDraftRow, StageGateKind, SuggestionRow, TrialRow, WorkItemRow, WorkItemState,
     };
+    use super::{PermissionAssignment, PermissionDefinition};
     use crate::ticket::StageDefinition;
+    use corv::PolicyEntry;
     use serde::{Deserialize, Serialize};
     use uuid::Uuid;
     #[aves::bus_responses]
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub enum WorkshopResponse {
+        PermissionSetCreated {
+            set_id: String,
+        },
+        PermissionVersionSaved {
+            revision: i64,
+        },
+        PermissionSetsListed {
+            definitions: Vec<PermissionDefinition>,
+            assignments: Vec<PermissionAssignment>,
+        },
+        PermissionTargetResolved {
+            entries: Vec<PolicyEntry>,
+            workspace_entries: Vec<PolicyEntry>,
+            project_targets: Vec<PermissionProjectResolution>,
+            report_entries: Vec<PolicyEntry>,
+        },
+        PermissionSetAttached {
+            assignment: PermissionAssignment,
+        },
+        PermissionSetDetached {
+            assignment_id: String,
+        },
+        PermissionVersionApplied {
+            assignment_id: String,
+            revision: i64,
+        },
+        PermissionAssignmentsReordered {
+            assignment_ids: Vec<String>,
+        },
         StageBuildingBlocksListed {
             flow_node_kinds: Vec<String>,
             gate_kinds: Vec<StageGateKind>,
@@ -361,22 +446,26 @@ mod responses {
         LinksChanged,
         SuggestionsChanged,
         DraftsChanged,
+        PermissionsChanged,
     }
 }
 pub use responses::{
     BuildDeletedOutput, BuildSavedOutput, FinishedWorkListedOutput, JustDoItSetFoundOutput,
     LinkedPlacementAppliedOutput, LinkedPlacementFoundOutput, LinkedStageDefinitionsListedOutput, LinksListedOutput,
-    ProjectBuildsListedOutput, ProjectPatchAppliedOutput, ProjectPatchDismissedOutput, ProjectPatchProposedOutput,
-    ProjectPatchesListedOutput, ReadinessCheckedOutput, ResearcherSessionOpenedOutput, ResearchersListedOutput,
-    RoomBillEvidenceSubmittedOutput, StageBuildingBlocksListedOutput, StageDraftDismissedOutput,
-    StageDraftProposedOutput, StageDraftsListedOutput, StageSetMovedToDraftsOutput, StageSetSavedOutput,
-    StageSetStateChangedOutput, SuggestionDismissedOutput, SuggestionSubmittedOutput, SuggestionsListedOutput,
-    TrialComparisonRecordedOutput, TrialProposedOutput, TrialStartedOutput, TrialsListedOutput, WorkAcceptedOutput,
-    WorkLinkedOutput, WorkListedOutput, WorkshopResponse,
+    PermissionAssignmentsReorderedOutput, PermissionSetAttachedOutput, PermissionSetCreatedOutput,
+    PermissionSetDetachedOutput, PermissionSetsListedOutput, PermissionTargetResolvedOutput,
+    PermissionVersionAppliedOutput, PermissionVersionSavedOutput, ProjectBuildsListedOutput, ProjectPatchAppliedOutput,
+    ProjectPatchDismissedOutput, ProjectPatchProposedOutput, ProjectPatchesListedOutput, ReadinessCheckedOutput,
+    ResearcherSessionOpenedOutput, ResearchersListedOutput, RoomBillEvidenceSubmittedOutput,
+    StageBuildingBlocksListedOutput, StageDraftDismissedOutput, StageDraftProposedOutput, StageDraftsListedOutput,
+    StageSetMovedToDraftsOutput, StageSetSavedOutput, StageSetStateChangedOutput, SuggestionDismissedOutput,
+    SuggestionSubmittedOutput, SuggestionsListedOutput, TrialComparisonRecordedOutput, TrialProposedOutput,
+    TrialStartedOutput, TrialsListedOutput, WorkAcceptedOutput, WorkLinkedOutput, WorkListedOutput, WorkshopResponse,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum WorkshopBroadcast {
+    Permissions,
     Trials,
     Work,
     Links,

@@ -22,6 +22,9 @@ mod domain;
 mod forwarder;
 mod handle;
 mod messages;
+mod permission_sets;
+mod permission_store;
+mod policy_port;
 mod readiness;
 mod records;
 mod researchers;
@@ -38,6 +41,13 @@ pub use domain::{WorkshopDomain, WorkshopSudoService};
 pub use messages::DismissSuggestionInput;
 pub use messages::WorkshopBroadcast;
 pub(crate) use messages::workshop_operation_descriptors_with_root_error;
+pub use messages::{
+    ApplyWorkshopPermissionVersionInput, AttachWorkshopPermissionSetInput, CreateWorkshopPermissionSetInput,
+    DetachWorkshopPermissionSetInput, ListWorkshopPermissionSetsInput, ResolveWorkshopPermissionTargetInput,
+    SaveWorkshopPermissionSetVersionInput, dispatch_create_workshop_permission_set,
+    dispatch_list_workshop_permission_sets, dispatch_resolve_workshop_permission_target,
+    dispatch_save_workshop_permission_set_version,
+};
 pub use messages::{
     ArchiveStageSetInput, MoveStageSetToDraftsInput, RestoreStageSetInput, dispatch_archive_stage_set,
     dispatch_move_stage_set_to_drafts, dispatch_restore_stage_set,
@@ -61,6 +71,13 @@ pub use messages::{
     dispatch_list_workshop_suggestions, dispatch_list_workshop_trials, dispatch_list_workshop_work,
 };
 pub use messages::{OpenResearcherSessionInput, dispatch_open_researcher_session};
+pub use messages::{PermissionAssignmentsReorderedOutput, ReorderWorkshopPermissionAssignmentsInput};
+pub use messages::{
+    PermissionSetAttachedOutput, PermissionSetCreatedOutput, PermissionSetDetachedOutput, PermissionSetsListedOutput,
+    PermissionTargetResolvedOutput, PermissionVersionAppliedOutput, PermissionVersionSavedOutput,
+};
+pub use permission_sets::PermissionProjectResolution;
+pub use permission_store::{PermissionAssignment, PermissionDefinition, PermissionTarget, PermissionVersion};
 // --- context delivery (subtask 11) ---
 pub use messages::{AcceptWorkshopTrialInput, RunTrialInput, SwitchWorkInput, UnlinkWorkInput};
 pub use messages::{CheckWorkshopReadinessInput, dispatch_check_workshop_readiness};
@@ -260,7 +277,6 @@ fn qa_stage(name: &str, nodes: &[(&str, &str)]) -> Result<StageStep, WorkshopErr
         name: Some(name.to_owned()),
         child,
         gate: GatePolicySelection::UserOpen,
-        permission_set_ids: Vec::new(),
         task: StageTaskSetup::Unconfigured,
         workspace: StageWorkspace::Agent,
         workbook: None,

@@ -33,10 +33,6 @@ pub(super) enum ApplyFailure {
     InvalidStage,
     #[error("The selected gate policy is unavailable for this project")]
     InvalidGate,
-    #[error("Project permission sets could not be read")]
-    PermissionReadFailed,
-    #[error("A selected permission set is unavailable for this project")]
-    UnknownPermissionSet,
     #[error("Workshop response could not be received")]
     TaskEligibilityReadFailed(#[source] TaskError),
     #[error("This phase set's task schemas are not attached to this project")]

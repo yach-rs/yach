@@ -30,7 +30,6 @@ use crate::project::{
 };
 use crate::utils::database::open_local_db;
 
-use super::capabilities::CapabilityStore;
 use super::compose::configure_graph_agents;
 use super::compose::single_node;
 use super::engine::StageRun;
@@ -547,11 +546,7 @@ pub(super) async fn retry(
         workspace: None,
     };
     let mut flow = agent_flow(flow_id, node, RuntimeConstraints::default())?;
-    let store = CapabilityStore {
-        config_dir: config_dir.to_owned(),
-        bus_requests: context.clone(),
-    };
-    configure_graph_agents(&store, &ticket.project_id.0, flow_id, &mut flow.graph).await?;
+    configure_graph_agents(&mut flow.graph).await?;
     let GraphNode::Leaf { node } = &flow.graph.root else {
         return Err(TicketError::LaunchAmbiguous);
     };
@@ -1061,10 +1056,6 @@ pub(super) async fn dispatch_agents(
     let prompt =
         super::prompts::agent_review_prompt(&ticket.id.0, run.stage_number, &run.execution_id.to_string(), &facts);
     let step = ticket.step_name(run.stage_number);
-    let store = CapabilityStore {
-        config_dir: config_dir.to_owned(),
-        bus_requests: context.clone(),
-    };
     for (member_key, member) in agents {
         let Some(current) = dispatch_read_gate_progress(context, input())
             .await
@@ -1100,7 +1091,7 @@ pub(super) async fn dispatch_agents(
             workspace: None,
         };
         let mut flow = agent_flow(flow_id, node, RuntimeConstraints::default())?;
-        configure_graph_agents(&store, &ticket.project_id.0, flow_id, &mut flow.graph).await?;
+        configure_graph_agents(&mut flow.graph).await?;
         let GraphNode::Leaf { node } = &flow.graph.root else {
             return Err(TicketError::LaunchAmbiguous);
         };

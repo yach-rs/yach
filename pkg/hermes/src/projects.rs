@@ -827,6 +827,7 @@ impl SharedProjects {
                 self.invalidate_global(GlobalUnit::Workshop);
             }
             YachBroadcast::Gate(GateBroadcast::PoliciesChanged) => self.invalidate_global(GlobalUnit::Policies),
+            YachBroadcast::Workshop(WorkshopBroadcast::Permissions) => self.invalidate_global(GlobalUnit::Permissions),
             YachBroadcast::Task(TaskBroadcast::SchemasChanged) => self.invalidate_global(GlobalUnit::TaskSchemas),
             YachBroadcast::Reviews(ReviewBroadcast::SchemasChanged) => {
                 self.invalidate_global(GlobalUnit::ReviewSchemas)
@@ -883,21 +884,6 @@ impl SharedProjects {
                         .iter()
                         .any(|entry| entry.session_id == Some(session_id))
                 });
-            }
-            YachBroadcast::Ticket(TicketBroadcast::FlowCapabilitiesChanged { flow_id }) => {
-                self.refresh_tickets_where(|ticket| {
-                    ticket
-                        .view
-                        .ticket
-                        .entries
-                        .iter()
-                        .any(|entry| entry.child_flow_id == Some(flow_id))
-                });
-            }
-            // These name no ticket, so every held ticket is read again.
-            YachBroadcast::Ticket(TicketBroadcast::GlobalCapabilitiesChanged) => {
-                self.invalidate_global(GlobalUnit::Permissions);
-                self.refresh_tickets_where(|_| true);
             }
             // A publication outcome may change any ticket and the publication facts the Workshop shows.
             YachBroadcast::Publishing(_) => {

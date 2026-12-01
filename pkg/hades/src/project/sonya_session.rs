@@ -18,9 +18,9 @@ use crate::app::ProfileRoots;
 use crate::gate::GatePolicySelection;
 use crate::tasks::StageTaskSetup;
 use crate::ticket::{
-    CapabilityStore, CapabilitySubject, ChildSource, CreateTicketInput, EntryStatus, InteractiveConfig,
-    LaunchCurrentStageInput, ProjectId, SequenceDefinition, StageDefinition, StageWorkspace, TicketError, TicketId,
-    compose_project_chat_tooling, dispatch_create_ticket, dispatch_launch_current_stage,
+    CapabilitySubject, ChildSource, CreateTicketInput, EntryStatus, InteractiveConfig, LaunchCurrentStageInput,
+    ProjectId, SequenceDefinition, StageDefinition, StageWorkspace, TicketError, TicketId, dispatch_create_ticket,
+    dispatch_launch_current_stage,
 };
 use crate::user::{Researcher, WorkshopRoom};
 use crate::utils::{database::open_local_db, error::YachError};
@@ -280,9 +280,7 @@ async fn ensure_scope_session_once(spec: ScopeSessionSpec<'_>) -> Result<ScopeSe
         }
         Err(error) => return Err(error.into()),
     }
-    let launch = sonya_launch_config(
-        compose_agent_tooling(spec.roots.data_dir(), spec.context, &project_id, LEADER, spec.tooling).await?,
-    );
+    let launch = sonya_launch_config(compose_agent_tooling(spec.tooling));
     let configured = launch.is_some();
     let name = Some(if matches!(spec.scope, SonyaScope::Application) {
         CHIEF_OF_STAFF_ROLE.to_owned()
@@ -351,7 +349,6 @@ pub async fn bootstrap_nudges(
             },
         },
         gate: GatePolicySelection::UserOpen,
-        permission_set_ids: Vec::new(),
         task: StageTaskSetup::Unconfigured,
         workspace: StageWorkspace::User,
         workbook: None,
@@ -567,7 +564,7 @@ async fn ensure_session(spec: SessionSpec<'_>) -> Result<ScopeSession, YachError
         Err(error) => return Err(error.into()),
     }
 
-    let launch_config = compose_agent_tooling(config_dir, context, project_id, agent_id, tooling).await?;
+    let launch_config = compose_agent_tooling(tooling);
     start_agent_team(
         context,
         &result.provider,
@@ -581,40 +578,15 @@ async fn ensure_session(spec: SessionSpec<'_>) -> Result<ScopeSession, YachError
     Ok(result)
 }
 
-async fn compose_agent_tooling(
-    config_dir: &Path,
-    context: &BusRpcContext,
-    project_id: &str,
-    agent_id: &str,
-    tooling: &SessionLaunchConfig,
-) -> Result<Option<SessionLaunchConfig>, YachError> {
-    let store = CapabilityStore {
-        config_dir: config_dir.to_owned(),
-        bus_requests: context.clone(),
-    };
-    let agent = CapabilitySubject::Agent(agent_id.to_owned());
-    let team = CapabilitySubject::Team(agent_id.to_owned());
-    let agent_sets = store
-        .resolve_assignment(project_id.to_owned(), agent.clone())
-        .await?;
-    let team_sets = store
-        .resolve_assignment(project_id.to_owned(), team.clone())
-        .await?;
-    let mut launch = tooling.clone();
-    for subject in [
-        (!agent_sets.is_empty()).then_some(&agent),
-        (!team_sets.is_empty()).then_some(&team),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if let Some(composed) =
-            compose_project_chat_tooling(config_dir, context, project_id, Some(subject), &launch).await?
-        {
-            launch = composed;
-        }
+fn compose_agent_tooling(tooling: &SessionLaunchConfig) -> Option<SessionLaunchConfig> {
+    if tooling.mcp_servers.is_empty() && tooling.plugin_references.is_empty() && tooling.cli_tools.is_empty() {
+        return None;
     }
-    Ok(compose_project_chat_tooling(config_dir, context, project_id, None, &launch).await?)
+    Some(SessionLaunchConfig {
+        mcp_servers: tooling.mcp_servers.clone(),
+        plugin_references: tooling.plugin_references.clone(),
+        cli_tools: tooling.cli_tools.clone(),
+    })
 }
 
 /// Find the application Sonya provider, falling back to her legacy project reservation.
@@ -759,10 +731,7 @@ fn launch_config_unsupported(error: &DiscussError) -> bool {
 /// configuration would force a private provider process that only some providers support.
 fn sonya_launch_config(config: Option<SessionLaunchConfig>) -> Option<SessionLaunchConfig> {
     config.filter(|config| {
-        !(config.rule_sources.is_empty()
-            && config.mcp_servers.is_empty()
-            && config.plugin_references.is_empty()
-            && config.cli_tools.is_empty())
+        !(config.mcp_servers.is_empty() && config.plugin_references.is_empty() && config.cli_tools.is_empty())
     })
 }
 
@@ -851,7 +820,6 @@ mod tests {
         };
         let result = sonya_launch_config(Some(explicit)).unwrap();
         assert_eq!(result.plugin_references, ["example-plugin"]);
-        assert!(result.rule_sources.is_empty());
     }
 }
 

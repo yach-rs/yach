@@ -98,13 +98,17 @@ pub(in crate::project) fn verify_result(
         if !super::git_reads::supported_root(project_root) {
             return Err(WorkspaceError::CommitBackProjectInvalid.into());
         }
-        let repo = gix::open::Options::isolated().open(project_root)
-            .map_err(|error| WorkspaceError::Jj(Box::new(error)))?.to_thread_local();
+        let repo = gix::open::Options::isolated()
+            .open(project_root)
+            .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
+            .to_thread_local();
         let tip = merge_back_branch_tip(&repo, &destination)?.ok_or(WorkspaceError::MergeBackDestinationMissing)?;
-        if repo.state().is_some() || (!commit.is_empty() && tip.to_string() != commit) {
+        if repo.state().is_some() || (!commit.is_empty() && tip != commit) {
             return Err(WorkspaceError::MergeBackDestinationMoved.into());
         }
-        return Ok(ProjectResponse::MergeBackResultVerified { commit: tip.to_string() });
+        return Ok(ProjectResponse::MergeBackResultVerified {
+            commit: tip.to_string(),
+        });
     }
     let worktree = recovery_root(project_root, &input.managed_parent, input.worktree_id)?;
     let linked = gix::open::Options::isolated()
@@ -236,15 +240,18 @@ pub(in crate::project) fn cleanup(
 ) -> Result<ProjectResponse, ProjectError> {
     let branch = phase_ref(&input.ticket_id, input.stage_number).ok_or(WorkspaceError::CommitBackRefInvalid)?;
     let name = ["refs/heads/", &branch].concat();
-    let expected = input.recorded_phase_ref_oid.as_deref().map(|oid| {
-        ObjectId::from_hex(oid.as_bytes()).map_err(|error| ProjectError::BranchGit(Box::new(error)))
-    }).transpose()?;
+    let expected = input
+        .recorded_phase_ref_oid
+        .as_deref()
+        .map(|oid| ObjectId::from_hex(oid.as_bytes()).map_err(|error| ProjectError::BranchGit(Box::new(error))))
+        .transpose()?;
     let mut repo = gix::open(project_root).map_err(|error| ProjectError::BranchGit(Box::new(error)))?;
     let legacy = input.managed_parent != project_root;
     let old_worktree = (legacy && expected.is_some())
         .then(|| owned_worktree(project_root, &input.managed_parent, input.worktree_id))
         .transpose()?;
-    if expected.is_some() && !legacy
+    if expected.is_some()
+        && !legacy
         && repo
             .head_name()
             .map_err(|error| ProjectError::BranchGit(Box::new(error)))?
@@ -271,7 +278,9 @@ pub(in crate::project) fn cleanup(
 }
 
 fn clear_context(git_dir: &Path, root: &Path, branch: &str, attempt: Uuid) -> Result<(), WorkspaceError> {
-    let _guard = CONTEXT_LOCK.lock().map_err(|_| WorkspaceError::LandingHandoffUnavailable)?;
+    let _guard = CONTEXT_LOCK
+        .lock()
+        .map_err(|_| WorkspaceError::LandingHandoffUnavailable)?;
     let path = git_dir.join(CONTEXT_FILE);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,

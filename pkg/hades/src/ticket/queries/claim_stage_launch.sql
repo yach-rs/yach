@@ -1,5 +1,5 @@
 UPDATE ticket_stages SET child_flow_id = ?3
 WHERE ticket_id = ?1 AND stage_number = ?2 AND child_flow_id IS NULL
-  AND status = '"upcoming"' AND definition = ?4
+  AND status = '"upcoming"' AND (CASE WHEN json_valid(definition) THEN json_remove(definition, '$.stage.stage.permissionSetIds') ELSE definition END) = ?4
   AND placement_machine IS NULL
   AND EXISTS (SELECT 1 FROM tickets WHERE id = ?1 AND current_stage = ?2 AND state = '"active"');

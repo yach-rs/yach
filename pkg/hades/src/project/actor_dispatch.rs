@@ -370,12 +370,6 @@ impl Actor {
             ProjectRequestPayload::ListProjectSlotValues { project_id } => {
                 self.list_project_slot_values(project_id).await
             }
-            ProjectRequestPayload::DefineProjectPermissionSet { project_id, id, name } => {
-                self.define_permission_set(project_id, id, name).await
-            }
-            ProjectRequestPayload::ListProjectPermissionSets { project_id } => {
-                self.list_permission_sets(project_id).await
-            }
             ProjectRequestPayload::UploadGlobalCanvasScripts {
                 scripts,
                 project_context,

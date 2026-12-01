@@ -22,7 +22,7 @@ use super::workspace::{
     HandedOverProjectRoot, JobRecordStore, WorkspaceCancelMode, WorkspaceError, WorkspaceIntent, WorkspaceIntentSource,
     WorkspaceOwner, WorkspaceOwnerKind,
 };
-use crate::ticket::{CapabilityStore, ProjectId, configure_graph_agents};
+use crate::ticket::{ProjectId, configure_graph_agents};
 use crate::utils::database::open_local_db;
 
 const INSERT_PROJECT_TASK_SQL: &str = include_str!("queries/insert_project_routine.sql");
@@ -101,15 +101,7 @@ pub(super) async fn ensure_system_task(
     if task.provision_state.as_deref() == Some("provisioned") {
         return Ok(SystemTaskOutcome::Existing);
     }
-    let flow = ensure_system_flow(
-        context,
-        config_dir,
-        &input.project_id,
-        task.flow_id,
-        input.name,
-        input.definition,
-    )
-    .await?;
+    let flow = ensure_system_flow(context, task.flow_id, input.name, input.definition).await?;
     let trigger = ensure_system_trigger(context, task.flow_id, task.trigger_id, flow.revision, &input.schedule).await?;
     WorkspaceIntent::ensure(
         config_dir,
@@ -172,8 +164,6 @@ async fn read_system_task(
 
 async fn ensure_system_flow(
     context: &BusRpcContext,
-    config_dir: &Path,
-    project_id: &ProjectId,
     flow_id: FlowId,
     name: &str,
     mut definition: FlowDefinition,
@@ -185,11 +175,7 @@ async fn ensure_system_flow(
             definition.name = name.to_owned();
             definition.revision = 1;
             definition.automatic_enabled = false;
-            let store = CapabilityStore {
-                config_dir: config_dir.to_owned(),
-                bus_requests: context.clone(),
-            };
-            configure_graph_agents(&store, &project_id.0, flow_id, &mut definition.graph).await?;
+            configure_graph_agents(&mut definition.graph).await?;
             dispatch_create_flow(context, CreateFlowInput { flow: definition })
                 .await
                 .map(|output| output.flow)
@@ -421,11 +407,7 @@ impl PlannedProjectTask {
         self.definition.name = self.name.clone();
         self.definition.revision = 1;
         self.definition.automatic_enabled = false;
-        let store = CapabilityStore {
-            config_dir: self.config_dir.clone(),
-            bus_requests: self.context.clone(),
-        };
-        configure_graph_agents(&store, &self.project_id, flow_id, &mut self.definition.graph).await?;
+        configure_graph_agents(&mut self.definition.graph).await?;
         let flow = dispatch_create_flow(&self.context, CreateFlowInput { flow: self.definition })
             .await
             .map_err(|error| ProjectError::Flow(Box::new(error)))?

@@ -607,8 +607,6 @@ pub fn apply_failure_reason(reason: &hades::workshop::ApplyFailureReason) -> &st
         Reason::InvalidBuild => INVALID_BUILD,
         Reason::InvalidStage => "The phase definition is invalid",
         Reason::InvalidGate => "The selected gate policy is unavailable for this project",
-        Reason::PermissionReadFailed => "Project permission sets could not be read",
-        Reason::UnknownPermissionSet => "A selected permission set is unavailable for this project",
         Reason::TaskEligibilityReadFailed => "Workshop response could not be received",
         Reason::TaskSchemasUnattached => "This phase set's task schemas are not attached to this project",
         Reason::MachineNotAdmitted => "Machine is not admitted or is unavailable",
@@ -712,17 +710,48 @@ pub(crate) const PERMISSION_LOADING: &str = "Loading permissions…";
 pub(crate) const PERMISSION_LOAD_FAILED: &str = "Could not load permissions.";
 pub(crate) const PERMISSION_SAVE_FAILED: &str = "Could not save permissions.";
 pub(crate) const PERMISSION_EMPTY: &str = "No permission sets yet.";
-pub(crate) const PERMISSION_RULES: &str = "Rules";
-pub(crate) const PERMISSION_REFERENCES: &str = "Referenced sets";
-pub(crate) const PERMISSION_READ: &str = "Read";
-pub(crate) const PERMISSION_WRITE: &str = "Write";
-pub(crate) const PERMISSION_EXECUTE: &str = "Execute";
-pub(crate) const PERMISSION_ALLOW: &str = "Allow";
-pub(crate) const PERMISSION_ASK: &str = "Ask";
-pub(crate) const PERMISSION_DENY: &str = "Deny";
-pub(crate) const PERMISSION_UNSET: &str = "Not specified";
+pub(crate) const PERMISSION_HARNESS: &str = "Harness";
+pub(crate) const PERMISSION_HARNESS_FIXED: &str = "Harness is fixed after saving.";
+pub(crate) const PERMISSION_CHOOSE_HARNESS: &str = "Choose a harness";
+pub(crate) const PERMISSION_NATIVE_POLICY: &str = "Native policy";
+pub(crate) const PERMISSION_HISTORY: &str = "Version history";
+pub(crate) const PERMISSION_APPROVED: &str = "Approved";
+pub(crate) const PERMISSION_SAVED: &str = "Saved";
+pub(crate) const PERMISSION_SCHEMA_UNAVAILABLE: &str = "Policy schema is unavailable.";
+pub(crate) fn permission_invalid(error: &str) -> String {
+    format!("Invalid policy: {error}")
+}
+pub(crate) fn permission_revision(revision: i64) -> String {
+    format!("v{revision}")
+}
 pub(crate) const PERMISSION_NONE: &str = "No sets assigned";
 pub(crate) const PERMISSION_NO_PROJECTS: &str = "No user projects.";
+pub(crate) const TEAM_PERMISSIONS: &str = "Team permissions";
+pub(crate) const PERMISSION_ADD_SETS: &str = "Add sets";
+pub(crate) const PERMISSION_FIND_SET: &str = "Find a permission set";
+pub(crate) const PERMISSION_REORDER: &str = "Reorder assignment";
+pub(crate) const PERMISSION_NEWER_SAVED: &str = "Newer saved version";
+pub(crate) const PERMISSION_APPLY: &str = "Apply";
+pub(crate) const PERMISSION_ASSIGN_FAILED: &str = "Could not update the permission assignment.";
+pub(crate) const PERMISSION_ORDER_FULL: &str = "No further assignments can be added at this position.";
+pub(crate) fn permission_approved_revision(revision: i64) -> String {
+    format!("v{revision} approved")
+}
+pub(crate) const PERMISSION_ALL_PROJECTS: &str = "All projects";
+pub(crate) const PERMISSION_IN_PROJECT: &str = "In project";
+pub(crate) const PERMISSION_CHOOSE_PROJECT: &str = "Choose a project";
+pub(crate) const PERMISSION_PROJECT_EMPTY: &str = "No sets assigned in this project.";
+pub(crate) const PERMISSION_INHERITED: &str = "Inherited";
+pub(crate) const PERMISSION_FROM_TEAM: &str = "From Team";
+pub(crate) const PERMISSION_FROM_ALL_PROJECTS: &str = "From All projects";
+pub(crate) const PERMISSION_PROJECTS_FAILED: &str = "Projects could not be loaded.";
+pub(crate) fn permission_disclosure(agent: &str, expanded: bool) -> String {
+    if expanded {
+        format!("Hide permissions for {agent}")
+    } else {
+        format!("Show permissions for {agent}")
+    }
+}
 pub(crate) const REVIEW_FINALIZATION_MESSAGE: &str = "Custom Finalization Message";
 pub(crate) const REVIEW_FINALIZATION_NONE: &str = "None";
 pub(crate) const REVIEW_FINALIZATION_PROMPT: &str = "Custom prompt";

@@ -175,7 +175,6 @@ mod bill_evidence_tests {
                 }),
             },
             gate: GatePolicySelection::UserOpen,
-            permission_set_ids: vec![],
             task: StageTaskSetup::Unconfigured,
             workbook: None,
             global_workbooks: Vec::new(),
@@ -217,7 +216,6 @@ mod bill_evidence_tests {
                 name: None,
                 child: flow.clone(),
                 gate: GatePolicySelection::UserOpen,
-                permission_set_ids: vec![],
                 task: StageTaskSetup::Unconfigured,
                 workbook: None,
                 global_workbooks: Vec::new(),
@@ -652,6 +650,500 @@ fn actor(config_dir: &Path) -> Actor {
     )
 }
 
+mod permission_evidence {
+    use super::{WorkshopRequestPayload as Request, WorkshopResponse, actor, apply_all_migrations};
+    use crate::workshop::permission_store::PermissionTarget;
+    use crate::workshop::policy_port::WorkshopPolicyPort;
+    use aves::bus::BusRpcContext;
+    use corv::{PolicyMemberRef, PolicyResolutionErrorKind, PolicyResolutionPort, PolicyResolutionRequest};
+    use serde_json::{Value, json};
+
+    async fn create(actor: &super::Actor, name: &str, payload: Value) -> String {
+        let WorkshopResponse::PermissionSetCreated { set_id } = actor
+            .permission_request(Request::CreateWorkshopPermissionSet {
+                name: name.into(),
+                harness: "opencode".into(),
+                payload,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("unexpected response")
+        };
+        set_id
+    }
+
+    async fn attach(actor: &super::Actor, set_id: &str, target: PermissionTarget, position: i64) -> String {
+        let WorkshopResponse::PermissionSetAttached { assignment } = actor
+            .permission_request(Request::AttachWorkshopPermissionSet {
+                target,
+                harness: "opencode".into(),
+                set_id: set_id.into(),
+                revision: 1,
+                position,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("unexpected response")
+        };
+        assignment.id
+    }
+
+    async fn resolve(actor: &super::Actor, harness: &str) -> WorkshopResponse {
+        actor
+            .permission_request(Request::ResolveWorkshopPermissionTarget {
+                harness: harness.into(),
+                team_id: Some("team".into()),
+                agent_id: Some("agent".into()),
+                project_id: Some("project".into()),
+            })
+            .await
+            .unwrap()
+    }
+
+    fn port_request() -> PolicyResolutionRequest {
+        PolicyResolutionRequest {
+            team_id: "team".into(),
+            provider: "opencode".into(),
+            members: vec![PolicyMemberRef {
+                agent_id: "agent".into(),
+                agent_name: "Agent".into(),
+            }],
+        }
+    }
+
+    #[tokio::test]
+    async fn versions_are_immutable_and_assignments_stay_pinned_until_apply() {
+        let dir = tempfile::tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let actor = actor(dir.path());
+        let id = create(&actor, "set", json!({"rule":"first"})).await;
+        let assignment = attach(
+            &actor,
+            &id,
+            PermissionTarget::AgentGlobal {
+                agent_id: "agent".into(),
+            },
+            0,
+        )
+        .await;
+        actor
+            .permission_request(Request::SaveWorkshopPermissionSetVersion {
+                set_id: id.clone(),
+                payload: json!({"rule":"second"}),
+                expected_revision: 1,
+                harness: None,
+            })
+            .await
+            .unwrap();
+        let WorkshopResponse::PermissionSetsListed { definitions, .. } = actor
+            .permission_request(Request::ListWorkshopPermissionSets {})
+            .await
+            .unwrap()
+        else {
+            panic!("unexpected response")
+        };
+        let definition = definitions.iter().find(|item| item.id == id).unwrap();
+        assert_eq!(definition.versions.len(), 2);
+        assert_eq!(
+            definition
+                .versions
+                .iter()
+                .find(|version| version.revision == 1)
+                .unwrap()
+                .payload,
+            json!({"rule":"first"})
+        );
+        assert_eq!(
+            definition
+                .versions
+                .iter()
+                .find(|version| version.revision == 2)
+                .unwrap()
+                .payload,
+            json!({"rule":"second"})
+        );
+        let WorkshopResponse::PermissionTargetResolved { entries, .. } = resolve(&actor, "opencode").await else {
+            panic!("unexpected response")
+        };
+        assert_eq!(entries[0].revision, 1);
+        assert_eq!(entries[0].payload, json!({"rule":"first"}));
+        assert!(matches!(
+            actor
+                .permission_request(Request::SaveWorkshopPermissionSetVersion {
+                    set_id: id,
+                    payload: json!({"rule":"wrong"}),
+                    expected_revision: 2,
+                    harness: Some("codex".into()),
+                })
+                .await,
+            Err(crate::workshop::types::WorkshopError::PermissionHarnessImmutable)
+        ));
+        let WorkshopResponse::PermissionTargetResolved { entries, .. } = resolve(&actor, "opencode").await else {
+            panic!("unexpected response")
+        };
+        assert_eq!(entries[0].revision, 1);
+        assert_eq!(entries[0].payload, json!({"rule":"first"}));
+        actor
+            .permission_request(Request::ApplyWorkshopPermissionVersion {
+                assignment_id: assignment,
+                revision: 2,
+            })
+            .await
+            .unwrap();
+        let WorkshopResponse::PermissionTargetResolved { entries, .. } = resolve(&actor, "opencode").await else {
+            panic!("unexpected response")
+        };
+        assert_eq!(entries[0].revision, 2);
+        assert_eq!(entries[0].payload, json!({"rule":"second"}));
+    }
+
+    #[tokio::test]
+    async fn resolution_preserves_level_and_user_order_and_filters_harness() {
+        let dir = tempfile::tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let actor = actor(dir.path());
+        for (name, target, position) in [
+            (
+                "project",
+                PermissionTarget::AgentProject {
+                    agent_id: "agent".into(),
+                    project_id: "project".into(),
+                },
+                0,
+            ),
+            (
+                "global later",
+                PermissionTarget::AgentGlobal {
+                    agent_id: "agent".into(),
+                },
+                20,
+            ),
+            ("team", PermissionTarget::Team { team_id: "team".into() }, 0),
+            (
+                "global first",
+                PermissionTarget::AgentGlobal {
+                    agent_id: "agent".into(),
+                },
+                10,
+            ),
+        ] {
+            let id = create(&actor, name, json!({"name":name})).await;
+            attach(&actor, &id, target, position).await;
+        }
+        let WorkshopResponse::PermissionTargetResolved {
+            entries,
+            workspace_entries,
+            project_targets,
+            report_entries,
+        } = resolve(&actor, "opencode").await
+        else {
+            panic!("unexpected response")
+        };
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.set_name.as_str())
+                .collect::<Vec<_>>(),
+            ["team", "global first", "global later", "project"]
+        );
+        assert_eq!(workspace_entries.len(), 2);
+        assert_eq!(report_entries.len(), 1);
+        assert_eq!(report_entries[0].level, corv::PolicyLevel::Team);
+        assert_eq!(workspace_entries[0].level, corv::PolicyLevel::AgentGlobal);
+        assert_eq!(project_targets.len(), 1);
+        assert_eq!(project_targets[0].project_id, "project");
+        assert_eq!(project_targets[0].entries[2].level, corv::PolicyLevel::AgentProject);
+        assert_eq!(project_targets[0].entries[2].project_id.as_deref(), Some("project"));
+        let WorkshopResponse::PermissionTargetResolved { entries, .. } = resolve(&actor, "codex").await else {
+            panic!("unexpected response")
+        };
+        assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn permission_approval_operations_are_not_publicly_serializable() {
+        let privileged = [
+            Request::AttachWorkshopPermissionSet {
+                target: PermissionTarget::Team { team_id: "team".into() },
+                harness: "opencode".into(),
+                set_id: "set".into(),
+                revision: 1,
+                position: 0,
+            },
+            Request::DetachWorkshopPermissionSet {
+                assignment_id: "assignment".into(),
+            },
+            Request::ApplyWorkshopPermissionVersion {
+                assignment_id: "assignment".into(),
+                revision: 2,
+            },
+            Request::ReorderWorkshopPermissionAssignments {
+                assignment_ids: vec!["assignment".into()],
+            },
+        ];
+        for request in privileged {
+            assert!(serde_json::to_string(&request).is_err());
+        }
+        let public = [
+            Request::CreateWorkshopPermissionSet {
+                name: "set".into(),
+                harness: "opencode".into(),
+                payload: json!({}),
+            },
+            Request::SaveWorkshopPermissionSetVersion {
+                set_id: "set".into(),
+                payload: json!({}),
+                expected_revision: 1,
+                harness: None,
+            },
+            Request::ListWorkshopPermissionSets {},
+            Request::ResolveWorkshopPermissionTarget {
+                harness: "opencode".into(),
+                team_id: None,
+                agent_id: None,
+                project_id: None,
+            },
+        ];
+        for request in public {
+            assert!(serde_json::to_string(&request).is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn reorder_is_complete_scoped_and_changes_resolution_order() {
+        use crate::workshop::types::WorkshopError;
+
+        let dir = tempfile::tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let actor = actor(dir.path());
+        let first_set = create(&actor, "first", json!({})).await;
+        let second_set = create(&actor, "second", json!({})).await;
+        let target = PermissionTarget::AgentGlobal {
+            agent_id: "agent".into(),
+        };
+        let first = attach(&actor, &first_set, target.clone(), 0).await;
+        let second = attach(&actor, &second_set, target, 1).await;
+        let other = attach(&actor, &first_set, PermissionTarget::Team { team_id: "team".into() }, 0).await;
+
+        actor
+            .permission_request(Request::ReorderWorkshopPermissionAssignments {
+                assignment_ids: vec![second.clone(), first.clone()],
+            })
+            .await
+            .unwrap();
+        let WorkshopResponse::PermissionTargetResolved { workspace_entries, .. } = resolve(&actor, "opencode").await
+        else {
+            panic!("unexpected response")
+        };
+        assert_eq!(
+            workspace_entries
+                .iter()
+                .map(|entry| entry.set_name.as_str())
+                .collect::<Vec<_>>(),
+            ["second", "first"]
+        );
+
+        for ids in [
+            vec![first.clone()],
+            vec![first.clone(), other],
+            vec![first.clone(), first.clone()],
+            vec![],
+        ] {
+            assert!(matches!(
+                actor
+                    .permission_request(Request::ReorderWorkshopPermissionAssignments { assignment_ids: ids })
+                    .await,
+                Err(WorkshopError::PermissionReorderScopeMismatch)
+            ));
+        }
+        assert!(matches!(
+            actor
+                .permission_request(Request::ReorderWorkshopPermissionAssignments {
+                    assignment_ids: vec![second.clone(), "missing".into()],
+                })
+                .await,
+            Err(WorkshopError::PermissionAssignmentNotFound)
+        ));
+        let WorkshopResponse::PermissionTargetResolved { workspace_entries, .. } = resolve(&actor, "opencode").await
+        else {
+            panic!("unexpected response")
+        };
+        assert_eq!(
+            workspace_entries
+                .iter()
+                .map(|entry| entry.set_name.as_str())
+                .collect::<Vec<_>>(),
+            ["second", "first"]
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_approved_revision_rejects_the_entire_public_resolution() {
+        use crate::utils::database::open_local_db;
+        use crate::workshop::types::WorkshopError;
+        use aves::utils::database::connect_database;
+        let dir = tempfile::tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let actor = actor(dir.path());
+        let valid = create(&actor, "valid", json!({})).await;
+        attach(&actor, &valid, PermissionTarget::Team { team_id: "team".into() }, 0).await;
+        let invalid = create(&actor, "invalid", json!({})).await;
+        let assignment = attach(
+            &actor,
+            &invalid,
+            PermissionTarget::AgentGlobal {
+                agent_id: "agent".into(),
+            },
+            0,
+        )
+        .await;
+        let database = open_local_db(dir.path()).await.unwrap();
+        let connection = connect_database(&database).await.unwrap();
+        connection
+            .execute("PRAGMA foreign_keys = OFF", ())
+            .await
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE workshop_permission_assignments SET approved_revision = 99 WHERE id = ?1",
+                (assignment,),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            actor
+                .permission_request(Request::ResolveWorkshopPermissionTarget {
+                    harness: "opencode".into(),
+                    team_id: Some("team".into()),
+                    agent_id: Some("agent".into()),
+                    project_id: None,
+                })
+                .await,
+            Err(WorkshopError::PermissionMissingApprovedRevision)
+        ));
+        let port = WorkshopPolicyPort::new(dir.path().to_owned(), BusRpcContext::unavailable());
+        let error = port
+            .resolve(port_request())
+            .await
+            .err()
+            .expect("resolution must fail");
+        assert!(matches!(error.kind, PolicyResolutionErrorKind::MissingApprovedRevision));
+    }
+
+    #[tokio::test]
+    async fn port_resolves_workspace_and_team_without_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let actor = actor(dir.path());
+        let team = create(&actor, "team policy", json!({"team":true})).await;
+        attach(&actor, &team, PermissionTarget::Team { team_id: "team".into() }, 0).await;
+        let global = create(&actor, "global policy", json!({"global":true})).await;
+        attach(
+            &actor,
+            &global,
+            PermissionTarget::AgentGlobal {
+                agent_id: "agent".into(),
+            },
+            0,
+        )
+        .await;
+        let port = WorkshopPolicyPort::new(dir.path().to_owned(), BusRpcContext::unavailable());
+        let snapshot = port.resolve(port_request()).await.unwrap();
+        assert_eq!(snapshot.members.len(), 1);
+        let member = &snapshot.members[0];
+        assert_eq!(member.agent_id, "agent");
+        assert_eq!(member.workspace_entries[0].set_name, "global policy");
+        assert_eq!(member.report_entries[0].set_name, "team policy");
+        assert!(member.project_targets.is_empty());
+    }
+
+    #[tokio::test]
+    async fn port_fails_closed_when_project_root_is_unresolvable() {
+        let dir = tempfile::tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let actor = actor(dir.path());
+        let id = create(&actor, "project policy", json!({})).await;
+        attach(
+            &actor,
+            &id,
+            PermissionTarget::AgentProject {
+                agent_id: "agent".into(),
+                project_id: "project".into(),
+            },
+            0,
+        )
+        .await;
+        let port = WorkshopPolicyPort::new(dir.path().to_owned(), BusRpcContext::unavailable());
+        let error = port
+            .resolve(port_request())
+            .await
+            .err()
+            .expect("resolution must fail");
+        assert!(matches!(error.kind, PolicyResolutionErrorKind::ProjectRootUnresolvable));
+        assert!(error.message.contains("agent"));
+        assert!(error.message.contains("project"));
+    }
+
+    #[tokio::test]
+    async fn port_reads_authorized_project_root_without_discuss_dispatch() {
+        use crate::project::{Project, ProjectMachineKind, ProjectRequest, ProjectRequestPayload, ProjectResponse};
+        use aves::auth::Jwt;
+        use aves::utils::test_support::MockBus;
+
+        let dir = tempfile::tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let actor = actor(dir.path());
+        let id = create(&actor, "project policy", json!({})).await;
+        attach(
+            &actor,
+            &id,
+            PermissionTarget::AgentProject {
+                agent_id: "agent".into(),
+                project_id: "project".into(),
+            },
+            0,
+        )
+        .await;
+        let root = dir.path().join("authorized-root");
+        let returned_root = root.clone();
+        let (sender, mut bus) = MockBus::new(4);
+        let server = tokio::spawn(async move {
+            let envelope = bus.recv_request().await.unwrap();
+            let request = envelope
+                .test_downcast::<ProjectRequest>()
+                .ok()
+                .expect("only Project may be dispatched");
+            assert!(
+                matches!(request.payload, ProjectRequestPayload::GetProject { ref project_id } if project_id == "project")
+            );
+            request
+                .reply_to
+                .send(Ok(ProjectResponse::ProjectFound {
+                    project: Project {
+                        id: "project".into(),
+                        name: "Project".into(),
+                        local_binding: Some(serde_json::from_value(json!({"root": returned_root})).unwrap()),
+                        created_at: 1,
+                        machine_kind: ProjectMachineKind::UserRepository,
+                        build_log_dir: None,
+                    },
+                }))
+                .unwrap();
+        });
+        let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test".into()));
+        let port = WorkshopPolicyPort::new(dir.path().to_owned(), context);
+        let snapshot = port.resolve(port_request()).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(snapshot.members[0].project_targets.len(), 1);
+        let target = &snapshot.members[0].project_targets[0];
+        assert_eq!(target.project_id, "project");
+        assert_eq!(target.project_root, root);
+        assert_eq!(target.entries[0].set_name, "project policy");
+    }
+}
+
 #[tokio::test]
 async fn stage_building_blocks_show_registered_nodes_and_gate_kinds() {
     use crate::workshop::types::{StageGateKind, StageNodeKinds};
@@ -826,7 +1318,6 @@ async fn linked_stage_read_pins_last_applied_and_excludes_detached() {
                 name: Some(name.into()),
                 child: flow.clone(),
                 gate: GatePolicySelection::UserOpen,
-                permission_set_ids: vec![],
                 task: task.clone(),
                 workspace: Default::default(),
                 workbook: None,
@@ -874,7 +1365,6 @@ async fn linked_stage_read_pins_last_applied_and_excludes_detached() {
 
     struct Reads {
         gate_ok: bool,
-        sets: Vec<String>,
         issues: Vec<crate::tasks::TaskSetupIssue>,
     }
     #[async_trait::async_trait]
@@ -889,9 +1379,6 @@ async fn linked_stage_read_pins_last_applied_and_excludes_detached() {
             } else {
                 Err(crate::workshop::apply::ApplyFailure::InvalidGate)
             }
-        }
-        async fn permission_ids(&self, _: &str) -> Result<Vec<String>, crate::workshop::apply::ApplyFailure> {
-            Ok(self.sets.clone())
         }
         async fn check_task_setup_eligibility(
             &self,
@@ -933,7 +1420,6 @@ async fn linked_stage_read_pins_last_applied_and_excludes_detached() {
     };
     let missing = Reads {
         gate_ok: false,
-        sets: vec![],
         issues: vec![],
     };
     assert!(matches!(
@@ -944,20 +1430,10 @@ async fn linked_stage_read_pins_last_applied_and_excludes_detached() {
         panic!("expected stages")
     };
     stage.stages[0].gate = GatePolicySelection::UserOpen;
-    stage.stages[0].permission_set_ids = vec!["unknown".into()];
     let reads = Reads {
         gate_ok: true,
-        sets: vec![],
         issues: vec![],
     };
-    assert!(matches!(
-        apply_with(&reads, &link_row, &revision).await,
-        Err(ApplyFailure::UnknownPermissionSet)
-    ));
-    let RoomPayload::Stages(stage) = &mut revision.payload else {
-        panic!("expected stages")
-    };
-    stage.stages[0].permission_set_ids.clear();
     assert_eq!(
         apply_with(&reads, &link_row, &revision).await.unwrap(),
         AppliedTarget::Stages {
@@ -966,7 +1442,6 @@ async fn linked_stage_read_pins_last_applied_and_excludes_detached() {
     );
     let ineligible = Reads {
         gate_ok: true,
-        sets: vec![],
         issues: vec![crate::tasks::TaskSetupIssue::UnattachedSchema {
             schema_id: TaskSchemaId(Uuid::from_u128(3)),
         }],
@@ -1030,7 +1505,6 @@ async fn linked_stage_read_pins_last_applied_and_excludes_detached() {
         .unwrap();
     actor.link_applier = Some(std::sync::Arc::new(FakeApplier(Reads {
         gate_ok: true,
-        sets: vec![],
         issues: vec![],
     })));
     let copied = actor
@@ -2417,7 +2891,6 @@ fn room_payload_maps_each_room() {
                     name: None,
                     child: flow.clone(),
                     gate: GatePolicySelection::UserOpen,
-                    permission_set_ids: Vec::new(),
                     task: StageTaskSetup::Unconfigured,
                     workbook: None,
                     global_workbooks: Vec::new(),
@@ -2757,7 +3230,7 @@ mod run_trial_tests {
     }
 
     fn stages_payload() -> Value {
-        json!({"room":"stages","payloadVersion":1,"name":"stage","stages":[{"name":null,"child":flow(),"gate":GatePolicySelection::UserOpen,"permissionSetIds":[]}]})
+        json!({"room":"stages","payloadVersion":1,"name":"stage","stages":[{"name":null,"child":flow(),"gate":GatePolicySelection::UserOpen}]})
     }
     fn source() -> Value {
         serde_json::to_value(TrialSource::RecordedLanding {
@@ -3022,7 +3495,6 @@ mod stage_set_lifecycle {
                 name: None,
                 child,
                 gate: GatePolicySelection::UserOpen,
-                permission_set_ids: Vec::new(),
                 task: StageTaskSetup::Unconfigured,
                 workbook: None,
                 global_workbooks: Vec::new(),

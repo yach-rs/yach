@@ -166,8 +166,7 @@ pub use messages::{
 pub(crate) use messages::{ListExecutorDelegationsInput, RequestBuildAuthorizationInput};
 pub use messages::{ListMachineRemovalsInput, ListRotationDeliveriesInput, StartMachineRemovalInput};
 pub use messages::{
-    ListProjectPermissionSetsInput, ListProjectSlotDefinitionsInput, ProjectBroadcast,
-    dispatch_list_project_permission_sets, dispatch_list_project_slot_definitions,
+    ListProjectSlotDefinitionsInput, ProjectBroadcast, dispatch_list_project_slot_definitions,
     project_operation_descriptors_with_root_error,
 };
 pub use messages::{ListProjectTasksInput, dispatch_list_project_routines};

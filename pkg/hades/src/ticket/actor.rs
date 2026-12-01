@@ -24,7 +24,6 @@ use crate::workshop::{
     dispatch_list_linked_stage_definitions,
 };
 
-use super::capabilities::CapabilityStore;
 use super::completion::SequenceEvent;
 use super::compose::validate_instruction_definitions;
 use super::domain::TicketSudoService;
@@ -338,18 +337,6 @@ impl Actor {
                     self.read_build_runs(request, &mut work.operations);
                     return;
                 }
-                TicketRequestPayload::SetFlowPermissionGrant { .. }
-                | TicketRequestPayload::GrantPermissionSetToFlow { .. }
-                | TicketRequestPayload::WithholdPermissionSetFromFlow { .. }
-                | TicketRequestPayload::ResolveProjectCapabilities { .. }
-                | TicketRequestPayload::SetCapabilityReferences { .. }
-                | TicketRequestPayload::SetGlobalCapabilityReferences { .. }
-                | TicketRequestPayload::SetCapabilityAssignment { .. }
-                | TicketRequestPayload::ResolveCapabilityAssignment { .. }
-                | TicketRequestPayload::AttachProjectCapabilities { .. } => {
-                    self.start_capability_operation(request, &mut work.operations);
-                    return;
-                }
                 _ => {}
             }
         }
@@ -434,7 +421,12 @@ impl Actor {
                         .await?;
                     let sender = self.sequence_sender.clone();
                     tokio::spawn(async move {
-                        let _ = sender.send(SequenceEvent::Decision { ticket_id: ticket_id.0, stage_number }).await;
+                        let _ = sender
+                            .send(SequenceEvent::Decision {
+                                ticket_id: ticket_id.0,
+                                stage_number,
+                            })
+                            .await;
                     });
                     Ok(TicketResponse::MergeBackSessionResolved)
                 }
@@ -566,43 +558,6 @@ impl Actor {
                     outcome: self.sessions().join_outcome(session_id).await?,
                 }),
                 TicketRequestPayload::StartInteractiveSession { .. } => unreachable!(),
-                TicketRequestPayload::ListPermissionSets => Ok(TicketResponse::PermissionSetsListed {
-                    permission_sets: self.capabilities().list_permission_sets().await?,
-                    references: self.capabilities().global_references().await?,
-                }),
-                TicketRequestPayload::AddPermissionSet { id, name } => {
-                    let permission_set = self.capabilities().add_permission_set(id, name).await?;
-                    let _ = self
-                        .broadcasts
-                        .send(TicketBroadcast::GlobalCapabilitiesChanged)
-                        .await;
-                    Ok(TicketResponse::PermissionSetAdded { permission_set })
-                }
-                TicketRequestPayload::SetPermissionRules { project_id, id, rules } => {
-                    let permission_set = self
-                        .capabilities()
-                        .set_permission_rules(project_id, id, rules)
-                        .await?;
-                    let _ = self
-                        .broadcasts
-                        .send(TicketBroadcast::GlobalCapabilitiesChanged)
-                        .await;
-                    Ok(TicketResponse::PermissionRulesSet { permission_set })
-                }
-                TicketRequestPayload::SetFlowPermissionGrant { .. }
-                | TicketRequestPayload::GrantPermissionSetToFlow { .. }
-                | TicketRequestPayload::WithholdPermissionSetFromFlow { .. } => unreachable!(),
-                TicketRequestPayload::ListFlowPermissionGrants { flow_id } => {
-                    Ok(TicketResponse::FlowPermissionGrantsListed {
-                        grants: self.capabilities().flow_permission_grants(flow_id).await?,
-                    })
-                }
-                TicketRequestPayload::ResolveProjectCapabilities { .. }
-                | TicketRequestPayload::SetCapabilityReferences { .. }
-                | TicketRequestPayload::SetGlobalCapabilityReferences { .. }
-                | TicketRequestPayload::SetCapabilityAssignment { .. }
-                | TicketRequestPayload::ResolveCapabilityAssignment { .. }
-                | TicketRequestPayload::AttachProjectCapabilities { .. } => unreachable!(),
                 TicketRequestPayload::TickInteractiveSession { .. } => unreachable!(),
                 TicketRequestPayload::CancelInteractiveSession { flow_id, execution_id } => {
                     let database = open_local_db(&self.config_dir).await?;
@@ -675,13 +630,6 @@ impl Actor {
             return Err(TicketError::StageFrozen);
         }
         Ok(())
-    }
-
-    pub(super) fn capabilities(&self) -> CapabilityStore {
-        CapabilityStore {
-            config_dir: self.config_dir.clone(),
-            bus_requests: self.bus_context.clone(),
-        }
     }
 
     async fn create_ticket(
@@ -1210,7 +1158,6 @@ impl Actor {
         let project = self.project.get();
         let gate = self.gate.get();
         let discuss = self.discuss.clone();
-        let service = self.service.clone();
         let context = self.bus_context.clone();
         let config_dir = self.config_dir.clone();
         let sender = self.sequence_sender.clone();
@@ -1228,7 +1175,6 @@ impl Actor {
                             &config_dir,
                             &context,
                             (project, gate, discuss),
-                            service,
                             sender,
                             broadcasts,
                             MissingChild {
@@ -1241,15 +1187,8 @@ impl Actor {
                         .await
                     }
                     None => {
-                        launch::launch_current(
-                            &config_dir,
-                            &context,
-                            (project, gate, discuss),
-                            service,
-                            ticket,
-                            broadcasts,
-                        )
-                        .await
+                        launch::launch_current(&config_dir, &context, (project, gate, discuss), ticket, broadcasts)
+                            .await
                     }
                 },
                 (Err(error), _, _) => Err(error),

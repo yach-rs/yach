@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use corv::DiscussSessionId;
 use hades::project::{ListSonyaScopeSessionsInput, SonyaScope, dispatch_list_sonya_scope_sessions};
-use hades::ticket::{Ticket, TicketReadView, TicketState};
+use hades::ticket::{ChildSource, SequenceDefinition, Ticket, TicketReadView, TicketState};
 use hades::utils::session_enqueue::SessionEnqueue;
 use tokio::sync::watch;
 
@@ -58,6 +58,12 @@ fn ticket_candidate(view: &TicketReadView, source: &dyn SessionEnqueue) -> Optio
 
 fn eligible_ticket(ticket: &Ticket, remote: bool, source: &dyn SessionEnqueue) -> Option<Candidate> {
     if ticket.state != TicketState::Active || remote {
+        return None;
+    }
+    if ticket.entries.iter().any(|entry| {
+        entry.stage_number == ticket.current_stage
+            && matches!(&entry.definition, SequenceDefinition::Stage { stage } if matches!(&stage.child, ChildSource::Agent { .. }))
+    }) {
         return None;
     }
     let session = ticket.current_interactive_session()?;

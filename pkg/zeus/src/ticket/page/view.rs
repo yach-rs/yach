@@ -439,22 +439,33 @@ impl TicketPage {
             && self.interactive()
             && !detail.archived
             && let Some(facts) = detail.stages.as_ref().and_then(|stages| {
-                stages.iter().find(|facts| Some(facts.stage_number) == self.shown_stage())
+                stages
+                    .iter()
+                    .find(|facts| Some(facts.stage_number) == self.shown_stage())
             })
         {
             let failed = facts.merge_back_state == Some(MergeBackState::FailedPreserved);
-            let recovering = facts.merge_back_state == Some(MergeBackState::Running)
-                && facts.merge_back_session_id.is_some();
+            let recovering =
+                facts.merge_back_state == Some(MergeBackState::Running) && facts.merge_back_session_id.is_some();
             if failed {
-                actions.insert(0, RowAction::RerunMergeBack {
-                    stage: facts.stage_number,
-                    destination_replaceable: facts.merge_back_destination_replaceable,
-                });
+                actions.insert(
+                    0,
+                    RowAction::RerunMergeBack {
+                        stage: facts.stage_number,
+                        destination_replaceable: facts.merge_back_destination_replaceable,
+                    },
+                );
             }
             if (recovering || (failed && !facts.merge_back_destination_replaceable))
                 && let Some(attempt) = facts.merge_back_attempt_id
             {
-                actions.insert(0, RowAction::ConfirmManualMergeBack { stage: facts.stage_number, attempt });
+                actions.insert(
+                    0,
+                    RowAction::ConfirmManualMergeBack {
+                        stage: facts.stage_number,
+                        attempt,
+                    },
+                );
             }
         }
         let continue_in = (flyover && self.interactive()).then(|| self.continuation.clone());
@@ -476,7 +487,10 @@ impl TicketPage {
         let command = |id| TicketPageEvent::ExecuteCommand(id, context.clone());
         match action {
             RowAction::ConfirmManualMergeBack { stage, attempt } => self.resolve_return(*stage, *attempt, window, cx),
-            RowAction::RerunMergeBack { stage, destination_replaceable } => {
+            RowAction::RerunMergeBack {
+                stage,
+                destination_replaceable,
+            } => {
                 if *destination_replaceable {
                     self.choose_branch(*stage, BranchPurpose::Rerun, window, cx);
                 } else {

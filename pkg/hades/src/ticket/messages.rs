@@ -13,7 +13,6 @@ use crate::gate::StageRunBasis;
 use crate::workshop::BuildStep;
 
 use super::build_attribution::BuildAttribution;
-use super::capabilities::{CapabilitySubject, FlowPermissionGrant, PermissionRule, PermissionSet};
 use super::capture::TicketLandingCapture;
 use super::domain::TicketDomain;
 use super::join_results::JoinOutcome;
@@ -300,56 +299,6 @@ pub enum TicketRequestPayload {
     /// Every chat that belongs to one ticket: its Sonya, stage, interrupted, review and delegated sessions.
     #[operation(name = "listTicketSessions", kind = "query", response = TicketSessionsListedOutput, response_variant = "TicketSessionsListed")]
     ListTicketSessions { ticket_id: TicketId },
-    #[operation(name = "listPermissionSets", kind = "query", response = PermissionSetsListedOutput, response_variant = "PermissionSetsListed")]
-    ListPermissionSets,
-    #[operation(name = "addPermissionSet", kind = "mutation", response = PermissionSetAddedOutput, response_variant = "PermissionSetAdded")]
-    AddPermissionSet { id: String, name: String },
-    #[operation(name = "setPermissionRules", kind = "mutation", response = PermissionRulesSetOutput, response_variant = "PermissionRulesSet")]
-    SetPermissionRules {
-        project_id: Option<String>,
-        id: String,
-        rules: Vec<PermissionRule>,
-    },
-    #[operation(name = "setCapabilityReferences", kind = "mutation", response = CapabilityReferencesSetOutput, response_variant = "CapabilityReferencesSet")]
-    SetCapabilityReferences {
-        project_id: String,
-        set_id: String,
-        references: Vec<String>,
-    },
-    #[operation(name = "setGlobalCapabilityReferences", kind = "mutation", response = GlobalCapabilityReferencesSetOutput, response_variant = "GlobalCapabilityReferencesSet")]
-    SetGlobalCapabilityReferences { set_id: String, references: Vec<String> },
-    #[operation(name = "setCapabilityAssignment", kind = "mutation", response = CapabilityAssignmentSetOutput, response_variant = "CapabilityAssignmentSet")]
-    SetCapabilityAssignment {
-        project_id: String,
-        subject: CapabilitySubject,
-        set_ids: Vec<String>,
-    },
-    #[operation(name = "resolveCapabilityAssignment", kind = "query", response = CapabilityAssignmentResolvedOutput, response_variant = "CapabilityAssignmentResolved")]
-    ResolveCapabilityAssignment {
-        project_id: String,
-        subject: CapabilitySubject,
-    },
-    #[operation(name = "setFlowPermissionGrant", kind = "mutation", response = FlowPermissionGrantSetOutput, response_variant = "FlowPermissionGrantSet")]
-    SetFlowPermissionGrant {
-        flow_id: FlowId,
-        permission_set_id: String,
-        granted: bool,
-    },
-    #[operation(name = "grantPermissionSetToFlow", kind = "mutation", response = FlowPermissionGrantedOutput, response_variant = "FlowPermissionGranted")]
-    GrantPermissionSetToFlow { flow_id: FlowId, permission_set_id: String },
-    #[operation(name = "withholdPermissionSetFromFlow", kind = "mutation", response = FlowPermissionWithheldOutput, response_variant = "FlowPermissionWithheld")]
-    WithholdPermissionSetFromFlow { flow_id: FlowId, permission_set_id: String },
-    #[operation(name = "listFlowPermissionGrants", kind = "query", response = FlowPermissionGrantsListedOutput, response_variant = "FlowPermissionGrantsListed")]
-    ListFlowPermissionGrants { flow_id: FlowId },
-    #[operation(name = "resolveProjectCapabilities", kind = "query", response = ProjectCapabilitiesResolvedOutput, response_variant = "ProjectCapabilitiesResolved")]
-    ResolveProjectCapabilities { project_id: String },
-    #[privileged(reason = "Ticket attaches resolved capabilities when composing a child flow")]
-    #[serde(skip)]
-    AttachProjectCapabilities {
-        project_id: String,
-        flow_id: FlowId,
-        permission_set_ids: Vec<String>,
-    },
     #[privileged(reason = "Only the user may hand session control to a harness")]
     #[serde(skip)]
     HandOverSession { session_id: DiscussSessionId },
@@ -407,9 +356,9 @@ pub enum TicketRequestPayload {
 )]
 mod responses {
     use super::{
-        BTreeMap, BuildGrant, BuildResult, BuildRun, BuildStep, DiscussSessionId, FlowPermissionGrant, JoinOutcome,
-        MyWork, PathBuf, PermissionSet, PublicationContext, SessionDriver, SessionStageResolution, StageLaunch, Ticket,
-        TicketDetail, TicketId, TicketLandingCapture, TicketReadView, TicketRecordView, TicketState, Uuid, Value,
+        BTreeMap, BuildGrant, BuildResult, BuildRun, BuildStep, DiscussSessionId, JoinOutcome, MyWork, PathBuf,
+        PublicationContext, SessionDriver, SessionStageResolution, StageLaunch, Ticket, TicketDetail, TicketId,
+        TicketLandingCapture, TicketReadView, TicketRecordView, TicketState, Uuid, Value,
     };
     use serde::{Deserialize, Serialize};
 
@@ -536,41 +485,6 @@ mod responses {
         TicketSessionsListed {
             session_ids: Vec<DiscussSessionId>,
         },
-        PermissionSetsListed {
-            permission_sets: Vec<PermissionSet>,
-            references: std::collections::BTreeMap<String, Vec<String>>,
-        },
-        PermissionSetAdded {
-            permission_set: PermissionSet,
-        },
-        PermissionRulesSet {
-            permission_set: PermissionSet,
-        },
-        CapabilityReferencesSet,
-        GlobalCapabilityReferencesSet,
-        CapabilityAssignmentSet,
-        CapabilityAssignmentResolved {
-            permission_sets: Vec<PermissionSet>,
-            direct_set_ids: Vec<String>,
-        },
-        FlowPermissionGrantSet {
-            grant: FlowPermissionGrant,
-        },
-        FlowPermissionGranted {
-            grant: FlowPermissionGrant,
-        },
-        FlowPermissionWithheld {
-            grant: FlowPermissionGrant,
-        },
-        FlowPermissionGrantsListed {
-            grants: Vec<FlowPermissionGrant>,
-        },
-        ProjectCapabilitiesResolved {
-            permission_sets: Vec<PermissionSet>,
-        },
-        ProjectCapabilitiesAttached {
-            grants: Vec<FlowPermissionGrant>,
-        },
         SessionHandedOver,
         SessionTakenBack,
         JoinOutcomeRecorded,
@@ -594,23 +508,18 @@ mod responses {
 pub use responses::{
     ArchivedTicketSessionsListedOutput, BuildCancellationRequestedOutput, BuildGrantClearedOutput, BuildGrantSetOutput,
     BuildGrantsListedOutput, BuildResultAwaitedOutput, BuildRunReadOutput, BuildRunsListedOutput, BuildStartedOutput,
-    CapabilityAssignmentResolvedOutput, CapabilityAssignmentSetOutput, CapabilityReferencesSetOutput,
-    CurrentGateTargetReadOutput, FlowPermissionGrantSetOutput, FlowPermissionGrantedOutput,
-    FlowPermissionGrantsListedOutput, FlowPermissionWithheldOutput, GlobalCapabilityReferencesSetOutput,
-    InteractiveFailureRecordedOutput, InteractiveSessionCancelledOutput, InteractiveSessionRootFoundOutput,
-    InteractiveSessionStartedOutput, InteractiveSessionTickedOutput, JoinOutcomeFoundOutput, JoinOutcomeRecordedOutput,
-    JustDoItCreatedOutput, JustDoItStageCheckedOutput, LandingCapturedOutput, MergeBackRerunOutput,
-    MergeBackSessionResolvedOutput, MessagingApprovalRequestedOutput, MyWorkFoundOutput, PermissionRulesSetOutput,
-    PermissionSetAddedOutput, PermissionSetsListedOutput, ProjectCapabilitiesAttachedOutput,
-    ProjectCapabilitiesResolvedOutput, ProjectTicketIdsListedOutput, PublicationContextReadOutput,
-    RemoteBuildAuthorizedOutput, ReviewRetriedOutput, RunningBuildsListedOutput, SequencesReconciledOutput,
-    SessionDriverFoundOutput, SessionHandedOverOutput, SessionStageResolvedOutput, SessionTakenBackOutput,
-    SessionTicketStateReadOutput, StageApprovedOutput, StageBaseRefreshedOutput, StageLaunchedOutput,
-    StagePlacementSetOutput, StageRenamedOutput, TakeoffOverrideSetOutput, TicketArchiveRequestedOutput,
-    TicketCancellationRequestedOutput, TicketCreatedOutput, TicketDetailFoundOutput, TicketFoundOutput,
-    TicketRecordFoundOutput, TicketRenamedOutput, TicketResponse, TicketSessionsListedOutput, TicketTagAddedOutput,
-    TicketValueUpsertedOutput, TicketValuesCapturedOutput, TicketViewsListedOutput, TicketsListedOutput,
-    UpcomingStagesSetOutput,
+    CurrentGateTargetReadOutput, InteractiveFailureRecordedOutput, InteractiveSessionCancelledOutput,
+    InteractiveSessionRootFoundOutput, InteractiveSessionStartedOutput, InteractiveSessionTickedOutput,
+    JoinOutcomeFoundOutput, JoinOutcomeRecordedOutput, JustDoItCreatedOutput, JustDoItStageCheckedOutput,
+    LandingCapturedOutput, MergeBackRerunOutput, MergeBackSessionResolvedOutput, MessagingApprovalRequestedOutput,
+    MyWorkFoundOutput, ProjectTicketIdsListedOutput, PublicationContextReadOutput, RemoteBuildAuthorizedOutput,
+    ReviewRetriedOutput, RunningBuildsListedOutput, SequencesReconciledOutput, SessionDriverFoundOutput,
+    SessionHandedOverOutput, SessionStageResolvedOutput, SessionTakenBackOutput, SessionTicketStateReadOutput,
+    StageApprovedOutput, StageBaseRefreshedOutput, StageLaunchedOutput, StagePlacementSetOutput, StageRenamedOutput,
+    TakeoffOverrideSetOutput, TicketArchiveRequestedOutput, TicketCancellationRequestedOutput, TicketCreatedOutput,
+    TicketDetailFoundOutput, TicketFoundOutput, TicketRecordFoundOutput, TicketRenamedOutput, TicketResponse,
+    TicketSessionsListedOutput, TicketTagAddedOutput, TicketValueUpsertedOutput, TicketValuesCapturedOutput,
+    TicketViewsListedOutput, TicketsListedOutput, UpcomingStagesSetOutput,
 };
 
 /// Changes to ticket records.
@@ -633,10 +542,4 @@ pub enum TicketBroadcast {
     SessionChanged {
         session_id: DiscussSessionId,
     },
-    /// A flow's capability grants changed.
-    FlowCapabilitiesChanged {
-        flow_id: FlowId,
-    },
-    /// User-wide capability definitions changed.
-    GlobalCapabilitiesChanged,
 }

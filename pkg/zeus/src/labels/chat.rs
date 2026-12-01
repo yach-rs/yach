@@ -2,10 +2,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Local, TimeZone as _, Utc};
 use chrono_humanize::HumanTime;
-use corv::{
-    DiscussSessionInfo, Effect, LaunchLimitation, LaunchLimitationReason, LaunchLimitationSubject,
-    LaunchPermissionOutcome, Operation,
-};
+use corv::{DiscussSessionInfo, LaunchLimitation, LaunchLimitationReason, LaunchLimitationSubject};
 use hades::utils::agents;
 
 pub(crate) const TITLE: &str = "Chat";
@@ -456,19 +453,20 @@ fn launch_limitation(limitation: &LaunchLimitation) -> String {
             requested,
             actual,
         } => {
-            let operation = match operation {
-                Operation::Read => "Read",
-                Operation::Write => "Write",
-                Operation::Execute => "Execute",
+            let operation = match operation.as_str() {
+                "read" => "Read",
+                "write" => "Write",
+                "execute" => "Execute",
+                other => other,
             };
             let actual = match actual {
-                LaunchPermissionOutcome::Effect(effect) => format!("applied {}", permission_effect(*effect)),
-                LaunchPermissionOutcome::Mode(mode) => format!("native mode `{mode}` applied"),
-                LaunchPermissionOutcome::Inherited => "inherited settings apply (unverified)".to_owned(),
+                corv::LegacyPermissionOutcome::Applied(effect) => format!("applied {}", permission_effect(effect)),
+                corv::LegacyPermissionOutcome::Mode(mode) => format!("native mode `{mode}` applied"),
+                corv::LegacyPermissionOutcome::Inherited => "inherited settings apply (unverified)".to_owned(),
             };
             format!(
                 "{operation}: requested {}, {actual} ({reason})",
-                permission_effect(*requested)
+                permission_effect(requested)
             )
         }
         LaunchLimitationSubject::ConfigurationIsolation => {
@@ -481,11 +479,12 @@ fn launch_limitation(limitation: &LaunchLimitation) -> String {
     }
 }
 
-fn permission_effect(effect: Effect) -> &'static str {
+fn permission_effect(effect: &str) -> &str {
     match effect {
-        Effect::Allow => "Allow",
-        Effect::Ask => "Ask",
-        Effect::Deny => "Deny",
+        "allow" => "Allow",
+        "ask" => "Ask",
+        "deny" => "Deny",
+        other => other,
     }
 }
 

@@ -322,7 +322,7 @@ mod tests {
     use super::{read_placement, validate_workspace, write_placement};
     use crate::gate::GatePolicySelection;
     use crate::tasks::StageTaskSetup;
-    use crate::ticket::capabilities::CapabilitySubject;
+    use crate::ticket::CapabilitySubject;
     use crate::ticket::settle::record_cancel_request;
     use crate::ticket::types::{
         ChildSource, InteractiveConfig, SequenceDefinition, StageDefinition, StageWorkspace, TicketError, TicketId,
@@ -351,7 +351,6 @@ mod tests {
                 },
                 gate: GatePolicySelection::UserOpen,
                 task: StageTaskSetup::Unconfigured,
-                permission_set_ids: Vec::new(),
                 workspace: StageWorkspace::Agent,
                 workbook: None,
                 global_workbooks: Vec::new(),

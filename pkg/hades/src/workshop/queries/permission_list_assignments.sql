@@ -1,0 +1,1 @@
+SELECT id, level, team_id, agent_id, project_id, harness, set_id, approved_revision, position, created_at FROM workshop_permission_assignments WHERE (?6 IS NOT NULL AND id = ?6) OR (?6 IS NULL AND level = ?1 AND team_id IS ?2 AND agent_id IS ?3 AND project_id IS ?4 AND harness = ?5) ORDER BY position, id;

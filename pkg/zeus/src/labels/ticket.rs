@@ -24,17 +24,6 @@ pub(crate) fn current_fact(text: hades::ticket::CurrentFactText, uncertain: bool
     }
 }
 
-pub(crate) fn platform_permission(permission: hades::ticket::PlatformPermission) -> &'static str {
-    use hades::ticket::PlatformPermission;
-    match permission {
-        PlatformPermission::ReadOnly => PERMISSION_READ_ONLY,
-        PlatformPermission::Build => PERMISSION_BUILD,
-        PlatformPermission::ForgeWrite => PERMISSION_FORGE_WRITE,
-        PlatformPermission::RegistryPublish => PERMISSION_REGISTRY_PUBLISH,
-        PlatformPermission::DestructiveGit => PERMISSION_DESTRUCTIVE_GIT,
-    }
-}
-
 pub(crate) fn landing_note(note: &hades::ticket::LandingNote) -> String {
     use hades::ticket::LandingNote;
     match note {
@@ -99,11 +88,6 @@ pub(crate) const LANDING_HANDOFF_PENDING: &str = "Project has not confirmed the 
 pub(crate) const LAUNCH_START_FAILED: &str = "The phase could not be started.";
 pub(crate) const LANDING_LOST: &str =
     "This phase's work cannot land: the repository holding its commits no longer has them.";
-pub(crate) const PERMISSION_BUILD: &str = "Build";
-pub(crate) const PERMISSION_DESTRUCTIVE_GIT: &str = "Destructive Git";
-pub(crate) const PERMISSION_FORGE_WRITE: &str = "Forge write";
-pub(crate) const PERMISSION_READ_ONLY: &str = "Read only";
-pub(crate) const PERMISSION_REGISTRY_PUBLISH: &str = "Registry publish";
 pub(crate) const RECORD_COLUMN_UNSUPPORTED: &str = "This column cannot be displayed with the current Arrow renderer.";
 pub(crate) fn record_column_error(error: &hades::project::RecordColumnError) -> &'static str {
     match error {

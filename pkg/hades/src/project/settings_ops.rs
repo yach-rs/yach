@@ -8,16 +8,11 @@ use crate::utils::database::open_local_db;
 
 use super::actor::Actor;
 use super::messages::ProjectResponse;
-use super::types::{
-    CommitInstructions, ProjectError, ProjectPermissionSet, ProjectSlotDefinition, created_at, validate_slot_value,
-};
+use super::types::{CommitInstructions, ProjectError, ProjectSlotDefinition, validate_slot_value};
 
 const UPSERT_SLOT_DEFINITION_SQL: &str = include_str!("queries/upsert_slot_definition.sql");
 const UPSERT_PROJECT_SLOT_VALUE_SQL: &str = include_str!("queries/upsert_project_slot_value.sql");
 const LIST_PROJECT_SLOT_VALUES_SQL: &str = include_str!("queries/list_project_slot_values.sql");
-const UPSERT_PROJECT_PERMISSION_SET_SQL: &str = include_str!("queries/upsert_project_permission_set.sql");
-const LIST_PROJECT_PERMISSION_SETS_SQL: &str = include_str!("queries/list_project_permission_sets.sql");
-const FIND_PROJECT_PERMISSION_SET_SQL: &str = include_str!("queries/find_project_permission_set.sql");
 const LIST_SLOT_DEFINITIONS_SQL: &str = include_str!("queries/list_slot_definitions.sql");
 const COMMIT_INSTRUCTIONS_GET_SQL: &str = include_str!("queries/commit_instructions_get.sql");
 const COMMIT_INSTRUCTIONS_SET_SQL: &str = include_str!("queries/commit_instructions_set.sql");
@@ -143,61 +138,6 @@ impl Actor {
             values.insert(row.get(0)?, serde_json::from_str(&row.get::<String>(1)?)?);
         }
         Ok(ProjectResponse::ProjectSlotValuesListed { values })
-    }
-
-    pub(super) async fn define_permission_set(
-        &self,
-        project_id: String,
-        id: String,
-        name: String,
-    ) -> Result<ProjectResponse, ProjectError> {
-        if id.trim().is_empty() || name.trim().is_empty() {
-            return Err(ProjectError::PermissionSetRequired);
-        }
-        if self.load_project(&project_id).await?.is_none() {
-            return Err(ProjectError::NotFound);
-        }
-        let database = open_local_db(&self.config_dir).await?;
-        let connection = connect_database(&database).await?;
-        connection
-            .execute(
-                UPSERT_PROJECT_PERMISSION_SET_SQL,
-                (project_id.as_str(), id.as_str(), name.as_str(), created_at()?),
-            )
-            .await?;
-        let mut rows = connection
-            .query(FIND_PROJECT_PERMISSION_SET_SQL, (project_id.as_str(), id.as_str()))
-            .await?;
-        let row = rows
-            .next()
-            .await?
-            .ok_or(ProjectError::PermissionSetNotFound)?;
-        let permission_set = ProjectPermissionSet {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            created_at: row.get(2)?,
-        };
-        Ok(ProjectResponse::ProjectPermissionSetDefined { permission_set })
-    }
-
-    pub(super) async fn list_permission_sets(&self, project_id: String) -> Result<ProjectResponse, ProjectError> {
-        if self.load_project(&project_id).await?.is_none() {
-            return Err(ProjectError::NotFound);
-        }
-        let database = open_local_db(&self.config_dir).await?;
-        let connection = connect_database(&database).await?;
-        let mut rows = connection
-            .query(LIST_PROJECT_PERMISSION_SETS_SQL, (project_id.as_str(),))
-            .await?;
-        let mut permission_sets = Vec::new();
-        while let Some(row) = rows.next().await? {
-            permission_sets.push(ProjectPermissionSet {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                created_at: row.get(2)?,
-            });
-        }
-        Ok(ProjectResponse::ProjectPermissionSetsListed { permission_sets })
     }
 
     /// Reads ticket identities through the Ticket-owned service.

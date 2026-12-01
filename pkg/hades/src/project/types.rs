@@ -387,15 +387,6 @@ pub struct ProjectSlotDefinition {
     pub schema: Value,
 }
 
-/// A project-local capability definition, keyed by the global set identity.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectPermissionSet {
-    pub id: String,
-    pub name: String,
-    pub created_at: i64,
-}
-
 /// Validates a value against a project schema without fetching external resources.
 pub fn validate_slot_value(schema: &Value, value: &Value) -> Result<(), ProjectError> {
     let validator = jsonschema::options()
@@ -877,12 +868,6 @@ pub enum ProjectError {
     /// The requested project slot has no definition.
     #[error("The project does not define this slot.")]
     SlotNotFound,
-    /// A permission set identity or name is empty.
-    #[error("Permission set identity and name cannot be empty")]
-    PermissionSetRequired,
-    /// A project-local permission set could not be read after writing it.
-    #[error("Project permission set not found")]
-    PermissionSetNotFound,
     /// A workspace operation failed without losing its concrete workspace cause.
     #[error(transparent)]
     #[specta(skip)]
@@ -1041,8 +1026,6 @@ impl ProjectError {
             Self::InvalidStoredSchema(_) => "invalid_stored_schema",
             Self::SlotNameRequired => "slot_name_required",
             Self::SlotNotFound => "slot_not_found",
-            Self::PermissionSetRequired => "permission_set_required",
-            Self::PermissionSetNotFound => "permission_set_not_found",
             Self::Workspace(error) => error.rpc_code(),
             Self::Transfer(_) => "repository_transfer_failed",
             Self::Ticket(error) => error.rpc_code(),

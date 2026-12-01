@@ -275,7 +275,6 @@ pub(crate) struct WorkshopPage {
     tasks: tasks_room::TasksRoom,
     review_schemas: Option<Entity<review_schemas::ReviewSchemas>>,
     permissions: Option<Entity<permissions::Permissions>>,
-    agent_permissions: Option<Entity<permissions::AgentPermissions>>,
     workbooks: Entity<workbooks_room::WorkbooksRoom>,
     team: rooms::TeamState,
     library_searches: [Option<(Entity<InputState>, Subscription)>; TABS.len()],
@@ -361,7 +360,6 @@ impl WorkshopPage {
             tasks: Default::default(),
             review_schemas: None,
             permissions: None,
-            agent_permissions: None,
             workbooks: cx.new(|cx| {
                 let mut room = workbooks_room::WorkbooksRoom::new(domains.clone(), order.clone(), workshop, cx);
                 room.refresh(cx);
@@ -1046,9 +1044,6 @@ impl WorkshopPage {
                 if segment == TeamSegment::Teams {
                     self.sync_team_model_selects(window, cx);
                 }
-                if segment == TeamSegment::Agents {
-                    self.sync_agent_permissions(cx);
-                }
                 rooms::render_team(segment, self, cx)
             }
             WorkshopDestination::App => div(),
@@ -1082,7 +1077,12 @@ impl WorkshopPage {
                     && let (Some(domains), Some(search)) = (self.data.domains.clone(), self.library_search().cloned())
                 {
                     let order = self.order.clone();
-                    self.permissions = Some(cx.new(|cx| permissions::Permissions::new(domains, search, order, cx)));
+                    let providers = self
+                        .manage
+                        .chat_inputs()
+                        .and_then(|inputs| inputs.bridge.installed_providers());
+                    self.permissions =
+                        Some(cx.new(|cx| permissions::Permissions::new(domains, search, order, providers, cx)));
                 }
                 div()
                     .flex_1()

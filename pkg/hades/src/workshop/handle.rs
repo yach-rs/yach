@@ -1,11 +1,13 @@
 use aves::bus::BusRpcContext;
 use aves::bus::EventBus;
 use aves::utils::buffers::DEFAULT_BUFFER_SIZE;
+use std::sync::Arc;
 use tokio::sync::mpsc;
 
 use super::actor::{Actor, run_actor};
 use super::domain::{WorkshopDomain, WorkshopGeneratedHandler, WorkshopServices, WorkshopSudoServiceImpl};
 use super::messages::{WorkshopBroadcast, WorkshopRequest};
+use super::policy_port::WorkshopPolicyPort;
 use super::types::StageNodeKinds;
 use crate::app::ProfileRoots;
 use crate::utils::events::YachBroadcast;
@@ -22,6 +24,7 @@ pub(super) async fn new(
         project,
         identity,
         publisher,
+        policy_port,
     } = services;
     let flow_events = bus.subscribe();
     let channels = bus.register::<WorkshopDomain, WorkshopRequest, WorkshopBroadcast>();
@@ -34,6 +37,15 @@ pub(super) async fn new(
         publisher.publish(service).is_ok(),
         "{}",
         "Workshop service could not be published"
+    );
+    assert!(
+        policy_port
+            .publish(Arc::new(WorkshopPolicyPort::new(
+                roots.data_dir().to_path_buf(),
+                bus_context.clone(),
+            )))
+            .is_ok(),
+        "Workshop policy port could not be published"
     );
     tokio::spawn(super::observer::listen(flow_events, events_tx.clone()));
     let actor = Actor::new(

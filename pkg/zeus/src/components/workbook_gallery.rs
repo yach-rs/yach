@@ -41,6 +41,10 @@ impl Asset for GalleryAsset {
     type Source = Source;
     type Output = Option<Arc<Image>>;
 
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "Asset requires a Send + 'static future that does not capture App"
+    )]
     fn load(source: Source, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
         let Source { reader, ticket, id } = source;
         async move {

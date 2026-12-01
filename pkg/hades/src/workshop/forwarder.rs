@@ -53,6 +53,14 @@ pub(super) async fn expected_submitter(
             Some(ExpectedSubmitter::Researcher(room))
         }
         WorkshopRequestPayload::ListStageBuildingBlocks
+        | WorkshopRequestPayload::CreateWorkshopPermissionSet { .. }
+        | WorkshopRequestPayload::SaveWorkshopPermissionSetVersion { .. }
+        | WorkshopRequestPayload::ListWorkshopPermissionSets { .. }
+        | WorkshopRequestPayload::ResolveWorkshopPermissionTarget { .. }
+        | WorkshopRequestPayload::AttachWorkshopPermissionSet { .. }
+        | WorkshopRequestPayload::DetachWorkshopPermissionSet { .. }
+        | WorkshopRequestPayload::ApplyWorkshopPermissionVersion { .. }
+        | WorkshopRequestPayload::ReorderWorkshopPermissionAssignments { .. }
         | WorkshopRequestPayload::ListWorkshopProjectPatches { .. }
         | WorkshopRequestPayload::ApproveProjectPatch { .. }
         | WorkshopRequestPayload::DismissProjectPatch { .. }

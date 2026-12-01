@@ -27,7 +27,7 @@ use super::builtin::{self, BuiltinState};
 use super::editor::{self, EditorState};
 use super::import;
 use super::responses::{self, ResponseState};
-use super::{TeamError, TeamSegment, dispatch};
+use super::{TeamAssignments, TeamError, TeamSegment, dispatch};
 
 type MemberOverrides = BTreeMap<String, BTreeMap<String, String>>;
 
@@ -100,6 +100,49 @@ struct TeamsState {
     busy: bool,
     menu: Option<String>,
     error: Option<&'static str>,
+    assignments: Option<TeamAssignmentView>,
+}
+
+struct TeamAssignmentView {
+    key: (String, String),
+    entity: Entity<TeamAssignments>,
+    _watch: Subscription,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum TeamSection {
+    Agents,
+    Permissions,
+    Skills,
+}
+
+const TEAM_SECTION_ORDER: [TeamSection; 3] = [TeamSection::Agents, TeamSection::Permissions, TeamSection::Skills];
+
+impl TeamsState {
+    fn write_failed(&mut self) {
+        self.error = Some(labels::TEAM_CHANGE_FAILED);
+    }
+}
+
+#[cfg(test)]
+mod team_detail_tests {
+    use super::{TEAM_SECTION_ORDER, TeamSection, TeamsState};
+    use crate::labels::workshop as labels;
+
+    #[test]
+    fn detail_orders_agents_permissions_then_skills() {
+        assert_eq!(
+            TEAM_SECTION_ORDER,
+            [TeamSection::Agents, TeamSection::Permissions, TeamSection::Skills]
+        );
+    }
+
+    #[test]
+    fn failed_team_write_uses_existing_visible_error() {
+        let mut state = TeamsState::default();
+        state.write_failed();
+        assert_eq!(state.error, Some(labels::TEAM_CHANGE_FAILED));
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -286,6 +329,7 @@ fn render_teams(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div {
         .on_click(cx.listener(|page, _, _, cx| {
             page.team.teams.draft = Some(TeamDraft::default());
             page.team.teams.selected = None;
+            page.team.teams.assignments = None;
             page.team.teams.error = None;
             cx.notify();
         }));
@@ -465,7 +509,7 @@ fn staged_provider<'a>(page: &'a WorkshopPage, team: &TeamEntry) -> Option<&'a s
         .map(|pending| pending.provider.as_str())
 }
 
-/// A team's detail: its agents, each with its model, then its skills.
+/// A team's detail: agents, permissions, then skills.
 fn render_team_group(page: &WorkshopPage, team: &TeamEntry, cx: &mut Context<WorkshopPage>) -> Div {
     let staged = staged_provider(page, team);
     let provider = staged.or(team.provider_name.as_deref());
@@ -508,12 +552,19 @@ fn render_team_group(page: &WorkshopPage, team: &TeamEntry, cx: &mut Context<Wor
             model,
             cx,
         ));
+        if let Some(assignments) = &page.team.teams.assignments {
+            agents = agents.child(
+                assignments
+                    .entity
+                    .update(cx, |view, cx| view.agent_disclosure(&member.agent_id, &member.name, cx)),
+            );
+        }
     }
-    let mut view = div()
-        .flex()
-        .flex_col()
-        .gap(px(28.0))
-        .child(library::section(labels::TEAM_AGENTS, None::<Div>, agents, cx));
+    let mut agent_section =
+        div()
+            .flex()
+            .flex_col()
+            .child(library::section(labels::TEAM_AGENTS, None::<Div>, agents, cx));
     if let Some(provider) = provider
         && !provider_changed
         && team.definition_available
@@ -525,10 +576,10 @@ fn render_team_group(page: &WorkshopPage, team: &TeamEntry, cx: &mut Context<Wor
             .and_then(Option::as_ref)
             .is_none()
     {
-        view = view.child(library::muted(labels::TEAM_MODELS_UNAVAILABLE, cx));
+        agent_section = agent_section.child(library::muted(labels::TEAM_MODELS_UNAVAILABLE, cx));
     }
     let skills = team.skill_ids.as_deref().unwrap_or_default();
-    if !skills.is_empty() {
+    let skill_section = if !skills.is_empty() {
         let mut list = library::list_box(cx);
         for (index, id) in skills.iter().enumerate() {
             let skill = page.team.skills.iter().find(|skill| &skill.id == id);
@@ -538,7 +589,27 @@ fn render_team_group(page: &WorkshopPage, team: &TeamEntry, cx: &mut Context<Wor
                 .map(|tokens| labels::workbook_tokens(tokens).into());
             list = list.child(library::list_row(index == 0, name, meta, None, cx));
         }
-        view = view.child(library::section(labels::TEAM_SKILLS, None::<Div>, list, cx));
+        Some(library::section(labels::TEAM_SKILLS, None::<Div>, list, cx))
+    } else {
+        None
+    };
+    let mut agents = Some(agent_section);
+    let mut skills = skill_section;
+    let mut view = div().flex().flex_col().gap(px(28.0));
+    for section in TEAM_SECTION_ORDER {
+        match section {
+            TeamSection::Agents => view = view.children(agents.take()),
+            TeamSection::Permissions => {
+                view = view.children(
+                    page.team
+                        .teams
+                        .assignments
+                        .as_ref()
+                        .map(|view| view.entity.clone()),
+                )
+            }
+            TeamSection::Skills => view = view.children(skills.take()),
+        }
     }
     view
 }
@@ -693,6 +764,32 @@ async fn team_models(context: BusRpcContext, provider: &str) -> Result<Option<Di
 }
 
 impl WorkshopPage {
+    fn sync_team_assignments(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.team.teams;
+        let key = state
+            .entries
+            .iter()
+            .find(|team| Some(&team.leader_id) == state.selected.as_ref())
+            .and_then(|team| {
+                team.provider_name
+                    .as_ref()
+                    .map(|provider| (team.leader_id.clone(), provider.clone()))
+            });
+        if state.assignments.as_ref().map(|view| &view.key) == key.as_ref() {
+            return;
+        }
+        state.assignments = key.and_then(|(team_id, provider)| {
+            let domains = self.data.domains.clone()?;
+            let entity = cx.new(|cx| TeamAssignments::new(team_id.clone(), provider.clone(), domains, cx));
+            let watch = cx.observe(&entity, |_, _, cx| cx.notify());
+            Some(TeamAssignmentView {
+                key: (team_id, provider),
+                entity,
+                _watch: watch,
+            })
+        });
+    }
+
     fn refresh_teams(&mut self, cx: &mut Context<Self>) {
         self.team_action(None, cx);
     }
@@ -775,14 +872,15 @@ impl WorkshopPage {
                         }
                     }
                     Ok(Err(error)) => {
-                        state.error = Some(labels::TEAM_CHANGE_FAILED);
+                        state.write_failed();
                         tracing::warn!(%error, "Workshop team operation failed");
                     }
                     Err(error) => {
-                        state.error = Some(labels::TEAM_CHANGE_FAILED);
+                        state.write_failed();
                         tracing::warn!(%error, "Workshop team task failed");
                     }
                 }
+                page.sync_team_assignments(cx);
                 cx.notify();
             });
         })
@@ -1385,9 +1483,6 @@ pub(super) fn render(segment: TeamSegment, page: &WorkshopPage, cx: &mut Context
         } else {
             editor::render(page, selected, cx)
         };
-        if segment == TeamSegment::Agents {
-            editor = editor.children(page.agent_permissions.clone());
-        }
         editor = editor.child(body);
         footer = actions;
     }

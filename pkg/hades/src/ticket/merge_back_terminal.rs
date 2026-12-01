@@ -194,8 +194,18 @@ pub(super) async fn finish_verified(
     ticket: &Ticket,
     record: super::types::MergeBackRecord,
 ) -> Result<(), TicketError> {
-    for session_id in [record.automated_session_id, record.session_id].into_iter().flatten() {
-        match dispatch_remove_session(context, RemoveSessionInput { discuss_session_id: session_id }).await {
+    for session_id in [record.automated_session_id, record.session_id]
+        .into_iter()
+        .flatten()
+    {
+        match dispatch_remove_session(
+            context,
+            RemoveSessionInput {
+                discuss_session_id: session_id,
+            },
+        )
+        .await
+        {
             Ok(_) | Err(DiscussError::SessionNotFound { .. }) => {}
             Err(error) => return Err(super::actor::shape_error(error)),
         }
@@ -205,21 +215,21 @@ pub(super) async fn finish_verified(
     } else {
         Some(record.phase_ref_oid.ok_or(TicketError::LaunchAmbiguous)?)
     };
-        let cleanup = project
-            .cleanup_merge_back(CleanupMergeBackInput {
-                project_id: ticket.project_id.0.clone(),
-                ticket_id: record.ticket_id.0.clone(),
-                stage_number: record.stage_number,
-                attempt_id: record.attempt_id,
-                worktree_id: record.worktree_id.ok_or(TicketError::LaunchAmbiguous)?,
-                managed_parent: record.managed_parent.ok_or(TicketError::LaunchAmbiguous)?,
-                recorded_phase_ref_oid: phase_ref_oid,
-            })
-            .await
-            .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?;
-        if cleanup.phase_ref_moved {
-            tracing::warn!(ticket_id = %record.ticket_id.0, stage_number = record.stage_number, "Merge-back phase ref moved before cleanup");
-        }
+    let cleanup = project
+        .cleanup_merge_back(CleanupMergeBackInput {
+            project_id: ticket.project_id.0.clone(),
+            ticket_id: record.ticket_id.0.clone(),
+            stage_number: record.stage_number,
+            attempt_id: record.attempt_id,
+            worktree_id: record.worktree_id.ok_or(TicketError::LaunchAmbiguous)?,
+            managed_parent: record.managed_parent.ok_or(TicketError::LaunchAmbiguous)?,
+            recorded_phase_ref_oid: phase_ref_oid,
+        })
+        .await
+        .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?;
+    if cleanup.phase_ref_moved {
+        tracing::warn!(ticket_id = %record.ticket_id.0, stage_number = record.stage_number, "Merge-back phase ref moved before cleanup");
+    }
     queries::mark_cleanup_done(conn, &record.ticket_id, record.stage_number, record.attempt_id).await?;
     Ok(())
 }

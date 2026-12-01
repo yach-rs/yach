@@ -31,7 +31,10 @@ const ACTION_GAP: f32 = 8.0;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RowAction {
     /// Records a manual return for the displayed phase's failed attempt.
-    ConfirmManualMergeBack { stage: u32, attempt: uuid::Uuid },
+    ConfirmManualMergeBack {
+        stage: u32,
+        attempt: uuid::Uuid,
+    },
     /// Re-runs the displayed phase's failed merge-back; offered on the full ticket page.
     RerunMergeBack {
         stage: u32,

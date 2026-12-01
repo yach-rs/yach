@@ -32,17 +32,14 @@ use crate::user::{ListSavedResponsesInput, SavedResponse, dispatch_list_saved_re
 use crate::utils::database::open_local_db;
 use crate::utils::response_template::{ResponseContext, compose_first_turn, expand};
 
-use super::capabilities::{CapabilityStore, CapabilitySubject};
-use super::compose::{ChildNames, compose_child_with_instruction};
-use super::domain::TicketSudoService;
+use super::compose::{ChildNames, compose_child_with_instruction, session_tooling};
 use super::interactive_node::project_name;
-use super::messages::{AttachProjectCapabilitiesInput, TicketBroadcast};
+use super::messages::TicketBroadcast;
 use super::placement::{committed_base, read_placement};
-use super::session_tooling::compose;
 use super::shape::read_ticket;
 use super::types::{
-    ChildSource, EntryStatus, FinishedStage, LaunchFailure, MergeBackState, ProjectId, SequenceDefinition,
-    StageIdentity, StageLaunch, StageTakeoffRecord, Ticket, TicketEntry, TicketError, TicketState,
+    CapabilitySubject, ChildSource, EntryStatus, FinishedStage, LaunchFailure, MergeBackState, ProjectId,
+    SequenceDefinition, StageIdentity, StageLaunch, StageTakeoffRecord, Ticket, TicketEntry, TicketError, TicketState,
 };
 
 type LaunchServices = (
@@ -150,7 +147,6 @@ struct ChildPreparation<'a> {
     stage: StageIdentity,
     source: &'a ChildSource,
     workspace_source: WorkspaceIntentSource,
-    permission_set_ids: Vec<String>,
     existing_flow_id: Option<FlowId>,
     definition: &'a SequenceDefinition,
     session_name: String,
@@ -199,7 +195,6 @@ async fn prepare_child(
     config_dir: &Path,
     context: &BusRpcContext,
     project: Arc<dyn ProjectSudoService>,
-    tickets: Arc<dyn TicketSudoService>,
     input: ChildPreparation<'_>,
     broadcasts: &mpsc::Sender<TicketBroadcast>,
 ) -> Result<FlowId, TicketError> {
@@ -208,7 +203,6 @@ async fn prepare_child(
         stage,
         source,
         workspace_source,
-        permission_set_ids,
         existing_flow_id,
         definition,
         session_name,
@@ -262,17 +256,6 @@ async fn prepare_child(
     match dispatch_get_flow(context, GetFlowInput { flow_id }).await {
         Ok(_) => {}
         Err(FlowError::DefinitionNotFound) => {
-            tickets
-                .attach_project_capabilities(AttachProjectCapabilitiesInput {
-                    project_id: project_id.clone(),
-                    flow_id,
-                    permission_set_ids: permission_set_ids.clone(),
-                })
-                .await?;
-            let store = CapabilityStore {
-                config_dir: config_dir.to_owned(),
-                bus_requests: context.clone(),
-            };
             let step = definition.step_name(stage.stage_number);
             let names = ChildNames {
                 step: &step,
@@ -285,8 +268,7 @@ async fn prepare_child(
                 names,
                 flow_id,
                 &stage,
-                &store,
-                (&project_id, ticket.work_instruction.as_deref()),
+                ticket.work_instruction.as_deref(),
             )
             .await?;
             dispatch_create_flow(context, CreateFlowInput { flow })
@@ -506,7 +488,6 @@ pub(super) async fn recover_missing(
     config_dir: &Path,
     context: &BusRpcContext,
     (project, gate, discuss): LaunchServices,
-    service: Arc<dyn TicketSudoService>,
     sender: mpsc::Sender<super::completion::SequenceEvent>,
     broadcasts: mpsc::Sender<TicketBroadcast>,
     missing: MissingChild,
@@ -598,15 +579,7 @@ pub(super) async fn recover_missing(
     entry.execution_id = None;
     entry.session_id = None;
     entry.session_state = None;
-    launch_current(
-        config_dir,
-        context,
-        (project, gate, discuss),
-        service,
-        ticket,
-        broadcasts,
-    )
-    .await
+    launch_current(config_dir, context, (project, gate, discuss), ticket, broadcasts).await
 }
 
 struct RemotePlacement<'a> {
@@ -621,7 +594,6 @@ async fn launch_remote(
     config_dir: &Path,
     context: &BusRpcContext,
     project_service: &dyn ProjectSudoService,
-    tickets: &dyn TicketSudoService,
     ticket: &Ticket,
     entry: &TicketEntry,
     input: RemotePlacement<'_>,
@@ -689,10 +661,7 @@ async fn launch_remote(
         } else {
             base_commit.ok_or(TicketError::KnownBaseUnavailable)?
         };
-        let (child, permissions) = match &entry.definition {
-            SequenceDefinition::Stage { stage } => (&stage.child, stage.permission_set_ids.clone()),
-            SequenceDefinition::Publication { child, .. } => (child.as_ref(), Vec::new()),
-        };
+        let child = entry.definition.child();
         let project = dispatch_get_project(
             context,
             GetProjectInput {
@@ -706,17 +675,6 @@ async fn launch_remote(
         let flow = match dispatch_get_flow(context, GetFlowInput { flow_id }).await {
             Ok(output) => output.flow,
             Err(FlowError::DefinitionNotFound) => {
-                tickets
-                    .attach_project_capabilities(AttachProjectCapabilitiesInput {
-                        project_id: ticket.project_id.0.clone(),
-                        flow_id,
-                        permission_set_ids: permissions,
-                    })
-                    .await?;
-                let store = CapabilityStore {
-                    config_dir: config_dir.to_owned(),
-                    bus_requests: context.clone(),
-                };
                 let step = entry.definition.step_name(entry.stage_number);
                 let names = ChildNames {
                     step: &step,
@@ -728,8 +686,7 @@ async fn launch_remote(
                     names,
                     flow_id,
                     &stage,
-                    &store,
-                    (&ticket.project_id.0, ticket.work_instruction.as_deref()),
+                    ticket.work_instruction.as_deref(),
                 )
                 .await?;
                 dispatch_create_flow(context, CreateFlowInput { flow: flow.clone() })
@@ -789,22 +746,7 @@ async fn launch_remote(
                 None
             };
             let prompt = select_prompt(None, || interactive_prompt(response.as_deref(), ticket, &project));
-            let store = CapabilityStore {
-                config_dir: config_dir.to_owned(),
-                bus_requests: context.clone(),
-            };
-            (
-                compose(
-                    &store,
-                    &ticket.project_id.0,
-                    flow_id,
-                    config.subject.as_ref(),
-                    &config.tooling,
-                )
-                .await?,
-                config.subject.clone(),
-                prompt,
-            )
+            (session_tooling(&config.tooling), config.subject.clone(), prompt)
         } else {
             (None, None, None)
         };
@@ -866,7 +808,6 @@ pub(super) async fn launch_current(
     config_dir: &Path,
     context: &BusRpcContext,
     (project_service, _, _): LaunchServices,
-    tickets: Arc<dyn TicketSudoService>,
     ticket: Ticket,
     broadcasts: mpsc::Sender<TicketBroadcast>,
 ) -> Result<(StageIdentity, StageLaunch), TicketError> {
@@ -1039,7 +980,6 @@ pub(super) async fn launch_current(
             config_dir,
             context,
             project_service.as_ref(),
-            tickets.as_ref(),
             &ticket,
             entry,
             RemotePlacement {
@@ -1066,10 +1006,7 @@ pub(super) async fn launch_current(
             LaunchRecovery::Absent => {}
         }
     }
-    let (child, permission_set_ids) = match &entry.definition {
-        SequenceDefinition::Stage { stage } => (&stage.child, stage.permission_set_ids.clone()),
-        SequenceDefinition::Publication { child, .. } => (child.as_ref(), Vec::new()),
-    };
+    let child = entry.definition.child();
     let database = open_local_db(config_dir).await?;
     let connection = connect_database(&database).await?;
     let mut rows = connection
@@ -1173,14 +1110,12 @@ pub(super) async fn launch_current(
         config_dir,
         context,
         project_service,
-        tickets,
         ChildPreparation {
             session_name,
             project_id: ticket.project_id.0,
             stage: stage.clone(),
             source: child,
             workspace_source,
-            permission_set_ids,
             existing_flow_id: entry.child_flow_id,
             definition: &entry.definition,
             takeoff: recorded_takeoff,

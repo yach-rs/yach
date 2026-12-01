@@ -244,6 +244,14 @@ impl Actor {
 
     async fn handle_message(&self, payload: WorkshopRequestPayload) -> Result<WorkshopResponse, WorkshopError> {
         match payload {
+            payload @ (WorkshopRequestPayload::CreateWorkshopPermissionSet { .. }
+            | WorkshopRequestPayload::SaveWorkshopPermissionSetVersion { .. }
+            | WorkshopRequestPayload::ListWorkshopPermissionSets { .. }
+            | WorkshopRequestPayload::ResolveWorkshopPermissionTarget { .. }
+            | WorkshopRequestPayload::AttachWorkshopPermissionSet { .. }
+            | WorkshopRequestPayload::DetachWorkshopPermissionSet { .. }
+            | WorkshopRequestPayload::ApplyWorkshopPermissionVersion { .. }
+            | WorkshopRequestPayload::ReorderWorkshopPermissionAssignments { .. }) => self.permission_request(payload).await,
             WorkshopRequestPayload::ListStageBuildingBlocks => Ok(WorkshopResponse::StageBuildingBlocksListed {
                 flow_node_kinds: self
                     .stage_node_kinds

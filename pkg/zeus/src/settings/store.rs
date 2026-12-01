@@ -18,7 +18,7 @@ use corv::DiscussSessionId;
 
 use hades::app::YachBackend;
 
-use hades::ticket::{CAPABILITIES_SECTION, CapabilitySettings, ProjectId, TicketId};
+use hades::ticket::{ProjectId, TicketId};
 
 const KEYBINDING_OVERRIDES_VERSION: u32 = 1;
 
@@ -488,10 +488,6 @@ pub async fn register(
         .register_section(RegisterSectionInput {
             registration: SectionRegistration::new::<WorkshopOrderSettings>(WORKSHOP_ORDER_SECTION)?,
         })
-        .await?;
-    let registration = SectionRegistration::new::<CapabilitySettings>(CAPABILITIES_SECTION)?;
-    service
-        .register_section(RegisterSectionInput { registration })
         .await?;
     let registration = SectionRegistration::new::<ContinueSettings>(CONTINUE_IN_SECTION)?;
     service

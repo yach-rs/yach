@@ -547,7 +547,6 @@ fn task_stage(name: &str) -> crate::ticket::types::SequenceDefinition {
                 flow_id: aves::flow::FlowId(Uuid::nil()),
             },
             gate: crate::gate::GatePolicySelection::UserOpen,
-            permission_set_ids: Vec::new(),
             task: StageTaskSetup::Affixed {
                 list_id: TaskListId(Uuid::from_u128(2)),
             },
@@ -556,6 +555,138 @@ fn task_stage(name: &str) -> crate::ticket::types::SequenceDefinition {
             review_schema_id: None,
             workspace: Default::default(),
         }),
+    }
+}
+
+#[tokio::test]
+async fn legacy_stage_definitions_match_launch_placement_and_shape_guards() {
+    let directory = tempdir().unwrap();
+    apply_all_migrations(directory.path()).await.unwrap();
+    let db = open_local_db(directory.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    let definition = serde_json::to_string(&task_stage("plan")).unwrap();
+    let legacy = definition.replacen("\"name\":", "\"permissionSetIds\":[\"old\"],\"name\":", 1);
+    assert_ne!(legacy, definition);
+    let status = "\"upcoming\"";
+
+    for (id, stored) in [("legacy", legacy.as_str()), ("current", definition.as_str())] {
+        connection.execute("INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES (?1, 'p', 't', '\"active\"', 1, '')", (id,)).await.unwrap();
+        for number in 1_i64..=5 {
+            connection.execute("INSERT INTO ticket_stages (ticket_id, stage_number, definition, status) VALUES (?1, ?2, ?3, '\"upcoming\"')", (id, number, stored)).await.unwrap();
+        }
+        let placement = include_str!("../queries/set_stage_placement.sql");
+        assert_eq!(
+            connection
+                .execute(
+                    placement,
+                    (
+                        None::<&str>,
+                        None::<&str>,
+                        id,
+                        1_i64,
+                        definition.as_str(),
+                        0_i64,
+                        None::<&str>
+                    )
+                )
+                .await
+                .unwrap(),
+            1
+        );
+        let mut rows = connection
+            .query(
+                "SELECT definition FROM ticket_stages WHERE ticket_id = ?1 AND stage_number = 1",
+                (id,),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            rows.next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<String>(0)
+                .unwrap(),
+            stored
+        );
+        drop(rows);
+        let claim = include_str!("../queries/claim_stage_launch.sql");
+        let changed = serde_json::to_string(&task_stage("different")).unwrap();
+        assert_eq!(
+            connection
+                .execute(claim, (id, 1_i64, "flow", changed.as_str()))
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            connection
+                .execute(claim, (id, 1_i64, "flow", definition.as_str()))
+                .await
+                .unwrap(),
+            1
+        );
+
+        connection
+            .execute(
+                "UPDATE ticket_stages SET placement_machine = 'remote' WHERE ticket_id = ?1 AND stage_number = 2",
+                (id,),
+            )
+            .await
+            .unwrap();
+        connection
+            .execute("UPDATE tickets SET current_stage = 2 WHERE id = ?1", (id,))
+            .await
+            .unwrap();
+        let remote = include_str!("../queries/claim_remote_stage_launch.sql");
+        assert_eq!(
+            connection
+                .execute(remote, (id, 2_i64, "flow", definition.as_str(), "remote", "base"))
+                .await
+                .unwrap(),
+            1
+        );
+
+        let check = include_str!("../queries/check_unstarted_shape_stage.sql");
+        for expected in [stored, definition.as_str()] {
+            let mut rows = connection
+                .query(check, (id, 3_i64, status, expected))
+                .await
+                .unwrap();
+            assert!(rows.next().await.unwrap().is_some());
+        }
+        let reopen = include_str!("../queries/replace_reopen_stage.sql");
+        assert_eq!(
+            connection
+                .execute(reopen, (id, 4_i64, status, stored, definition.as_str(), None::<&str>))
+                .await
+                .unwrap(),
+            1
+        );
+        let delete = include_str!("../queries/delete_unstarted_shape_stage.sql");
+        assert_eq!(
+            connection
+                .execute(delete, (id, 5_i64, status, stored, None::<&str>))
+                .await
+                .unwrap(),
+            1
+        );
+        let mut rows = connection
+            .query(
+                "SELECT definition FROM ticket_stages WHERE ticket_id = ?1 AND stage_number = 4",
+                (id,),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            rows.next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<String>(0)
+                .unwrap(),
+            definition
+        );
     }
 }
 
@@ -593,6 +724,69 @@ async fn replace_task_shape(
         &HashSet::new(),
     )
     .await
+}
+
+#[tokio::test]
+async fn reopened_legacy_stage_can_be_edited_through_shape_replacement() {
+    use crate::ticket::types::{ChildSource, InteractiveConfig, SequenceDefinition};
+
+    let directory = tempdir().unwrap();
+    apply_all_migrations(directory.path()).await.unwrap();
+    let db = open_local_db(directory.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    let actor = task_test_actor(directory.path());
+    let mut definition = task_stage("reopened");
+    if let SequenceDefinition::Stage { stage } = &mut definition {
+        stage.child = ChildSource::Interactive {
+            config: InteractiveConfig {
+                provider: "provider".into(),
+                subject: None,
+                tooling: Default::default(),
+                response_id: None,
+            },
+        };
+        stage.task = StageTaskSetup::Unconfigured;
+    }
+    let ticket = actor
+        .create_ticket("project-1".into(), "ticket".into(), vec![definition], None, None)
+        .await
+        .unwrap();
+    let serialized = serde_json::to_string(&ticket.entries[0].definition).unwrap();
+    let legacy = serialized.replacen("\"name\":", "\"permissionSetIds\":[\"old\"],\"name\":", 1);
+    assert_ne!(legacy, serialized);
+    connection
+        .execute(
+            "UPDATE ticket_stages SET definition = ?1 WHERE ticket_id = ?2 AND stage_number = 1",
+            (legacy.as_str(), ticket.id.0.as_str()),
+        )
+        .await
+        .unwrap();
+    connection.execute("INSERT INTO ticket_reopen_sources (ticket_id, stage_number, project_root, commit_id, reason) VALUES (?1, 1, '/project', 'commit', '\"legacy\"')", (ticket.id.0.as_str(),)).await.unwrap();
+
+    replace_task_shape(
+        &actor,
+        &ticket.id,
+        vec![(None, ticket.entries[0].definition.clone())],
+        None,
+    )
+    .await
+    .unwrap();
+    let mut rows = connection
+        .query(
+            "SELECT definition FROM ticket_stages WHERE ticket_id = ?1 AND stage_number = 1",
+            (ticket.id.0.as_str(),),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap(),
+        serialized
+    );
 }
 
 #[tokio::test]
@@ -1078,7 +1272,6 @@ async fn renaming_a_running_stage_preserves_its_execution_definition() {
                 flow_id: FlowId(Uuid::from_u128(1)),
             },
             gate: GatePolicySelection::UserOpen,
-            permission_set_ids: Vec::new(),
             task: StageTaskSetup::Unconfigured,
             workbook: None,
             global_workbooks: Vec::new(),
@@ -1135,17 +1328,11 @@ async fn pinned_child_composes_a_fresh_run_without_mutating_the_source() {
     use aves::flow::{FlowId, RuntimeConstraints};
     use aves::utils::test_support::MockBus;
 
-    use crate::ticket::capabilities::CapabilityStore;
     use crate::ticket::compose::{ChildNames, compose_child, single_node};
     use crate::ticket::types::{ChildSource, StageIdentity};
 
-    let directory = tempdir().unwrap();
     let (sender, _bus) = MockBus::new(8);
     let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
-    let store = CapabilityStore {
-        config_dir: directory.path().to_owned(),
-        bus_requests: context.clone(),
-    };
     let mut definition = single_node(
         FlowId(Uuid::new_v4()),
         "YachInteractiveSession",
@@ -1174,8 +1361,6 @@ async fn pinned_child_composes_a_fresh_run_without_mutating_the_source() {
         },
         flow_id,
         &stage,
-        &store,
-        "project",
     )
     .await
     .unwrap();
@@ -1257,7 +1442,6 @@ fn pinned_stage_round_trips_with_and_without_provenance() {
                     provenance,
                 },
                 gate: GatePolicySelection::UserOpen,
-                permission_set_ids: Vec::new(),
                 task: StageTaskSetup::Unconfigured,
                 workbook: None,
                 global_workbooks: Vec::new(),
@@ -1591,7 +1775,6 @@ async fn publication_context_reads_and_validates_the_durable_launch() {
                 flow_id: FlowId(Uuid::from_u128(3)),
             },
             gate: GatePolicySelection::UserOpen,
-            permission_set_ids: Vec::new(),
             task: StageTaskSetup::Unconfigured,
             workbook: None,
             global_workbooks: Vec::new(),
@@ -1759,7 +1942,6 @@ fn step_names_fill_trim_and_default_for_old_records() {
             name: name.map(str::to_owned),
             child: child(),
             gate: GatePolicySelection::UserOpen,
-            permission_set_ids: Vec::new(),
             task: StageTaskSetup::Unconfigured,
             workbook: None,
             global_workbooks: Vec::new(),
@@ -1832,7 +2014,6 @@ fn stage_sessions_are_named_project_ticket_step() {
                         name: Some("plan".to_owned()),
                         child: child(),
                         gate: GatePolicySelection::UserOpen,
-                        permission_set_ids: Vec::new(),
                         task: StageTaskSetup::Unconfigured,
                         workbook: None,
                         global_workbooks: Vec::new(),
@@ -1901,7 +2082,6 @@ async fn publication_context_is_read_from_the_durable_launch() {
                     flow_id: FlowId(Uuid::new_v4()),
                 },
                 gate: GatePolicySelection::UserOpen,
-                permission_set_ids: Vec::new(),
                 task: StageTaskSetup::Unconfigured,
                 workbook: None,
                 global_workbooks: Vec::new(),

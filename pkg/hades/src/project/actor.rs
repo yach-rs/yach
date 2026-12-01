@@ -850,7 +850,6 @@ impl Actor {
             let changed = match &request.payload {
                 ProjectRequestPayload::UpsertProjectSlotDefinition { project_id, .. }
                 | ProjectRequestPayload::UpsertProjectSlotValue { project_id, .. }
-                | ProjectRequestPayload::DefineProjectPermissionSet { project_id, .. }
                 | ProjectRequestPayload::ApproveWorkspaceSetupCommand { project_id, .. }
                 | ProjectRequestPayload::SetCommitInstructions { project_id, .. }
                 | ProjectRequestPayload::UploadProjectCanvasScripts { project_id, .. } => {

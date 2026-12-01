@@ -38,7 +38,7 @@ use crate::utils::database::open_local_db;
 use crate::utils::error::YachError;
 
 use super::actor::{Actor, OperationCompletion, shape_error};
-use super::capabilities::{CapabilityStore, CapabilitySubject};
+use super::compose::session_tooling;
 use super::domain::TicketSudoService;
 use super::engine::StageRun;
 use super::launch::{interactive_prompt, response_message};
@@ -46,9 +46,9 @@ use super::messages::{
     CancelInteractiveSessionInput, GetTicketInput, StartInteractiveSessionInput, TickInteractiveSessionInput,
     TicketBroadcast, TicketRequest, TicketRequestPayload, TicketResponse, dispatch_get_ticket,
 };
-use super::session_tooling::compose;
 use super::shape;
 use super::storage_error::TicketStorageError;
+use super::types::CapabilitySubject;
 use super::types::{
     InstructionState, InteractiveConfig, ProjectId, StageIdentity, Ticket, TicketError, TicketId, TicketState,
 };
@@ -813,18 +813,7 @@ impl InteractiveServices {
         if ticket.current_stage != stage.stage_number || entry.child_flow_id != Some(flow_id) {
             return Err(TicketError::NotFound);
         }
-        let store = CapabilityStore {
-            config_dir: self.config_dir.clone(),
-            bus_requests: self.bus_context.clone(),
-        };
-        let launch_config = compose(
-            &store,
-            &ticket.project_id.0,
-            flow_id,
-            config.subject.as_ref(),
-            &config.tooling,
-        )
-        .await?;
+        let launch_config = session_tooling(&config.tooling);
         let session_id = if entry.session_id.is_some() {
             self.interactive_session(flow_id, execution_id).await?.2
         } else {

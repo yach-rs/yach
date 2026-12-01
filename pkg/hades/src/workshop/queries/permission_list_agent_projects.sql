@@ -1,0 +1,1 @@
+SELECT id, level, team_id, agent_id, project_id, harness, set_id, approved_revision, position, created_at FROM workshop_permission_assignments WHERE level = 'agent_project' AND agent_id = ?1 AND harness = ?2 ORDER BY project_id, position, id;

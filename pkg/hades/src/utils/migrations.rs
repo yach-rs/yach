@@ -600,6 +600,16 @@ const MIGRATIONS: &[Migration] = &[
         name: "task_captures",
         sql: include_str!("../../../migrations/0128_task_captures.sql"),
     },
+    Migration {
+        version: 129,
+        name: "permission_sets",
+        sql: include_str!("../../../migrations/0129_permission_sets.sql"),
+    },
+    Migration {
+        version: 130,
+        name: "drop_legacy_permissions",
+        sql: include_str!("../../../migrations/0130_drop_legacy_permissions.sql"),
+    },
 ];
 
 pub(crate) async fn apply_all_migrations(config_dir: &Path) -> Result<(), DatabaseError> {

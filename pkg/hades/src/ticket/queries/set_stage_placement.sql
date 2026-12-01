@@ -1,7 +1,7 @@
 UPDATE ticket_stages
 SET placement_machine = ?, known_base_commit = ?
 WHERE ticket_id = ? AND stage_number = ?
-  AND definition = ?
+  AND (CASE WHEN json_valid(definition) THEN json_remove(definition, '$.stage.stage.permissionSetIds') ELSE definition END) = ?
   AND status = '"upcoming"'
   AND child_flow_id IS NULL
   AND (?6 = 0 OR placement_machine = ?7)

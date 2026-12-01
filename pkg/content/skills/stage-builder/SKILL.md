@@ -19,4 +19,4 @@ description: Use when designing or revising Yach ticket stages, choosing Flow no
 1. Start from the user's actual workflow. Read only the paths they name. Group work by where they want a decision, not by how many commands it takes.
 2. Call `proposeStageDraft` with the request in the user's words and `ready: false` as soon as there is a draft to show. Pass the returned draft's `id` as `draftId` on revisions. Pass `workItemId` only when revising an existing saved set.
 3. Mark the draft `ready: true` when each shape has a name and at least one complete stage. Offer alternatives only when the grouping meaningfully changes where the user reviews work.
-4. The user saves or links the set. Do not run a trial merely to draft it.
+4. Let the user save the draft or use `saveStageSet` when asked to save directly. Pass the existing `workItemId` to revise a saved set. Project links are user-only. Do not run a trial merely to draft it.

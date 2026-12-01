@@ -1858,7 +1858,7 @@ impl Actor {
                 });
             }
             // A cancelling ticket's unstarted stage is settled by the cancel path, never declined or launched.
-            (None, _, _) if matches!(ticket.state, TicketState::Cancelling { .. }) => {
+            (None, _, project) if matches!(ticket.state, TicketState::Cancelling { .. }) => {
                 let config_dir = self.config_dir.clone();
                 let context = self.bus_context.clone();
                 let broadcasts = self.broadcasts.clone();
@@ -1866,7 +1866,7 @@ impl Actor {
                 let retries = work.retries.clone();
                 let stage_number = ticket.current_stage;
                 work.operations.spawn(async move {
-                    let result = settle::cancel_unstarted(&config_dir, &context, &ticket, &sender, &broadcasts).await;
+                    let result = settle::cancel_unstarted(&config_dir, &context, &ticket, &sender, &broadcasts, project.as_deref()).await;
                     // A failed cancellation settle is retried from the mailbox, like a failed run pass; it is never stranded.
                     if let Err(error) = &result {
                         tracing::warn!(ticket_id = %ticket_id.0, stage_number, %error, "Ticket cancellation settle failed; retrying");

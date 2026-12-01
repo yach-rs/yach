@@ -45,7 +45,7 @@ Migration `0068_system_task_purpose.sql` adds nullable `purpose` and `provision_
 
 `PlannedProjectTask::run` in `pkg/hades/src/project/routines.rs:41-107` performs the sequence off the Project actor loop so the actor stays responsive:
 
-1. `configure_graph_agents(&store, &project_id, flow_id, &mut self.definition.graph)` resolves any explicitly assigned permission sets through `CapabilityStore`. For each `AgentNode` in the graph, it constructs `CapabilitySubject::Agent(config.agent_name.clone())` and calls `configure_agent_node` with the node's existing `launch_config` (read from the config and deserialized into `SessionLaunchConfig`). The resolved `launch_config` (containing applicable permission sets and tooling) is written back into the node's configuration.
+1. `configure_graph_agents(&mut self.definition.graph)` (`pkg/hades/src/ticket/compose.rs`) prepares the graph's agent nodes. It does not resolve permission sets: no `CapabilityStore` exists in source. Permission sets are Workshop-owned and reach agents only through Corv policy emission; see [Permission sets](../concepts/permission-sets.md).
 2. `dispatch_create_flow` with `automatic_enabled = false` — the Flow is created disabled.
 3. `dispatch_create_flow_trigger` with `enabled: false` — the cron trigger is created disabled.
 4. `WorkspaceIntent::save` writes the standing workspace intent keyed by `flow_id` with `source: WorkspaceIntentSource::Project { root }`.
@@ -79,16 +79,14 @@ The view is built on every read; no caching or projection state is retained in t
 
 `queries/list_project_routines.sql` lists a row only when `purpose IS NULL OR provision_state = 'provisioned'`. A pending system routine stays hidden until its prerequisites are durable. Ordinary rows are listed as before, so a broken ordinary row still reaches the existing error path.
 
-## Capability composition
+## Permission sets
 
-Explicit permission sets attached to a routine's agent flow through `configure_graph_agents` via the shared `CapabilityStore` path (`pkg/hades/src/ticket/capabilities.rs`). Every `AgentNode` receives a `CapabilitySubject::Agent(agent_name)` constructed from its `agent_name` field; an agent with no assigned sets simply resolves to no sets (the subject is never `None` on this path). The node's existing explicit tooling is preserved: `launch_config` stays absent only when there are no sets and no tooling, in which case the agent inherits the provider default. Yach ships no default sets; the user assigns explicitly.
-
-`PlannedProjectTask::run` keeps the attach reply in its worker while `configure_graph_agents` reads explicit assignments through Project's own bus handler (`ListProjectPermissionSets`). This is safe because the generated Aves handler hands each caller's reply channel to the actor and does not wait on it, so the self-read is served while the attach is outstanding (`../aves/crates/aves/macros/src/routing.rs`, `render_forward_request`).
+Routines do not resolve permission sets. Project has no permission-set read path in source; the earlier `CapabilityStore` and `ListProjectPermissionSets` description is historical. Workshop owns permission sets and Corv renders them into agent files; see [Permission sets](../concepts/permission-sets.md).
 
 ## What a routine is not
 
 - Not a Yach-internal retry loop — Aves' skip-while-running is preserved.
-- Not a source of default permission sets — explicit assignments only.
+- Not a source of permission sets.
 - Not workspace setup — see [Workspace setup](../concepts/workspace-setup.md).
 
 ## Related
@@ -97,4 +95,4 @@ Explicit permission sets attached to a routine's agent flow through `configure_g
 - [Workspace lifecycle](workspace-lifecycle.md) — intent-driven takeoff and landing that each firing reuses.
 - [Flow workspace hook](flow-workspace-hook.md) — the Aves trait that drives takeoff and landing.
 - [Job records](../concepts/job-records.md) — the Parquet v5 record each firing lands.
-- [Permission sets](../concepts/permission-sets.md) — the harness-neutral set definitions routines can attach.
+- [Permission sets](../concepts/permission-sets.md) — Workshop-owned, harness-native permission sets (not attached by routines).

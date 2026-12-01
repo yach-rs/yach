@@ -121,6 +121,9 @@ pub(super) struct StageRun {
 /// External effects one stage settlement makes; the seam lets tests stub them.
 #[async_trait::async_trait]
 pub(super) trait StageEffects: Send + Sync {
+    fn merge_back_project(&self) -> Option<&dyn ProjectSudoService> {
+        None
+    }
     async fn merge_back_terminal(
         &self,
         _config_dir: &Path,
@@ -200,6 +203,10 @@ pub(super) struct SudoEffects<'a> {
 
 #[async_trait::async_trait]
 impl StageEffects for SudoEffects<'_> {
+    fn merge_back_project(&self) -> Option<&dyn ProjectSudoService> {
+        Some(self.project)
+    }
+
     async fn merge_back_terminal(
         &self,
         config_dir: &Path,

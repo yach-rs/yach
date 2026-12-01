@@ -34,6 +34,10 @@ pub(super) async fn handle_terminal(
     let Some(mut record) = queries::merge_back_by_execution(&conn, flow, execution).await? else {
         return Ok(false);
     };
+    if matches!(record.state, MergeBackState::FailedPreserved | MergeBackState::Returned) {
+        cleanup_attempt(project, ticket, &record, None).await?;
+        return Ok(true);
+    }
     let Some(completion) = flow_completion(data_dir, execution).await? else {
         return Ok(true);
     };
@@ -54,6 +58,7 @@ pub(super) async fn handle_terminal(
                     reason: CloseReason::Cancelled
                 }
         ) {
+            cleanup_attempt(project, ticket, &record, None).await?;
             queries::transition_merge_back(
                 &mut conn,
                 &record.ticket_id,
@@ -70,6 +75,7 @@ pub(super) async fn handle_terminal(
             return Ok(true);
         }
         if evidence != "Succeeded" {
+            cleanup_attempt(project, ticket, &record, None).await?;
             queries::transition_merge_back(
                 &mut conn,
                 &record.ticket_id,
@@ -122,6 +128,7 @@ pub(super) async fn handle_terminal(
                 return Err(TicketError::ProjectValidation(Box::new(error)));
             }
             Err(error) => {
+                cleanup_attempt(project, ticket, &record, None).await?;
                 let reason = match &error {
                     ProjectError::Workspace(source) => match source.as_ref() {
                         WorkspaceError::MergeBackResultMissing => MergeBackRefusal::ResultMissing,
@@ -171,6 +178,7 @@ pub(super) async fn handle_terminal(
             record.attempt_id,
             MergeBackState::Running,
             &commit,
+            None,
         )
         .await?
         {
@@ -194,6 +202,17 @@ pub(super) async fn finish_verified(
     ticket: &Ticket,
     record: super::types::MergeBackRecord,
 ) -> Result<(), TicketError> {
+    let phase_ref_oid = if record.terminal_evidence.as_deref() == Some("manual-return") {
+        None
+    } else {
+        Some(
+            record
+                .phase_ref_oid
+                .clone()
+                .ok_or(TicketError::LaunchAmbiguous)?,
+        )
+    };
+    cleanup_attempt(project, ticket, &record, phase_ref_oid).await?;
     for session_id in [record.automated_session_id, record.session_id]
         .into_iter()
         .flatten()
@@ -210,11 +229,17 @@ pub(super) async fn finish_verified(
             Err(error) => return Err(super::actor::shape_error(error)),
         }
     }
-    let phase_ref_oid = if record.terminal_evidence.as_deref() == Some("manual-return") {
-        None
-    } else {
-        Some(record.phase_ref_oid.ok_or(TicketError::LaunchAmbiguous)?)
-    };
+    queries::mark_cleanup_done(conn, &record.ticket_id, record.stage_number, record.attempt_id).await?;
+    Ok(())
+}
+
+/// Clears the attempt's context, optionally releasing a successfully returned phase ref.
+pub(super) async fn cleanup_attempt(
+    project: &dyn ProjectSudoService,
+    ticket: &Ticket,
+    record: &super::types::MergeBackRecord,
+    phase_ref_oid: Option<String>,
+) -> Result<(), TicketError> {
     let cleanup = project
         .cleanup_merge_back(CleanupMergeBackInput {
             project_id: ticket.project_id.0.clone(),
@@ -222,7 +247,7 @@ pub(super) async fn finish_verified(
             stage_number: record.stage_number,
             attempt_id: record.attempt_id,
             worktree_id: record.worktree_id.ok_or(TicketError::LaunchAmbiguous)?,
-            managed_parent: record.managed_parent.ok_or(TicketError::LaunchAmbiguous)?,
+            managed_parent: record.managed_parent.clone(),
             recorded_phase_ref_oid: phase_ref_oid,
         })
         .await
@@ -230,7 +255,6 @@ pub(super) async fn finish_verified(
     if cleanup.phase_ref_moved {
         tracing::warn!(ticket_id = %record.ticket_id.0, stage_number = record.stage_number, "Merge-back phase ref moved before cleanup");
     }
-    queries::mark_cleanup_done(conn, &record.ticket_id, record.stage_number, record.attempt_id).await?;
     Ok(())
 }
 

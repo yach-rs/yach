@@ -33,7 +33,7 @@ pub enum BuildValidationError {
     /// A step interpreter is blank or exceeds 64 bytes.
     #[error("{}", labels::INVALID_INTERPRETER)]
     Interpreter,
-    /// A step's working directory exceeds 512 bytes, is absolute, or contains `..`.
+    /// A step's working directory is too long, is partially rooted, or contains `..`.
     #[error("{}", labels::INVALID_CWD)]
     Cwd,
     /// The aggregate step bytes exceed 64 KiB.
@@ -70,10 +70,13 @@ pub(crate) fn validate_build(payload: &BuildPayload) -> Result<(), BuildValidati
             return Err(BuildValidationError::Interpreter);
         }
         let cwd = step.cwd.as_deref().unwrap_or_default();
+        let path = Path::new(cwd);
         if cwd.len() > MAX_CWD_BYTES
-            || Path::new(cwd)
-                .components()
-                .any(|part| matches!(part, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+            || path.components().any(|part| match part {
+                Component::ParentDir => true,
+                Component::RootDir | Component::Prefix(_) => !path.is_absolute(),
+                _ => false,
+            })
         {
             return Err(BuildValidationError::Cwd);
         }

@@ -2,7 +2,8 @@ pub(crate) const INVALID_NAME: &str = "Enter a build name of at most 200 bytes."
 pub(crate) const INVALID_STEPS: &str = "A build must have between 1 and 64 steps.";
 pub(crate) const INVALID_COMMAND: &str = "Each build step needs a command.";
 pub(crate) const INVALID_INTERPRETER: &str = "Each interpreter must be nonempty and at most 64 bytes.";
-pub(crate) const INVALID_CWD: &str = "A build step directory must be workspace-relative and at most 512 bytes.";
+pub(crate) const INVALID_CWD: &str =
+    "Use an absolute or workspace-relative build step directory, at most 512 bytes and without `..`.";
 pub(crate) const INPUT_TOO_LARGE: &str = "The build steps exceed the 64 KiB input limit.";
 pub(crate) const GRANT_NOT_PINNED: &str = "This phase has no linked phase-set provenance.";
 pub(crate) const GRANT_SET_NOT_LINKED: &str = "The phase set is not linked to this project.";

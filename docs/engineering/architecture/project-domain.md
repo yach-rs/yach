@@ -36,14 +36,14 @@ references:
   - pkg/hades/src/project/canvas_context.rs
 ---
 
-Project is the Yach bus domain for a user-handed-over Git repository and the per-project metadata that flows, gates and canvases read. It owns the project record, the offline JSON-Schema slot catalogue, the permission-set catalogue, the two-layer canvas script store (global defaults and project overrides), and the workspace intent, root, checkpoint and Parquet landing artefacts that feed commit-back.
+Project is the Yach bus domain for a user-handed-over Git repository and the per-project metadata that flows, gates and canvases read. It owns the project record, the offline JSON-Schema slot catalogue, the two-layer canvas script store (global defaults and project overrides), and the workspace intent, root, checkpoint and Parquet landing artefacts that feed commit-back.
 
 ## Concerns
 
 Four concerns live in the domain folder and share one actor and one database:
 
 - **Project record** — `id`, `name`, `root_path`, `created_at`. The `root_path` is the single canonical path the user explicitly handed over; it is validated, never searched.
-- **Slot and permission catalogues** — `ProjectSlotDefinition { name, schema }` validated offline with `jsonschema::options().offline().build(...)` and `ProjectPermissionSet { id, name, created_at }`. Both are project-scoped.
+- **Slot catalogue** — `ProjectSlotDefinition { name, schema }` validated offline with `jsonschema::options().offline().build(...)`. Project-scoped. Permission sets are Workshop-owned, not Project.
 - **Canvas scripts** — `ProjectCanvasScripts` with four tabs (`flows`, `river`, `context`, `terrain`), each a page and optional flyover. Two layers, stored in one `project_canvas_scripts` table keyed by `owner_key`: empty string for global defaults, project id for project overrides. `read_canvas_scripts.sql` resolves by `WHERE owner_key IN (?1, '') ORDER BY CASE WHEN owner_key = ?1 THEN 0 ELSE 1 END LIMIT 1`, so a project row wins when present and the global row is the fallback. `UploadTicketCanvasScripts` captures the ticket's slot values through Ticket's typed `capture_ticket_values` call for representative checking, but writes to the **project layer** — there is no ticket-level script store. A missing flyover falls back to its page script; missing everything yields `ResolvedCanvasScript::NoScript`.
 - **Workspace evidence** — `WorkspaceIntent`, `RootStore`, checkpoint rows, `JobRecordStore` Parquet landing, and the commit-back seam. Implementation is in `pkg/hades/src/project/workspace/`. The archive directory is `<data_dir>/work/<execution_id>`; the `execution_root` itself is Aves-owned and passed through `FlowAppHookContext`.
 - **Delegated stages** — the delegation journal, the controller-side materialization of a returned execution, and the borrowed review roots. Implementation is in `pkg/hades/src/project/delegation/`, `pkg/hades/src/project/stage_review.rs`, and `pkg/hades/src/project/delegation_ops.rs`.
@@ -54,7 +54,7 @@ Four concerns live in the domain folder and share one actor and one database:
 
 Selected examples, **not an exhaustive inventory**:
 
-- **Public** — project records (`createProject`, `registerKnownProject`, `renameProject`, `listProjects`, `getProject`, `listProjectTickets`), machine pairing and certificates (`readPairingBundle`, `applyMachineUnbinding`, `applyRotatedCertificates`), delegation and transfer (`fetchRepositoryPack`, `delegateFlow`, `readDelegation`, `acknowledgeDelegationResult`, `interruptDelegation`, `landDelegation`), project routines (`attachProjectRoutine`, `adoptProjectRoutine`, `listProjectRoutines`), execution records (`listExecutionRecords`, `openExecutionRecord`, `listDelegatedExecutionRecords`, `openDelegatedExecutionRecord`), project history and canvas context (`readProjectGitHistory`, `getProjectCanvasContext`, `compareProjectTicketRef`, `readProjectDirtyCount`, `compareProjectUserCopy`), slots and permission sets, and the canvas script store.
+- **Public** — project records (`createProject`, `registerKnownProject`, `renameProject`, `listProjects`, `getProject`, `listProjectTickets`), machine pairing and certificates (`readPairingBundle`, `applyMachineUnbinding`, `applyRotatedCertificates`), delegation and transfer (`fetchRepositoryPack`, `delegateFlow`, `readDelegation`, `acknowledgeDelegationResult`, `interruptDelegation`, `landDelegation`), project routines (`attachProjectRoutine`, `adoptProjectRoutine`, `listProjectRoutines`), execution records (`listExecutionRecords`, `openExecutionRecord`, `listDelegatedExecutionRecords`, `openDelegatedExecutionRecord`), project history and canvas context (`readProjectGitHistory`, `getProjectCanvasContext`, `compareProjectTicketRef`, `readProjectDirtyCount`, `compareProjectUserCopy`), slots, and the canvas script store.
 - **Privileged** — `ValidateProjectRoot`, `SaveWorkspaceIntent`, `SetWorkspaceCancelMode`, `CommitBackStage`, `PrepareStageReviewWorkspace`, `ReadStageLanding`, `ReadWorkLocation`, `ResolveTicketCommit`, `ReadLandingColumns`, `ReadCurrentScripts`, `CheckRecordDependency`, plus the delegation operations `LaunchDelegatedStage`, `LandDelegatedStage`, `InterruptDelegatedStage`, `ReadDelegationReview`, and `ReadDelegationForFlow`.
 
 The privileged surface is where Ticket writes per-run workspace state and reads back durable landing evidence. Public operations are not workspace-free: a delegated launch and a delegation landing can create workspace effects on the executor, and those operations carry their own authorization and validation — the requester or controller must equal `AuthProjection.issuer`, and the delegation must match its frozen grant. What the privileged surface adds is Ticket's *internal* per-run intent and landing authority, which no public caller can exercise.
@@ -111,7 +111,7 @@ The project's change map joins gate evidence to its landings by **exact matching
 
 ## Broadcasts
 
-`ProjectBroadcast` exposes four events: `ProjectCreated`, `ProjectRenamed`, `ProjectChanged` (emitted after successful slot, permission-set, project-canvas and ticket-canvas uploads), and `GlobalCanvasChanged` (emitted after `uploadGlobalCanvasScripts`). The capture task path does not emit broadcasts until `finish_capture` succeeds. Broadcast sends are best-effort — a dropped send does not roll back the persisted state.
+`ProjectBroadcast` exposes four events: `ProjectCreated`, `ProjectRenamed`, `ProjectChanged` (emitted after successful slot, project-canvas and ticket-canvas uploads), and `GlobalCanvasChanged` (emitted after `uploadGlobalCanvasScripts`). The capture task path does not emit broadcasts until `finish_capture` succeeds. Broadcast sends are best-effort — a dropped send does not roll back the persisted state.
 
 ## Related
 
@@ -122,5 +122,5 @@ The project's change map joins gate evidence to its landings by **exact matching
 - [Takeoff, landing and the linked worktree](../concepts/takeoff-landing-jj-git-worktrees.md) — fresh takeoff registration, release and discard.
 - [App-owned checkpoints](../concepts/app-owned-checkpoints.md) — why Flow stores no checkpoint of its own when an intent exists.
 - [Job records](../concepts/job-records.md) — the Parquet v6 record Project lands for each archived execution.
-- [Permission sets](../concepts/permission-sets.md) — project-local capability definitions.
+- [Permission sets](../concepts/permission-sets.md) — Workshop-owned harness-native policies assigned to Teams and agents, with project-scoped agent assignments.
 - [Project sharing](project-sharing.md) — collective binding, shared stories and received-story pins.

@@ -371,13 +371,14 @@ pub struct ProjectBuild {
     pub steps: Vec<BuildStep>,
 }
 
-/// One shell instruction executed in the selected workspace.
+/// One shell instruction executed by the build runner.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BuildStep {
     #[serde(default = "default_build_interpreter")]
     pub interpreter: String,
     pub command: String,
+    /// Absolute on the executing machine, relative to the workspace, or unset for the workspace root.
     pub cwd: Option<String>,
     pub timeout_secs: Option<u64>,
 }

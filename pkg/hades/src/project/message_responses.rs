@@ -347,6 +347,7 @@ pub enum ProjectResponse {
     MergeBackResultWritten,
     MergeBackResultVerified {
         commit: String,
+        destination: Option<String>,
     },
     MergeBackCleanedUp {
         phase_ref_deleted: bool,

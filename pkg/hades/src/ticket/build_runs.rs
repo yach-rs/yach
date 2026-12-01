@@ -483,9 +483,16 @@ impl Actor {
     }
 }
 
-fn confined(root: &Path, relative: &Path) -> std::io::Result<PathBuf> {
+fn build_step_directory(root: &Path, path: &Path) -> std::io::Result<PathBuf> {
+    if path.is_absolute() {
+        return if path.metadata()?.is_dir() {
+            Ok(path.to_path_buf())
+        } else {
+            Err(ErrorKind::NotADirectory.into())
+        };
+    }
     let mut dir = Dir::open_ambient_dir(root, ambient_authority())?;
-    for component in relative.components() {
+    for component in path.components() {
         if component == Component::CurDir {
             continue;
         }
@@ -494,7 +501,29 @@ fn confined(root: &Path, relative: &Path) -> std::io::Result<PathBuf> {
         };
         dir = dir.open_dir_nofollow(name)?;
     }
-    Ok(root.join(relative))
+    Ok(root.join(path))
+}
+
+#[cfg(test)]
+mod step_directory_tests {
+    use super::build_step_directory;
+    use std::path::Path;
+
+    #[test]
+    fn absolute_directory_does_not_use_workspace() {
+        let workspace = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        assert_eq!(build_step_directory(workspace.path(), external.path()).unwrap(), external.path());
+    }
+
+    #[test]
+    fn relative_directory_stays_within_workspace() {
+        let workspace = tempfile::tempdir().unwrap();
+        let child = workspace.path().join("build");
+        std::fs::create_dir(&child).unwrap();
+        assert_eq!(build_step_directory(workspace.path(), Path::new("build")).unwrap(), child);
+        assert!(build_step_directory(workspace.path(), Path::new("..")).is_err());
+    }
 }
 
 impl BuildExecution {
@@ -563,8 +592,8 @@ impl BuildExecution {
                 failure = Some(BuildFailure::Cancelled);
                 break;
             }
-            let relative = step.cwd.as_deref().map_or(Path::new(""), Path::new);
-            let cwd = match confined(&self.workspace, relative) {
+            let directory = step.cwd.as_deref().map_or(Path::new(""), Path::new);
+            let cwd = match build_step_directory(&self.workspace, directory) {
                 Ok(cwd) => cwd,
                 Err(_) => {
                     exit_code = None;

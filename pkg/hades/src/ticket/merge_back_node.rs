@@ -22,8 +22,11 @@ use uuid::Uuid;
 
 use super::actor::{Actor, shape_error};
 use super::compose::session_tooling;
+use super::launch::{LaunchRecovery, recover_child};
+use super::merge_back_compose::MERGE_BACK_LAUNCH;
 use super::messages::TicketBroadcast;
 use super::queries;
+use super::storage_error::TicketStorageError;
 use super::types::CapabilitySubject;
 use super::types::{
     InteractiveConfig, MergeBackRecord, MergeBackState, SequenceDefinition, StageIdentity, TicketError, TicketId,
@@ -415,13 +418,14 @@ impl Actor {
         attempt_id: Uuid,
         returned_commit: String,
     ) -> Result<(), TicketError> {
+        let _launch = MERGE_BACK_LAUNCH.try_lock().map_err(|_| TicketError::LaunchBusy)?;
         let db = open_local_db(&self.config_dir).await?;
         let mut conn = connect_database(&db).await?;
         let record = queries::get_merge_back(&conn, &ticket_id, stage_number)
             .await?
             .ok_or(TicketError::NotFound)?;
         if record.attempt_id == attempt_id
-            && (record.state == MergeBackState::FailedPreserved
+            && (returned_commit.is_empty() || record.state == MergeBackState::FailedPreserved
                 || (record.state == MergeBackState::Verified
                     && record.terminal_evidence.as_deref() == Some("manual-return")))
         {
@@ -431,7 +435,31 @@ impl Actor {
             }
             let project = self.project.get().ok_or(TicketError::ProjectNotFound)?;
             let mut record = record;
-            if record.state == MergeBackState::FailedPreserved {
+            if record.state == MergeBackState::Returned {
+                return Ok(());
+            }
+            let mut active = None;
+            if let Some(flow) = record.flow_id
+                && let LaunchRecovery::Active(detail) = recover_child(&self.bus_context, flow).await?
+            {
+                let execution = detail.execution.execution_id;
+                if record.execution_id != Some(execution)
+                    && (record.execution_id.is_some() || !queries::record_execution(
+                        &mut conn, &ticket_id, stage_number, attempt_id, flow, execution,
+                    ).await?)
+                {
+                    return Err(TicketError::LaunchAmbiguous);
+                }
+                active = Some(execution);
+            }
+            if record.state != MergeBackState::Verified {
+                let destination = match record.destination.clone() {
+                    Some(destination) => destination,
+                    None => queries::get_approval(&conn, &ticket_id, stage_number).await?
+                        .and_then(|approval| approval.destination_override)
+                        .or(queries::get_takeoff(&conn, &ticket_id, stage_number).await?.and_then(|takeoff| takeoff.branch))
+                        .unwrap_or_default(),
+                };
                 let result = project
                     .verify_merge_back_result(VerifyMergeBackResultInput {
                         project_id: ticket.project_id.0.clone(),
@@ -439,17 +467,8 @@ impl Actor {
                         stage_number,
                         attempt_id,
                         worktree_id: record.worktree_id.ok_or(TicketError::LaunchAmbiguous)?,
-                        managed_parent: record
-                            .managed_parent
-                            .clone()
-                            .ok_or(TicketError::LaunchAmbiguous)?,
-                        manual_return: Some((
-                            record
-                                .destination
-                                .clone()
-                                .ok_or(TicketError::LaunchAmbiguous)?,
-                            returned_commit,
-                        )),
+                                    managed_parent: record.managed_parent.clone().unwrap_or_default(),
+                                    manual_return: Some((destination, returned_commit)),
                     })
                     .await
                     .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?;
@@ -460,6 +479,7 @@ impl Actor {
                     attempt_id,
                     record.state,
                     &result.commit,
+                    Some(result.destination.as_deref().ok_or(TicketError::LaunchAmbiguous)?),
                 )
                 .await?
                 {
@@ -468,6 +488,12 @@ impl Actor {
                 record = queries::get_merge_back(&conn, &ticket_id, stage_number)
                     .await?
                     .ok_or(TicketError::NotFound)?;
+            }
+            if let Some(execution_id) = active {
+                aves::flow::dispatch_abort(&self.bus_context, aves::flow::AbortInput { execution_id })
+                    .await
+                    .map_err(TicketStorageError::from)?;
+                return Ok(());
             }
             super::merge_back_terminal::finish_verified(
                 &mut conn,

@@ -66,4 +66,4 @@ Other files under `pkg/content/` (copied trading personas, research methods, Slu
 
 - [Agents and skills](agents-and-skills.md): customization, custom assets, Team room and saved Responses.
 - [User domain](../architecture/user-domain.md): the profile domain whose first-touch flow installs Sonya.
-- [Permission sets](permission-sets.md): the harness-neutral sets Sonya can attach to flows she creates.
+- [Permission sets](permission-sets.md): Workshop-owned, harness-native policies; this registry does not define them.

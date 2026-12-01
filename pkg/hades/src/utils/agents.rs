@@ -11,17 +11,17 @@ const CHIEF_OF_STAFF_DESCRIPTION: &str = "Sonya helps you guide your team to bui
 
 const PHASE_RESEARCHER_NAME: &str = "Vera";
 const PHASE_RESEARCHER_TITLE: &str = "Project work researcher";
-const PHASE_RESEARCHER_DESCRIPTION: &str = "Vera helps you shape your team, ticket phases, tasks and publication.";
+const PHASE_RESEARCHER_DESCRIPTION: &str = "Vera helps you shape phases, tasks, reviews, builds and publication.";
 
 const CONTEXT_RESEARCHER_NAME: &str = "Clara";
 const CONTEXT_RESEARCHER_TITLE: &str = "Project context researcher";
 const CONTEXT_RESEARCHER_DESCRIPTION: &str =
-    "Clara helps you keep your project context: vault documents, context sets and gaps.";
+    "Clara helps you manage vaults, workbooks and ticket workbook schemas.";
 
 const MACHINES_RESEARCHER_NAME: &str = "Mira";
 const MACHINES_RESEARCHER_TITLE: &str = "Project machines researcher";
 const MACHINES_RESEARCHER_DESCRIPTION: &str =
-    "Mira helps you keep your project machines: machine placement, delivery ports and provider limits.";
+    "Mira helps you manage machine placement and workspace settings.";
 
 const CANVAS_BUILDER_TITLE: &str = "Canvas builder";
 const CANVAS_BUILDER_DESCRIPTION: &str = "Author and upload Yach ticket and project canvas layouts.";
@@ -43,7 +43,7 @@ static TEAMS: LazyLock<Vec<TeamDefinition>> = LazyLock::new(|| {
                 SkillId::new("canvas-builder").unwrap(),
                 SkillId::new("onboarding").unwrap(),
             ],
-            version: Version::new(0, 3, 1),
+            version: Version::new(0, 3, 2),
         },
         TeamDefinition {
             leader: AgentId::new("phase-researcher").unwrap(),
@@ -52,19 +52,19 @@ static TEAMS: LazyLock<Vec<TeamDefinition>> = LazyLock::new(|| {
                 SkillId::new("stage-builder").unwrap(),
                 SkillId::new("build-import").unwrap(),
             ],
-            version: Version::new(0, 3, 1),
+            version: Version::new(0, 3, 3),
         },
         TeamDefinition {
             leader: AgentId::new("context-researcher").unwrap(),
             followers: Vec::new(),
             skills: Vec::new(),
-            version: Version::new(0, 3, 0),
+            version: Version::new(0, 3, 1),
         },
         TeamDefinition {
             leader: AgentId::new("machines-researcher").unwrap(),
             followers: Vec::new(),
             skills: Vec::new(),
-            version: Version::new(0, 3, 1),
+            version: Version::new(0, 3, 2),
         },
     ]
 });
@@ -73,7 +73,7 @@ static AGENTS: LazyLock<Vec<AgentDefinition>> = LazyLock::new(|| {
     vec![
         AgentDefinition {
             id: AgentId::new("chief-of-staff").unwrap(),
-            version: Version::new(0, 3, 1),
+            version: Version::new(0, 3, 2),
             role: AgentRole::Leader,
             name: CHIEF_OF_STAFF_NAME,
             job_title: CHIEF_OF_STAFF_JOB_TITLE,
@@ -82,7 +82,7 @@ static AGENTS: LazyLock<Vec<AgentDefinition>> = LazyLock::new(|| {
         },
         AgentDefinition {
             id: AgentId::new("phase-researcher").unwrap(),
-            version: Version::new(0, 3, 1),
+            version: Version::new(0, 3, 2),
             role: AgentRole::Leader,
             name: PHASE_RESEARCHER_NAME,
             job_title: PHASE_RESEARCHER_TITLE,
@@ -91,7 +91,7 @@ static AGENTS: LazyLock<Vec<AgentDefinition>> = LazyLock::new(|| {
         },
         AgentDefinition {
             id: AgentId::new("context-researcher").unwrap(),
-            version: Version::new(0, 3, 0),
+            version: Version::new(0, 3, 1),
             role: AgentRole::Leader,
             name: CONTEXT_RESEARCHER_NAME,
             job_title: CONTEXT_RESEARCHER_TITLE,
@@ -100,7 +100,7 @@ static AGENTS: LazyLock<Vec<AgentDefinition>> = LazyLock::new(|| {
         },
         AgentDefinition {
             id: AgentId::new("machines-researcher").unwrap(),
-            version: Version::new(0, 3, 1),
+            version: Version::new(0, 3, 2),
             role: AgentRole::Leader,
             name: MACHINES_RESEARCHER_NAME,
             job_title: MACHINES_RESEARCHER_TITLE,
@@ -138,7 +138,7 @@ static SKILLS: LazyLock<Vec<SkillDefinition>> = LazyLock::new(|| {
         .unwrap(),
         SkillDefinition::new(
             SkillId::new("stage-builder").unwrap(),
-            Version::new(0, 1, 1),
+            Version::new(0, 1, 2),
             STAGE_BUILDER_TITLE,
             STAGE_BUILDER_DESCRIPTION,
             vec![
@@ -152,7 +152,7 @@ static SKILLS: LazyLock<Vec<SkillDefinition>> = LazyLock::new(|| {
         .unwrap(),
         SkillDefinition::new(
             SkillId::new("build-import").unwrap(),
-            Version::new(0, 1, 0),
+            Version::new(0, 1, 1),
             BUILD_IMPORT_TITLE,
             BUILD_IMPORT_DESCRIPTION,
             vec![

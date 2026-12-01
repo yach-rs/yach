@@ -102,12 +102,24 @@ pub(in crate::project) fn verify_result(
             .open(project_root)
             .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
             .to_thread_local();
+        let destination = if destination.is_empty() {
+            let head = repo.head_name().map_err(|error| WorkspaceError::Jj(Box::new(error)))?
+                .ok_or(WorkspaceError::MergeBackDestinationMissing)?;
+            let name = std::str::from_utf8(head.as_bstr()).map_err(|_| WorkspaceError::MergeBackDestinationMissing)?;
+            name.strip_prefix("refs/heads/").ok_or(WorkspaceError::MergeBackDestinationMissing)?.to_owned()
+        } else {
+            destination.strip_prefix("refs/heads/").unwrap_or(&destination).to_owned()
+        };
+        if phase_ref(&input.ticket_id, input.stage_number).as_ref() == Some(&destination) {
+            return Err(WorkspaceError::MergeBackDestinationMissing.into());
+        }
         let tip = merge_back_branch_tip(&repo, &destination)?.ok_or(WorkspaceError::MergeBackDestinationMissing)?;
         if repo.state().is_some() || (!commit.is_empty() && tip != commit) {
             return Err(WorkspaceError::MergeBackDestinationMoved.into());
         }
         return Ok(ProjectResponse::MergeBackResultVerified {
             commit: tip.to_string(),
+            destination: Some(destination),
         });
     }
     let worktree = recovery_root(project_root, &input.managed_parent, input.worktree_id)?;
@@ -116,7 +128,7 @@ pub(in crate::project) fn verify_result(
         .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
         .to_thread_local();
     let commit = verify_result_file(project_root, linked.git_dir(), &input.attempt_id.to_string())?;
-    Ok(ProjectResponse::MergeBackResultVerified { commit })
+    Ok(ProjectResponse::MergeBackResultVerified { commit, destination: None })
 }
 
 fn verify_result_file(project_root: &Path, git_dir: &Path, attempt_id: &str) -> Result<String, WorkspaceError> {
@@ -246,9 +258,14 @@ pub(in crate::project) fn cleanup(
         .map(|oid| ObjectId::from_hex(oid.as_bytes()).map_err(|error| ProjectError::BranchGit(Box::new(error))))
         .transpose()?;
     let mut repo = gix::open(project_root).map_err(|error| ProjectError::BranchGit(Box::new(error)))?;
-    let legacy = input.managed_parent != project_root;
-    let old_worktree = (legacy && expected.is_some())
-        .then(|| owned_worktree(project_root, &input.managed_parent, input.worktree_id))
+    let legacy_parent = input
+        .managed_parent
+        .as_deref()
+        .filter(|parent| *parent != project_root);
+    let legacy = legacy_parent.is_some();
+    let old_worktree = legacy_parent
+        .filter(|_| expected.is_some())
+        .map(|parent| owned_worktree(project_root, parent, input.worktree_id))
         .transpose()?;
     if expected.is_some()
         && !legacy
@@ -269,6 +286,14 @@ pub(in crate::project) fn cleanup(
         tokio::runtime::Handle::current().block_on(super::hook_release::remove_execution_root(&worktree))?;
     } else if !legacy {
         clear_context(repo.git_dir(), project_root, &branch, input.attempt_id)?;
+    } else if let Some(parent) = legacy_parent {
+        let worktree = owned_worktree(project_root, parent, input.worktree_id)?;
+        if worktree.exists() {
+            let linked = gix::open::Options::isolated()
+                .open(&worktree)
+                .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
+            clear_context(linked.git_dir(), &worktree, &branch, input.attempt_id)?;
+        }
     }
     Ok(ProjectResponse::MergeBackCleanedUp {
         phase_ref_deleted,
@@ -394,7 +419,8 @@ pub(in crate::project) fn prepare(
     let rebasing_phase = ["rebase-merge/head-name", "rebase-apply/head-name"]
         .iter()
         .any(|file| std::fs::read_to_string(git_dir.join(file)).is_ok_and(|head| head.trim() == full));
-    let resuming = previous.is_some() && (rebasing_phase || (on_phase && repo.state().is_none()));
+    let prepared_here = input.managed_parent.as_deref() == Some(root);
+    let resuming = (previous.is_some() || prepared_here) && (rebasing_phase || (on_phase && repo.state().is_none()));
     if !resuming {
         if !clean || repo.state().is_some() {
             return Err(ProjectError::BranchDirty);
@@ -711,6 +737,31 @@ mod tests {
     }
 
     #[test]
+    fn context_cleanup_preserves_a_different_attempt_and_replays_safely() {
+        use uuid::Uuid;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let attempt = Uuid::new_v4();
+        let branch = "yach/ticket/1";
+        let path = root.join(CONTEXT_FILE);
+        let context = MergeBackContext {
+            attempt_id: attempt.to_string(),
+            phase_ref: branch.into(),
+            destination_branch: "main".into(),
+            destination_tip: "1111111111111111111111111111111111111111".into(),
+            worktree_path: root.to_path_buf(),
+        };
+        std::fs::write(&path, serde_json::to_vec(&context).unwrap()).unwrap();
+
+        super::clear_context(root, root, branch, Uuid::new_v4()).unwrap();
+        assert!(path.exists());
+        super::clear_context(root, root, branch, attempt).unwrap();
+        assert!(!path.exists());
+        super::clear_context(root, root, branch, attempt).unwrap();
+    }
+
+    #[test]
     fn cleanup_releases_missing_registration_and_can_be_retried() {
         use crate::project::messages::{CleanupMergeBackInput, ProjectResponse};
 
@@ -736,7 +787,7 @@ mod tests {
             stage_number: 1,
             attempt_id: worktree_id,
             worktree_id,
-            managed_parent: parent.clone(),
+            managed_parent: Some(parent.clone()),
             recorded_phase_ref_oid: Some("1111111111111111111111111111111111111111".into()),
         };
         for _ in 0..2 {

@@ -11,6 +11,8 @@ references:
   - pkg/migrations/0094_todo_domain.sql
   - pkg/migrations/0001_tasks.sql
   - pkg/migrations/0002_permission_sets.sql
+  - pkg/migrations/0129_permission_sets.sql
+  - pkg/migrations/0130_drop_legacy_permissions.sql
   - pkg/migrations/0003_session_tracker.sql
   - pkg/migrations/0004_flow_completion.sql
   - pkg/migrations/0005_job_records.sql
@@ -30,7 +32,7 @@ Yach keeps one SQLite database per data directory, `<data_dir>/yach.db`, shared 
 | Version | Name | Owner | Source |
 |---|---|---|---|
 | 1 | `tasks` | `utils` | `pkg/migrations/0001_tasks.sql` |
-| 2 | `permission_sets` | `ticket` | `pkg/migrations/0002_permission_sets.sql` |
+| 2 | `permission_sets` (historical; dropped by `0130_drop_legacy_permissions.sql`) | `ticket` | `pkg/migrations/0002_permission_sets.sql` |
 | 3 | `session_tracker` | `ticket` | `pkg/migrations/0003_session_tracker.sql` |
 | 4 | `flow_completion` | `ticket` | `pkg/migrations/0004_flow_completion.sql` |
 | 5 | `job_records` | `project/workspace` | `pkg/migrations/0005_job_records.sql` (also creates `workspace_intents`) |

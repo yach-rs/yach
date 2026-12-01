@@ -825,7 +825,7 @@ pub enum ProjectRequestPayload {
         stage_number: u32,
         attempt_id: Uuid,
         worktree_id: Uuid,
-        managed_parent: PathBuf,
+        managed_parent: Option<PathBuf>,
         recorded_phase_ref_oid: Option<String>,
     },
     #[privileged(reason = "Ticket hands the gate's landing decision to Project")]

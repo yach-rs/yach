@@ -445,8 +445,6 @@ impl TicketPage {
             })
         {
             let failed = facts.merge_back_state == Some(MergeBackState::FailedPreserved);
-            let recovering =
-                facts.merge_back_state == Some(MergeBackState::Running) && facts.merge_back_session_id.is_some();
             if failed {
                 actions.insert(
                     0,
@@ -456,7 +454,7 @@ impl TicketPage {
                     },
                 );
             }
-            if (recovering || (failed && !facts.merge_back_destination_replaceable))
+            if facts.stage_number == ticket.current_stage && facts.merge_back_fenced
                 && let Some(attempt) = facts.merge_back_attempt_id
             {
                 actions.insert(

@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::gate::{DecisionKind, GateDecision, GateSudoService, ListDecisionsInput};
-use crate::project::{LandingOutcome, ProjectError, WorkspaceError};
+use crate::project::{LandingOutcome, ProjectError, ProjectSudoService, WorkspaceError};
 use crate::utils::database::open_local_db;
 
 use super::completion::{SequenceEvent, flow_completion, record_snapshot};
@@ -546,7 +546,7 @@ pub(super) async fn cancel_run(
     request_id: Uuid,
     broadcasts: &mpsc::Sender<TicketBroadcast>,
 ) -> Result<bool, TicketError> {
-    if !fence_merge_back(config_dir, context, ticket).await? {
+    if !fence_merge_back(config_dir, context, ticket, effects.merge_back_project()).await? {
         return Ok(false);
     }
     let Some(entry) = ticket
@@ -681,8 +681,9 @@ pub(super) async fn cancel_unstarted(
     ticket: &Ticket,
     events: &mpsc::Sender<SequenceEvent>,
     broadcasts: &mpsc::Sender<TicketBroadcast>,
+    project: Option<&dyn ProjectSudoService>,
 ) -> Result<bool, TicketError> {
-    if !fence_merge_back(config_dir, context, ticket).await? {
+    if !fence_merge_back(config_dir, context, ticket, project).await? {
         return Ok(false);
     }
     let TicketState::Cancelling { request_id } = ticket.state else {
@@ -738,38 +739,44 @@ pub(super) async fn cancel_unstarted(
 }
 
 /// Wait for any active supplemental return to terminate before closing the ticket.
-async fn fence_merge_back(config_dir: &Path, context: &BusRpcContext, ticket: &Ticket) -> Result<bool, TicketError> {
+async fn fence_merge_back(
+    config_dir: &Path,
+    context: &BusRpcContext,
+    ticket: &Ticket,
+    project: Option<&dyn ProjectSudoService>,
+) -> Result<bool, TicketError> {
     let db = open_local_db(config_dir).await?;
     let conn = connect_database(&db).await?;
     for entry in &ticket.entries {
         let Some(record) = super::queries::get_merge_back(&conn, &ticket.id, entry.stage_number).await? else {
             continue;
         };
-        if record.state != super::types::MergeBackState::Running {
-            continue;
-        }
-        let flow = record.flow_id.ok_or(TicketError::LaunchAmbiguous)?;
-        match recover_child(context, flow).await? {
-            LaunchRecovery::Active(detail) => {
-                if record
-                    .execution_id
-                    .is_some_and(|id| id != detail.execution.execution_id)
-                {
-                    return Err(TicketError::LaunchAmbiguous);
+        if record.state == super::types::MergeBackState::Running {
+            let flow = record.flow_id.ok_or(TicketError::LaunchAmbiguous)?;
+            match recover_child(context, flow).await? {
+                LaunchRecovery::Active(detail) => {
+                    if record
+                        .execution_id
+                        .is_some_and(|id| id != detail.execution.execution_id)
+                    {
+                        return Err(TicketError::LaunchAmbiguous);
+                    }
+                    dispatch_abort(
+                        context,
+                        AbortInput {
+                            execution_id: detail.execution.execution_id,
+                        },
+                    )
+                    .await
+                    .map_err(TicketStorageError::from)?;
+                    return Ok(false);
                 }
-                dispatch_abort(
-                    context,
-                    AbortInput {
-                        execution_id: detail.execution.execution_id,
-                    },
-                )
-                .await
-                .map_err(TicketStorageError::from)?;
-                return Ok(false);
+                LaunchRecovery::Terminal(_) => {}
+                LaunchRecovery::Absent => return Err(TicketError::LaunchAmbiguous),
             }
-            LaunchRecovery::Terminal(_) => {}
-            LaunchRecovery::Absent => return Err(TicketError::LaunchAmbiguous),
         }
+        let project = project.ok_or(TicketError::ProjectNotFound)?;
+        super::merge_back_terminal::cleanup_attempt(project, ticket, &record, None).await?;
     }
     Ok(true)
 }
@@ -2171,6 +2178,7 @@ mod tests {
             &ticket,
             &events,
             &broadcasts,
+            None,
         )
         .await
         .unwrap();
@@ -2204,6 +2212,7 @@ mod tests {
             &ticket,
             &events,
             &broadcasts,
+            None,
         )
         .await;
 

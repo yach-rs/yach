@@ -91,7 +91,7 @@ There are no generic user guarantees about harness join takeover or worker stop.
 
 - `ConnectionStrategy::Shared` (OpenCode, Claude, Codex) keeps one ACP connection per provider. A launch with isolated configuration gets no shared connection (`discuss/sessions.rs`, `isolated_configured`).
 - `ConnectionStrategy::Isolated` (Grok, Antigravity) gives each session its own process.
-- OpenCode writes session config into the session's root: `permissions` and `policies`, plus `mcp.servers`, go into `<root>/opencode.json`. What it wrote is recorded in `<root>/.opencode/corv-session.json`. Each launch removes the previous owner's entries before writing, so the last launch in a root wins.
+- OpenCode session config writes `mcp.servers` into `<root>/opencode.json`. It removes `permissions` and `policies` from that file only when its own record shows Corv wrote them. Permission-set policy is rendered into each agent file's `permissions` frontmatter, not into `opencode.json`. What it wrote is recorded in `<root>/.opencode/corv-session.json`; each launch removes the previous owner's recorded entries before writing.
 - Scope launches always pass the scope's root as `session_cwd`.
 - Reconnect restores the persisted directory and launch config, so a session's stored launch context decides how it reconnects.
 - `ConnectProviderSession` is a public Corv operation that connects a Discuss session to an existing provider conversation by provider session id. Yach's `pkg/src` does not call it.

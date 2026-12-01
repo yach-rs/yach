@@ -38,7 +38,7 @@ The Team room (`pkg/zeus/src/workshop/rooms/team/`) is a UI destination, not a s
 
 | Room | Work item payload | Trial mode |
 |---|---|---|
-| Stages | a named, ordered stage set; each stage a flow definition, gate policy, permission sets and task setup | flow trial (one-stage sets only) |
+| Stages | a named, ordered stage set; each stage a flow definition, gate policy and task setup (permission sets are Workshop-owned, not stage payload) | flow trial (one-stage sets only) |
 | Tasks | schedule and flow definition | flow trial (no cron firing) |
 | Publication | provider, destination, settings | read-only replay |
 | Context | instructions, guidance, knowledge ids | Corv custom leader and team |

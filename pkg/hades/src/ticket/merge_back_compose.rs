@@ -56,6 +56,7 @@ pub(super) async fn restart_merge_back(
             Box::new(WorkspaceError::MergeBackDestinationPinned),
         ))));
     }
+    super::merge_back_terminal::cleanup_attempt(project, &current, &previous, None).await?;
     queries::reserve_merge_back_with_override(
         &mut conn,
         &ticket.id,
@@ -68,6 +69,9 @@ pub(super) async fn restart_merge_back(
     recover_merge_back(data_dir, context, project, &current, stage, config).await
 }
 
+/// Serializes merge-back startup against a manual override.
+pub(super) static MERGE_BACK_LAUNCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Prepare or recover a reserved attempt and adopt its unique execution.
 pub(super) async fn recover_merge_back(
     data_dir: &Path,
@@ -77,6 +81,7 @@ pub(super) async fn recover_merge_back(
     stage: &StageIdentity,
     config: &MergeBackConfig,
 ) -> Result<FlowExecutionId, TicketError> {
+    let _launch = MERGE_BACK_LAUNCH.lock().await;
     let current = super::shape::read_ticket(data_dir, &ticket.id, &Default::default()).await?;
     if current.state != TicketState::Active {
         return Err(TicketError::StageFrozen);
@@ -122,8 +127,9 @@ pub(super) async fn recover_merge_back(
                     }
                     _ => None,
                 };
-                if let Some(refusal) = refusal
-                    && !queries::transition_merge_back(
+                if let Some(refusal) = refusal {
+                    super::merge_back_terminal::cleanup_attempt(project, &current, &record, None).await?;
+                    if !queries::transition_merge_back(
                         &mut conn,
                         &ticket.id,
                         stage.stage_number,
@@ -136,8 +142,9 @@ pub(super) async fn recover_merge_back(
                         },
                     )
                     .await?
-                {
-                    return Err(TicketError::LaunchAmbiguous);
+                    {
+                        return Err(TicketError::LaunchAmbiguous);
+                    }
                 }
                 return Err(TicketError::ProjectValidation(Box::new(error)));
             }

@@ -65,7 +65,7 @@ Replacing a researcher needs a migration that removes the old `workshop_research
 
 ## 7. Permissions
 
-A researcher gets only the permission sets assigned to it. Do not grant implicit credential access. Placement work reaches machines only through Workshop operations and the privileged paths they already use.
+A researcher receives policy only from agent-global or agent-project assignments. Team assignments are not emitted, and Workshop does not grant launch permissions. Do not grant implicit credential access. See [Permission sets](../concepts/permission-sets.md). Placement work reaches machines only through Workshop operations and the privileged paths they already use.
 
 ## 8. UI surfaces
 

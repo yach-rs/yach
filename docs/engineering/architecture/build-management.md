@@ -31,7 +31,7 @@ A **build** is a named, ordered list of shell steps stored as a Workshop work it
 | Piece | Where | Notes |
 |---|---|---|
 | Payload | `RoomPayload::Build(BuildPayload)` | `{ payloadVersion, name, steps }` |
-| Step | `BuildStep` | `interpreter` (default `sh`), `command`, optional `cwd` (workspace-relative), optional `timeout_secs`. |
+| Step | `BuildStep` | `interpreter` (default `sh`), `command`, optional `cwd` (absolute or workspace-relative), optional `timeout_secs`. |
 | Availability | `list_project_builds` | The builds linked to the project, at the revision last applied to it. |
 | Grant | `ticket_build_grants` | `(project, set work item, phase flow id, build work item)`. |
 | Run row | `ticket_build_runs` | Machine, workspace identity, build, state, exit code, failure category, timestamps. No output. |
@@ -78,7 +78,7 @@ The run row is then claimed. An active run already holding the same `(machine, w
 
 After the claim, and before any step spawns, the phase identity, workspace, grant and availability are checked again. A failed re-check records a terminal failure on the run: `UnreachableWorkspace` when the error is `BuildWorkspaceUnreachable`, otherwise `PhaseChanged` (`build_runs.rs:371–375`).
 
-Steps then run in order through the library `run_shell` call, the same runner as workspace setup. Each step uses its own interpreter and relative cwd. An unset `timeout_secs` means 600 seconds. The first failing step stops the run. Stdout and stderr are written through Aves' optional `ShellOutputFiles` extension; workspace setup passes none.
+Steps run in order through `run_shell`. An unset `cwd` uses the workspace root; relative paths stay inside that workspace, and absolute paths must exist on the executing machine. An unset `timeout_secs` means 600 seconds. The first failing step stops the run. Stdout and stderr stay in the configured build log location, regardless of step `cwd`.
 
 ## Logs and the live feed
 
@@ -141,7 +141,7 @@ The grant and phase checks in the run path run after attribution.
 ## Limits and known gaps
 
 - A run uses only the current running phase's workspace. No fallback, no other phase, no gate effect.
-- No sandbox beyond cwd confinement. Child processes inherit the host environment.
+- Relative working directories are confined; an explicit absolute working directory can be outside the workspace. Child processes are not sandboxed and inherit the host environment.
 - Interrupted runs are not resumed or rerun. No retry, and no step streaming into the database.
 - No GitHub Actions parity, no runtime YAML parsing, and no new Flow node, gate, phase or Bill.
 - Accepted, not fixed: output written in the gap before the watcher starts appears on the next write or at finish; watcher construction failure is not throttled; cross-ticket live display is not promised.

@@ -451,6 +451,7 @@ pub(super) async fn record_verified_result(
     attempt: Uuid,
     expected: MergeBackState,
     commit: &str,
+    manual_destination: Option<&str>,
 ) -> Result<bool, TicketError> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -464,6 +465,7 @@ pub(super) async fn record_verified_result(
                 attempt.to_string(),
                 commit,
                 merge_state(expected),
+                manual_destination,
             ),
         )
         .await?;

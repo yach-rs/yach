@@ -2,9 +2,11 @@
 title: Workspace Commit-Back
 description: Validation, staging, and create-only ref publication for archived executions, without changing the project's working tree or Git configuration.
 type: architecture
-updated: 2026-11-20
+updated: 2026-12-01
 references:
   - pkg/hades/src/project/workspace/commit_back.rs
+  - pkg/hades/src/project/workspace/task_attribution.rs
+  - pkg/hades/src/project/workspace/task_capture.rs
   - pkg/hades/src/project/workspace/jj.rs
   - pkg/hades/src/project/workspace/record.rs
   - pkg/hades/src/project/workspace/roots.rs
@@ -89,6 +91,15 @@ Commit-back is possible only while the archive directory under `<data_dir>/work/
 ## Reachability
 
 Commit-back is reachable from production: the workspace hook's accepted-landing path commits back the landed execution, and the privileged `CommitBackStage` operation commits back a single landed stage. Both use the same validation, staging, and publication code; the actor's operation requires the execution's landing state to be `Landed` and refuses a released record with `CommitBackReleased`.
+
+## Task-history retention
+
+`commit_back.rs::retain_task_history` retains one execution's closed capture head without changing the commit-back series or the `yach/<ticket>/<stage>` ref.
+
+- Ref: `refs/heads/yach/task-history/<ticket>/<stage>/<execution-id>`. The execution id is in the name, so a reopened stage gets its own ref.
+- Create-only: `PreviousValue::MustNotExist`. The same commit is tolerated; a different commit returns `CommitBackRefOccupied`.
+- Not published: no push, no publishing provider reads it.
+- Maintenance coupling: the writer builds the name `yach/task-history/…` and validates it, and `task_attribution.rs::annotate` reads `refs/heads/yach/task-history/` plus the same suffix. Change both together. Deleting a retained ref makes blame fail soft (every line unattributed). It does not affect released landed-file reads: those read the landed commit's blob and need only the association's head, the current execution, and the landed work identity. They keep working while the landed blob and those bindings exist.
 
 ## Related
 

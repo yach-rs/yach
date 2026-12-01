@@ -1,7 +1,7 @@
 ---
 title: 1041 Revisit Archives
 description: Archive ticket data in Parquet and remove its live copies.
-updated: 2026-11-30
+updated: 2026-12-01
 references:
   - pkg/hades/src/ticket/archive.rs
   - pkg/hades/src/ticket/queries/archive_capture_sessions.sql
@@ -15,3 +15,8 @@ references:
 - Remove obsolete session links and launch, join, retry, and recovery bookkeeping from `yach.db`. Keep a small archive index and leave shared chats alone.
 - Move usage and cost rows only once reports can read them from archives.
 - Include ticket workbooks (document versions and gallery images), tasks, reviews, and finished build records with stdout/stderr in the same Parquet file. Remove their ticket-owned rows from `yach.db` and the archived build logs from disk. Keep reusable schemas, lists, and shared workbooks live.
+- When a phase has jj task commits, include a Git patch series in the ticket’s Parquet file: one patch per jj task commit, in order, with author and commit message preserved. Export from the phase base through the last jj task commit, not from the squashed Git landing commit, so the series can be replayed with `git am`.
+- Include per-phase Git provenance: takeoff branch and commit where recorded, whether the branch was overridden, any landing destination override, and the merge-back destination, outcome, and returned commit.
+- Include publication receipts: what was pushed or shared, where it went, and the outcome. Exclude credentials and live sharing grants.
+- Include the final ticket state and field values, phase shape revision history, and reopen history, even for tickets with no execution Parquet record.
+- Exclude gate decision evidence, execution timelines, and which machine ran a delegated phase.

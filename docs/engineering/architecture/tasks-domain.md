@@ -2,9 +2,12 @@
 title: Task Domain
 description: Task bus domain that owns the catalog, project attachments, pinned stage plans and runtime stage tasks, and how Ticket and Workshop drive it.
 type: architecture
-updated: 2026-11-25
+updated: 2026-12-01
 references:
   - pkg/hades/src/tasks/mod.rs
+  - pkg/hades/src/tasks/capture_ingress.rs
+  - pkg/hades/src/project/workspace/task_capture.rs
+  - pkg/migrations/0128_task_captures.sql
   - pkg/hades/src/tasks/domain.rs
   - pkg/hades/src/tasks/messages.rs
   - pkg/hades/src/tasks/types.rs
@@ -49,15 +52,16 @@ The `task` bus domain owns four things: the reusable **catalog** (schemas and li
 
 ## Bus surface
 
-- Every operation in `TaskRequestPayload` is public. None is `#[privileged]`, so the domain has no sudo service.
-- The UI calls the generated `dispatch_*` functions through `DomainServices.requests`.
-- Local MCP is exposed as `yach task` via `agent_publications`. `remote_operations` maps `task` to an empty slice, so it is never a remote peer API.
-- Outbound: `TaskBroadcast::TasksChanged { ticket_id }`, wrapped as `YachBroadcast::Task`. Emitted after each successful runtime write.
+- Bus identity is `ticket_tasks` (`TaskDomain`). Outbound `TaskBroadcast::TasksChanged { ticket_id }` (wrapped as `YachBroadcast::Task`) is emitted after each runtime write.
+- Public operations are the generated `dispatch_*` calls. The UI reaches them through `DomainServices.requests`, and agents reach them through local MCP.
+- Privileged calls are the user-only `SetTaskSchemaCaptureField` and `ListTaskSchemaCaptureFields`. They are `#[privileged]` and reached only through `TaskSudoService`, never by an agent.
+- Local MCP is exposed as `yach tasks` (route slug `ticket_tasks`) via `agent_publications`. `remote_operations` maps `task` to an empty slice, so it is never a remote peer API.
 
-## Tables (migration 0094)
+## Tables (migrations 0094 and 0128)
 
 - Catalog: `todo_schemas`, `todo_schema_revisions` (append-only), `todo_lists`, `todo_list_revisions`, `todo_schema_projects`.
 - Stage state: `todo_stage_plans` (one per ticket stage, `plan_id` unique, `mode` CHECK), `todo_todos` (`kind`, `progress` CHECK), `todo_dependencies`.
+- Capture: `todo_schema_capture_fields` (0128), one designation per exact revision, never inherited.
 - The declared foreign keys to `ticket_stages` are integrity only. Every stage-row delete path runs an explicit Task-owned companion delete first (`seam_delete_dependencies`, `seam_delete_tasks`, `seam_delete_plan`). The stage-row delete is `ticket/queries/delete_unstarted_shape_stage.sql`.
 
 ## Shared contract
@@ -118,6 +122,10 @@ Each guard is one SQL statement. The affected-row count is the result.
 - `addStageTask` (`runtime_insert.sql`): inserts only when the plan id matches the immutable `plan_id`, the ticket is `active`, it is not archived, and the mode is `dynamic` or `hybrid`. There is no stage-status condition, so adds can target later stages before they run. On zero rows, the code re-reads the plan to return `PlanStale` or `StageNotEnabled`. Dependencies must be existing tasks on the same stage.
 - `setTaskProgress` (`runtime_update.sql`): guarded by task id and the same active, unarchived ticket condition. Progress is set to any of the five values; no transition rules exist.
 - Both writes emit `TasksChanged` after commit.
+
+## Completion capture edge
+
+Only a real transition to `Completed` fires (`runtime.rs::set_task_progress_attributed`), after the write and broadcast. `capture_ingress.rs` turns the request into `AttributedCompletion` with the session-verified completer, or `None`. Designated paths and Agent owners come from the pinned revision. The actor awaits Project admission only; failures are logged. Delivery: [landing ceremony](landing-ceremony.md#task-capture-landing).
 
 ## Never gates anything
 

@@ -2,6 +2,7 @@
 
 fmt:
 	direnv exec . cargo fmt --all
+	direnv exec . slint-lsp format --inline pkg/uranus/ui/**/*.slint
 
 check:
 	direnv exec . cargo check --workspace

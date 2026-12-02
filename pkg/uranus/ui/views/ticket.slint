@@ -1,0 +1,502 @@
+import { ScrollView } from "std-widgets.slint";
+import { MobileTheme } from "../theme.slint";
+import { MobileLabels } from "../labels.slint";
+import {
+    ButtonStyle,
+    LoadStatus,
+    MobileRow,
+    PageDetail,
+    Reason,
+    StageItem,
+    StateMark,
+} from "../components/types.slint";
+import { MobileButton } from "../components/buttons.slint";
+import { SectionHeading, SharedRow } from "../components/rows.slint";
+import {
+    EmptyLine,
+    ErrorLine,
+    LoadingLine,
+    OutcomeUnknownLine,
+    ReasonLine,
+    StatePill,
+} from "../components/status.slint";
+import {
+    ConfirmationDialog,
+    PromptSheet,
+    Sheet,
+} from "../components/sheets.slint";
+
+export enum TicketActionKind {
+    approve-setup,
+    approve,
+    give-direction,
+    start,
+    open-ticket,
+    open-chat,
+    reopen,
+    inspect,
+    continue-in,
+    archive,
+    cancel }
+    export enum TicketSectionKind { tasks, reviews, workbook, locations }
+
+export struct TicketAction {
+        kind: TicketActionKind,
+        label: string,
+        enabled: bool,
+        reason: string,
+        filled: bool,
+    }
+
+export struct TicketRow {
+        id: string,
+        row: MobileRow,
+    }
+
+export struct TicketStage {
+        stage: StageItem,
+        started: bool,
+        actions: [TicketAction],
+        tasks: [TicketRow],
+        reviews: [TicketRow],
+        workbook: [TicketRow],
+        locations: [TicketRow],
+        tasks-status: LoadStatus,
+        reviews-status: LoadStatus,
+        workbook-status: LoadStatus,
+        locations-status: LoadStatus,
+        tasks-error: string,
+        reviews-error: string,
+        workbook-error: string,
+        locations-error: string,
+    }
+
+export struct TicketViewModel {
+        identity: string,
+        project: string,
+        title: string,
+        status: LoadStatus,
+        error: string,
+        reason: Reason,
+        stages: [TicketStage],
+        current-index: int,
+        rename-enabled: bool,
+        rename-reason: string,
+        menu-actions: [TicketAction],
+        mutation-status: LoadStatus,
+        mutation-error: string,
+        mutation-reason: Reason,
+        outcome: string,
+        detail: PageDetail,
+        setup-open: bool,
+        setup-enabled: bool,
+        setup-status: LoadStatus,
+        setup-commands: [MobileRow],
+    }
+
+component TicketSection inherits VerticalLayout {
+        in property <string> title;
+        in property <string> empty;
+        in property <LoadStatus> status;
+        in property <string> error;
+        in property <[TicketRow]> rows;
+        callback opened(string);
+        callback retry();
+        spacing: 5px;
+
+        SectionHeading {
+            title: root.title;
+        }
+
+        if root.status == LoadStatus.loading || root.status == LoadStatus.idle: LoadingLine { }
+        if root.status == LoadStatus.error-with-retry || root.status == LoadStatus.unavailable: ErrorLine {
+            message: root.error;
+            retry => { root.retry(); }
+        }
+        if root.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+        if root.status == LoadStatus.populated && root.rows.length == 0: EmptyLine {
+            message: root.empty;
+        }
+        for item in root.rows: VerticalLayout {
+            if root.status == LoadStatus.populated: SharedRow {
+                item: item.row;
+                opened => { root.opened(item.id); }
+            }
+        }
+    }
+
+component TicketMenuAction inherits VerticalLayout {
+        in property <TicketAction> entry;
+        callback clicked();
+
+        Rectangle {
+            min-height: MobileTheme.touch-target;
+            background: transparent;
+
+            Text {
+                text: root.entry.label;
+                vertical-alignment: center;
+                color: !root.entry.enabled ? MobileTheme.muted : root.entry.kind == TicketActionKind.archive || root.entry.kind == TicketActionKind.cancel ? MobileTheme.failed : MobileTheme.foreground;
+                font-family: MobileTheme.default-interface;
+            }
+
+            TouchArea {
+                enabled: root.entry.enabled;
+                clicked => { root.clicked(); }
+            }
+        }
+
+        if !root.entry.enabled && root.entry.reason != "": EmptyLine {
+            message: root.entry.reason;
+        }
+    }
+
+export component TicketView inherits Rectangle {
+        in property <TicketViewModel> model;
+        callback back();
+        callback open-project();
+        callback selected-stage(int);
+        callback action(TicketActionKind, int);
+        callback rename(string);
+        callback open-task(int, string);
+        callback open-review(int, string);
+        callback open-workbook(int, string);
+        callback retry();
+        callback retry-section(int, TicketSectionKind);
+        callback retry-mutation();
+        callback back-detail();
+        callback approve-setup();
+        callback cancel-setup();
+        private property <int> selected-index: -1;
+        private property <int> shown-index: root.selected-index < 0 ? root.model.current-index : root.selected-index;
+        private property <bool> menu-open: false;
+        private property <bool> rename-open: false;
+        private property <string> rename-value;
+        private property <bool> confirm-open: false;
+        private property <TicketActionKind> confirm-kind;
+        private property <string> previous-identity;
+        changed model => {
+            if root.previous-identity != root.model.identity {
+                root.previous-identity = root.model.identity;
+                root.selected-index = -1;
+                root.menu-open = false;
+                root.rename-open = false;
+                root.confirm-open = false;
+            }
+        }
+        background: MobileTheme.canvas;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                MobileButton {
+                    label: "←";
+                    style: ButtonStyle.quiet;
+                    clicked => { root.back(); }
+                }
+
+                MobileButton {
+                    label: root.model.project;
+                    clicked => { root.open-project(); }
+                }
+
+                MobileButton {
+                    label: root.model.title;
+                    style: ButtonStyle.filled;
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+
+                MobileButton {
+                    label: "⋯";
+                    clicked => { root.menu-open = !root.menu-open; }
+                }
+            }
+
+            if root.model.status == LoadStatus.loading || root.model.status == LoadStatus.idle: LoadingLine {
+                message: MobileLabels.ticket-loading;
+            }
+            if root.model.status == LoadStatus.error-with-retry || root.model.status == LoadStatus.unavailable: VerticalLayout {
+                ErrorLine {
+                    message: root.model.error == "" ? MobileLabels.ticket-error : root.model.error;
+                    retry => { root.retry(); }
+                }
+
+                ReasonLine {
+                    reason: root.model.reason;
+                }
+            }
+            if root.model.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+            if root.model.status == LoadStatus.populated: HorizontalLayout {
+                alignment: center;
+                spacing: 4px;
+                if root.shown-index > 1: Text {
+                    text: "····";
+                    color: MobileTheme.muted;
+                }
+                for item[index] in root.model.stages: VerticalLayout {
+                    if index >= root.shown-index - 1 && index <= root.shown-index + 1: VerticalLayout {
+                        spacing: 3px;
+
+                        HorizontalLayout {
+                            spacing: 4px;
+
+                            StatePill {
+                                label: item.stage.name;
+                                publication: item.stage.publication;
+                                filled: item.stage.current;
+                                selected: index == root.shown-index && !item.stage.current;
+                                ink: item.stage.current ? MobileTheme.active : item.stage.mark == StateMark.passed ? MobileTheme.passed : item.stage.mark == StateMark.failed ? MobileTheme.failed : item.stage.mark == StateMark.waiting ? MobileTheme.waiting : MobileTheme.upcoming;
+                                interactive: true;
+                                clicked => { root.selected-index = index; root.selected-stage(item.stage.number); }
+                            }
+
+                            if !item.stage.publication: Text {
+                                text: item.stage.mark == StateMark.passed ? "◆" : "◇";
+                                color: item.stage.mark == StateMark.passed ? MobileTheme.passed : MobileTheme.upcoming;
+                            }
+                        }
+
+                        if item.stage.current: Text {
+                            text: MobileLabels.ticket-you-are-here;
+                            color: MobileTheme.active;
+                            font-family: MobileTheme.default-interface;
+                            font-size: 11px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+                if root.shown-index + 2 < root.model.stages.length: Text {
+                    text: "····";
+                    color: MobileTheme.muted;
+                }
+            }
+            if root.model.mutation-status == LoadStatus.error-with-retry || root.model.mutation-status == LoadStatus.unavailable: VerticalLayout {
+                ErrorLine {
+                    message: root.model.mutation-error;
+                    retry => { root.retry-mutation(); }
+                }
+
+                ReasonLine {
+                    reason: root.model.mutation-reason;
+                }
+            }
+            if root.model.mutation-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+            if root.model.outcome != "": EmptyLine {
+                message: root.model.outcome;
+            }
+            if root.model.status == LoadStatus.populated && root.model.detail.id != "": ScrollView {
+                vertical-stretch: 1;
+
+                VerticalLayout {
+                    spacing: 10px;
+
+                    MobileButton {
+                        label: MobileLabels.common-back;
+                        style: ButtonStyle.quiet;
+                        clicked => { root.back-detail(); }
+                    }
+
+                    SectionHeading {
+                        title: root.model.detail.title;
+                    }
+
+                    if root.model.detail.status == LoadStatus.loading || root.model.detail.status == LoadStatus.idle: LoadingLine { }
+                    if root.model.detail.status == LoadStatus.error-with-retry || root.model.detail.status == LoadStatus.unavailable: ErrorLine {
+                        message: root.model.detail.error != "" ? root.model.detail.error : MobileLabels.common-loading-error;
+                        retry => { root.retry(); }
+                    }
+                    for item in root.model.detail.rows: VerticalLayout {
+                        if root.model.detail.status == LoadStatus.populated: SharedRow {
+                            item: { mark: item.mark, title: item.title, detail: item.detail, opens: false };
+                        }
+                    }
+                }
+            }
+            if root.model.status == LoadStatus.populated && root.model.detail.id == "": ScrollView {
+                vertical-stretch: 1;
+
+                VerticalLayout {
+                    spacing: 16px;
+                    for item[index] in root.model.stages: VerticalLayout {
+                        if index == root.shown-index: VerticalLayout {
+                            spacing: 16px;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+
+                                Text {
+                                    text: item.stage.name;
+                                    color: MobileTheme.foreground;
+                                    font-family: MobileTheme.default-heading;
+                                    font-size: 20px;
+                                    horizontal-stretch: 1;
+                                }
+
+                                for entry[action-index] in item.actions: VerticalLayout {
+                                    if item.started && action-index < 2: MobileButton {
+                                        label: entry.label;
+                                        enabled: entry.enabled;
+                                        reason: entry.reason;
+                                        style: entry.filled ? ButtonStyle.filled : ButtonStyle.outlined;
+                                        clicked => { root.action(entry.kind, item.stage.number); }
+                                    }
+                                }
+                            }
+
+                            TicketSection {
+                                title: MobileLabels.ticket-tasks;
+                                empty: MobileLabels.ticket-empty-tasks;
+                                status: item.tasks-status;
+                                error: item.tasks-error;
+                                rows: item.tasks;
+                                opened(id) => { root.open-task(item.stage.number, id); }
+                                retry => { root.retry-section(item.stage.number, TicketSectionKind.tasks); }
+                            }
+
+                            TicketSection {
+                                title: MobileLabels.ticket-reviews;
+                                empty: MobileLabels.ticket-empty-reviews;
+                                status: item.reviews-status;
+                                error: item.reviews-error;
+                                rows: item.reviews;
+                                opened(id) => { root.open-review(item.stage.number, id); }
+                                retry => { root.retry-section(item.stage.number, TicketSectionKind.reviews); }
+                            }
+
+                            TicketSection {
+                                title: MobileLabels.ticket-workbook;
+                                empty: MobileLabels.ticket-empty-workbook;
+                                status: item.workbook-status;
+                                error: item.workbook-error;
+                                rows: item.workbook;
+                                opened(id) => { root.open-workbook(item.stage.number, id); }
+                                retry => { root.retry-section(item.stage.number, TicketSectionKind.workbook); }
+                            }
+
+                            TicketSection {
+                                title: MobileLabels.ticket-where-it-runs;
+                                empty: MobileLabels.ticket-empty-locations;
+                                status: item.locations-status;
+                                error: item.locations-error;
+                                rows: item.locations;
+                                retry => { root.retry-section(item.stage.number, TicketSectionKind.locations); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.menu-open: Rectangle {
+            x: parent.width - self.width - 16px;
+            y: 64px;
+            width: 220px;
+            height: menu.preferred-height;
+            background: MobileTheme.floating;
+            border-color: MobileTheme.edge;
+            border-width: 1px;
+
+            menu := VerticalLayout {
+                padding: 8px;
+                spacing: 3px;
+
+                MobileButton {
+                    label: MobileLabels.ticket-rename;
+                    style: ButtonStyle.quiet;
+                    enabled: root.model.rename-enabled;
+                    reason: root.model.rename-reason;
+                    clicked => { root.rename-value = root.model.title; root.rename-open = true; root.menu-open = false; }
+                }
+
+                for stage[index] in root.model.stages: VerticalLayout {
+                    for entry[action-index] in stage.actions: VerticalLayout {
+                        if index == root.shown-index && stage.started && action-index >= 2: TicketMenuAction {
+                            entry: entry;
+                            clicked => {
+                                root.menu-open = false;
+                                if entry.kind == TicketActionKind.archive || entry.kind == TicketActionKind.cancel { root.confirm-kind = entry.kind; root.confirm-open = true; }
+                                else { root.action(entry.kind, stage.stage.number); }
+                            }
+                        }
+                    }
+                }
+                for entry in root.model.menu-actions: TicketMenuAction {
+                    entry: entry;
+                    clicked => {
+                        root.menu-open = false;
+                        if entry.kind == TicketActionKind.archive || entry.kind == TicketActionKind.cancel { root.confirm-kind = entry.kind; root.confirm-open = true; }
+                        else { root.action(entry.kind, root.shown-index >= 0 && root.shown-index < root.model.stages.length ? root.model.stages[root.shown-index].stage.number : 0); }
+                    }
+                }
+            }
+        }
+        if root.rename-open: PromptSheet {
+            x: 16px;
+            y: (parent.height - self.height) / 2;
+            width: parent.width - 32px;
+            title: MobileLabels.ticket-rename-prompt;
+            value <=> root.rename-value;
+            can-submit: root.model.rename-enabled && root.rename-value != "";
+            submit(value) => { root.rename-open = false; root.rename(value); }
+            cancel => { root.rename-open = false; }
+        }
+        if root.model.setup-open: Sheet {
+            x: 16px;
+            y: (parent.height - self.height) / 2;
+            width: parent.width - 32px;
+            title: MobileLabels.ticket-setup-title;
+
+            Text {
+                text: MobileLabels.ticket-setup-note;
+                color: MobileTheme.muted;
+                font-family: MobileTheme.default-interface;
+                wrap: word-wrap;
+            }
+
+            if root.model.setup-status == LoadStatus.loading || root.model.setup-status == LoadStatus.idle: LoadingLine { }
+            if root.model.setup-status == LoadStatus.error-with-retry || root.model.setup-status == LoadStatus.unavailable: ErrorLine {
+                message: MobileLabels.common-loading-error;
+                retry => { root.retry(); }
+            }
+            for item in root.model.setup-commands: Text {
+                text: item.title;
+                color: MobileTheme.foreground;
+                font-family: MobileTheme.default-code;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+
+                MobileButton {
+                    label: MobileLabels.common-cancel;
+                    style: ButtonStyle.outlined;
+                    clicked => { root.cancel-setup(); }
+                }
+
+                MobileButton {
+                    label: MobileLabels.ticket-setup-approve-start;
+                    style: ButtonStyle.filled;
+                    enabled: root.model.setup-enabled;
+                    clicked => { root.approve-setup(); }
+                }
+            }
+        }
+        if root.confirm-open: ConfirmationDialog {
+            x: 16px;
+            y: (parent.height - self.height) / 2;
+            width: parent.width - 32px;
+            message: root.confirm-kind == TicketActionKind.cancel ? MobileLabels.ticket-cancel-confirm : MobileLabels.ticket-archive-confirm;
+            confirm-label: root.confirm-kind == TicketActionKind.cancel ? MobileLabels.ticket-cancel : MobileLabels.ticket-archive;
+            confirmed => { root.confirm-open = false; root.action(root.confirm-kind, root.shown-index >= 0 && root.shown-index < root.model.stages.length ? root.model.stages[root.shown-index].stage.number : 0); }
+            cancelled => { root.confirm-open = false; }
+        }
+    }

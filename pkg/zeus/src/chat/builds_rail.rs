@@ -11,8 +11,8 @@ use hades::ticket::{
     BuildFailure, BuildRun, BuildRunState, CancelBuildRunInput, ListBuildRunsInput, ReadBuildRunInput,
     RunBuildAsUserInput, TicketId,
 };
-use hades::workshop::{ListProjectBuildsInput, ProjectBuild, dispatch_list_project_builds};
-use hermes::{BuildLogs, BuildRunFeed, Scope};
+use hades::workshop::ProjectBuild;
+use hermes::{BuildLogs, BuildRunFeed, Scope, shared};
 use uuid::Uuid;
 
 use crate::application::shell::services::DomainServices;
@@ -94,16 +94,16 @@ impl BuildsRail {
         let selected = self.selected_run;
         let task = self.domains.runtime.spawn(async move {
             let store = &domains.store;
-            let (builds, runs) =
-                tokio::join!(
-                store.query(Scope::Project, &project, "project-builds", |requests| {
-                    let project_id = project.clone();
-                    async move { dispatch_list_project_builds(&requests, ListProjectBuildsInput { project_id }).await }
-                }),
+            let (builds, runs) = tokio::join!(
+                shared::builds(&project).ask(store),
                 store.query(Scope::Ticket, &ticket.0, "build-runs", |_| {
                     let ticket_id = ticket.clone();
                     let service = domains.ticket.clone();
-                    async move { service.list_build_runs(ListBuildRunsInput { ticket_id }).await }
+                    async move {
+                        service
+                            .list_build_runs(ListBuildRunsInput { ticket_id })
+                            .await
+                    }
                 }),
             );
             let detail = match selected {

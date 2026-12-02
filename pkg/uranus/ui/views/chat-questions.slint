@@ -1,0 +1,115 @@
+import { CheckBox, LineEdit } from "std-widgets.slint";
+import { MobileTheme } from "../theme.slint";
+import { MobileLabels } from "../labels.slint";
+import { BinaryToggle, MobileButton } from "../components/buttons.slint";
+import { DecisionCard } from "../components/sheets.slint";
+
+export enum ChatFieldKind { text, single-choice, multi-choice, boolean, number }
+
+export struct ChatChoice { id: string, option-id: string, label: string, detail: string, primary: bool, enabled: bool }
+export struct ChatDecision {
+    id: string,
+    step-index: int,
+    field-kind: ChatFieldKind,
+    minimum: float,
+    maximum: float,
+    has-minimum: bool,
+    has-maximum: bool,
+    integer: bool,
+    title: string,
+    text: string,
+    permission: bool,
+    options: [ChatChoice],
+    can-answer: bool,
+    can-back: bool,
+    can-next: bool,
+}
+
+export component RequestCard inherits DecisionCard {
+    in property <ChatDecision> request;
+    private property <string> selected;
+    private property <string> other;
+    private property <bool> other-selected: false;
+    private property <int> checked-count: 0;
+    private property <int> draft-epoch: 0;
+    private property <bool> boolean-value: false;
+    private property <string> request-id: root.request.id;
+    private property <int> step-index: root.request.step-index;
+    changed request-id => { root.clear-draft(); }
+    changed step-index => { root.clear-draft(); }
+    function clear-draft() { root.selected = ""; root.other = ""; root.other-selected = false; root.checked-count = 0; root.draft-epoch += 1; root.boolean-value = false; }
+    private property <bool> number-valid: root.other.is-float() && (!root.request.has-minimum || root.other.to-float() >= root.request.minimum) && (!root.request.has-maximum || root.other.to-float() <= root.request.maximum) && (!root.request.integer || root.other.to-float() == root.other.to-float().round());
+    callback permission-answer(string, string);
+    callback question-answer(string, ChatFieldKind, string);
+    callback question-toggle(string, string, bool);
+    callback back(string);
+    title: root.request.title;
+
+    Text {
+        text: root.request.text;
+        color: MobileTheme.foreground;
+        font-family: MobileTheme.default-interface;
+        wrap: word-wrap;
+    }
+
+    for option in root.request.options: Rectangle {
+        visible: root.request.permission || root.request.field-kind == ChatFieldKind.single-choice || root.request.field-kind == ChatFieldKind.multi-choice;
+        min-height: MobileTheme.touch-target;
+        background: root.selected == option.id && !root.other-selected ? MobileTheme.floating : MobileTheme.inset;
+        border-width: 1px;
+        border-radius: 4px;
+        border-color: (root.request.permission && option.primary) || (root.selected == option.id && !root.other-selected) ? MobileTheme.blue : MobileTheme.edge;
+
+        Text {
+            x: 10px;
+            width: parent.width - 20px;
+            text: option.label;
+            color: MobileTheme.foreground;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if !root.request.permission && root.request.field-kind == ChatFieldKind.multi-choice: CheckBox {
+            private property <int> epoch: root.draft-epoch;
+            changed epoch => { self.checked = false; }
+            x: parent.width - self.width;
+            enabled: root.request.can-answer && option.enabled;
+            toggled => { if self.checked { root.checked-count += 1; } else { root.checked-count -= 1; } root.question-toggle(root.request.id, option.id, self.checked); }
+        }
+        TouchArea {
+            enabled: root.request.can-answer && option.enabled && (root.request.permission || root.request.field-kind == ChatFieldKind.single-choice);
+            clicked => { if root.request.permission { root.permission-answer(root.request.id, option.id); } else { root.selected = option.id; root.other-selected = false; } }
+        }
+    }
+    if !root.request.permission && (root.request.field-kind == ChatFieldKind.text || root.request.field-kind == ChatFieldKind.single-choice || root.request.field-kind == ChatFieldKind.number): LineEdit {
+        text <=> root.other;
+        placeholder-text: root.request.field-kind == ChatFieldKind.single-choice ? MobileLabels.chat-something-else : "";
+        edited => { root.other-selected = true; }
+    }
+    if !root.request.permission && root.request.field-kind == ChatFieldKind.number && root.other != "" && !root.number-valid: Text {
+        text: MobileLabels.chat-number-invalid + (root.request.has-minimum ? " ≥ " + root.request.minimum : "") + (root.request.has-maximum ? " ≤ " + root.request.maximum : "");
+        color: MobileTheme.failed;
+        wrap: word-wrap;
+    }
+    if !root.request.permission && root.request.field-kind == ChatFieldKind.boolean: BinaryToggle {
+        checked: root.boolean-value;
+        enabled: root.request.can-answer;
+        toggled(value) => { root.boolean-value = value; }
+    }
+    if !root.request.permission: HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+
+        MobileButton {
+            label: MobileLabels.chat-back;
+            enabled: root.request.can-back;
+            clicked => { root.clear-draft(); root.back(root.request.id); }
+        }
+
+        MobileButton {
+            label: MobileLabels.chat-next;
+            enabled: root.request.can-answer && root.request.can-next && (root.request.field-kind == ChatFieldKind.boolean || (root.request.field-kind == ChatFieldKind.multi-choice ? root.checked-count > 0 : root.request.field-kind == ChatFieldKind.number ? root.number-valid : root.request.field-kind == ChatFieldKind.text ? root.other != "" : root.other-selected ? root.other != "" : root.selected != ""));
+            clicked => { root.question-answer(root.request.id, root.request.field-kind, root.request.field-kind == ChatFieldKind.boolean ? (root.boolean-value ? "true" : "false") : root.request.field-kind == ChatFieldKind.multi-choice ? "" : root.request.field-kind == ChatFieldKind.single-choice && !root.other-selected ? root.selected : root.other); root.clear-draft(); }
+        }
+    }
+}

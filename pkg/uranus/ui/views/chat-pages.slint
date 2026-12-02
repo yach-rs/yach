@@ -1,0 +1,331 @@
+import { ScrollView } from "std-widgets.slint";
+import { MobileTheme } from "../theme.slint";
+import { MobileLabels } from "../labels.slint";
+import {
+    ButtonStyle,
+    ChatPageRow,
+    LoadStatus,
+    PageDetail,
+} from "../components/types.slint";
+import { MobileButton } from "../components/buttons.slint";
+import { SectionHeading, SharedRow } from "../components/rows.slint";
+import {
+    EmptyLine,
+    ErrorLine,
+    LoadingLine,
+    OutcomeUnknownLine,
+} from "../components/status.slint";
+import { PromptSheet } from "../components/sheets.slint";
+
+export struct WorkbookSlot {
+    row: ChatPageRow,
+    documents: [ChatPageRow],
+}
+
+export struct WorkbookGroup {
+    row: ChatPageRow,
+    files: [ChatPageRow],
+}
+
+export struct BuildDefinition {
+    row: ChatPageRow,
+    can-run: bool,
+    reason: string,
+}
+
+export struct OutputLine {
+    id: string,
+    text: string,
+}
+
+component PageRow inherits SharedRow {
+    in property <ChatPageRow> data;
+    in property <bool> opens: false;
+    item: {
+        mark: root.data.mark,
+        title: root.data.title,
+        detail: root.data.detail,
+        opens: root.opens
+    };
+}
+
+export component ChatPages inherits Rectangle {
+    in property <int> page: 1;
+    in property <LoadStatus> status: LoadStatus.loading;
+    in property <string> error;
+    in property <[WorkbookSlot]> slots;
+    in property <[WorkbookGroup]> loaded-workbooks;
+    in property <[WorkbookGroup]> other-workbooks;
+    in property <[ChatPageRow]> tasks-by-dependency;
+    in property <[ChatPageRow]> tasks-by-title;
+    in property <string> task-progress;
+    in property <[ChatPageRow]> reviews;
+    in property <bool> can-create-review;
+    in property <string> create-review-reason;
+    in property <[BuildDefinition]> builds;
+    in property <[ChatPageRow]> runs;
+    in property <PageDetail> detail;
+    in property <bool> can-cancel-run;
+    in property <string> cancel-run-reason;
+    in property <[OutputLine]> stdout-lines;
+    in property <[OutputLine]> stderr-lines;
+    in property <LoadStatus> mutation-status: LoadStatus.idle;
+    in property <string> mutation-message;
+
+    callback open-document(string);
+    callback open-task(string);
+    callback open-review(string);
+    callback new-review(string);
+    callback run-build(string);
+    callback select-run(string);
+    callback cancel-run(string);
+    callback retry(int);
+    callback back-detail();
+
+    private property <bool> by-title: false;
+    private property <bool> show-review-prompt: false;
+    private property <string> review-request;
+    private property <bool> show-stderr: false;
+    private property <string> expanded-workbook;
+    background: MobileTheme.canvas;
+
+    ScrollView {
+        width: parent.width;
+        height: parent.height;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+            if root.mutation-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+            if root.mutation-status == LoadStatus.error-with-retry || root.mutation-status == LoadStatus.unavailable: ErrorLine {
+                message: root.mutation-message;
+                retry => { root.retry(root.page); }
+            }
+            if root.mutation-status == LoadStatus.populated && root.mutation-message != "": EmptyLine {
+                message: root.mutation-message;
+            }
+            if root.status == LoadStatus.loading || root.status == LoadStatus.idle: LoadingLine {
+                message: root.page == 1 ? MobileLabels.workbooks-loading : root.page == 2 ? MobileLabels.tasks-loading : root.page == 3 ? MobileLabels.reviews-loading : MobileLabels.builds-loading;
+            }
+            if root.status == LoadStatus.error-with-retry || root.status == LoadStatus.unavailable: ErrorLine {
+                message: root.error != "" ? root.error : root.page == 1 ? MobileLabels.workbooks-error : root.page == 2 ? MobileLabels.tasks-error : root.page == 3 ? MobileLabels.reviews-error : MobileLabels.builds-error;
+                retry => { root.retry(root.page); }
+            }
+            if root.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+            if root.status == LoadStatus.populated && root.detail.id != "": VerticalLayout {
+                spacing: 10px;
+
+                MobileButton {
+                    label: MobileLabels.common-back;
+                    style: ButtonStyle.quiet;
+                    clicked => { root.back-detail(); }
+                }
+
+                SectionHeading {
+                    title: root.detail.title;
+                }
+
+                if root.detail.status == LoadStatus.loading || root.detail.status == LoadStatus.idle: LoadingLine { }
+                if root.detail.status == LoadStatus.error-with-retry || root.detail.status == LoadStatus.unavailable: ErrorLine {
+                    message: root.detail.error != "" ? root.detail.error : MobileLabels.common-loading-error;
+                    retry => { root.retry(root.page); }
+                }
+                if root.detail.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+                if root.detail.status == LoadStatus.populated: VerticalLayout {
+                    spacing: 8px;
+                    for item in root.detail.rows: PageRow {
+                        data: item;
+                    }
+                    if root.page == 4: VerticalLayout {
+                        spacing: 8px;
+                        if root.can-cancel-run: MobileButton {
+                            label: MobileLabels.builds-cancel;
+                            enabled: root.can-cancel-run;
+                            reason: root.cancel-run-reason;
+                            clicked => { root.cancel-run(root.detail.id); }
+                        }
+                        HorizontalLayout {
+                            MobileButton {
+                                label: MobileLabels.builds-stdout;
+                                style: root.show-stderr ? ButtonStyle.outlined : ButtonStyle.filled;
+                                clicked => { root.show-stderr = false; }
+                            }
+
+                            MobileButton {
+                                label: MobileLabels.builds-stderr;
+                                style: root.show-stderr ? ButtonStyle.filled : ButtonStyle.outlined;
+                                clicked => { root.show-stderr = true; }
+                            }
+                        }
+
+                        Rectangle {
+                            background: MobileTheme.inset;
+                            border-color: MobileTheme.edge;
+                            border-width: 1px;
+                            border-radius: 4px;
+
+                            VerticalLayout {
+                                padding: 10px;
+                                for line in root.show-stderr ? root.stderr-lines : root.stdout-lines: Text {
+                                    text: line.text;
+                                    color: MobileTheme.foreground;
+                                    font-family: MobileTheme.default-code;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if root.status == LoadStatus.populated && root.detail.id == "" && root.page == 1: VerticalLayout {
+                spacing: 8px;
+
+                SectionHeading {
+                    title: MobileLabels.workbooks-loaded;
+                }
+
+                if root.slots.length == 0 && root.loaded-workbooks.length == 0: EmptyLine {
+                    message: MobileLabels.workbooks-empty;
+                }
+                for slot in root.slots: VerticalLayout {
+                    PageRow {
+                        data: slot.row;
+                    }
+
+                    for document in slot.documents: PageRow {
+                        data: document;
+                        opens: true;
+                        opened => { root.open-document(document.id); }
+                    }
+                }
+                for workbook in root.loaded-workbooks: VerticalLayout {
+                    PageRow {
+                        data: workbook.row;
+                        opens: true;
+                        opened => { root.expanded-workbook = root.expanded-workbook == workbook.row.id ? "" : workbook.row.id; }
+                    }
+
+                    if root.expanded-workbook == workbook.row.id: VerticalLayout {
+                        for file in workbook.files: PageRow {
+                            data: file;
+                            opens: true;
+                            opened => { root.open-document(file.id); }
+                        }
+                    }
+                }
+                SectionHeading {
+                    title: MobileLabels.workbooks-other;
+                }
+
+                if root.other-workbooks.length == 0: EmptyLine {
+                    message: MobileLabels.workbooks-empty;
+                }
+                for workbook in root.other-workbooks: VerticalLayout {
+                    PageRow {
+                        data: workbook.row;
+                        opens: true;
+                        opened => { root.expanded-workbook = root.expanded-workbook == workbook.row.id ? "" : workbook.row.id; }
+                    }
+
+                    if root.expanded-workbook == workbook.row.id: VerticalLayout {
+                        for file in workbook.files: PageRow {
+                            data: file;
+                            opens: true;
+                            opened => { root.open-document(file.id); }
+                        }
+                    }
+                }
+            }
+            if root.status == LoadStatus.populated && root.detail.id == "" && root.page == 2: VerticalLayout {
+                spacing: 8px;
+
+                HorizontalLayout {
+                    MobileButton {
+                        label: MobileLabels.tasks-by-dependency;
+                        style: root.by-title ? ButtonStyle.outlined : ButtonStyle.filled;
+                        clicked => { root.by-title = false; }
+                    }
+
+                    MobileButton {
+                        label: MobileLabels.tasks-by-title;
+                        style: root.by-title ? ButtonStyle.filled : ButtonStyle.outlined;
+                        clicked => { root.by-title = true; }
+                    }
+                }
+
+                SectionHeading {
+                    title: root.task-progress;
+                }
+
+                if root.tasks-by-dependency.length == 0: EmptyLine {
+                    message: MobileLabels.tasks-empty;
+                }
+                for item in root.by-title ? root.tasks-by-title : root.tasks-by-dependency: HorizontalLayout {
+                    Rectangle {
+                        width: root.by-title ? 0px : (item.depth > 6 ? 6 : item.depth) * 16px;
+                        background: transparent;
+                    }
+
+                    PageRow {
+                        data: item;
+                        opens: true;
+                        opened => { root.open-task(item.id); }
+                    }
+                }
+            }
+            if root.status == LoadStatus.populated && root.detail.id == "" && root.page == 3: VerticalLayout {
+                spacing: 8px;
+
+                MobileButton {
+                    label: MobileLabels.reviews-new;
+                    enabled: root.can-create-review;
+                    reason: root.create-review-reason;
+                    clicked => { root.review-request = ""; root.show-review-prompt = true; }
+                }
+
+                if root.show-review-prompt: PromptSheet {
+                    title: MobileLabels.reviews-new-prompt;
+                    value <=> root.review-request;
+                    can-submit: root.review-request != "";
+                    submit(value) => { root.show-review-prompt = false; root.new-review(value); }
+                    cancel => { root.show-review-prompt = false; }
+                }
+                if root.reviews.length == 0: EmptyLine {
+                    message: MobileLabels.reviews-empty;
+                }
+                for item in root.reviews: PageRow {
+                    data: item;
+                    opens: true;
+                    opened => { root.open-review(item.id); }
+                }
+            }
+            if root.status == LoadStatus.populated && root.detail.id == "" && root.page == 4: VerticalLayout {
+                spacing: 8px;
+
+                SectionHeading {
+                    title: MobileLabels.builds-definitions;
+                }
+
+                if root.builds.length == 0: EmptyLine {
+                    message: MobileLabels.builds-empty;
+                }
+                for build in root.builds: PageRow {
+                    data: build.row;
+                    action-label: MobileLabels.builds-run;
+                    action-enabled: build.can-run;
+                    action-reason: build.reason;
+                    action-clicked => { root.run-build(build.row.id); }
+                }
+                SectionHeading {
+                    title: MobileLabels.builds-history;
+                }
+
+                for run in root.runs: PageRow {
+                    data: run;
+                    opens: true;
+                    opened => { root.select-run(run.id); }
+                }
+            }
+        }
+    }
+}

@@ -38,6 +38,7 @@ flowchart LR
 ## Landing
 
 - Make the final Git commit in the agent worktree. Preserve intermediate Git commits and any rebase already done there; don't squash or reconstruct the branch from jj. With task capture enabled, don't sweep uncaptured edits into the final commit.
+- Keep the jj task commits themselves in the execution branch's Git history, not just their file changes. Blame follows that history directly.
 - Make the execution branch available in the user's repository without checking it out there. A local linked worktree already shares the branch.
 - If merge-back is enabled, try merging the execution branch into the destination. If it succeeds, finish. If it fails, preserve the execution branch and use today's merge-back recovery. With merge-back off, leave the execution branch available without merging it.
 
@@ -57,3 +58,4 @@ flowchart LR
 
 - Replace snapshot-based branch reconstruction with a final Git commit in the agent worktree and hand off the execution branch tip, preserving its history.
 - For merge-back, try the direct Git merge first. Keep the existing recovery sequence as a fallback only when that merge fails.
+- Stop writing Yach's `refs/heads/yach/task-history/*` refs for new landings; the branch history already reaches the task commits. Keep existing refs and their Blame lookup for older landings. Leave jj's own `refs/jj/keep/*` housekeeping unchanged.

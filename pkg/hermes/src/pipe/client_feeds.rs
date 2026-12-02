@@ -1,0 +1,666 @@
+//! The client's end of the pipe's feeds: the host it has selected and what it follows there.
+//! The host's broadcasts feed a store and a Discuss bridge, and the open conversation, build
+//! run and on-screen rows each have their own feed. A lost pipe is settled here and the
+//! feeds are renewed after the next proof.
+
+use std::collections::HashMap;
+
+use aves::auth::MachineIssuerId;
+use corv::DiscussSessionId;
+use hades::ticket::TicketId;
+use hades::utils::events::YachBroadcast;
+use tokio::runtime::Handle;
+use tokio::sync::broadcast::{self, Receiver, error::RecvError};
+use tokio::sync::watch;
+use uuid::Uuid;
+
+use super::client_calls::PipeClient;
+use super::transport::{ApplicationFrame, PipeConnection, PipeLoss};
+use super::types::{
+    BuildOutput, ChatMark, ChatSubject, FeedMessage, FeedRefusal, FeedSelection, FeedUpdate, QueueEntry, SignalUpdate,
+    TranscriptCursor, TranscriptUpdate,
+};
+use crate::discuss::DiscussBridge;
+use crate::store::{RemoteHost, Store};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConnectionPhase {
+    #[default]
+    WaitingForHost,
+    CheckingBus,
+    WaitingForPipe,
+    ConnectedProof,
+    Failed,
+    TransportUnavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectedHost {
+    pub id: MachineIssuerId,
+    pub display_name: String,
+}
+
+/// The host the client has selected and how far its connection has come.
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot {
+    pub connection: ConnectionPhase,
+    pub selected_host: Option<SelectedHost>,
+    /// Advances with every host selection, including reselecting the same host.
+    pub generation: u64,
+}
+
+/// The client's host selection, shared by the client that connects to it and the interface
+/// that shows it.
+#[derive(Clone)]
+pub struct HostSelection {
+    changed: watch::Sender<Snapshot>,
+}
+
+impl Default for HostSelection {
+    fn default() -> Self {
+        Self {
+            changed: watch::channel(Snapshot::default()).0,
+        }
+    }
+}
+
+impl HostSelection {
+    pub fn snapshot(&self) -> Snapshot {
+        self.changed.borrow().clone()
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<Snapshot> {
+        self.changed.subscribe()
+    }
+
+    /// Selects a host and returns the selection's generation.
+    pub fn select_host(&self, host: SelectedHost) -> Option<u64> {
+        let mut generation = None;
+        self.changed.send_if_modified(|snapshot| {
+            let Some(next) = snapshot.generation.checked_add(1) else {
+                return false;
+            };
+            snapshot.generation = next;
+            snapshot.selected_host = Some(host);
+            snapshot.connection = ConnectionPhase::CheckingBus;
+            generation = Some(next);
+            true
+        });
+        generation
+    }
+
+    /// Records a proof step; it must name both the selected host and its selection generation.
+    pub fn set_connection(&self, generation: u64, host: &MachineIssuerId, phase: ConnectionPhase) -> bool {
+        self.changed.send_if_modified(|snapshot| {
+            let selected = snapshot
+                .selected_host
+                .as_ref()
+                .is_some_and(|selected| &selected.id == host);
+            if snapshot.generation != generation || !selected {
+                return false;
+            }
+            snapshot.connection = phase;
+            true
+        })
+    }
+
+    /// Wakes subscribers when something they read beside the snapshot changed.
+    pub fn touch(&self) {
+        self.changed.send_modify(|_| {});
+    }
+}
+
+/// The pipe the last proof succeeded on, for the generation and host it was proven for.
+pub(super) type ProvenPipe = Option<(u64, MachineIssuerId, PipeConnection)>;
+
+/// The chat marks of the tickets and conversations on screen.
+struct MarkFeed {
+    subscription: Uuid,
+    subjects: Vec<ChatSubject>,
+    marks: HashMap<String, ChatMark>,
+}
+
+fn subject_key(subject: &ChatSubject) -> String {
+    match subject {
+        ChatSubject::Ticket(id) => id.0.clone(),
+        ChatSubject::Session(id) => id.to_string(),
+    }
+}
+/// The feeds of the conversation the client has open, and what they last reported that the bridge does not hold.
+struct ChatFeeds {
+    session: DiscussSessionId,
+    subscriptions: [Uuid; 3],
+    live: ChatLive,
+}
+
+/// The output feed of the build run the client has open.
+struct BuildFeed {
+    ticket: TicketId,
+    run: Uuid,
+    subscription: Uuid,
+    output: Option<BuildOutput>,
+}
+
+/// What the host reports for the open conversation beside its events: its queue, its mark,
+/// and a refusal when the host would not feed it.
+#[derive(Clone, Debug, Default)]
+pub struct ChatLive {
+    pub queue: Option<Vec<QueueEntry>>,
+    pub mark: Option<ChatMark>,
+    pub refused: Option<FeedRefusal>,
+}
+
+/// The selected host as this client follows it: the shared store and Discuss bridge fed by the
+/// host's broadcasts, and the feeds of the open conversation.
+pub(super) struct Following {
+    host: MachineIssuerId,
+    generation: u64,
+    subscription: Uuid,
+    events: broadcast::Sender<YachBroadcast>,
+    /// Held until the feed is live; the store then starts reading with it.
+    receiver: Option<Receiver<YachBroadcast>>,
+    store: Option<Store>,
+    bridge: DiscussBridge,
+    chat: Option<ChatFeeds>,
+    build: Option<BuildFeed>,
+    marks: Option<MarkFeed>,
+}
+
+impl Following {
+    /// The subscription that follows the marks of the rows on screen.
+    fn mark_subscription(&self) -> Option<FeedMessage> {
+        let feed = self.marks.as_ref()?;
+        Some(FeedMessage::Subscribe {
+            generation: self.generation,
+            subscription: feed.subscription,
+            selection: FeedSelection::ChatStates {
+                subjects: feed.subjects.clone(),
+            },
+        })
+    }
+
+    /// The subscriptions that follow the open conversation, resuming its transcript where the bridge ends.
+    fn chat_subscriptions(&self) -> Vec<FeedMessage> {
+        let Some(chat) = &self.chat else { return Vec::new() };
+        let session = chat.session;
+        let cursor = self
+            .bridge
+            .read_session(session, |held| TranscriptCursor {
+                epoch: held.connection_generation,
+                offset: held.truncated_events + held.events.len() as u64,
+            })
+            .ok()
+            .flatten();
+        let selections = [
+            FeedSelection::Transcript { session, cursor },
+            FeedSelection::Signals {
+                sessions: vec![session],
+            },
+            FeedSelection::ChatStates {
+                subjects: vec![ChatSubject::Session(session)],
+            },
+        ];
+        let build = self.build.as_ref().map(|build| FeedMessage::Subscribe {
+            generation: self.generation,
+            subscription: build.subscription,
+            selection: FeedSelection::BuildOutput {
+                ticket: build.ticket.clone(),
+                run: build.run,
+            },
+        });
+        chat.subscriptions
+            .into_iter()
+            .zip(selections)
+            .map(|(subscription, selection)| FeedMessage::Subscribe {
+                generation: self.generation,
+                subscription,
+                selection,
+            })
+            .chain(build)
+            .collect()
+    }
+
+    fn unsubscribe(&self, subscription: Uuid) -> FeedMessage {
+        FeedMessage::Unsubscribe {
+            generation: self.generation,
+            subscription,
+        }
+    }
+}
+
+impl PipeClient {
+    /// The store of the selected host's projects and tickets, the same one desktop reads.
+    /// `None` until the host's broadcast feed is live after the first proof.
+    pub fn store(&self) -> Option<Store> {
+        self.following.lock().ok()?.as_ref()?.store.clone()
+    }
+
+    /// The Discuss bridge that follows the selected host's conversations, the same one desktop reads.
+    pub fn bridge(&self) -> Option<DiscussBridge> {
+        Some(self.following.lock().ok()?.as_ref()?.bridge.clone())
+    }
+
+    /// The selected host, for calling its published operations.
+    pub fn host(&self) -> Option<RemoteHost> {
+        let host = self.following.lock().ok()?.as_ref()?.host.clone();
+        Some(RemoteHost::new(
+            self.machine.clone(),
+            self.pairing_owner.clone(),
+            self.auth.clone(),
+            host,
+        ))
+    }
+
+    async fn send_feeds(&self, messages: Vec<FeedMessage>) {
+        let Some(host) = self.host() else { return };
+        for message in messages {
+            let _ = self
+                .pipe
+                .send_application(host.id(), ApplicationFrame::Feed(message))
+                .await;
+        }
+    }
+
+    /// Follows one conversation: its events feed the bridge, and its queue and mark are held
+    /// as [`ChatLive`]. The conversation followed before it is let go.
+    pub async fn follow_chat(&self, session: DiscussSessionId) {
+        let messages = {
+            let Ok(mut following) = self.following.lock() else {
+                return;
+            };
+            let Some(current) = following.as_mut() else { return };
+            if current
+                .chat
+                .as_ref()
+                .is_some_and(|chat| chat.session == session)
+            {
+                return;
+            }
+            let mut messages: Vec<_> = current
+                .chat
+                .iter()
+                .flat_map(|chat| chat.subscriptions)
+                .chain(current.build.take().map(|build| build.subscription))
+                .map(|subscription| current.unsubscribe(subscription))
+                .collect();
+            current.chat = Some(ChatFeeds {
+                session,
+                subscriptions: [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()],
+                live: ChatLive::default(),
+            });
+            messages.extend(current.chat_subscriptions());
+            messages
+        };
+        self.send_feeds(messages).await;
+    }
+
+    /// Lets go of the followed conversation and its build output.
+    pub async fn unfollow_chat(&self) {
+        let messages = {
+            let Ok(mut following) = self.following.lock() else {
+                return;
+            };
+            let Some(current) = following.as_mut() else { return };
+            let chat = current.chat.take();
+            let build = current.build.take();
+            chat.iter()
+                .flat_map(|chat| chat.subscriptions)
+                .chain(build.map(|build| build.subscription))
+                .map(|subscription| current.unsubscribe(subscription))
+                .collect()
+        };
+        self.send_feeds(messages).await;
+    }
+
+    /// What the host last reported for the followed conversation beside its events.
+    pub fn chat_live(&self, session: DiscussSessionId) -> ChatLive {
+        self.following
+            .lock()
+            .ok()
+            .and_then(|following| {
+                let chat = following.as_ref()?.chat.as_ref()?;
+                (chat.session == session).then(|| chat.live.clone())
+            })
+            .unwrap_or_default()
+    }
+
+    /// Follows one build run's output in place of the run followed before it.
+    pub async fn follow_build(&self, ticket: TicketId, run: Uuid) {
+        let messages = {
+            let Ok(mut following) = self.following.lock() else {
+                return;
+            };
+            let Some(current) = following.as_mut() else { return };
+            if current.build.as_ref().is_some_and(|build| build.run == run) {
+                return;
+            }
+            let subscription = Uuid::new_v4();
+            let previous = current.build.replace(BuildFeed {
+                ticket: ticket.clone(),
+                run,
+                subscription,
+                output: None,
+            });
+            let subscribe = FeedMessage::Subscribe {
+                generation: current.generation,
+                subscription,
+                selection: FeedSelection::BuildOutput { ticket, run },
+            };
+            previous
+                .map(|build| current.unsubscribe(build.subscription))
+                .into_iter()
+                .chain([subscribe])
+                .collect()
+        };
+        self.send_feeds(messages).await;
+    }
+
+    /// Follows the chat marks of the tickets and conversations on screen, in place of those
+    /// followed before. Marks already held for a subject still on screen are kept.
+    pub async fn follow_marks(&self, subjects: Vec<ChatSubject>) {
+        let messages = {
+            let Ok(mut following) = self.following.lock() else {
+                return;
+            };
+            let Some(current) = following.as_mut() else { return };
+            let keys: Vec<_> = subjects.iter().map(subject_key).collect();
+            let unchanged = match &current.marks {
+                Some(feed) => feed
+                    .subjects
+                    .iter()
+                    .map(subject_key)
+                    .eq(keys.iter().cloned()),
+                None => subjects.is_empty(),
+            };
+            if unchanged {
+                return;
+            }
+            let previous = current.marks.take();
+            let mut messages: Vec<_> = previous
+                .iter()
+                .map(|feed| current.unsubscribe(feed.subscription))
+                .collect();
+            if !subjects.is_empty() {
+                let mut marks = previous.map(|feed| feed.marks).unwrap_or_default();
+                marks.retain(|key, _| keys.contains(key));
+                current.marks = Some(MarkFeed {
+                    subscription: Uuid::new_v4(),
+                    subjects,
+                    marks,
+                });
+                messages.extend(current.mark_subscription());
+            }
+            messages
+        };
+        self.send_feeds(messages).await;
+    }
+
+    /// The marks the host last reported for the rows on screen, by ticket or session ID.
+    pub fn marks(&self) -> HashMap<String, ChatMark> {
+        self.following
+            .lock()
+            .ok()
+            .and_then(|following| Some(following.as_ref()?.marks.as_ref()?.marks.clone()))
+            .unwrap_or_default()
+    }
+
+    /// The followed build run's output, once the host has sent any.
+    pub fn build_output(&self, run: Uuid) -> Option<BuildOutput> {
+        let following = self.following.lock().ok()?;
+        let build = following.as_ref()?.build.as_ref()?;
+        (build.run == run).then(|| build.output.clone())?
+    }
+
+    /// Subscribes to the proven host's broadcasts and renews the open conversation's feeds.
+    /// A new host gets a new store and bridge; the same host keeps them, and the store reads
+    /// everything again once the broadcast feed is live.
+    async fn follow(&self, generation: u64, host: &MachineIssuerId) {
+        let subscription = Uuid::new_v4();
+        let mut messages = vec![FeedMessage::Subscribe {
+            generation,
+            subscription,
+            selection: FeedSelection::Broadcasts,
+        }];
+        {
+            let Ok(mut following) = self.following.lock() else {
+                return;
+            };
+            match following.as_mut().filter(|current| &current.host == host) {
+                Some(current) => {
+                    current.generation = generation;
+                    current.subscription = subscription;
+                    messages.extend(current.chat_subscriptions());
+                    messages.extend(current.mark_subscription());
+                }
+                None => {
+                    let (events, receiver) = broadcast::channel(256);
+                    *following = Some(Following {
+                        host: host.clone(),
+                        generation,
+                        subscription,
+                        events,
+                        receiver: Some(receiver),
+                        store: None,
+                        bridge: DiscussBridge::new(None, None),
+                        chat: None,
+                        build: None,
+                        marks: None,
+                    });
+                }
+            }
+        }
+        self.send_feeds(messages).await;
+    }
+
+    /// Takes one update of a feed this client follows: broadcasts go to the store and the
+    /// bridge, a conversation's events and requests to the bridge, and its queue, mark and
+    /// build output and the marks of the rows on screen are held. Other feeds are ignored.
+    pub(super) fn receive_followed(
+        &self,
+        host: &MachineIssuerId,
+        generation: u64,
+        subscription: Uuid,
+        update: &FeedUpdate,
+    ) {
+        let Ok(mut following) = self.following.lock() else {
+            return;
+        };
+        let Some(current) = following
+            .as_mut()
+            .filter(|current| &current.host == host && current.generation == generation)
+        else {
+            return;
+        };
+        let chat = current
+            .chat
+            .as_mut()
+            .filter(|chat| chat.subscriptions.contains(&subscription));
+        match (update, chat) {
+            (FeedUpdate::Transcript { session, update }, Some(chat)) if *session == chat.session => {
+                let (replace, start, events) = match update {
+                    TranscriptUpdate::Snapshot { start, events, .. } => (true, start, events),
+                    TranscriptUpdate::Suffix { start, events, .. } => (false, start, events),
+                };
+                let held = current
+                    .bridge
+                    .read_session(*session, |held| {
+                        (
+                            held.connection_generation,
+                            held.truncated_events + held.events.len() as u64,
+                        )
+                    })
+                    .ok()
+                    .flatten();
+                let start = (start.epoch, start.offset);
+                // A suffix that does not continue what the bridge holds starts the session over.
+                let _ = current
+                    .bridge
+                    .follow_events(*session, replace || held != Some(start), start, events.clone());
+            }
+            (
+                FeedUpdate::Signals {
+                    session,
+                    update: SignalUpdate::Snapshot(snapshot),
+                },
+                Some(chat),
+            ) if *session == chat.session => {
+                chat.live.queue = Some(snapshot.queue.clone());
+                let _ = current
+                    .bridge
+                    .follow_pending(*session, snapshot.pending.clone());
+            }
+            (
+                FeedUpdate::ChatState {
+                    subject: ChatSubject::Session(session),
+                    mark,
+                    ..
+                },
+                Some(chat),
+            ) if *session == chat.session => chat.live.mark = Some(*mark),
+            (_, Some(_)) => {}
+            (FeedUpdate::BuildOutput { run, tail }, None) => match current.build.as_mut() {
+                Some(build) if build.subscription == subscription && build.run == *run => {
+                    build.output = Some(tail.clone());
+                }
+                _ => return,
+            },
+            (FeedUpdate::ChatState { subject, mark, .. }, None) => {
+                match current
+                    .marks
+                    .as_mut()
+                    .filter(|feed| feed.subscription == subscription)
+                {
+                    Some(feed) => feed.marks.insert(subject_key(subject), *mark),
+                    None => return,
+                };
+            }
+            (_, None) if current.subscription != subscription => return,
+            (FeedUpdate::Broadcast(event), None) => {
+                if let YachBroadcast::Discuss(event) = &**event {
+                    let _ = current.bridge.follow_broadcast(event.clone());
+                }
+                let _ = current.events.send((**event).clone());
+            }
+            (FeedUpdate::BroadcastsReset, None) => match (&current.store, current.receiver.take()) {
+                (Some(store), _) => store.resync(),
+                (None, Some(receiver)) => {
+                    let remote = RemoteHost::new(
+                        self.machine.clone(),
+                        self.pairing_owner.clone(),
+                        self.auth.clone(),
+                        host.clone(),
+                    );
+                    current.store = Some(Store::follow(
+                        self.requests.clone(),
+                        Handle::current(),
+                        remote,
+                        receiver,
+                    ));
+                }
+                (None, None) => {}
+            },
+            (_, None) => {}
+        }
+        drop(following);
+        self.state.touch();
+    }
+
+    /// Records the host's refusal to feed the open conversation.
+    pub(super) fn refuse_followed(&self, subscription: Uuid, refusal: FeedRefusal) {
+        let refused = self.following.lock().is_ok_and(|mut following| {
+            following
+                .as_mut()
+                .and_then(|current| current.chat.as_mut())
+                .filter(|chat| chat.subscriptions.contains(&subscription))
+                .map(|chat| chat.live.refused = Some(refusal))
+                .is_some()
+        });
+        if refused {
+            self.state.touch();
+        }
+    }
+
+    /// Listen for pipe losses. Subscribe before starting a proof so none is missed.
+    pub fn subscribe_losses(&self) -> Receiver<PipeLoss> {
+        self.pipe.subscribe_losses()
+    }
+
+    /// Returns `true` each time the proven connection is lost, and `false` once the pipe is gone for good.
+    pub async fn next_loss(&self, losses: &mut Receiver<PipeLoss>) -> bool {
+        loop {
+            match losses.recv().await {
+                Ok(loss) if self.lost(&loss) => return true,
+                Ok(_) => {}
+                Err(RecvError::Lagged(_)) if self.reconcile() => return true,
+                Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => return self.reconcile(),
+            }
+        }
+    }
+
+    /// Settles the loss of the proven pipe: pending calls end with an unknown outcome.
+    /// Losses of any other pipe are ignored.
+    fn lost(&self, loss: &PipeLoss) -> bool {
+        let Ok(mut active) = self.active.lock() else {
+            return false;
+        };
+        let Some((generation, host, _)) =
+            active.take_if(|(_, host, active)| host == &loss.peer && active.same_connection(&loss.connection))
+        else {
+            return false;
+        };
+        drop(active);
+        self.connection_lost();
+        self.state
+            .set_connection(generation, &host, ConnectionPhase::TransportUnavailable);
+        true
+    }
+
+    /// Catches a loss the listener missed: the proven pipe is no longer the installed one.
+    fn reconcile(&self) -> bool {
+        let loss = {
+            let Ok(active) = self.active.lock() else {
+                return false;
+            };
+            let Some((_, host, connection)) = &*active else {
+                return false;
+            };
+            if self
+                .pipe
+                .connection(host)
+                .is_some_and(|current| current.same_connection(connection))
+            {
+                return false;
+            }
+            PipeLoss {
+                peer: host.clone(),
+                connection: connection.clone(),
+            }
+        };
+        self.lost(&loss)
+    }
+
+    /// Accepts a successful proof for the still-selected host and follows it: its broadcasts,
+    /// and again whatever was followed when the previous pipe dropped.
+    pub async fn confirm_proof(&self, generation: u64, host: &MachineIssuerId) -> bool {
+        self.reconcile();
+        let Some(connection) = self.pipe.connection(host) else {
+            return false;
+        };
+        {
+            let Ok(mut active) = self.active.lock() else {
+                return false;
+            };
+            if !self
+                .state
+                .set_connection(generation, host, ConnectionPhase::ConnectedProof)
+            {
+                return false;
+            }
+            self.keep_calls_of(generation, host);
+            *active = Some((generation, host.clone(), connection));
+        }
+        self.follow(generation, host).await;
+        true
+    }
+}

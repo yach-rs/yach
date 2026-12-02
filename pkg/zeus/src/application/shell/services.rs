@@ -45,7 +45,7 @@ use hades::workshop::{
     LinkRow, LinkedStageSet, ListLinkedStageDefinitionsInput, ListWorkshopLinksInput, WorkshopSudoService,
     dispatch_list_linked_stage_definitions, dispatch_list_workshop_links,
 };
-use hermes::{DiscussBridge, GlobalUnit, PeerProof, Scope, SharedProjects};
+use hermes::{DiscussBridge, GlobalUnit, PeerProof, Scope, Store};
 use kea::{KnowledgeConfig, KnowledgeError};
 use {
     crate::settings::store::AppearanceSettings,
@@ -232,7 +232,7 @@ pub(crate) fn vault_search(domains: DomainServices, vault: Option<String>) -> Se
 
 /// Resolve the exact phase's workspace. Never substitute the project folder for a missing agent workspace.
 async fn phase_file_root(
-    store: &SharedProjects,
+    store: &Store,
     project: &dyn ProjectSudoService,
     ticket: &TicketId,
     stage: u32,
@@ -393,7 +393,7 @@ pub(crate) fn attribution_loader(domains: DomainServices) -> AttributionLoad {
 }
 
 /// One Discuss catalog query, held by the store until a catalog or provider change.
-pub(crate) async fn stored_discuss_query(store: &SharedProjects, name: &'static str) -> Result<Value, ()> {
+pub(crate) async fn stored_discuss_query(store: &Store, name: &'static str) -> Result<Value, ()> {
     let operation = discuss_context_operation(name).ok_or(())?;
     store
         .query_global(GlobalUnit::DiscussCatalog, name, |requests| async move {
@@ -406,7 +406,7 @@ pub(crate) async fn stored_discuss_query(store: &SharedProjects, name: &'static 
 }
 
 /// The project's linked phase sets, as the store holds them until a Workshop or project change.
-pub(crate) async fn stored_linked_sets(store: &SharedProjects, project_id: &str) -> Result<Vec<LinkedStageSet>, ()> {
+pub(crate) async fn stored_linked_sets(store: &Store, project_id: &str) -> Result<Vec<LinkedStageSet>, ()> {
     store
         .query(Scope::Project, project_id, "linked-stages", |requests| {
             let project_id = project_id.to_owned();
@@ -431,11 +431,7 @@ fn room_key(room: WorkshopRoom) -> &'static str {
 }
 
 /// The project's Workshop links for one room, as the store holds them until a Workshop or project change.
-pub(crate) async fn stored_room_links(
-    store: &SharedProjects,
-    project_id: &str,
-    room: WorkshopRoom,
-) -> Result<Vec<LinkRow>, ()> {
+pub(crate) async fn stored_room_links(store: &Store, project_id: &str, room: WorkshopRoom) -> Result<Vec<LinkRow>, ()> {
     let key = ["links:", room_key(room)].concat();
     store
         .query(Scope::Project, project_id, &key, |requests| {
@@ -457,7 +453,7 @@ pub(crate) async fn stored_room_links(
 }
 
 /// One project's own workbooks, held by the store until that project changes.
-pub(crate) async fn stored_project_workbooks(store: &SharedProjects, project_id: &str) -> Result<Vec<Workbook>, ()> {
+pub(crate) async fn stored_project_workbooks(store: &Store, project_id: &str) -> Result<Vec<Workbook>, ()> {
     store
         .query(Scope::Project, project_id, "own", |requests| {
             let project_id = Some(project_id.to_owned());
@@ -478,7 +474,7 @@ pub(crate) async fn stored_project_workbooks(store: &SharedProjects, project_id:
 }
 
 /// The global workbooks, held once by the store until a change to what every project shares.
-pub(crate) async fn stored_global_workbooks(store: &SharedProjects) -> Result<Vec<Workbook>, ()> {
+pub(crate) async fn stored_global_workbooks(store: &Store) -> Result<Vec<Workbook>, ()> {
     store
         .query_global(GlobalUnit::Workbooks, "", |requests| async move {
             dispatch_list_workbooks(
@@ -521,7 +517,7 @@ pub(crate) struct DomainServices {
     pub(crate) machine_names: watch::Receiver<MachineNameSettings>,
     /// The shared store of projects, tickets, chat sessions and the user's own state; every surface reads them
     /// through it.
-    pub(crate) store: SharedProjects,
+    pub(crate) store: Store,
     subscribe: Arc<dyn Fn() -> broadcast::Receiver<YachBroadcast> + Send + Sync>,
 }
 
@@ -556,7 +552,7 @@ impl DomainServices {
             discuss: None,
             workshop: None,
             enclave: Some(hades::enclave::rootless_test_service(&runtime)),
-            store: SharedProjects::start(requests.clone(), runtime.clone(), broadcasts.subscribe(), None),
+            store: Store::start(requests.clone(), runtime.clone(), broadcasts.subscribe(), None),
             requests,
             runtime,
             roots: ProfileRoots::new(Default::default(), Default::default()),
@@ -591,7 +587,7 @@ impl UserInterfaceInputs {
     pub fn new(
         application: Arc<YachBackend>,
         discuss: DiscussBridge,
-        store: SharedProjects,
+        store: Store,
         peer_proof: watch::Receiver<Option<PeerProof>>,
         runtime_inputs: (
             Handle,

@@ -1,0 +1,278 @@
+import { ScrollView } from "std-widgets.slint";
+import { MobileTheme } from "../theme.slint";
+import { MobileLabels } from "../labels.slint";
+import {
+    ButtonStyle,
+    ChatMark,
+    LoadStatus,
+    Reason,
+    StageItem,
+} from "../components/types.slint";
+import { MobileButton } from "../components/buttons.slint";
+import {
+    ChatState,
+    EmptyLine,
+    ErrorLine,
+    LoadingLine,
+    OutcomeUnknownLine,
+} from "../components/status.slint";
+import { StageStrip } from "../components/stages.slint";
+
+export struct DashboardTicket {
+    id: string,
+    title: string,
+    has-chat: bool,
+    session-id: string,
+    stages: [StageItem],
+    chat-mark: ChatMark,
+    chat-reason: Reason,
+    subagent-count: int,
+}
+
+export struct DashboardGroup {
+    id: string,
+    name: string,
+    logo: image,
+    status: LoadStatus,
+    tickets: [DashboardTicket],
+}
+
+component DashboardTicketRow inherits Rectangle {
+    in property <DashboardTicket> ticket;
+    in property <length> viewport-top;
+    in property <length> viewport-height;
+    private property <string> session: root.ticket.has-chat ? root.ticket.session-id : "";
+    private property <bool> intersects: root.viewport-height > 0px && root.height > 0px
+        && root.absolute-position.y < root.viewport-top + root.viewport-height
+        && root.absolute-position.y + root.height > root.viewport-top;
+    callback visibility-changed(string, string, bool);
+    callback open-ticket();
+    callback open-chat();
+    init => { root.visibility-changed(root.ticket.id, root.session, root.intersects); }
+    changed intersects => { root.visibility-changed(root.ticket.id, root.session, root.intersects); }
+    changed ticket => { root.visibility-changed(root.ticket.id, root.session, root.intersects); }
+
+    min-height: 86px;
+    background: transparent;
+
+    HorizontalLayout {
+        padding-left: 5px;
+        padding-right: 5px;
+        spacing: 8px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 5px;
+
+            Rectangle {
+                min-height: MobileTheme.touch-target;
+                background: transparent;
+
+                Text {
+                    text: root.ticket.title;
+                    color: MobileTheme.foreground;
+                    font-family: MobileTheme.default-interface;
+                    font-size: 20px;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+
+                TouchArea {
+                    accessible-role: button;
+                    accessible-label: root.ticket.title;
+                    accessible-action-default => {
+                        if root.ticket.has-chat { root.open-chat(); }
+                        else { root.open-ticket(); }
+                    }
+                    clicked => {
+                        if root.ticket.has-chat { root.open-chat(); }
+                        else { root.open-ticket(); }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                StageStrip {
+                    stages: root.ticket.stages;
+                }
+
+                ChatState {
+                    mark: root.ticket.has-chat ? root.ticket.chat-mark : ChatMark.no-chat;
+                    reason: root.ticket.chat-reason;
+                    subagent-count: root.ticket.subagent-count;
+                }
+            }
+        }
+
+        MobileButton {
+            label: MobileLabels.dashboard-ticket;
+            style: ButtonStyle.outlined;
+            clicked => { root.open-ticket(); }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        width: parent.width;
+        height: 1px;
+        background: MobileTheme.edge;
+    }
+}
+
+export component DashboardView inherits Rectangle {
+    in property <image> avatar;
+    in property <LoadStatus> status: LoadStatus.loading;
+    in property <[DashboardGroup]> groups;
+    callback open-me();
+    callback open-project(string);
+    callback open-ticket(string, string);
+    callback open-chat(string, string, string);
+    callback retry();
+    callback retry-group(string);
+    callback row-visibility-changed(string, string, bool);
+
+    background: MobileTheme.canvas;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        Rectangle {
+            height: 88px;
+            background: MobileTheme.canvas;
+
+            HorizontalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+                spacing: 12px;
+
+                Text {
+                    text: MobileLabels.dashboard-title;
+                    color: MobileTheme.foreground;
+                    font-family: MobileTheme.default-heading;
+                    font-size: 36px;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+
+                Rectangle {
+                    width: MobileTheme.touch-target;
+                    height: MobileTheme.touch-target;
+                    border-radius: 22px;
+                    border-width: 1px;
+                    border-color: MobileTheme.blue;
+                    background: MobileTheme.floating;
+
+                    Image {
+                        source: root.avatar;
+                        image-fit: contain;
+                    }
+
+                    TouchArea {
+                        accessible-role: button;
+                        accessible-label: MobileLabels.me-title;
+                        accessible-action-default => { root.open-me(); }
+                        clicked => { root.open-me(); }
+                    }
+                }
+            }
+
+            Rectangle {
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: MobileTheme.edge;
+            }
+        }
+
+        viewport := ScrollView {
+            VerticalLayout {
+                padding: 24px;
+                spacing: 24px;
+                if root.status == LoadStatus.loading || root.status == LoadStatus.idle: LoadingLine {
+                    message: MobileLabels.dashboard-loading;
+                }
+                if root.status == LoadStatus.error-with-retry || root.status == LoadStatus.unavailable: ErrorLine {
+                    message: MobileLabels.dashboard-error;
+                    retry => { root.retry(); }
+                }
+                if root.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+                if root.status == LoadStatus.populated && root.groups.length == 0: EmptyLine {
+                    message: MobileLabels.dashboard-empty;
+                }
+                if root.status == LoadStatus.populated: VerticalLayout {
+                    spacing: 24px;
+                    for group in root.groups: VerticalLayout {
+                        spacing: 0px;
+
+                        Rectangle {
+                            min-height: 54px;
+                            background: MobileTheme.floating;
+                            border-radius: 4px;
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 14px;
+                                spacing: 10px;
+
+                                Image {
+                                    source: group.logo;
+                                    width: 34px;
+                                    height: 34px;
+                                    image-fit: contain;
+                                }
+
+                                Text {
+                                    text: group.name;
+                                    color: MobileTheme.foreground;
+                                    font-family: MobileTheme.default-heading;
+                                    font-size: 24px;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    text: "›";
+                                    color: MobileTheme.foreground;
+                                    font-size: 26px;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            TouchArea {
+                                accessible-role: button;
+                                accessible-label: group.name;
+                                accessible-action-default => { root.open-project(group.id); }
+                                clicked => { root.open-project(group.id); }
+                            }
+                        }
+
+                        if group.status == LoadStatus.loading || group.status == LoadStatus.idle: LoadingLine {
+                            message: MobileLabels.dashboard-loading;
+                        }
+                        if group.status == LoadStatus.error-with-retry || group.status == LoadStatus.unavailable: ErrorLine {
+                            message: MobileLabels.dashboard-error;
+                            retry => { root.retry-group(group.id); }
+                        }
+                        if group.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+                        if group.status == LoadStatus.populated && group.tickets.length == 0: EmptyLine {
+                            message: MobileLabels.dashboard-empty;
+                        }
+                        if group.status == LoadStatus.populated: VerticalLayout {
+                            for ticket in group.tickets: DashboardTicketRow {
+                                ticket: ticket;
+                                viewport-top: viewport.absolute-position.y;
+                                viewport-height: viewport.visible-height;
+                                visibility-changed(id, session, visible) => { root.row-visibility-changed(id, session, visible); }
+                                open-ticket => { root.open-ticket(group.id, ticket.id); }
+                                open-chat => { root.open-chat(group.id, ticket.id, ticket.session-id); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

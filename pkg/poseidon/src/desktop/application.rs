@@ -1,5 +1,4 @@
 use std::fs::{canonicalize, create_dir_all};
-use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
 use std::process::Command;
@@ -15,7 +14,7 @@ use aves::utils::buffers::DEFAULT_BUFFER_SIZE;
 use hades::app::{ProfileRoots, YachBackend, YachHarnessPlug, YachStartOptions};
 use hades::utils::credentials::{CredentialOwner, CredentialSupplyState};
 use hades::utils::pair::recover_pending_adoption;
-use hermes::{PeerProof, PipeBridge};
+use hermes::{PeerProof, PipeBridge, PipeHostServices};
 use zeus::UserInterfaceInputs;
 use zeus::app::{WindowRunOptions, WindowServices, run_yach_window};
 use zeus::labels::diagnostics;
@@ -106,24 +105,7 @@ impl Services {
 
         tracing::debug!("startup: backend started; starting bridges");
         let app = Arc::new(app);
-        let pipe = app
-            .machine_peer_services()
-            .map(|services| PipeBridge::new(&services));
-        let (proofs, peer_proof) = watch::channel(None);
-        if let Some(bridge) = &pipe {
-            let mut received = bridge.subscribe_proofs();
-            tokio::spawn(async move {
-                loop {
-                    match received.recv().await {
-                        Ok(proof) => {
-                            proofs.send_replace(Some(proof));
-                        }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                    }
-                }
-            });
-        }
+        // Construct the bridge and store before the pipe so host composition can share them.
         let bridges = Bridges::new(
             Arc::clone(&app),
             &Handle::current(),
@@ -134,6 +116,23 @@ impl Services {
             },
             discuss_stream_rx,
         );
+        let pipe = app.machine_peer_services().as_ref().map(PipeBridge::new);
+        if let Some(pipe) = &pipe
+            && let Err(error) = pipe.install_user_host(PipeHostServices {
+                auth: app.auth_sudo_service(),
+                project: app.project_sudo_service(),
+                ticket: app.ticket_sudo_service(),
+                reviews: app.reviews_sudo_service(),
+                requests: app.harness_connection().bus_requests.clone(),
+                admission: app.subscribe_admission_changes(),
+                bridge: bridges.discuss(),
+                store: bridges.store(),
+                roots: roots.clone(),
+            })
+        {
+            tracing::error!(%error, "Could not install peer pipe host");
+        }
+        let peer_proof = forward_peer_proofs(pipe.as_ref());
         bridges.store().follow_models(roots.cache_dir());
         hades::utils::acp_registry::start(roots.cache_dir());
         Ok(Some(Self {
@@ -173,6 +172,27 @@ impl Services {
         self.bridges.shutdown().await;
         result
     }
+}
+
+/// Keeps proof handling independent of application-frame host composition.
+fn forward_peer_proofs(bridge: Option<&PipeBridge>) -> watch::Receiver<Option<PeerProof>> {
+    let (proofs, peer_proof) = watch::channel(None);
+    let Some(bridge) = bridge else {
+        return peer_proof;
+    };
+    let mut received = bridge.subscribe_proofs();
+    tokio::spawn(async move {
+        loop {
+            match received.recv().await {
+                Ok(proof) => {
+                    proofs.send_replace(Some(proof));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+    peer_proof
 }
 
 pub struct YachApplication {

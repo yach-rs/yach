@@ -23,6 +23,7 @@ pub use messages::{
     dispatch_list_review_schemas, dispatch_list_reviews, dispatch_read_review, dispatch_save_review_schema,
     review_operation_descriptors_with_root_error,
 };
+pub use messages::{ReviewReadOutput, ReviewsListedOutput};
 pub use types::{
     AdoptedReviewTask, Decision, DecisionKind, EffectiveState, Finding, FindingDetail, FindingDraft, FindingId, Review,
     ReviewActor, ReviewDetail, ReviewError, ReviewField, ReviewFieldKind, ReviewFieldValue, ReviewFinalizationMessage,

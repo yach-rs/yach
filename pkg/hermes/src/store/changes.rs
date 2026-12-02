@@ -1,0 +1,227 @@
+//! Applying the bus broadcasts: each one marks or re-reads only the unit it names.
+
+use std::collections::HashSet;
+
+use aves::flow::FlowBroadcast;
+use corv::DiscussBroadcast;
+use hades::documents::DocumentsBroadcast;
+use hades::gate::GateBroadcast;
+use hades::project::ProjectBroadcast;
+use hades::reviews::ReviewBroadcast;
+use hades::tasks::TaskBroadcast;
+use hades::ticket::{EntryStatus, SequenceDefinition, TicketBroadcast, TicketId, TicketState};
+use hades::user::UserBroadcast;
+use hades::utils::events::YachBroadcast;
+use hades::workshop::WorkshopBroadcast;
+
+use super::reads::read_orders;
+use super::types::{FLOWS_KEY, GlobalUnit, Scope, State, Store, StoreChange, orders};
+
+impl Store {
+    /// Re-reads only the unit a broadcast names.
+    pub(super) fn apply(&self, event: YachBroadcast) {
+        if !matches!(event, YachBroadcast::Ticket(TicketBroadcast::BuildRunChanged { .. }))
+            && matches!(
+                event,
+                YachBroadcast::Project(_) | YachBroadcast::Ticket(_) | YachBroadcast::Discuss(_)
+            )
+        {
+            Self::mark_queries(&mut self.state(), Scope::Sessions, None);
+            self.announce(StoreChange::Sessions);
+            self.refresh_recipients();
+        }
+        self.apply_user(&event);
+        self.apply_machine(&event);
+        let changed_run = match &event {
+            YachBroadcast::Ticket(TicketBroadcast::BuildRunChanged { run_id, .. }) => Some(*run_id),
+            _ => None,
+        };
+        self.apply_event(event);
+        // The row is marked stale first, so followers who ask again read the run's current state.
+        if let Some(run_id) = changed_run {
+            self.inner.live.end(run_id);
+        }
+    }
+
+    /// Marks the machine-wide units a broadcast concerns. Nothing is read until a view asks again.
+    pub(super) fn apply_machine(&self, event: &YachBroadcast) {
+        match event {
+            YachBroadcast::Machine(_) => self.invalidate_global(GlobalUnit::Machine),
+            YachBroadcast::Enclave(_) => self.invalidate_global(GlobalUnit::Enclave),
+            // The certified machines are read for the user's public id, which the profile carries.
+            YachBroadcast::User(UserBroadcast::StateChanged) => {
+                self.invalidate_global(GlobalUnit::Enclave);
+                self.invalidate_global(GlobalUnit::PersonalChain);
+            }
+            YachBroadcast::Coordination(_) => {
+                self.invalidate_global(GlobalUnit::PersonalChain);
+                self.invalidate_global(GlobalUnit::Sharing);
+            }
+            YachBroadcast::Project(ProjectBroadcast::ProjectChanged { .. }) => {
+                self.invalidate_global(GlobalUnit::Sharing);
+            }
+            YachBroadcast::Flow(
+                FlowBroadcast::ExecutionStatusChanged { .. }
+                | FlowBroadcast::Started { .. }
+                | FlowBroadcast::Aborted { .. },
+            ) => self.invalidate_global(GlobalUnit::Executions),
+            YachBroadcast::Discuss(
+                DiscussBroadcast::CatalogChanged
+                | DiscussBroadcast::ProviderRuntimeChanged { .. }
+                | DiscussBroadcast::ProviderRemoved { .. },
+            ) => self.invalidate_global(GlobalUnit::DiscussCatalog),
+            _ => {}
+        }
+    }
+
+    /// Marks and re-reads the unit one broadcast names.
+    pub(super) fn apply_event(&self, event: YachBroadcast) {
+        match event {
+            YachBroadcast::Ticket(TicketBroadcast::BuildRunChanged {
+                ticket_id: Some(ticket_id),
+                ..
+            }) => {
+                let needs_refresh = self.state().tickets.get(&ticket_id).is_none_or(|slot| {
+                    slot.ticket.as_ref().is_none_or(|stored| {
+                        let ticket = &stored.view.ticket;
+                        ticket.state != TicketState::Active
+                            || !ticket.entries.iter().any(|entry| {
+                                entry.stage_number == ticket.current_stage
+                                    && entry.status == EntryStatus::Running
+                                    && matches!(entry.definition, SequenceDefinition::Stage { .. })
+                            })
+                    })
+                });
+                self.invalidate_ticket_queries(ticket_id.clone());
+                if needs_refresh {
+                    self.refresh_ticket(ticket_id);
+                }
+            }
+            YachBroadcast::Task(TaskBroadcast::TasksChanged { ticket_id })
+            | YachBroadcast::Documents(DocumentsBroadcast::DocumentsChanged { ticket_id })
+            | YachBroadcast::Reviews(ReviewBroadcast::ReviewsChanged { ticket_id }) => {
+                self.invalidate_ticket_queries(ticket_id);
+            }
+            YachBroadcast::Workshop(
+                WorkshopBroadcast::Trials | WorkshopBroadcast::Suggestions | WorkshopBroadcast::Drafts,
+            ) => {
+                self.invalidate_global(GlobalUnit::Workshop);
+            }
+            YachBroadcast::Gate(GateBroadcast::PoliciesChanged) => self.invalidate_global(GlobalUnit::Policies),
+            YachBroadcast::Workshop(WorkshopBroadcast::Permissions) => self.invalidate_global(GlobalUnit::Permissions),
+            YachBroadcast::Task(TaskBroadcast::SchemasChanged) => self.invalidate_global(GlobalUnit::TaskSchemas),
+            YachBroadcast::Reviews(ReviewBroadcast::SchemasChanged) => {
+                self.invalidate_global(GlobalUnit::ReviewSchemas)
+            }
+            YachBroadcast::Workshop(WorkshopBroadcast::Work | WorkshopBroadcast::Links) => {
+                self.invalidate_global(GlobalUnit::Workshop);
+                let projects = {
+                    let mut state = self.state();
+                    let projects = state
+                        .queries
+                        .keys()
+                        .filter_map(|(_, scope, id, _)| (*scope == Scope::Project).then_some(id.clone()))
+                        .collect::<HashSet<_>>();
+                    Self::mark_queries(&mut state, Scope::Project, None);
+                    projects
+                };
+                for project in projects {
+                    self.announce(StoreChange::Project(project));
+                }
+            }
+            // These name no project or ticket, so every held answer may be stale.
+            YachBroadcast::Documents(DocumentsBroadcast::WorkbookCatalogChanged) | YachBroadcast::Coordination(_) => {
+                self.mark_all_queries();
+            }
+            // Only the flow lists depend on the definitions, so nothing else is touched.
+            YachBroadcast::Flow(FlowBroadcast::DefinitionChanged { .. }) => self.mark_key(FLOWS_KEY),
+            YachBroadcast::Project(ProjectBroadcast::ProjectCreated { .. }) => self.refresh(),
+            YachBroadcast::Project(
+                ProjectBroadcast::ProjectChanged { project_id } | ProjectBroadcast::ProjectRenamed { project_id, .. },
+            ) => {
+                self.refresh();
+                // An empty project names what every project shares, such as a global workbook.
+                if project_id.is_empty() {
+                    self.mark_all_queries();
+                }
+                self.mark_project_stale(&project_id);
+                self.refresh_tickets_where(|ticket| ticket.view.ticket.project_id.0 == project_id);
+            }
+            YachBroadcast::Project(ProjectBroadcast::MachineTrustConfirmed) => {
+                self.invalidate_global(GlobalUnit::Machine);
+            }
+            YachBroadcast::Project(ProjectBroadcast::MachineRemovalCompleted { .. }) => {
+                self.invalidate_global(GlobalUnit::Machine);
+                self.mark_projects_stale();
+            }
+            YachBroadcast::Project(ProjectBroadcast::GlobalCanvasChanged) => self.mark_projects_stale(),
+            YachBroadcast::Ticket(
+                TicketBroadcast::TicketCreated { ticket_id, .. } | TicketBroadcast::TicketChanged { ticket_id },
+            ) => self.read_ticket(ticket_id, true),
+            YachBroadcast::Project(ProjectBroadcast::TicketOrderChanged { project_id }) => {
+                self.read(project_id, orders, read_orders);
+            }
+            YachBroadcast::Ticket(TicketBroadcast::SessionChanged { session_id }) => {
+                self.refresh_tickets_where(|ticket| {
+                    ticket
+                        .view
+                        .ticket
+                        .entries
+                        .iter()
+                        .any(|entry| entry.session_id == Some(session_id))
+                });
+            }
+            // A publication outcome may change any ticket and the publication facts the Workshop shows.
+            YachBroadcast::Publishing(_) => {
+                self.refresh_tickets_where(|_| true);
+                self.invalidate_global(GlobalUnit::Workshop);
+            }
+            YachBroadcast::Gate(
+                GateBroadcast::DecisionRecorded { ticket_id, .. }
+                | GateBroadcast::VoteRecorded { ticket_id, .. }
+                | GateBroadcast::EvaluationChanged { ticket_id, .. },
+            ) => self.read_ticket(TicketId(ticket_id), true),
+            _ => {}
+        }
+    }
+
+    /// Marks one project's context, facts and landings stale and announces it, so the interfaces showing the
+    /// project ask for them again; nothing is read for a project nobody asks about.
+    pub(super) fn mark_project_stale(&self, project_id: &str) {
+        if Self::mark_stale(&mut self.state(), project_id) {
+            self.announce(StoreChange::Project(project_id.to_owned()));
+        }
+    }
+
+    pub(super) fn mark_projects_stale(&self) {
+        let ids = {
+            let mut state = self.state();
+            let ids = state.contexts.keys().cloned().collect::<Vec<_>>();
+            for id in &ids {
+                Self::mark_stale(&mut state, id);
+            }
+            ids
+        };
+        for id in ids {
+            self.announce(StoreChange::Project(id));
+        }
+    }
+
+    /// Returns whether the store holds the project.
+    pub(super) fn mark_stale(state: &mut State, project_id: &str) -> bool {
+        Self::mark_queries(state, Scope::Project, Some(project_id));
+        if let Some(slot) = state.facts.get_mut(project_id) {
+            slot.stale = true;
+        }
+        if let Some(slot) = state.landings.get_mut(project_id) {
+            slot.stale = true;
+        }
+        match state.contexts.get_mut(project_id) {
+            Some(slot) => {
+                slot.stale = true;
+                true
+            }
+            None => false,
+        }
+    }
+}

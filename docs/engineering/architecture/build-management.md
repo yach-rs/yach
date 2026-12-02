@@ -14,7 +14,7 @@ references:
   - pkg/hades/src/ticket/types.rs
   - pkg/hades/src/project/build_remote.rs
   - pkg/migrations/0108_build_runs.sql
-  - pkg/hermes/src/projects/builds.rs
+  - pkg/hermes/src/store/builds.rs
   - pkg/zeus/src/chat/builds_rail.rs
   - pkg/zeus/src/workshop/mod.rs
   - pkg/zeus/src/workshop/builds_room.rs
@@ -94,7 +94,7 @@ Changing the setting changes where later reads look, so older logs can detach fr
 
 **Not the execution parent.** The default `.tmp/build` folder sits under the run's workspace. For an execution stage that workspace is `<parent>/<execution_id>`, so its logs are removed with that directory during cleanup. The managed parent (`execution_workspace.parent`, default `<data>/flows/executions`) only chooses where new execution directories are created. It takes effect at the next startup and does not move existing logs. Rules: [takeoff, landing and worktrees](../concepts/takeoff-landing-jj-git-worktrees.md#managed-execution-parent).
 
-Hermes (`pkg/hermes/src/projects/builds.rs`) owns the feed. `build_run` returns `Finished { run, logs }`, with logs read once and held, or `Running { run, logs }`, a `watch::Receiver` that ends when the run changes. Each stream keeps the last 256 KiB (`LOG_LIMIT`).
+Hermes (`pkg/hermes/src/store/builds.rs`) owns the feed. `build_run` returns `Finished { run, logs }`, with logs read once and held, or `Running { run, logs }`, a `watch::Receiver` that ends when the run changes. Each stream keeps the last 256 KiB (`LOG_LIMIT`).
 
 A watcher per run watches the log folder and reacts only to Create, Modify and Remove events on its two files. It exits when the last receiver drops. After a watcher failure, retries use a one-second interval (`WATCH_RETRY`). If construction fails, the stream ends and the rail may restart it at once.
 

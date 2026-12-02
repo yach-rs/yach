@@ -13,7 +13,7 @@ use crate::terminal::TerminalPage;
 use crate::workshop::{WorkbookSegment, WorkshopDestination, WorkshopPage, WorkshopPageEvent};
 use hades::ticket::{ProjectId, Ticket};
 use hades::user::{UserState, WorkshopRoom};
-use hermes::Scope;
+use hermes::{Scope, shared};
 use {
     crate::project::page::ProjectView, crate::project::page::ProjectViewEvent, crate::ticket::TicketPage,
     crate::ticket::TicketPageEvent,
@@ -300,13 +300,10 @@ impl YachUserInterface {
             .unwrap_or_default();
         let runtime = domains.runtime.clone();
         let task = runtime.spawn(async move {
-            let sessions = domains
-                .store
-                .query(Scope::Sessions, "", "", |requests| async move {
-                    corv::dispatch_list_sessions(&requests, corv::ListSessionsInput {}).await
-                })
+            let sessions = shared::sessions()
+                .ask(&domains.store)
                 .await
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| error.map(|error| error.to_string()).unwrap_or_default())?;
             // Never reopen a chat that belongs to an archived ticket.
             let archived = domains
                 .store

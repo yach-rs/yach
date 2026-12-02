@@ -1,0 +1,341 @@
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { MobileTheme } from "../theme.slint";
+import { MobileLabels } from "../labels.slint";
+import {
+    ButtonStyle,
+    ChatMark,
+    LoadStatus,
+    MobileRow,
+    Reason,
+} from "../components/types.slint";
+import { MobileButton } from "../components/buttons.slint";
+import { SectionHeading, SharedRow } from "../components/rows.slint";
+import {
+    ChatState,
+    EmptyLine,
+    ErrorLine,
+    LoadingLine,
+    OutcomeUnknownLine,
+} from "../components/status.slint";
+import { Sheet } from "../components/sheets.slint";
+
+export enum ProjectSection { project, needs-you, in-flight, folder, routine, manage }
+
+export struct ProjectTicketRow { id: string, row: MobileRow }
+export struct ProjectChatRow { session-id: string, name: string, mark: ChatMark, subagent-count: int, reason: Reason }
+export struct ProjectSectionState { status: LoadStatus, error: string }
+export struct ProjectViewModel {
+    status: ProjectSectionState,
+    name: string,
+    logo: image,
+    path: string,
+    branch: string,
+    needs-you: ProjectSectionState,
+    needs-you-rows: [ProjectTicketRow],
+    in-flight: ProjectSectionState,
+    in-flight-rows: [ProjectTicketRow],
+    folder: ProjectSectionState,
+    folder-rows: [MobileRow],
+    routine: ProjectSectionState,
+    routine-rows: [MobileRow],
+    manage: ProjectSectionState,
+    chats: [ProjectChatRow],
+    new-ticket-enabled: bool,
+    new-ticket-reason: string,
+    create-status: LoadStatus,
+    create-message: string,
+}
+
+component SectionStatus inherits VerticalLayout {
+    in property <ProjectSectionState> state;
+    in property <bool> empty;
+    in property <string> empty-message;
+    in property <string> error-message;
+    callback retry();
+    if root.state.status == LoadStatus.idle || root.state.status == LoadStatus.loading: LoadingLine { }
+    if root.state.status == LoadStatus.error-with-retry || root.state.status == LoadStatus.unavailable: ErrorLine {
+        message: root.state.error == "" ? root.error-message : root.state.error;
+        retry => { root.retry(); }
+    }
+    if root.state.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+    if root.state.status == LoadStatus.populated && root.empty: EmptyLine {
+        message: root.empty-message;
+    }
+}
+
+export component ProjectView inherits Rectangle {
+    in property <ProjectViewModel> model;
+    callback back();
+    callback open-ticket(string);
+    callback open-chat(string);
+    callback row-visibility-changed(string, string, bool);
+    callback retry(ProjectSection);
+    callback new-ticket(string, string);
+    private property <bool> prompt-open: false;
+    private property <string> title-value;
+    private property <string> instruction-value;
+    background: MobileTheme.canvas;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        HorizontalLayout {
+            padding: 16px;
+            spacing: 8px;
+
+            MobileButton {
+                label: MobileLabels.common-back;
+                style: ButtonStyle.quiet;
+                clicked => { root.back(); }
+            }
+
+            Image {
+                source: root.model.logo;
+                width: 36px;
+                height: 36px;
+                image-fit: contain;
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+
+                Text {
+                    text: root.model.name;
+                    color: MobileTheme.foreground;
+                    font-family: MobileTheme.default-heading;
+                    font-size: 20px;
+                    overflow: elide;
+                }
+
+                Text {
+                    text: root.model.path + (root.model.branch == "" ? "" : " · " + root.model.branch);
+                    color: MobileTheme.muted;
+                    font-family: MobileTheme.default-code;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+            }
+
+            MobileButton {
+                label: MobileLabels.project-new-ticket;
+                style: ButtonStyle.filled;
+                enabled: root.model.new-ticket-enabled;
+                reason: root.model.new-ticket-reason;
+                clicked => { root.prompt-open = true; }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: MobileTheme.edge;
+        }
+
+        project-scroll := ScrollView {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 16px;
+                if root.model.status.status != LoadStatus.populated: SectionStatus {
+                    state: root.model.status;
+                    error-message: MobileLabels.project-error;
+                    retry => { root.retry(ProjectSection.project); }
+                }
+                if root.model.create-status == LoadStatus.loading: LoadingLine { }
+                if root.model.create-status == LoadStatus.populated && root.model.create-message != "": Text {
+                    text: root.model.create-message;
+                    color: MobileTheme.foreground;
+                    font-family: MobileTheme.default-interface;
+                    wrap: word-wrap;
+                }
+                if root.model.create-status == LoadStatus.error-with-retry || root.model.create-status == LoadStatus.unavailable: Text {
+                    text: root.model.create-message == "" ? MobileLabels.project-create-error : root.model.create-message;
+                    color: MobileTheme.failed;
+                    font-family: MobileTheme.default-interface;
+                    wrap: word-wrap;
+                }
+                if root.model.create-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+
+                SectionHeading {
+                    title: MobileLabels.project-needs-you;
+                }
+
+                SectionStatus {
+                    state: root.model.needs-you;
+                    empty: root.model.needs-you-rows.length == 0;
+                    empty-message: MobileLabels.project-empty;
+                    error-message: MobileLabels.project-needs-you-error;
+                    retry => { root.retry(ProjectSection.needs-you); }
+                }
+
+                if root.model.needs-you.status == LoadStatus.populated: VerticalLayout {
+                    for item in root.model.needs-you-rows: SharedRow {
+                        item: item.row;
+                        opened => { root.open-ticket(item.id); }
+                    }
+                }
+                SectionHeading {
+                    title: MobileLabels.project-in-flight;
+                }
+
+                SectionStatus {
+                    state: root.model.in-flight;
+                    empty: root.model.in-flight-rows.length == 0;
+                    empty-message: MobileLabels.project-empty;
+                    error-message: MobileLabels.project-in-flight-error;
+                    retry => { root.retry(ProjectSection.in-flight); }
+                }
+
+                if root.model.in-flight.status == LoadStatus.populated: VerticalLayout {
+                    for item in root.model.in-flight-rows: SharedRow {
+                        item: item.row;
+                        opened => { root.open-ticket(item.id); }
+                    }
+                }
+                SectionHeading {
+                    title: MobileLabels.project-this-folder;
+                }
+
+                SectionStatus {
+                    state: root.model.folder;
+                    empty: root.model.folder-rows.length == 0;
+                    empty-message: MobileLabels.project-empty;
+                    error-message: MobileLabels.project-folder-error;
+                    retry => { root.retry(ProjectSection.folder); }
+                }
+
+                if root.model.folder.status == LoadStatus.populated: VerticalLayout {
+                    for item in root.model.folder-rows: SharedRow {
+                        item: item;
+                    }
+                }
+                SectionHeading {
+                    title: MobileLabels.project-next-routine;
+                }
+
+                SectionStatus {
+                    state: root.model.routine;
+                    empty: root.model.routine-rows.length == 0;
+                    empty-message: MobileLabels.project-no-routine;
+                    error-message: MobileLabels.project-routine-error;
+                    retry => { root.retry(ProjectSection.routine); }
+                }
+
+                if root.model.routine.status == LoadStatus.populated: VerticalLayout {
+                    for item in root.model.routine-rows: SharedRow {
+                        item: item;
+                    }
+                }
+                SectionHeading {
+                    title: MobileLabels.project-manage;
+                }
+
+                SectionStatus {
+                    state: root.model.manage;
+                    empty: root.model.chats.length == 0;
+                    empty-message: MobileLabels.project-no-chats;
+                    error-message: MobileLabels.project-manage-error;
+                    retry => { root.retry(ProjectSection.manage); }
+                }
+
+                if root.model.manage.status == LoadStatus.populated: VerticalLayout {
+                    for chat in root.model.chats: Rectangle {
+                        property <string> session-id: chat.session-id;
+                        property <bool> intersects: self.height > 0px && project-scroll.visible-height > 0px
+                            && self.absolute-position.y < project-scroll.absolute-position.y + project-scroll.visible-height
+                            && self.absolute-position.y + self.height > project-scroll.absolute-position.y;
+                        init => { root.row-visibility-changed("", self.session-id, self.intersects); }
+                        changed intersects => { root.row-visibility-changed("", self.session-id, self.intersects); }
+                        changed session-id => { root.row-visibility-changed("", self.session-id, self.intersects); }
+                        min-height: 56px;
+                        background: transparent;
+
+                        Rectangle {
+                            y: parent.height - 1px;
+                            width: parent.width;
+                            height: 1px;
+                            background: MobileTheme.edge;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 3px;
+
+                                Text {
+                                    text: chat.name;
+                                    color: MobileTheme.foreground;
+                                    font-family: MobileTheme.default-interface;
+                                    overflow: elide;
+                                }
+
+                                ChatState {
+                                    mark: chat.mark;
+                                    subagent-count: chat.subagent-count;
+                                    reason: chat.reason;
+                                }
+                            }
+
+                            Text {
+                                text: "›";
+                                color: MobileTheme.muted;
+                                font-size: 22px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        TouchArea {
+                            clicked => { root.open-chat(chat.session-id); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.prompt-open: Sheet {
+        x: 16px;
+        y: 80px;
+        width: parent.width - 32px;
+        title: MobileLabels.project-new-ticket-prompt;
+
+        Text {
+            text: MobileLabels.project-ticket-title;
+            color: MobileTheme.foreground;
+            font-family: MobileTheme.default-interface;
+        }
+
+        LineEdit {
+            text <=> root.title-value;
+        }
+
+        Text {
+            text: MobileLabels.project-work-instruction;
+            color: MobileTheme.foreground;
+            font-family: MobileTheme.default-interface;
+        }
+
+        LineEdit {
+            text <=> root.instruction-value;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            MobileButton {
+                label: MobileLabels.common-cancel;
+                clicked => { root.prompt-open = false; }
+            }
+
+            MobileButton {
+                label: MobileLabels.project-new-ticket;
+                enabled: root.title-value != "" && root.model.create-status != LoadStatus.loading;
+                clicked => { root.new-ticket(root.title-value, root.instruction-value); root.prompt-open = false; }
+            }
+        }
+    }
+}

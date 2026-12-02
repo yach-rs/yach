@@ -5,7 +5,7 @@ use crate::labels::{
     chat as labels, reviews as reviews_labels, tickets_commands as command_labels, tickets_ui as ticket_labels,
     workshop as workshop_labels,
 };
-use crate::ticket::commands::{gate_controls, stage_run};
+use crate::ticket::commands::gate_controls;
 use corv::DiscussSessionId;
 use gpui::{Anchor, AnyElement, Context, Div, IntoElement, ParentElement as _, div, prelude::*, px};
 use gpui_kit::component::{
@@ -13,6 +13,7 @@ use gpui_kit::component::{
     popover::Popover,
 };
 use hades::ticket::{ApproveStageInput, ProjectId, SequenceDefinition, TicketId, TicketReadView, TicketState};
+use hermes::stage_run;
 
 impl ChatPage {
     /// The session's project and ticket for the about bar: plain link-back icons, always present and

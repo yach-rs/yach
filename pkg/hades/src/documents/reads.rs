@@ -69,7 +69,8 @@ impl DocumentsActor {
         let mut rows = connection
             .query(DOCUMENT, (ticket_id.0.as_str(), id.as_str()))
             .await?;
-        rows.next().await?.ok_or(DocumentsError::DocumentNotFound)?;
+        let row = rows.next().await?.ok_or(DocumentsError::DocumentNotFound)?;
+        let content_type = serde_json::from_str(&row.get::<String>(0)?)?;
         drop(rows);
         let mut rows = connection.query(VERSIONS, (id.as_str(),)).await?;
         let mut versions = Vec::new();
@@ -84,7 +85,7 @@ impl DocumentsActor {
                 size_estimate: row.get(6)?,
             });
         }
-        Ok(TicketDocument { versions })
+        Ok(TicketDocument { content_type, versions })
     }
 
     pub(super) async fn read_ticket_document_versions(

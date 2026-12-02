@@ -1,7 +1,6 @@
 //! Registered user decisions on the authoritative current ticket stage.
 
 use aves::flow::FlowExecutionId;
-use corv::{UnarchiveSessionInput, dispatch_unarchive_session};
 use gpui::{Context, Div, Window};
 use gpui_kit::component::{WindowExt, button::ButtonVariant};
 use linkme::distributed_slice;
@@ -13,23 +12,18 @@ use crate::labels::project_view::ticket_share as share_labels;
 use crate::labels::tickets_commands as labels;
 use crate::settings::store::Workspace;
 use crate::ticket::begin_messaging_review;
-use hades::gate::{CastUserVoteInput, OverrideGateInput, StageRunBasis, VoteDecision};
-use hades::project::{
-    GetProjectCanvasContextInput, ListSonyaScopeSessionsInput, SonyaScope, dispatch_get_project_canvas_context,
-    dispatch_list_sonya_scope_sessions,
-};
+use hades::gate::{CastUserVoteInput, OverrideGateInput, VoteDecision};
+use hades::project::{GetProjectCanvasContextInput, SonyaScope, dispatch_get_project_canvas_context};
 use hades::ticket::{
     ApprovalBehavior, ApproveStageInput, ArchiveTicketInput, CancelTicketInput, CloseReason, CurrentGateTargetInput,
-    EntryStatus, LaunchCurrentStageInput, ListTicketSessionsInput, ProjectId, RequestMessagingApprovalInput,
-    RerunMergeBackInput, ResolveMergeBackSessionInput, RetryReviewInput, ReviewPurpose, ReviewStatus,
-    SequenceDefinition, SetTakeoffOverrideInput, SetUpcomingStagesInput, TicketDetail, TicketEntry, TicketError,
-    TicketId, TicketReadView, TicketState, UpcomingStageEntry, dispatch_current_gate_target,
-    dispatch_launch_current_stage, dispatch_list_ticket_sessions, dispatch_request_messaging_approval,
-    dispatch_retry_review, dispatch_set_upcoming_stages,
+    EntryStatus, LaunchCurrentStageInput, ProjectId, RequestMessagingApprovalInput, RerunMergeBackInput,
+    ResolveMergeBackSessionInput, RetryReviewInput, ReviewPurpose, ReviewStatus, SequenceDefinition,
+    SetTakeoffOverrideInput, TicketDetail, TicketError, TicketId, TicketReadView, TicketState,
+    dispatch_current_gate_target, dispatch_launch_current_stage, dispatch_request_messaging_approval,
+    dispatch_retry_review,
 };
 
-use hades::workshop::{GetJustDoItSetInput, dispatch_get_just_do_it_set};
-use hermes::Scope;
+use hermes::{ReopenError, approvable, shared, stage_run};
 
 use {
     crate::commands::COMMANDS, crate::commands::Command, crate::commands::CommandContext,
@@ -221,16 +215,6 @@ fn available_in_ticket(
         && matches!(context, CommandContext::Ticket { gate_controls: Some(controls), .. } if enabled(*controls))
 }
 
-pub(crate) fn stage_run(entry: &TicketEntry) -> Option<StageRunBasis> {
-    match &entry.definition {
-        SequenceDefinition::Stage { .. } => Some(StageRunBasis::Execution {
-            flow_id: entry.child_flow_id?,
-            execution_id: entry.execution_id?,
-        }),
-        SequenceDefinition::Publication { .. } => None,
-    }
-}
-
 pub(crate) fn gate_controls(detail: &TicketDetail) -> GateControls {
     let ticket = &detail.view.ticket;
     let current = ticket
@@ -243,7 +227,6 @@ pub(crate) fn gate_controls(detail: &TicketDetail) -> GateControls {
     let gate = current
         .and_then(|index| detail.view.gates.get(index))
         .and_then(Option::as_ref);
-    let ready_gate = gate.is_some_and(|gate| gate.flow_completed || gate.approvable_now);
     let behavior = detail
         .stages
         .as_ref()
@@ -253,13 +236,7 @@ pub(crate) fn gate_controls(detail: &TicketDetail) -> GateControls {
                 .find(|stage| stage.stage_number == ticket.current_stage)
         })
         .and_then(|stage| stage.approval_behavior);
-    let ready = ready_gate || behavior == Some(ApprovalBehavior::Override);
-    let approve_enabled = active
-        && ready
-        && stage.is_some_and(|entry| match stage_run(entry) {
-            Some(StageRunBasis::Execution { .. }) => entry.status == EntryStatus::Running,
-            None => false,
-        });
+    let approve_enabled = approvable(detail);
     let (reopen, archive, cancel) = match &ticket.state {
         TicketState::Closed { reason } => (
             true,
@@ -862,68 +839,15 @@ pub(crate) fn reopen(shell: &mut YachUserInterface, ticket_id: TicketId, cx: &mu
         return;
     };
     shell.gate_command_message = None;
-    let requests = domains.requests.clone();
     let store = domains.store.clone();
     let task = domains.runtime.spawn(async move {
-        // The reopened phase is the built-in Just do it set's phase.
-        let stage = dispatch_get_just_do_it_set(&requests, GetJustDoItSetInput {})
+        store
+            .reopen_ticket(ticket_id)
             .await
-            .map_err(|_| labels::REOPEN_NO_PROVIDER)?
-            .set
-            .stages
-            .into_iter()
-            .next()
-            .ok_or(labels::REOPEN_FAILED)?;
-        // A fresh read: the new phase's number must not rest on a held ticket.
-        let detail = store
-            .fresh_ticket_detail(&ticket_id)
-            .await
-            .map_err(|_| labels::REOPEN_FAILED)?;
-        let from_stage = detail
-            .view
-            .ticket
-            .entries
-            .last()
-            .map_or(1, |entry| entry.stage_number.saturating_add(1));
-        let stage = SequenceDefinition::Stage { stage: Box::new(stage) };
-        let sessions = dispatch_list_ticket_sessions(
-            &requests,
-            ListTicketSessionsInput {
-                ticket_id: ticket_id.clone(),
-            },
-        )
-        .await;
-        dispatch_set_upcoming_stages(
-            &requests,
-            SetUpcomingStagesInput {
-                ticket_id,
-                from_stage,
-                entries: vec![UpcomingStageEntry {
-                    origin: None,
-                    definition: stage,
-                }],
-                expected_revision: None,
-            },
-        )
-        .await
-        .map_err(|_| labels::REOPEN_FAILED)?;
-        tokio::spawn(async move {
-            let sessions = match sessions {
-                Ok(listed) => listed.session_ids,
-                Err(error) => {
-                    tracing::warn!(%error, "Could not list the reopened ticket's sessions");
-                    return;
-                }
-            };
-            for id in sessions {
-                if let Err(error) =
-                    dispatch_unarchive_session(&requests, UnarchiveSessionInput { discuss_session_id: id }).await
-                {
-                    tracing::warn!(%error, %id, "Provider session unarchive failed");
-                }
-            }
-        });
-        Ok(())
+            .map_err(|error| match error {
+                ReopenError::NoProvider => labels::REOPEN_NO_PROVIDER,
+                ReopenError::Failed => labels::REOPEN_FAILED,
+            })
     });
     cx.spawn(async move |shell, cx| {
         let result = task.await.unwrap_or(Err(labels::REOPEN_FAILED));
@@ -1154,11 +1078,8 @@ impl OpenReconciliationCommand {
         let active_ticket = ticket_id.clone();
         let runtime = domains.runtime.clone();
         let task = runtime.spawn(async move {
-            domains
-                .store
-                .query(Scope::Sessions, "", "", |requests| async move {
-                    dispatch_list_sonya_scope_sessions(&requests, ListSonyaScopeSessionsInput {}).await
-                })
+            shared::scopes()
+                .ask(&domains.store)
                 .await
                 .map_err(|_| labels::RECONCILIATION_UNAVAILABLE)?
                 .sessions

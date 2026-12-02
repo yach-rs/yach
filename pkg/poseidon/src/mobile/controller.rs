@@ -1,28 +1,35 @@
-//! Connects the mobile presentation to pairing and connectivity proof.
+//! Starts the phone: boot, pairing, connectivity proof and host selection around Uranus's views.
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use aves::auth::MachineIssuerId;
-use hades::utils::pair::read_paired_host;
+use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
+use hades::utils::pair::{read_paired_host, write_paired_host};
 use hermes::PipeBridge;
 use slint::Weak;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinHandle, JoinSet};
-use uranus::{ComponentHandle, MobileApp, Screen, set_screen};
+use uranus::{ComponentHandle, Interaction, MobileApp, PickFailed, PickedImage, Platform, Screen, set_screen};
 
 use super::MobileSession;
+use super::bridges::{self, ScanOutcome};
 use super::labels;
 use super::pairing::{LivePairing, PairingFailure, PairingFlow, PairingServices, PairingState};
 use super::proof::{self, ProofEvent};
-use super::scanner::{self, ScanOutcome};
 
 enum Action {
     Scan,
     Cancel,
     Retry,
+    SwitchHost(String),
+    RefreshFacts,
+    /// The proven pipe dropped; prove the host again behind the open views.
+    Reconnect,
     ResumeAdoption(MachineIssuerId, u64),
 }
 
@@ -127,9 +134,31 @@ impl<S: PairingServices + Send + 'static> PairingSteps<S> {
     }
 }
 
-/// Installs UI callbacks and runs the controller on the backend runtime.
+/// Binds the views through Uranus, installs the lifecycle callbacks and runs the controller.
 pub(super) fn start(app: &MobileApp, session: MobileSession, runtime: &Handle) -> JoinHandle<()> {
+    uranus::install_fonts();
+    let interaction = Interaction::new(runtime.clone());
     let (tx, rx) = mpsc::unbounded_channel();
+    let send = tx.clone();
+    let context = session.context.clone();
+    interaction.bind(
+        app,
+        Platform {
+            refresh_facts: Rc::new(move || {
+                let _ = send.send(Action::RefreshFacts);
+            }),
+            pick_image: Arc::new(move || match bridges::pick_image(context.clone()) {
+                Ok(picked) => Ok(picked.map(|picked| PickedImage {
+                    name: picked.name,
+                    image: corv::DiscussImageAttachment {
+                        mime_type: picked.mime,
+                        data: STANDARD.encode(picked.bytes),
+                    },
+                })),
+                Err(_) => Err(PickFailed),
+            }),
+        },
+    );
     let send = tx.clone();
     app.on_scan(move || {
         let _ = send.send(Action::Scan);
@@ -142,7 +171,15 @@ pub(super) fn start(app: &MobileApp, session: MobileSession, runtime: &Handle) -
     app.on_retry(move || {
         let _ = send.send(Action::Retry);
     });
-    runtime.spawn(run(session, app.as_weak(), rx, tx))
+    let send = tx.clone();
+    app.on_me_retry_host(move || {
+        let _ = send.send(Action::Retry);
+    });
+    let send = tx.clone();
+    app.on_me_switch_host(move |host| {
+        let _ = send.send(Action::SwitchHost(host.to_string()));
+    });
+    runtime.spawn(run(session, app.as_weak(), rx, tx, interaction))
 }
 
 fn scan_message(ui: &Weak<MobileApp>, message: impl Into<String> + Send + 'static) {
@@ -161,27 +198,32 @@ fn failure(ui: &Weak<MobileApp>, message: impl Into<String> + Send + 'static) {
     });
 }
 
-fn proof_event(ui: &Weak<MobileApp>, event: ProofEvent) {
-    let _ = ui.upgrade_in_event_loop(move |app| match event {
-        ProofEvent::CheckingBus => {
-            app.set_progress_message(labels::CHECKING_BUS.into());
-            set_screen(&app, Screen::Proof);
+fn proof_event(ui: &Weak<MobileApp>, event: ProofEvent, generation: Arc<AtomicU64>, current: u64) {
+    let _ = ui.upgrade_in_event_loop(move |app| {
+        if generation.load(Ordering::SeqCst) != current {
+            return;
         }
-        ProofEvent::WaitingForHostConfirmation => {
-            app.set_fill(0.5);
-            app.set_failure_message("".into());
-            set_screen(&app, Screen::WaitingForHost);
-        }
-        ProofEvent::AdoptionRequired(_) => {}
-        ProofEvent::WaitingForPipe => {
-            app.set_progress_message(labels::WAITING_PIPE.into());
-            set_screen(&app, Screen::Proof);
-        }
-        ProofEvent::Succeeded => set_screen(&app, Screen::Celebration),
-        ProofEvent::Failed(error) => {
-            tracing::warn!(?error, "Mobile proof failed");
-            app.set_failure_message(labels::PROOF_FAILED.into());
-            set_screen(&app, Screen::Failure);
+        match event {
+            ProofEvent::CheckingBus => {
+                app.set_progress_message(labels::CHECKING_BUS.into());
+                set_screen(&app, Screen::Proof);
+            }
+            ProofEvent::WaitingForHostConfirmation => {
+                app.set_fill(0.5);
+                app.set_failure_message("".into());
+                set_screen(&app, Screen::WaitingForHost);
+            }
+            ProofEvent::AdoptionRequired(_) => {}
+            ProofEvent::WaitingForPipe => {
+                app.set_progress_message(labels::WAITING_PIPE.into());
+                set_screen(&app, Screen::Proof);
+            }
+            ProofEvent::Succeeded => set_screen(&app, Screen::Celebration),
+            ProofEvent::Failed(error) => {
+                tracing::warn!(?error, "Mobile proof failed");
+                app.set_failure_message(labels::PROOF_FAILED.into());
+                set_screen(&app, Screen::Failure);
+            }
         }
     });
 }
@@ -193,20 +235,62 @@ fn start_proof(
     pipe: Arc<PipeBridge>,
     tx: mpsc::UnboundedSender<Action>,
     generation: &Arc<AtomicU64>,
+    state: &hermes::HostSelection,
+    client: Option<&hermes::PipeClient>,
+    quiet: bool,
 ) {
     tasks.abort_all();
     while tasks.try_join_next().is_some() {}
     let current = generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let generation = Arc::clone(generation);
+    let state = state.clone();
+    let client = client.cloned();
+    let snapshot = state.snapshot();
+    let selection = snapshot
+        .selected_host
+        .map(|host| (snapshot.generation, host.id));
     tasks.spawn(async move {
         let (Some(backend), Some(data_dir)) = (session.backend().await, session.data_dir().await) else {
             failure(&ui, labels::PROOF_FAILED);
             return;
         };
-        proof::prove(&backend, &data_dir, &pipe, |event| match event {
-            ProofEvent::AdoptionRequired(host) => {
-                let _ = tx.send(Action::ResumeAdoption(host, current));
+        proof::prove(&backend, &data_dir, &pipe, |event| {
+            if generation.load(Ordering::SeqCst) != current {
+                return;
             }
-            event => proof_event(&ui, event),
+            match event {
+                ProofEvent::AdoptionRequired(host) => {
+                    let _ = tx.send(Action::ResumeAdoption(host, current));
+                }
+                event => {
+                    if let (ProofEvent::Succeeded, Some(client), Some((selected, host))) = (&event, &client, &selection)
+                    {
+                        let (client, selected, host) = (client.clone(), *selected, host.clone());
+                        tokio::spawn(async move {
+                            client.confirm_proof(selected, &host).await;
+                        });
+                    } else if let Some((selected_generation, host)) = &selection {
+                        let phase = match &event {
+                            ProofEvent::CheckingBus => hermes::ConnectionPhase::CheckingBus,
+                            ProofEvent::WaitingForHostConfirmation => hermes::ConnectionPhase::WaitingForHost,
+                            ProofEvent::WaitingForPipe => hermes::ConnectionPhase::WaitingForPipe,
+                            ProofEvent::Succeeded => hermes::ConnectionPhase::TransportUnavailable,
+                            ProofEvent::Failed(proof::ProofFailure::Unavailable) => {
+                                hermes::ConnectionPhase::TransportUnavailable
+                            }
+                            ProofEvent::Failed(_) => hermes::ConnectionPhase::Failed,
+                            ProofEvent::AdoptionRequired(_) => unreachable!(),
+                        };
+                        if !state.set_connection(*selected_generation, host, phase) {
+                            return;
+                        }
+                    }
+                    // A reconnect behind open views shows nothing unless it fails.
+                    if !quiet || matches!(event, ProofEvent::Failed(_)) {
+                        proof_event(&ui, event, Arc::clone(&generation), current)
+                    }
+                }
+            }
         })
         .await;
     });
@@ -218,7 +302,9 @@ async fn boot(
     tasks: &mut JoinSet<()>,
     tx: &mpsc::UnboundedSender<Action>,
     generation: &Arc<AtomicU64>,
-) -> Option<Arc<PipeBridge>> {
+    interaction: &Interaction,
+) -> Option<(Arc<PipeBridge>, Option<hermes::PipeClient>)> {
+    let state = interaction.state();
     if session.start().await.is_err() {
         return None;
     }
@@ -231,8 +317,34 @@ async fn boot(
         return None;
     };
     let pipe = Arc::new(PipeBridge::new(&machine));
+    let client = backend
+        .pairing_owner()
+        .map(|owner| {
+            hermes::PipeClient::new(
+                state.clone(),
+                (*pipe).clone(),
+                machine,
+                owner,
+                backend.auth_sudo_service(),
+                backend.harness_connection().bus_requests,
+            )
+        })
+        .filter(|client| client.install_consumer().is_ok());
+    if let Some(client) = client.clone() {
+        let (tx, mut losses) = (tx.clone(), client.subscribe_losses());
+        tokio::spawn(async move {
+            while client.next_loss(&mut losses).await {
+                let _ = tx.send(Action::Reconnect);
+            }
+        });
+    }
     match read_paired_host(&data_dir) {
-        Ok(Some(_)) => {
+        Ok(Some(host)) => {
+            state.select_host(hermes::SelectedHost {
+                display_name: host.to_string(),
+                id: host,
+            });
+            list_hosts(&backend, interaction).await;
             // A saved host resumes after restart without scanning. Aves starts with peering off.
             if let Err(error) = backend
                 .bus_sudo_service()
@@ -249,12 +361,37 @@ async fn boot(
                 Arc::clone(&pipe),
                 tx.clone(),
                 generation,
+                state,
+                client.as_ref(),
+                false,
             );
         }
-        Ok(None) => scan_message(ui, ""),
+        Ok(None) => {
+            list_hosts(&backend, interaction).await;
+            scan_message(ui, "");
+        }
         Err(_) => failure(ui, labels::PROOF_FAILED),
     }
-    Some(pipe)
+    Some((pipe, client))
+}
+
+/// Hands the views the machines this phone may select as its host: the admitted peers
+/// that pass the same admission check a proof does.
+async fn list_hosts(backend: &hades::app::YachBackend, interaction: &Interaction) {
+    let context = backend.harness_connection().bus_requests;
+    let Ok(machine) = dispatch_read_machine_status(&context, ReadMachineStatusInput {}).await else {
+        return;
+    };
+    let mut hosts = Vec::new();
+    for id in machine.status.peers.admitted_remote_machines {
+        let Ok(parsed) = id.parse::<MachineIssuerId>() else {
+            continue;
+        };
+        if matches!(proof::admission(backend, &parsed).await, proof::Admission::Admitted) {
+            hosts.push(id);
+        }
+    }
+    interaction.set_hosts(hosts);
 }
 
 async fn run(
@@ -262,11 +399,14 @@ async fn run(
     ui: Weak<MobileApp>,
     mut rx: mpsc::UnboundedReceiver<Action>,
     tx: mpsc::UnboundedSender<Action>,
+    interaction: Interaction,
 ) {
+    let state = interaction.state().clone();
     let mut tasks = JoinSet::new();
     let generation = Arc::new(AtomicU64::new(0));
     let mut pairing = PairingSteps::new();
-    let mut pipe = boot(&session, &ui, &mut tasks, &tx, &generation).await;
+    let mut pipe = boot(&session, &ui, &mut tasks, &tx, &generation, &interaction).await;
+    interaction.set_client(pipe.as_ref().and_then(|(_, client)| client.clone()));
     loop {
         let action = tokio::select! {
             biased;
@@ -288,8 +428,12 @@ async fn run(
                         tasks.abort_all();
                         while tasks.join_next().await.is_some() {}
                         pipe = None;
+                        interaction.set_client(None);
                         match session.stop().await {
-                            Ok(_) => pipe = boot(&session, &ui, &mut tasks, &tx, &generation).await,
+                            Ok(_) => {
+                                pipe = boot(&session, &ui, &mut tasks, &tx, &generation, &interaction).await;
+                                interaction.set_client(pipe.as_ref().and_then(|(_, client)| client.clone()));
+                            }
                             Err(error) => failure(&ui, labels::pairing_step_failed(labels::STEP_RESTART, &error)),
                         }
                     }
@@ -311,11 +455,14 @@ async fn run(
                 #[cfg(target_os = "android")]
                 let context = session.context.clone();
                 #[cfg(target_os = "ios")]
-                let context = scanner::ScanContext;
-                match scanner::scan(context).await {
+                let context = bridges::ScanContext;
+                match bridges::scan(context).await {
+                    #[cfg(target_os = "android")]
                     ScanOutcome::Cancelled => scan_message(&ui, ""),
                     ScanOutcome::Unavailable => scan_message(&ui, labels::SCANNER_UNAVAILABLE),
+                    #[cfg(target_os = "android")]
                     ScanOutcome::Failed(_) => scan_message(&ui, labels::SCANNER_FAILED),
+                    #[cfg(target_os = "android")]
                     ScanOutcome::Text(text) => {
                         let (Some(backend), Some(data_dir)) = (session.backend().await, session.data_dir().await)
                         else {
@@ -344,6 +491,11 @@ async fn run(
                     }
                 }
             }
+            Action::RefreshFacts => {
+                if let Some(backend) = session.backend().await {
+                    list_hosts(&backend, &interaction).await;
+                }
+            }
             Action::Cancel => {
                 generation.fetch_add(1, Ordering::SeqCst);
                 tasks.abort_all();
@@ -355,7 +507,7 @@ async fn run(
                     continue;
                 } else if pairing.flow.is_some() {
                     pairing.start();
-                } else if let Some(bridge) = &pipe {
+                } else if let Some((bridge, client)) = &pipe {
                     start_proof(
                         &mut tasks,
                         session.clone(),
@@ -363,9 +515,65 @@ async fn run(
                         Arc::clone(bridge),
                         tx.clone(),
                         &generation,
+                        &state,
+                        client.as_ref(),
+                        false,
                     );
                 } else {
-                    pipe = boot(&session, &ui, &mut tasks, &tx, &generation).await;
+                    pipe = boot(&session, &ui, &mut tasks, &tx, &generation, &interaction).await;
+                    interaction.set_client(pipe.as_ref().and_then(|(_, client)| client.clone()));
+                }
+            }
+            Action::SwitchHost(host) => {
+                let Ok(host) = host.parse::<MachineIssuerId>() else {
+                    continue;
+                };
+                let (Some(backend), Some(data_dir), Some((bridge, client))) =
+                    (session.backend().await, session.data_dir().await, &pipe)
+                else {
+                    continue;
+                };
+                if !matches!(proof::admission(&backend, &host).await, proof::Admission::Admitted) {
+                    continue;
+                }
+                if write_paired_host(&data_dir, &host).is_err() {
+                    continue;
+                }
+                state.select_host(hermes::SelectedHost {
+                    display_name: host.to_string(),
+                    id: host,
+                });
+                list_hosts(&backend, &interaction).await;
+                start_proof(
+                    &mut tasks,
+                    session.clone(),
+                    ui.clone(),
+                    Arc::clone(bridge),
+                    tx.clone(),
+                    &generation,
+                    &state,
+                    client.as_ref(),
+                    false,
+                );
+            }
+            Action::Reconnect => {
+                if pairing.step.is_none()
+                    && pairing.flow.is_none()
+                    && let Some((bridge, client)) = &pipe
+                {
+                    let live = client.as_ref();
+                    let (ui, tx) = (ui.clone(), tx.clone());
+                    start_proof(
+                        &mut tasks,
+                        session.clone(),
+                        ui,
+                        Arc::clone(bridge),
+                        tx,
+                        &generation,
+                        &state,
+                        live,
+                        true,
+                    );
                 }
             }
             Action::ResumeAdoption(host, current) => {

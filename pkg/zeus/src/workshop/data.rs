@@ -34,7 +34,7 @@ use hades::workshop::{
     dispatch_list_stage_drafts, dispatch_list_workshop_links, dispatch_list_workshop_project_patches,
     dispatch_list_workshop_trials, dispatch_list_workshop_work,
 };
-use hermes::{GlobalUnit, SharedProjects, StoreChange};
+use hermes::{GlobalUnit, Store, StoreChange};
 use tokio::sync::broadcast::error::RecvError;
 
 use super::WorkshopPage;
@@ -66,9 +66,7 @@ pub(super) struct WorkshopData {
 
 /// Each workbook schema's current entries, so a phase can choose what it writes and reads; held by the store
 /// until the catalog changes.
-pub(super) async fn phase_workbook_schemas(
-    store: &SharedProjects,
-) -> Result<Vec<(WorkbookSchema, Vec<WorkbookEntry>)>, ()> {
+pub(super) async fn phase_workbook_schemas(store: &Store) -> Result<Vec<(WorkbookSchema, Vec<WorkbookEntry>)>, ()> {
     store
         .query_global(GlobalUnit::WorkbookCatalog, "phase-schemas", |requests| async move {
             let schemas = dispatch_list_workbook_schemas(&requests, ListWorkbookSchemasInput {})
@@ -105,7 +103,7 @@ struct WorkshopLists {
     drafts: Result<Vec<StageDraftRow>, ()>,
 }
 
-async fn workshop_lists(store: &SharedProjects) -> Result<WorkshopLists, ()> {
+async fn workshop_lists(store: &Store) -> Result<WorkshopLists, ()> {
     let lists = store
         .query_global(GlobalUnit::Workshop, "lists", |requests| async move {
             let trials = dispatch_list_workshop_trials(&requests, ListWorkshopTrialsInput {})
@@ -204,7 +202,7 @@ struct PreparationProviderConfig {
     options: Vec<DiscussConfigOption>,
 }
 
-async fn preparation_options(store: &SharedProjects, provider: String) -> Result<Vec<DiscussConfigOption>, ()> {
+async fn preparation_options(store: &Store, provider: String) -> Result<Vec<DiscussConfigOption>, ()> {
     let operation = discuss_context_operation("getProviderConfig").ok_or(())?;
     let key = ["commit-preparation-config:", &provider].concat();
     let output = store
@@ -224,10 +222,7 @@ async fn preparation_options(store: &SharedProjects, provider: String) -> Result
 
 /// Every installed provider's default, followed by the agents installed for it that can lead a session:
 /// a team's leader (built-in or custom) or a standalone custom agent. Team followers cannot launch alone.
-async fn session_agents(
-    store: &SharedProjects,
-    providers: Option<Vec<ProviderRuntimeState>>,
-) -> Result<Vec<SessionAgent>, ()> {
+async fn session_agents(store: &Store, providers: Option<Vec<ProviderRuntimeState>>) -> Result<Vec<SessionAgent>, ()> {
     let providers = providers.ok_or(())?;
     let claims: AgentClaims =
         from_value(stored_discuss_query(store, "listProviderInstalledAssets").await?).map_err(|_| ())?;

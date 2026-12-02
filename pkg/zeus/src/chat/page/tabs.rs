@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use corv::{DiscussMcpStatus, DiscussSessionId, ListSessionsInput, dispatch_list_sessions};
+use corv::{DiscussError, DiscussMcpStatus, DiscussSessionId};
 use gpui::{
     AppContext as _, Context, IntoElement, MouseButton, ParentElement as _, Render, Styled as _, Window, div,
     prelude::*, px, svg,
@@ -11,7 +11,7 @@ use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, button::Butt
 use super::{ChatPage, ChatPageEvent, SessionListLoad, session_title};
 use hades::utils::config::{ChatProviderSettings, load_chat_provider_settings, save_chat_tabs};
 use hades::utils::error::YachError;
-use hermes::{BridgeError, Scope};
+use hermes::{BridgeError, shared};
 use {
     crate::components::Button, crate::components::Destination, crate::components::YACH_MARK,
     crate::components::nav_button, crate::labels::chat as labels, crate::labels::tickets_ui as ticket_labels,
@@ -138,23 +138,19 @@ impl ChatPage {
         };
         let task = self.runtime.spawn(async move {
             let existing = match store {
-                Some(store) => store
-                    .query(Scope::Sessions, "", "", |bus| async move {
-                        dispatch_list_sessions(&bus, ListSessionsInput {}).await
-                    })
-                    .await
-                    .map(|output| {
-                        output
-                            .sessions
-                            .iter()
-                            .map(|session| session.discuss_session_id)
-                            .collect()
-                    }),
+                Some(store) => shared::sessions().ask(&store).await.map(|output| {
+                    output
+                        .sessions
+                        .iter()
+                        .map(|session| session.discuss_session_id)
+                        .collect()
+                }),
                 None => Ok(shown),
             };
             let saved = match existing {
                 Ok(existing) => save_chat_tabs(&bus, &settings, &existing).await,
-                Err(error) => Err(YachError::from(error)),
+                // This machine's store reads its own bus, so a read always fails with its error.
+                Err(error) => Err(YachError::from(error.unwrap_or(DiscussError::ChannelRecv))),
             };
             match saved {
                 Ok(()) => Ok(()),

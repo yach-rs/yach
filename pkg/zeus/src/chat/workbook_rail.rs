@@ -13,9 +13,8 @@ use hades::documents::{
     GetWorkbookSchemaInput, StageWorkbook, TicketBundle, WorkbookEntry, dispatch_get_workbook_schema,
 };
 use hades::project::{Workbook, WorkbookFileRole, WorkbookLevel};
-use hades::tasks::{ListStageTasksInput, dispatch_list_stage_tasks};
 use hades::ticket::TicketId;
-use hermes::{Scope, SharedProjects};
+use hermes::{Scope, Store, shared};
 use uuid::Uuid;
 
 use crate::application::shell::services::DomainServices;
@@ -129,7 +128,7 @@ impl WorkbookRail {
     }
 
     /// The ticket workbook's schema is held by the store under the ticket; a catalog change makes it stale.
-    async fn load_ticket(store: &SharedProjects, setup: StageWorkbook, ticket_id: TicketId) -> Result<Loaded, ()> {
+    async fn load_ticket(store: &Store, setup: StageWorkbook, ticket_id: TicketId) -> Result<Loaded, ()> {
         let schema_id = setup.schema_id;
         let workbook = store
             .query(
@@ -153,21 +152,9 @@ impl WorkbookRail {
     }
 
     /// The workbook ids this phase's tasks name, from the tasks the store holds under the ticket; none on failure.
-    async fn named_workbooks(store: &SharedProjects, ticket_id: &TicketId, stage_number: u32) -> Vec<String> {
-        let Ok(output) = store
-            .query(Scope::Ticket, &ticket_id.0, &stage_number.to_string(), |requests| {
-                let ticket_id = ticket_id.clone();
-                async move {
-                    dispatch_list_stage_tasks(
-                        &requests,
-                        ListStageTasksInput {
-                            ticket_id,
-                            stage_number,
-                        },
-                    )
-                    .await
-                }
-            })
+    async fn named_workbooks(store: &Store, ticket_id: &TicketId, stage_number: u32) -> Vec<String> {
+        let Ok(output) = shared::stage_tasks(ticket_id, stage_number)
+            .ask(store)
             .await
         else {
             return Vec::new();

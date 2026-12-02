@@ -33,6 +33,7 @@
           sqlite
           git
           jujutsu
+          slint-lsp
         ];
 
         # rust versions

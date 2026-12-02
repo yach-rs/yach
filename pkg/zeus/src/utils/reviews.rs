@@ -4,40 +4,32 @@
 use std::sync::Arc;
 
 use hades::reviews::{
-    DecideFindingAsUserInput, DecisionKind, FinalizeReviewAsUserInput, Finding, FindingId, ListReviewsInput,
-    ReadReviewInput, ReviewDetail, ReviewError, ReviewId, ReviewSummary, dispatch_list_reviews, dispatch_read_review,
+    DecideFindingAsUserInput, DecisionKind, FinalizeReviewAsUserInput, Finding, FindingId, ReviewDetail, ReviewError,
+    ReviewId, ReviewSummary,
 };
 use hades::ticket::TicketId;
-use hermes::{Scope, SharedProjects};
+use hermes::{Scope, Store, shared};
 
 use crate::application::shell::services::DomainServices;
 
 /// List the ticket's reviews through its held store query.
-pub(crate) async fn list(store: &SharedProjects, ticket: &TicketId) -> Result<Vec<ReviewSummary>, ReviewError> {
-    store
-        .query(Scope::Ticket, &ticket.0, "reviews:list", |requests| {
-            let ticket_id = ticket.clone();
-            async move { dispatch_list_reviews(&requests, ListReviewsInput { ticket_id }).await }
-        })
+pub(crate) async fn list(store: &Store, ticket: &TicketId) -> Result<Vec<ReviewSummary>, Option<ReviewError>> {
+    shared::reviews(ticket)
+        .ask(store)
         .await
         .map(|output| output.reviews.clone())
 }
 
 /// Read one review; each review has a separate held question.
 pub(crate) async fn detail(
-    store: &SharedProjects,
+    store: &Store,
     ticket: &TicketId,
     review_id: ReviewId,
-) -> Result<Arc<ReviewDetail>, ReviewError> {
-    let mut key = "reviews:detail:".to_owned();
-    key.push_str(&review_id.0.to_string());
-    store
-        .query(Scope::Ticket, &ticket.0, &key, |requests| async move {
-            dispatch_read_review(&requests, ReadReviewInput { review_id })
-                .await
-                .map(|output| output.detail)
-        })
+) -> Result<Arc<ReviewDetail>, Option<ReviewError>> {
+    shared::review(ticket, review_id)
+        .ask(store)
         .await
+        .map(|output| Arc::new(output.detail.clone()))
 }
 
 /// Record a user decision and invalidate the ticket's held answers after success.

@@ -1,0 +1,78 @@
+// The host owns the snapshots; stack entries retain the identity and chat tab
+// needed to return to the exact origin without requesting it again.
+export enum MobileView { dashboard, project, ticket, chat, file-viewer, me }
+
+export struct ViewOrigin {
+    view: MobileView,
+    project-id: string,
+    ticket-id: string,
+    chat-id: string,
+    file-id: string,
+    chat-tab: int,
+}
+
+export component ViewStack inherits Rectangle {
+    out property <bool> entered: false;
+    out property <MobileView> current-view: root.current.view;
+    out property <int> entry-id: 0;
+    in-out property <ViewOrigin> current;
+    private property <[ViewOrigin]> origins: [];
+    private property <[int]> origin-ids: [];
+    private property <int> next-entry-id: 0;
+
+    callback open-dashboard();
+    callback open-project(string);
+    callback open-ticket(string, string);
+    callback open-chat(string, string, string);
+    callback open-file(string, string);
+    callback open-me();
+
+    // Called only by the celebration's Get Started action.
+    public function enter() {
+        root.origins = [];
+        root.origin-ids = [];
+        root.next-entry-id += 1;
+        root.entry-id = root.next-entry-id;
+        root.current = {
+            view: MobileView.dashboard,
+            project-id: "",
+            ticket-id: "",
+            chat-id: "",
+            file-id: "",
+            chat-tab: 0
+        };
+        root.entered = true;
+        root.open-dashboard();
+    }
+
+    // Every forward navigation records the actual origin, including its tab.
+    public function push(next: ViewOrigin) {
+        if (root.entered) {
+            root.origins.push(root.current);
+            root.origin-ids.push(root.entry-id);
+            root.next-entry-id += 1;
+            root.entry-id = root.next-entry-id;
+            root.current = next;
+            if (next.view == MobileView.dashboard) { root.open-dashboard(); }
+            if (next.view == MobileView.project) { root.open-project(next.project-id); }
+            if (next.view == MobileView.ticket) { root.open-ticket(next.project-id, next.ticket-id); }
+            if (next.view == MobileView.chat) { root.open-chat(next.project-id, next.ticket-id, next.chat-id); }
+            if (next.view == MobileView.file-viewer) { root.open-file(next.project-id, next.file-id); }
+            if (next.view == MobileView.me) { root.open-me(); }
+        }
+    }
+
+    // Both the header arrow and system back call this function. Returning
+    // restores the held view without issuing a new open request.
+    public function go-back() {
+        if (root.entered && root.origins.length > 0) {
+            root.current = root.origins[root.origins.length - 1];
+            root.entry-id = root.origin-ids[root.origin-ids.length - 1];
+            root.origins.remove(root.origins.length - 1);
+            root.origin-ids.remove(root.origin-ids.length - 1);
+        }
+    }
+
+    background: transparent;
+    @children
+}

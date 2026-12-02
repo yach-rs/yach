@@ -5,7 +5,7 @@ use gpui::{
     ScrollHandle, Subscription, Window, div, prelude::*, px,
 };
 use gpui_kit::component::{ActiveTheme as _, Selectable, Sizable as _, input::TextareaState, popover::Popover};
-use hermes::{MessageRecipient, MessageRecipientAddress, SharedProjects};
+use hermes::{MessageRecipient, MessageRecipientAddress, Store};
 
 use super::Composer;
 use crate::chat::transcript::LUCIDE_BOT_SVG;
@@ -42,7 +42,7 @@ pub(super) struct MentionPicker {
     dismissed: Option<(String, usize)>,
     selected: usize,
     recipients: Vec<MessageRecipient>,
-    store: Option<SharedProjects>,
+    store: Option<Store>,
     scroll: ScrollHandle,
     _input_watch: Subscription,
     _sessions_watch: Option<Subscription>,
@@ -121,7 +121,7 @@ impl Composer {
         Some((query, rows))
     }
 
-    pub(super) fn set_mention_store(&mut self, store: Option<SharedProjects>) {
+    pub(super) fn set_mention_store(&mut self, store: Option<Store>) {
         self.mentions.store = store;
         self.refresh_mention_recipients();
     }

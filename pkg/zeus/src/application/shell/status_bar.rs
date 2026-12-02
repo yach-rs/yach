@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use aves::machine::MachineStatus;
-use corv::{DiscussSessionId, ListSessionsInput, dispatch_list_sessions};
+use corv::DiscussSessionId;
 use gpui::{
     App, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
@@ -28,7 +28,7 @@ use {
 
 use super::services::DomainServices;
 use crate::components::project_store::ProjectStore;
-use hermes::{GlobalUnit, Scope, StoredTicket};
+use hermes::{GlobalUnit, StoredTicket, shared};
 
 /// Eleven 12px cells with 2px gaps occupy 152px, matching the reference strip.
 const MAX_STAGE_CELLS: usize = 11;
@@ -739,13 +739,7 @@ fn stage_cells(tickets: &[StoredTicket]) -> Vec<StageCell> {
 
 /// Each session's shown name: its title, else its session name.
 async fn read_session_names(domains: &DomainServices) -> Fact<HashMap<DiscussSessionId, String>> {
-    let Ok(sessions) = domains
-        .store
-        .query(Scope::Sessions, "", "", |requests| async move {
-            dispatch_list_sessions(&requests, ListSessionsInput {}).await
-        })
-        .await
-    else {
+    let Ok(sessions) = shared::sessions().ask(&domains.store).await else {
         return Fact::Unavailable;
     };
     Fact::Available(

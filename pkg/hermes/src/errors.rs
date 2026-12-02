@@ -1,5 +1,6 @@
 use std::sync::PoisonError;
 
+use aves::bus::RemoteOperationError;
 use aves::config::ConfigError;
 use corv::DiscussError;
 use thiserror::Error;
@@ -8,6 +9,72 @@ use tokio::time::error::Elapsed;
 use hades::project::ProjectError;
 use hades::ticket::TicketError;
 use hades::utils::error::YachError;
+
+/// Failures at the authenticated remote bus boundary.
+#[derive(Debug, Error)]
+pub enum BusError {
+    /// The remote transport is unavailable.
+    #[error("remote transport is unavailable")]
+    TransportUnavailable,
+    /// A request or response could not be encoded or decoded.
+    #[error("invalid remote message")]
+    Wire(#[source] serde_json::Error),
+    /// The remote transport failed.
+    #[error("remote transport failed")]
+    Transport(#[source] RemoteOperationError),
+    /// The remote operation was rejected.
+    #[error("remote operation was rejected")]
+    Rejected(#[source] RemoteOperationError),
+    /// The remote domain operation failed.
+    #[error("remote domain operation failed")]
+    Domain(#[source] RemoteOperationError),
+    /// The response belongs to an earlier connection.
+    #[error("stale connection generation")]
+    StaleGeneration,
+    /// The operation may have completed, but its outcome is unknown.
+    #[error("remote operation outcome is unknown")]
+    OutcomeUnknown,
+    /// The request is not valid for the current state.
+    #[error("invalid remote request")]
+    InvalidRequest,
+}
+
+impl From<RemoteOperationError> for BusError {
+    fn from(error: RemoteOperationError) -> Self {
+        match error {
+            RemoteOperationError::ConnectivityDisabled => Self::TransportUnavailable,
+            RemoteOperationError::Rejected(_) => Self::Rejected(error),
+            RemoteOperationError::Domain(_) => Self::Domain(error),
+            _ => Self::Transport(error),
+        }
+    }
+}
+
+/// Failures at the client-side pipe boundary.
+#[derive(Debug, Error)]
+pub enum CallError {
+    /// The connection is not ready.
+    #[error("peer pipe is not ready")]
+    NotReady,
+    /// The bounded request capacity is exhausted.
+    #[error("peer pipe request capacity is exhausted")]
+    Capacity,
+    /// The peer is not authorized for the operation.
+    #[error("peer pipe operation is not authorized")]
+    NotAuthorized,
+    /// The host failed the operation; the cause is logged on the host.
+    #[error("host operation failed")]
+    Host,
+    /// The operation may have completed, but its outcome is unknown.
+    #[error("peer pipe operation outcome is unknown")]
+    OutcomeUnknown,
+    /// The transport is unavailable.
+    #[error("peer pipe transport is unavailable")]
+    TransportUnavailable,
+    /// The response belongs to an earlier connection.
+    #[error("stale connection generation")]
+    StaleGeneration,
+}
 
 /// Retryable peer-pipe and protocol failures.
 #[derive(Debug, Error)]
@@ -63,4 +130,15 @@ impl<T> From<PoisonError<T>> for BridgeError {
     fn from(_: PoisonError<T>) -> Self {
         Self::StateUnavailable
     }
+}
+
+/// Why a closed ticket could not be reopened.
+#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
+pub enum ReopenError {
+    /// The built-in Just do it phase could not be read; it has no provider.
+    #[error("the Just do it phase is unavailable")]
+    NoProvider,
+    /// The ticket could not be read or the new phase could not be saved.
+    #[error("the ticket could not be reopened")]
+    Failed,
 }

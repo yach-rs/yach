@@ -23,7 +23,8 @@ references:
   - pkg/hades/src/ticket/record_levels.rs
   - pkg/hades/src/ticket/read_model.rs
   - pkg/hades/src/ticket/tags.rs
-  - pkg/hermes/src/projects.rs
+  - pkg/hermes/src/store/changes.rs
+  - pkg/hermes/src/store/reads.rs
   - pkg/migrations/0111_ticket_tags.sql
 ---
 
@@ -82,7 +83,7 @@ After placement, `diagram.rs::coverage` checks one placement per authored node (
 
 - `addTicketTag { ticket_id, tag }` (`ticket/tags.rs`) runs in one immediate transaction: archive guard, read, merge, then `queries/update_ticket_tags.sql`. Tags are stored in `tickets.tags_json` (migration `0111_ticket_tags.sql`; the plan's 0110 is not used).
 - Rules: trimmed; 1–64 characters; no control characters; case-sensitive; at most 32 per ticket. An existing tag is a no-op. Archived or unknown tickets return not found. Tags never affect lifecycle, gates or landing.
-- Only an actual change emits `TicketChanged`. Refresh chain: `pkg/hermes/src/projects.rs` re-reads the ticket on `TicketChanged` (`store_ticket`) and calls `mark_stale` for its project, which marks the project's canvas-context slot stale and announces `StoreChange::Project`. Zeus `project/canvas/host.rs` (`refresh`) reads the store's `canvas_context` and re-evaluates the script only when the stored context changed (by `Arc` identity).
+- Only an actual change emits `TicketChanged`. Refresh chain: `pkg/hermes/src/store/changes.rs` re-reads the ticket on `TicketChanged` (`store_ticket` in `reads.rs`) and calls `mark_stale` for its project, which marks the project's canvas-context slot stale and announces `StoreChange::Project`. Zeus `project/canvas/host.rs` (`refresh`) reads the store's `canvas_context` and re-evaluates the script only when the stored context changed (by `Arc` identity).
 - The snapshot carries tags as `project.tickets[i].ticket.tags`. `closedAt` is always present in the map and is `()` while the ticket is open.
 
 ## Command context

@@ -1,0 +1,451 @@
+//! Answer state and validation for restricted-form question cards.
+
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+
+use corv::{
+    AnswerElicitationInput, DiscussElicitationAnswer, DiscussElicitationClassification, DiscussRestrictedFormField,
+    DiscussRestrictedFormFieldType as FieldType, DiscussRestrictedFormSchema, DiscussSessionId, DiscussStreamEvent,
+    ElicitationRequestId,
+};
+use hermes::Call;
+use serde_json::{Map, Number, Value};
+use slint::ComponentHandle;
+
+use crate::common::{Nested, cached};
+use crate::shell::{Interaction, chat, with_chat};
+use crate::{ChatFieldKind as Kind, MobileApp};
+
+const MAX_INPUT: usize = 16_384;
+const MAX_FIELDS: usize = 64;
+const MAX_CARDS: usize = 32;
+
+thread_local! {
+    static ANSWERS: RefCell<HashMap<(String, String), Answers>> = RefCell::new(HashMap::new());
+}
+
+/// One card's answers so far, and the boxes ticked on its current multi-choice step.
+struct Answers {
+    schema: DiscussRestrictedFormSchema,
+    answers: Vec<Option<Value>>,
+    selection_step: usize,
+    selection: BTreeSet<String>,
+}
+
+/// One pending restricted-form question card of the open conversation, and the step the
+/// screen keeps for every card.
+pub(crate) struct Card<'a> {
+    pub(crate) session: DiscussSessionId,
+    pub(crate) id: &'a str,
+    pub(crate) schema: &'a DiscussRestrictedFormSchema,
+    pub(crate) steps: &'a mut HashMap<String, usize>,
+}
+
+impl<'a> Card<'a> {
+    /// The card `id` among the conversation's pending requests, when its form can be collected.
+    pub(crate) fn find(
+        session: DiscussSessionId,
+        pending: &'a [Arc<DiscussStreamEvent>],
+        id: &'a str,
+        steps: &'a mut HashMap<String, usize>,
+    ) -> Option<Self> {
+        let schema = pending
+            .iter()
+            .find(|event| request_id(event).as_deref() == Some(id))
+            .and_then(|event| form(event))
+            .filter(|schema| !schema.fields.is_empty() && schema.fields.len() <= MAX_FIELDS)?;
+        Some(Self {
+            session,
+            id,
+            schema,
+            steps,
+        })
+    }
+
+    fn step(&self) -> usize {
+        self.steps.get(self.id).copied().unwrap_or_default()
+    }
+}
+
+/// Whether every field is one the card can faithfully collect: no patterns, companions or duplicates.
+fn supported(schema: &DiscussRestrictedFormSchema) -> bool {
+    let named = |name: &str| schema.fields.iter().find(|field| field.name == name);
+    schema.required.iter().all(|name| named(name).is_some())
+        && schema.fields.iter().enumerate().all(|(index, field)| {
+            field.pattern.is_none()
+                && !field.min.zip(field.max).is_some_and(|(min, max)| min > max)
+                && !schema.fields[..index]
+                    .iter()
+                    .any(|earlier| earlier.name == field.name)
+                && !field
+                    .name
+                    .strip_suffix("_custom")
+                    .and_then(named)
+                    .is_some_and(|choice| !choice.options.is_empty())
+                && !field.options.iter().enumerate().any(|(i, value)| {
+                    field.options[..i]
+                        .iter()
+                        .any(|earlier| earlier.value == value.value)
+                })
+        })
+}
+
+/// Edits this card's retained answers, forgetting other conversations and other cards' ticked boxes.
+fn with_answers<T>(
+    session: DiscussSessionId,
+    id: &str,
+    step: usize,
+    schema: &DiscussRestrictedFormSchema,
+    edit: impl FnOnce(&mut Answers) -> Option<T>,
+) -> Option<T> {
+    let session = session.to_string();
+    let key = (session.clone(), id.to_owned());
+    ANSWERS.with(|answers| {
+        let mut answers = answers.borrow_mut();
+        answers.retain(|(owner, _), _| *owner == session);
+        for (other, entry) in answers.iter_mut() {
+            if other != &key {
+                entry.selection.clear();
+            }
+        }
+        if !answers.contains_key(&key) && answers.len() >= MAX_CARDS {
+            return None;
+        }
+        let entry = answers.entry(key).or_insert_with(|| Answers {
+            schema: schema.clone(),
+            answers: vec![None; schema.fields.len()],
+            selection_step: step,
+            selection: BTreeSet::new(),
+        });
+        if entry.schema != *schema || entry.answers.len() != schema.fields.len() {
+            return None;
+        }
+        if entry.selection_step != step {
+            entry.selection.clear();
+            entry.selection_step = step;
+        }
+        edit(entry)
+    })
+}
+
+/// Records the current step's answer and advances the card.
+/// Returns the whole answer once the last step is valid; an invalid value changes nothing.
+pub(crate) fn answer(card: &mut Card<'_>, kind: Kind, value: &str) -> Option<AnswerElicitationInput> {
+    let schema = card.schema;
+    if !supported(schema) {
+        return None;
+    }
+    let step = card.step();
+    let field = schema.fields.get(step)?;
+    let elicitation_request_id = card.id.parse().map(ElicitationRequestId).ok()?;
+    let steps = &mut *card.steps;
+    let content = with_answers(card.session, card.id, step, schema, |entry| {
+        let selected = if kind == Kind::MultiChoice {
+            field
+                .options
+                .iter()
+                .filter(|option| entry.selection.contains(&option.value))
+                .map(|option| option.value.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            value.to_owned()
+        };
+        entry.answers[step] = Some(field_value(field, kind, &selected)?);
+        if step + 1 < schema.fields.len() {
+            entry.selection.clear();
+            steps.insert(card.id.to_owned(), step + 1);
+            return None;
+        }
+        let mut content = Map::new();
+        for (field, answer) in schema.fields.iter().zip(&entry.answers) {
+            if let Some(answer) = answer {
+                content.insert(field.name.clone(), answer.clone());
+            } else if field.required || schema.required.contains(&field.name) {
+                return None;
+            }
+        }
+        Some(content)
+    })?;
+    Some(AnswerElicitationInput {
+        discuss_session_id: card.session,
+        elicitation_request_id,
+        answer: DiscussElicitationAnswer::Accept {
+            content: Value::Object(content),
+        },
+    })
+}
+
+/// Ticks or clears one offered option on the current multi-choice step.
+pub(crate) fn toggle(card: &Card<'_>, option: &str, checked: bool) {
+    let step = card.step();
+    let Some(field) = card.schema.fields.get(step) else {
+        return;
+    };
+    if field.field_type != FieldType::Array
+        || option.len() > MAX_INPUT
+        || !field.options.iter().any(|offered| offered.value == option)
+    {
+        return;
+    }
+    with_answers::<()>(card.session, card.id, step, card.schema, |entry| {
+        if checked {
+            let size: usize = entry.selection.iter().map(|value| value.len() + 1).sum();
+            if size.saturating_add(option.len() + 1) <= MAX_INPUT {
+                entry.selection.insert(option.to_owned());
+            }
+        } else {
+            entry.selection.remove(option);
+        }
+        None
+    });
+}
+
+/// Returns the card to its previous step, clearing the ticked boxes of the step it leaves.
+pub(crate) fn back(card: &mut Card<'_>) {
+    let key = (card.session.to_string(), card.id.to_owned());
+    ANSWERS.with(|answers| {
+        if let Some(entry) = answers.borrow_mut().get_mut(&key) {
+            entry.selection.clear();
+        }
+    });
+    if let Some(step) = card.steps.get_mut(card.id) {
+        *step = step.saturating_sub(1);
+    }
+}
+
+/// Checks one control's input against its field: offered options, integer or number, and bounds.
+fn field_value(field: &DiscussRestrictedFormField, kind: Kind, input: &str) -> Option<Value> {
+    if input.len() > MAX_INPUT {
+        return None;
+    }
+    let in_range = |value: f64| field.min.is_none_or(|min| value >= min) && field.max.is_none_or(|max| value <= max);
+    let offered = |value: &str| field.options.iter().any(|option| option.value == value);
+    match (field.field_type, kind) {
+        (FieldType::String, Kind::Text) if field.options.is_empty() && !input.is_empty() => {
+            in_range(input.chars().count() as f64).then(|| Value::String(input.to_owned()))
+        }
+        (FieldType::String, Kind::SingleChoice) if offered(input) => {
+            in_range(input.chars().count() as f64).then(|| Value::String(input.to_owned()))
+        }
+        (FieldType::Array, Kind::MultiChoice) if !field.options.is_empty() => {
+            let values: Vec<&str> = if input.is_empty() {
+                Vec::new()
+            } else {
+                input.split('\n').collect()
+            };
+            if values.iter().any(|value| !offered(value))
+                || values
+                    .iter()
+                    .enumerate()
+                    .any(|(index, value)| values[..index].contains(value))
+                || !in_range(values.len() as f64)
+            {
+                return None;
+            }
+            Some(Value::Array(
+                field
+                    .options
+                    .iter()
+                    .filter(|option| values.contains(&option.value.as_str()))
+                    .map(|option| Value::String(option.value.clone()))
+                    .collect(),
+            ))
+        }
+        (FieldType::Boolean, Kind::Boolean)
+            if field.options.is_empty() && field.min.is_none() && field.max.is_none() =>
+        {
+            match input {
+                "true" => Some(Value::Bool(true)),
+                "false" => Some(Value::Bool(false)),
+                _ => None,
+            }
+        }
+        (FieldType::Number | FieldType::Integer, Kind::Number) if field.options.is_empty() => {
+            let number: Number = input.parse().ok()?;
+            let numeric = number.as_f64()?;
+            if !in_range(numeric)
+                || (field.field_type == FieldType::Integer
+                    && number.as_i64().is_none()
+                    && number.as_u64().is_none()
+                    && numeric.fract() != 0.0)
+            {
+                return None;
+            }
+            Some(Value::Number(number))
+        }
+        _ => None,
+    }
+}
+
+impl Interaction {
+    /// Runs `edit` on the pending question card `id` of the open conversation.
+    fn question<R>(&self, app: &MobileApp, id: &str, edit: impl FnOnce(&mut self::Card<'_>) -> R) -> Option<R> {
+        let bridge = self.client()?.bridge()?;
+        let session = chat(|open| open.session)?;
+        let pending = bridge
+            .read_session(session, |held| held.pending.clone())
+            .ok()??;
+        with_chat(app, |open| {
+            let mut card = self::Card::find(session, &pending, id, &mut open.steps)?;
+            Some(edit(&mut card))
+        })?
+    }
+
+    pub(crate) fn bind_questions(&self, app: &MobileApp) {
+        let (this, weak) = (self.clone(), app.as_weak());
+        app.on_chat_question_answer(move |id, kind, value| {
+            let Some(app) = weak.upgrade() else { return };
+            let answer = this.question(&app, id.as_str(), |card| self::answer(card, kind, value.as_str()));
+            if let Some(Some(input)) = answer {
+                this.call(&weak, false, |_| Some(Call::AnswerElicitation(input.into())));
+            }
+        });
+        let (this, weak) = (self.clone(), app.as_weak());
+        app.on_chat_question_toggle(move |id, option, checked| {
+            if let Some(app) = weak.upgrade() {
+                this.question(&app, id.as_str(), |card| self::toggle(card, option.as_str(), checked));
+            }
+        });
+        let (this, weak) = (self.clone(), app.as_weak());
+        app.on_chat_question_back(move |id| {
+            if let Some(app) = weak.upgrade() {
+                this.question(&app, id.as_str(), self::back);
+            }
+        });
+    }
+}
+
+/// The schema of a restricted-form question, when the request is one.
+fn form(event: &DiscussStreamEvent) -> Option<&corv::DiscussRestrictedFormSchema> {
+    match event {
+        DiscussStreamEvent::ElicitationRequested { payload, .. } => match &payload.classification {
+            DiscussElicitationClassification::RestrictedForm { schema } => Some(schema),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The identity of a pending permission or question request.
+pub(crate) fn request_id(event: &DiscussStreamEvent) -> Option<String> {
+    match event {
+        DiscussStreamEvent::PermissionRequested {
+            permission_request_id, ..
+        } => Some(permission_request_id.to_string()),
+        DiscussStreamEvent::ElicitationRequested {
+            elicitation_request_id, ..
+        } => Some(elicitation_request_id.to_string()),
+        _ => None,
+    }
+}
+
+/// One pending permission or question card, showing the question's current step.
+pub(crate) fn decision(
+    options: &Nested<crate::ChatChoice>,
+    event: &DiscussStreamEvent,
+    steps: &HashMap<String, usize>,
+    connected: bool,
+) -> Option<crate::ChatDecision> {
+    let id = request_id(event)?;
+    let step = steps.get(&id).copied().unwrap_or_default();
+    let mut view = crate::ChatDecision {
+        id: id.clone().into(),
+        step_index: i32::try_from(step).unwrap_or(i32::MAX),
+        can_answer: connected,
+        ..Default::default()
+    };
+    let (choices, steps) = match event {
+        DiscussStreamEvent::PermissionRequested { payload, .. } => {
+            view.permission = true;
+            view.title = payload
+                .tool_call
+                .fields
+                .title
+                .clone()
+                .unwrap_or_default()
+                .into();
+            let choices = payload
+                .options
+                .iter()
+                .enumerate()
+                .map(|(index, option)| crate::ChatChoice {
+                    id: option.option_id.to_string().into(),
+                    label: option.name.clone().into(),
+                    primary: index == 0,
+                    enabled: connected,
+                    ..Default::default()
+                })
+                .collect();
+            (choices, 1)
+        }
+        DiscussStreamEvent::ElicitationRequested { payload, .. } => {
+            view.title = payload.message.clone().into();
+            match form(event).map(|schema| (schema, schema.fields.get(step))) {
+                Some((schema, Some(field))) => {
+                    view.text = field
+                        .description
+                        .clone()
+                        .or_else(|| field.title.clone())
+                        .unwrap_or_else(|| field.name.clone())
+                        .into();
+                    (question_field(&mut view, field), schema.fields.len())
+                }
+                _ => {
+                    view.text = payload.message.clone().into();
+                    view.can_answer = false;
+                    (Vec::new(), 1)
+                }
+            }
+        }
+        _ => return None,
+    };
+    view.can_back = view.can_answer && step > 0;
+    view.can_next = view.can_answer && step < steps;
+    view.options = cached(options, &id, choices);
+    Some(view)
+}
+
+/// Sets the card's control for one form field and returns the field's offered options.
+fn question_field(view: &mut crate::ChatDecision, field: &DiscussRestrictedFormField) -> Vec<crate::ChatChoice> {
+    view.field_kind = match field.field_type {
+        FieldType::String if !field.options.is_empty() => crate::ChatFieldKind::SingleChoice,
+        FieldType::String => crate::ChatFieldKind::Text,
+        FieldType::Array if !field.options.is_empty() => crate::ChatFieldKind::MultiChoice,
+        FieldType::Boolean => crate::ChatFieldKind::Boolean,
+        FieldType::Number | FieldType::Integer => {
+            view.integer = field.field_type == FieldType::Integer;
+            if let Some(minimum) = field.min {
+                view.minimum = minimum as f32;
+                view.has_minimum = true;
+                view.can_answer &= view.minimum.is_finite();
+            }
+            if let Some(maximum) = field.max {
+                view.maximum = maximum as f32;
+                view.has_maximum = true;
+                view.can_answer &= view.maximum.is_finite();
+            }
+            crate::ChatFieldKind::Number
+        }
+        FieldType::Array => {
+            view.can_answer = false;
+            crate::ChatFieldKind::Text
+        }
+    };
+    field
+        .options
+        .iter()
+        .map(|option| crate::ChatChoice {
+            id: option.value.clone().into(),
+            label: option
+                .title
+                .clone()
+                .unwrap_or_else(|| option.value.clone())
+                .into(),
+            detail: option.description.clone().unwrap_or_default().into(),
+            enabled: view.can_answer,
+            ..Default::default()
+        })
+        .collect()
+}

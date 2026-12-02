@@ -2,11 +2,11 @@
 
 use gpui::{App, Div, ParentElement as _, Styled as _, div};
 use gpui_kit::component::ActiveTheme as _;
-use hades::documents::{GetTicketBundleInput, TicketBundle, dispatch_get_ticket_bundle};
-use hades::project::{ListWorkbooksInput, Workbook, WorkbookLevel, dispatch_list_workbooks};
+use hades::documents::TicketBundle;
+use hades::project::{Workbook, WorkbookLevel};
 use hades::tasks::{StageTask, StageTasks, TaskFieldKind};
 use hades::ticket::TicketId;
-use hermes::{Scope, SharedProjects};
+use hermes::{Store, shared};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -22,7 +22,7 @@ pub(crate) struct TaskWorkbookChoices {
 impl TaskWorkbookChoices {
     /// Takes the global and project workbooks and the ticket workbook's id from the store; a failed read
     /// leaves that part empty.
-    pub(crate) async fn load(store: &SharedProjects, project_id: String, ticket_id: TicketId) -> Self {
+    pub(crate) async fn load(store: &Store, project_id: String, ticket_id: TicketId) -> Self {
         let workbooks = stored_workbooks(store, &project_id)
             .await
             .map(|workbooks| {
@@ -59,30 +59,18 @@ impl TaskWorkbookChoices {
 }
 
 /// Every workbook, global and per project, as the store holds it for the project asking.
-pub(crate) async fn stored_workbooks(store: &SharedProjects, project_id: &str) -> Result<Vec<Workbook>, ()> {
-    store
-        .query(Scope::Project, project_id, "", |requests| async move {
-            dispatch_list_workbooks(
-                &requests,
-                ListWorkbooksInput {
-                    level: None,
-                    project_id: None,
-                },
-            )
-            .await
-        })
+pub(crate) async fn stored_workbooks(store: &Store, project_id: &str) -> Result<Vec<Workbook>, ()> {
+    shared::workbooks(project_id)
+        .ask(store)
         .await
         .map(|output| output.workbooks.clone())
         .map_err(|_| ())
 }
 
 /// A ticket's filed documents, as the store holds them; none when the read failed.
-pub(crate) async fn stored_bundle(store: &SharedProjects, ticket_id: &TicketId) -> Option<TicketBundle> {
-    store
-        .query(Scope::Ticket, &ticket_id.0, "", |requests| {
-            let ticket_id = ticket_id.clone();
-            async move { dispatch_get_ticket_bundle(&requests, GetTicketBundleInput { ticket_id }).await }
-        })
+pub(crate) async fn stored_bundle(store: &Store, ticket_id: &TicketId) -> Option<TicketBundle> {
+    shared::bundle(ticket_id)
+        .ask(store)
         .await
         .ok()
         .map(|output| output.bundle.clone())

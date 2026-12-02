@@ -24,6 +24,7 @@ pub use messages::{
     ListTaskSchemaCaptureFieldsInput, SetTaskSchemaCaptureFieldInput, TaskSchemaCaptureFieldSetOutput,
     TaskSchemaCaptureFieldsListedOutput,
 };
+pub use messages::{StageTaskReadOutput, StageTasksListedOutput};
 pub use messages::{
     dispatch_check_task_setup_eligibility, dispatch_list_stage_tasks, dispatch_list_task_lists,
     dispatch_list_task_schemas, dispatch_save_task_list, dispatch_save_task_schema,

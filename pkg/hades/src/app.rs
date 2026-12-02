@@ -28,7 +28,7 @@ use corv::{
 use jj_lib::config::{ConfigLayer, ConfigSource, StackedConfig};
 use jj_lib::settings::UserSettings;
 use kea::{KnowledgeDomain, knowledge_operation_descriptors_with_root_error};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 use tyto::{
     MessagingDomain, MessagingRuntimeService, messaging_operation_descriptors_with_root_error,
     messaging_trigger_registry,
@@ -206,6 +206,7 @@ static PROJECT_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext
         .collect()
 });
 pub(crate) const REMOTE_PROJECT_NAMES: &[&str] = &[
+    "listWorkspaceSetup",
     "ensureSonyaScopeSession",
     "listSonyaScopeSessions",
     "getSonyaScopeForSession",
@@ -243,6 +244,7 @@ pub(crate) const REMOTE_PROJECT_NAMES: &[&str] = &[
     "renameProject",
     "listProjects",
     "getProject",
+    "listWorkbooks",
     "fetchRepositoryPack",
     "authorizeBuildRun",
     "captureDelegatedTask",
@@ -255,6 +257,7 @@ pub(crate) const REMOTE_PROJECT_NAMES: &[&str] = &[
     "attachProjectRoutine",
     "adoptProjectRoutine",
     "listProjectRoutines",
+    "listProjectTicketOrder",
     "listDelegatedExecutionRecords",
     "openDelegatedExecutionRecord",
     "readProjectGitHistory",
@@ -295,6 +298,43 @@ static DOCUMENTS_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcConte
     LazyLock::new(documents_operation_descriptors_with_root_error::<YachError>);
 static REVIEW_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(review_operation_descriptors_with_root_error::<YachError>);
+const REMOTE_WORKSHOP_NAMES: &[&str] = &["listProjectBuilds", "getJustDoItSet"];
+static REMOTE_WORKSHOP_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
+    LazyLock::new(|| {
+        workshop_operation_descriptors_with_root_error::<YachError>()
+            .into_iter()
+            .filter(|operation| REMOTE_WORKSHOP_NAMES.contains(&operation.operation))
+            .collect()
+    });
+const REMOTE_TASK_NAMES: &[&str] = &["listStageTasks", "getStageTask"];
+static REMOTE_TASK_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
+    LazyLock::new(|| {
+        task_operation_descriptors_with_root_error::<YachError>()
+            .into_iter()
+            .filter(|operation| REMOTE_TASK_NAMES.contains(&operation.operation))
+            .collect()
+    });
+const REMOTE_DOCUMENTS_NAMES: &[&str] = &[
+    "getTicketBundle",
+    "getTicketDocument",
+    "readTicketDocumentVersions",
+    "getWorkbookSchema",
+];
+static REMOTE_DOCUMENTS_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
+    LazyLock::new(|| {
+        documents_operation_descriptors_with_root_error::<YachError>()
+            .into_iter()
+            .filter(|operation| REMOTE_DOCUMENTS_NAMES.contains(&operation.operation))
+            .collect()
+    });
+const REMOTE_REVIEW_NAMES: &[&str] = &["listReviews", "readReview"];
+static REMOTE_REVIEW_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
+    LazyLock::new(|| {
+        review_operation_descriptors_with_root_error::<YachError>()
+            .into_iter()
+            .filter(|operation| REMOTE_REVIEW_NAMES.contains(&operation.operation))
+            .collect()
+    });
 fn domains() -> Vec<DomainDescriptor<EventBus<YachBroadcast>>> {
     vec![
         // aves core domains
@@ -360,12 +400,14 @@ fn remote_operations() -> Vec<&'static [RequestOperationDescriptor<BusRpcContext
                 REMOTE_PROJECT_OPERATIONS.as_slice()
             } else if domain.route_slug == "knowledge" {
                 REMOTE_KNOWLEDGE_OPERATIONS.as_slice()
-            } else if domain.route_slug == "workshop"
-                || domain.route_slug == "ticket_tasks"
-                || domain.route_slug == "documents"
-                || domain.route_slug == "ticket_reviews"
-            {
-                &[]
+            } else if domain.route_slug == "workshop" {
+                REMOTE_WORKSHOP_OPERATIONS.as_slice()
+            } else if domain.route_slug == "ticket_tasks" {
+                REMOTE_TASK_OPERATIONS.as_slice()
+            } else if domain.route_slug == "documents" {
+                REMOTE_DOCUMENTS_OPERATIONS.as_slice()
+            } else if domain.route_slug == "ticket_reviews" {
+                REMOTE_REVIEW_OPERATIONS.as_slice()
             } else {
                 domain.operations
             }
@@ -588,6 +630,13 @@ impl YachBackend {
         self.runtime.subscribe_broadcasts()
     }
 
+    /// Observe changes to peer admission before reading a peer's current grants.
+    pub fn subscribe_admission_changes(&self) -> watch::Receiver<u64> {
+        self.runtime
+            .auth_admission_registry()
+            .subscribe_generation()
+    }
+
     /// Returns the shared late-bound session enqueue handle.
     pub fn session_enqueue_handle(&self) -> SessionEnqueueHandle {
         self.session_enqueue.clone()
@@ -788,7 +837,7 @@ mod tests {
     }
 
     #[test]
-    fn reviews_are_published_locally_but_not_remotely() {
+    fn reviews_are_published_locally_and_only_reads_remotely() {
         let publications = agent_publications();
         let index = publications
             .iter()
@@ -798,8 +847,17 @@ mod tests {
         assert_eq!(reviews.server_name, "yach reviews");
         assert!(!reviews.operations.is_empty());
         let remote = remote_operations();
-        assert!(remote[index].is_empty());
+        let names: Vec<_> = remote[index]
+            .iter()
+            .map(|operation| operation.operation)
+            .collect();
+        assert_eq!(names.len(), 2);
+        assert!(names.contains(&"listReviews"));
+        assert!(names.contains(&"readReview"));
         for operation in reviews.operations {
+            if names.contains(&operation.operation) {
+                continue;
+            }
             assert!(
                 remote
                     .iter()
@@ -835,12 +893,13 @@ mod tests {
             "project.createProject",
             "project.bindProjectRoot",
             "project.unbindProject",
-            "project.listWorkspaceSetup",
             "project.listExecutionRecords",
             "project.openExecutionRecord",
         ] {
             assert!(!remote_names.contains(&name), "{name} must not be remotely published");
         }
         assert!(remote_names.contains(&"project.listProjects"));
+        assert!(remote_names.contains(&"project.listWorkspaceSetup"));
+        assert!(!remote_names.contains(&"project.approveWorkspaceSetupCommand"));
     }
 }

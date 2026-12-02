@@ -1,0 +1,610 @@
+//! The phone's shell: holds the client for the selected host, redraws the screens when the
+//! host's store or selection changes, and opens what the view stack names. Each screen binds
+//! its own taps in its own file.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use corv::DiscussSessionId;
+use hades::documents::DocumentId;
+use hades::reviews::ReviewId;
+use hades::tasks::TaskId;
+use hades::ticket::{TicketId, TicketReadView, TicketState};
+use hermes::{BusError, CallError, ChatSubject, HostSelection, Operations, PipeClient, Snapshot, Store};
+use slint::{ComponentHandle, Weak};
+use tokio::runtime::Handle;
+use tokio::sync::broadcast::error::RecvError;
+
+use crate::chat::{Detail, OpenChat};
+use crate::common::{HostReason as Reason, HostStatus};
+use crate::ticket::OpenTicket;
+use crate::{ChatPickerKind, MobileApp, MobileView, store};
+use crate::{chat, chat_pages, dashboard, file, me, project, ticket};
+
+thread_local! {
+    pub(crate) static SCREENS: RefCell<Screens> = RefCell::new(Screens::default());
+    static CLIENT: RefCell<Option<PipeClient>> = const { RefCell::new(None) };
+    /// The stage a Ticket tap opened a conversation for: ticket, session and stage.
+    pub(crate) static PENDING_STAGE_CHAT: RefCell<Option<(TicketId, DiscussSessionId, u32)>> = const { RefCell::new(None) };
+}
+
+/// The most rows whose chat marks are followed at once.
+const MAX_VISIBLE: usize = 64;
+
+/// The rows on screen in one list: the Dashboard, or the project named by `list`.
+#[derive(Default)]
+struct Visible {
+    list: Option<String>,
+    tickets: BTreeSet<String>,
+    sessions: BTreeSet<String>,
+}
+
+impl Visible {
+    fn subjects(&self) -> Vec<ChatSubject> {
+        let tickets = self.tickets.iter().cloned().map(TicketId);
+        tickets
+            .map(ChatSubject::Ticket)
+            .chain(
+                self.sessions
+                    .iter()
+                    .filter_map(|id| id.parse().ok())
+                    .map(ChatSubject::Session),
+            )
+            .collect()
+    }
+}
+
+/// The selected host's store, once its first proof succeeded.
+pub(crate) fn host_store() -> Option<Store> {
+    CLIENT.with(|client| client.borrow().as_ref()?.store())
+}
+
+/// Reads the open ticket.
+pub(crate) fn open_ticket<R>(read: impl FnOnce(&OpenTicket) -> R) -> Option<R> {
+    SCREENS.with(|screens| screens.borrow().ticket.open.as_ref().map(read))
+}
+
+/// Edits the open ticket and redraws.
+pub(crate) fn with_ticket<R>(app: &MobileApp, edit: impl FnOnce(&mut OpenTicket) -> R) -> Option<R> {
+    let result = SCREENS.with(|screens| screens.borrow_mut().ticket.open.as_mut().map(edit));
+    reshow(app);
+    result
+}
+
+/// An image the platform picker returned.
+pub struct PickedImage {
+    pub name: String,
+    pub image: corv::DiscussImageAttachment,
+}
+
+/// The platform picker could not return an image.
+pub struct PickFailed;
+
+/// What only the platform shell can do for the views.
+pub struct Platform {
+    /// Lists again the machines this phone may select as its host.
+    pub refresh_facts: Rc<dyn Fn()>,
+    /// Blocks on the platform image picker; `Ok(None)` is a cancelled pick.
+    pub pick_image: Arc<dyn Fn() -> Result<Option<PickedImage>, PickFailed> + Send + Sync>,
+}
+
+/// Reads the open conversation.
+pub(crate) fn chat<R>(read: impl FnOnce(&OpenChat) -> R) -> Option<R> {
+    SCREENS.with(|screens| screens.borrow().chat.open.as_ref().map(read))
+}
+
+/// Edits the open conversation and redraws.
+pub(crate) fn with_chat<R>(app: &MobileApp, edit: impl FnOnce(&mut OpenChat) -> R) -> Option<R> {
+    let result = SCREENS.with(|screens| screens.borrow_mut().chat.open.as_mut().map(edit));
+    reshow(app);
+    result
+}
+
+pub(crate) fn reshow(app: &MobileApp) {
+    SCREENS.with(|screens| screens.borrow_mut().reshow(app));
+}
+
+/// Where an action's outcome shows: on the conversation, or on its tabs.
+pub(crate) fn outcome(open: &mut OpenChat, page: bool) -> &mut HostStatus {
+    if page {
+        &mut open.page_outcome
+    } else {
+        &mut open.outcome
+    }
+}
+
+pub(crate) fn call_status(result: Result<(), CallError>) -> HostStatus {
+    match result {
+        Ok(()) => HostStatus::Populated,
+        Err(CallError::OutcomeUnknown) => HostStatus::OutcomeUnknown,
+        Err(CallError::NotAuthorized) => HostStatus::ErrorWithRetry(Reason::NotAuthorized),
+        Err(CallError::StaleGeneration) => HostStatus::ErrorWithRetry(Reason::StaleGeneration),
+        Err(CallError::TransportUnavailable | CallError::NotReady) => {
+            HostStatus::ErrorWithRetry(Reason::TransportUnavailable)
+        }
+        Err(_) => HostStatus::ErrorWithRetry(Reason::HostError),
+    }
+}
+
+fn bus_status(result: Result<(), BusError>) -> HostStatus {
+    match result {
+        Ok(()) => HostStatus::Populated,
+        Err(BusError::Transport(_) | BusError::Wire(_)) => HostStatus::OutcomeUnknown,
+        Err(BusError::Rejected(_)) => HostStatus::ErrorWithRetry(Reason::NotAuthorized),
+        Err(BusError::TransportUnavailable) => HostStatus::ErrorWithRetry(Reason::TransportUnavailable),
+        Err(_) => HostStatus::ErrorWithRetry(Reason::HostError),
+    }
+}
+
+/// Calls one published operation on the host and reports how it went.
+pub(crate) async fn host_call<I: serde::Serialize>(
+    client: &PipeClient,
+    operations: Operations,
+    operation: &str,
+    input: I,
+) -> HostStatus {
+    let Some(host) = client.host() else {
+        return HostStatus::ErrorWithRetry(Reason::TransportUnavailable);
+    };
+    bus_status(
+        host.call::<_, serde_json::Value>(operations, operation, input)
+            .await
+            .map(|_| ()),
+    )
+}
+
+pub(crate) fn ticket_operations() -> Operations {
+    hades::ticket::ticket_operation_descriptors_with_root_error()
+}
+
+/// The phone's interactivity: the host selection, and the client for the selected host once one is connected.
+#[derive(Clone)]
+pub struct Interaction {
+    pub(crate) state: HostSelection,
+    client: Arc<Mutex<Option<PipeClient>>>,
+    hosts: Arc<Mutex<Vec<String>>>,
+    visible: Arc<Mutex<Visible>>,
+    /// Serializes mark subscriptions so the last report of what is on screen wins.
+    marks_turn: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) runtime: Handle,
+}
+
+impl Interaction {
+    pub fn new(runtime: Handle) -> Self {
+        Self {
+            state: HostSelection::default(),
+            client: Arc::new(Mutex::new(None)),
+            hosts: Arc::default(),
+            visible: Arc::default(),
+            marks_turn: Arc::default(),
+            runtime,
+        }
+    }
+
+    /// The state the views show and the client fills.
+    pub fn state(&self) -> &HostSelection {
+        &self.state
+    }
+
+    /// Replaces the client the views call; `None` while no backend is running.
+    pub fn set_client(&self, client: Option<PipeClient>) {
+        if let Ok(mut slot) = self.client.lock() {
+            *slot = client;
+        }
+    }
+
+    /// Replaces the machines the Me screen offers as hosts.
+    pub fn set_hosts(&self, hosts: Vec<String>) {
+        if let Ok(mut slot) = self.hosts.lock() {
+            *slot = hosts;
+        }
+        self.state.touch();
+    }
+
+    /// Installs every view callback and keeps the views following the state.
+    pub fn bind(&self, app: &MobileApp, platform: Platform) {
+        self.follow_state(app);
+        self.bind_me(app, platform.refresh_facts);
+        self.bind_navigation(app);
+        self.bind_project(app);
+        self.bind_ticket(app);
+        self.bind_chat(app);
+        self.bind_attachments(app, platform.pick_image);
+        self.bind_chat_pickers(app);
+        self.bind_questions(app);
+        self.bind_pages(app);
+    }
+
+    pub(crate) fn client(&self) -> Option<PipeClient> {
+        self.client.lock().ok()?.clone()
+    }
+
+    /// Runs one client call on the backend runtime; without a client the tap does nothing.
+    pub(crate) fn run<Fut: Future + Send + 'static>(&self, call: impl FnOnce(PipeClient) -> Fut) {
+        if let Some(client) = self.client() {
+            let call = call(client);
+            self.runtime.spawn(async move {
+                let _ = call.await;
+            });
+        }
+    }
+
+    /// Follows the chat marks of exactly the rows on screen, in the order the taps happened.
+    fn follow_marks(&self) {
+        let (visible, turn) = (Arc::clone(&self.visible), Arc::clone(&self.marks_turn));
+        self.run(|client| async move {
+            let _turn = turn.lock().await;
+            let subjects = visible
+                .lock()
+                .map(|rows| rows.subjects())
+                .unwrap_or_default();
+            client.follow_marks(subjects).await;
+        });
+    }
+
+    /// Applies one row's visibility report on the Dashboard or a Project.
+    fn row_visibility(&self, app: &MobileApp, ticket: &str, session: &str, visible: bool) {
+        let list = match app.get_current_view() {
+            MobileView::Dashboard => String::new(),
+            MobileView::Project => app.get_current_project_id().to_string(),
+            _ => return,
+        };
+        if let Ok(mut rows) = self.visible.lock() {
+            if rows.list.as_ref() != Some(&list) {
+                *rows = Visible {
+                    list: Some(list),
+                    ..Default::default()
+                };
+            }
+            let room = rows.tickets.len() + rows.sessions.len() < MAX_VISIBLE;
+            if !visible {
+                rows.tickets.remove(ticket);
+                rows.sessions.remove(session);
+            } else if room && !ticket.is_empty() {
+                rows.tickets.insert(ticket.to_owned());
+            } else if room && !session.is_empty() {
+                rows.sessions.insert(session.to_owned());
+            }
+        }
+        self.follow_marks();
+    }
+
+    /// Redraws the views whenever the selected host's store changes, and asks again for
+    /// what the current view shows.
+    async fn follow_store(self, app: Weak<MobileApp>) {
+        let mut updates = self.state.subscribe();
+        loop {
+            let Some(store) = self.client().and_then(|client| client.store()) else {
+                if updates.changed().await.is_err() {
+                    return;
+                }
+                continue;
+            };
+            let mut changes = store.subscribe();
+            loop {
+                tokio::select! {
+                    change = changes.recv() => match change {
+                        Err(RecvError::Closed) => break,
+                        _ => {
+                            self.state.touch();
+                            let this = self.clone();
+                            let _ = app.upgrade_in_event_loop(move |app| this.refresh(&app));
+                        }
+                    },
+                    changed = updates.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        let current = self.client().and_then(|client| client.store());
+                        if !current.is_some_and(|current| current.same(&store)) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn follow_state(&self, app: &MobileApp) {
+        let mut updates = self.state.subscribe();
+        let weak = app.as_weak();
+        let this = self.clone();
+        self.runtime.spawn(async move {
+            loop {
+                let snapshot = updates.borrow_and_update().clone();
+                let this = this.clone();
+                let shown = weak.upgrade_in_event_loop(move |app| {
+                    let client = this.client();
+                    CLIENT.with(|held| *held.borrow_mut() = client.clone());
+                    let hosts = this
+                        .hosts
+                        .lock()
+                        .map(|hosts| hosts.clone())
+                        .unwrap_or_default();
+                    SCREENS.with(|screens| {
+                        let mut screens = screens.borrow_mut();
+                        screens.hosts = hosts;
+                        screens.show(&app, snapshot, client);
+                    });
+                });
+                if shown.is_err() || updates.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+        self.runtime.spawn(self.clone().follow_store(app.as_weak()));
+        let weak = app.as_weak();
+        let this = self.clone();
+        app.on_row_visibility_changed(move |ticket, session, visible| {
+            if let Some(app) = weak.upgrade() {
+                this.row_visibility(&app, ticket.as_str(), session.as_str(), visible);
+            }
+        });
+    }
+
+    /// Shows what the view stack's current entry names. Opening a view and going Back to it
+    /// are the same: the store and the bridge hold what it shows either way.
+    fn open_current(&self, app: &MobileApp) {
+        let view = app.get_current_view();
+        let (project, ticket) = (app.get_current_project_id(), app.get_current_ticket_id());
+        if !matches!(view, MobileView::Dashboard | MobileView::Project | MobileView::Me) {
+            if let Ok(mut rows) = self.visible.lock() {
+                *rows = Visible::default();
+            }
+            self.follow_marks();
+        }
+        match view {
+            MobileView::Chat => {
+                return self.open_chat(
+                    app,
+                    project.as_str(),
+                    ticket.as_str(),
+                    app.get_current_chat_id().as_str(),
+                );
+            }
+            MobileView::Dashboard => self.close_chat(),
+            MobileView::Project => {
+                self.close_chat();
+                SCREENS.with(|screens| screens.borrow_mut().project.open = Some(project.to_string()));
+            }
+            MobileView::Ticket => {
+                self.close_chat();
+                SCREENS.with(|screens| {
+                    let open = &mut screens.borrow_mut().ticket.open;
+                    if open
+                        .as_ref()
+                        .is_none_or(|open| open.ticket.0 != ticket.as_str())
+                    {
+                        *open = Some(OpenTicket::new(project.to_string(), TicketId(ticket.to_string())));
+                    }
+                });
+            }
+            MobileView::FileViewer => {
+                let document = app
+                    .get_current_file_id()
+                    .parse()
+                    .ok()
+                    .filter(|_| !ticket.is_empty());
+                SCREENS.with(|screens| {
+                    screens.borrow_mut().file.open = document.map(|document| (TicketId(ticket.to_string()), document));
+                });
+            }
+            MobileView::Me => {}
+        }
+        self.refresh(app);
+        reshow(app);
+    }
+
+    /// Asks the host for what the current view shows beyond what the store reads by itself.
+    /// The store holds each answer, so asking again reads only what changed.
+    pub(crate) fn refresh(&self, app: &MobileApp) {
+        let view = app.get_current_view();
+        if view == MobileView::Chat {
+            return self.refresh_chat(app.get_current_chat_tab());
+        }
+        let (ticket, file) = SCREENS.with(|screens| {
+            let screens = screens.borrow();
+            let ticket = screens.ticket.open.as_ref();
+            (
+                ticket.map(|open| {
+                    let setup = open.setup.then(|| open.project.clone());
+                    (open.ticket.clone(), open.stage, open.detail.clone(), setup)
+                }),
+                screens.file.open.clone(),
+            )
+        });
+        let weak = app.as_weak();
+        let Some(client) = self.client() else { return };
+        let state = self.state.clone();
+        self.runtime.spawn(async move {
+            let Some(store) = client.store() else { return };
+            match (view, ticket, file) {
+                (MobileView::Project, ..) => {
+                    let _ = tokio::join!(store::scopes().ask(&store), store::sessions().ask(&store),);
+                }
+                (MobileView::Ticket, Some((ticket, stage, drilled, setup)), _) => {
+                    if let Some(project) = setup {
+                        let _ = store::workspace_setup(&project).ask(&store).await;
+                    }
+                    let detail = store.ticket_detail(&ticket).await;
+                    let (failed, id) = (detail.is_err(), ticket.clone());
+                    let _ = weak.upgrade_in_event_loop(move |app| {
+                        with_ticket(&app, |open| {
+                            if open.ticket == id {
+                                open.failed = failed;
+                            }
+                        });
+                    });
+                    if let Ok(detail) = detail {
+                        let stage = stage.unwrap_or(detail.view.ticket.current_stage);
+                        let _ = tokio::join!(
+                            store::stage_tasks(&ticket, stage).ask(&store),
+                            store::reviews(&ticket).ask(&store),
+                            store::bundle(&ticket).ask(&store),
+                        );
+                        match drilled {
+                            Some(Detail::Task(id)) => {
+                                let _ = store::stage_task(&ticket, TaskId(id)).ask(&store).await;
+                            }
+                            Some(Detail::Review(id)) => {
+                                let _ = store::review(&ticket, ReviewId(id)).ask(&store).await;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                (MobileView::FileViewer, _, Some((ticket, document))) => {
+                    if store::document(&ticket, DocumentId(document))
+                        .ask(&store)
+                        .await
+                        .is_ok()
+                        && let Some(version) = file::latest_version(&store, &ticket, document)
+                    {
+                        let _ = store::document_versions(&ticket, DocumentId(document), version, None)
+                            .ask(&store)
+                            .await;
+                    }
+                }
+                _ => return,
+            }
+            state.touch();
+        });
+    }
+
+    fn bind_navigation(&self, app: &MobileApp) {
+        let (this, weak) = (self.clone(), app.as_weak());
+        let opened = move || {
+            if let Some(app) = weak.upgrade() {
+                this.open_current(&app);
+            }
+        };
+        app.on_restore_view({
+            let opened = opened.clone();
+            move |_, _, _, _, _, _, _| opened()
+        });
+        app.on_open_dashboard(opened.clone());
+        app.on_open_project({
+            let opened = opened.clone();
+            move |_| opened()
+        });
+        app.on_open_ticket({
+            let opened = opened.clone();
+            move |_, _| opened()
+        });
+        app.on_open_chat({
+            let opened = opened.clone();
+            move |_, _, _| opened()
+        });
+        app.on_open_file(move |_, _| opened());
+        let (this, weak) = (self.clone(), app.as_weak());
+        let reread = move || {
+            if let Some(store) = host_store() {
+                store.refresh();
+            }
+            if let Some(app) = weak.upgrade() {
+                this.refresh(&app);
+            }
+        };
+        app.on_dashboard_retry(reread.clone());
+        app.on_dashboard_retry_group({
+            let reread = reread.clone();
+            move |_| reread()
+        });
+        app.on_project_retry(move |_| reread());
+        let (this, weak) = (self.clone(), app.as_weak());
+        app.on_file_retry(move || {
+            if let Some(app) = weak.upgrade() {
+                this.refresh(&app);
+            }
+        });
+        let this = self.clone();
+        let weak = app.as_weak();
+        app.on_chat_retry_transcript(move || {
+            let Some(app) = weak.upgrade() else { return };
+            if let Some(session) = chat(|open| open.session) {
+                // Let go and follow again, so a refused feed is asked for anew.
+                this.run(|client| async move {
+                    client.unfollow_chat().await;
+                    client.follow_chat(session).await;
+                });
+            }
+            this.refresh_chat(app.get_current_chat_tab());
+        });
+    }
+}
+
+/// Whether a ticket is still being worked and belongs in a list of live tickets.
+pub(crate) fn live(view: &TicketReadView) -> bool {
+    matches!(view.ticket.state, TicketState::Active | TicketState::Cancelling { .. })
+}
+
+/// Every screen's retained rows, and what they last showed.
+#[derive(Default)]
+pub(crate) struct Screens {
+    shown: Option<(Snapshot, Option<PipeClient>)>,
+    dashboard: dashboard::Dashboard,
+    pub(crate) project: project::Project,
+    pub(crate) ticket: ticket::Ticket,
+    pub(crate) chat: chat::Chat,
+    chat_pages: chat_pages::ChatPages,
+    pub(crate) file: file::File,
+    pub(crate) me: me::Me,
+    /// The machines this phone may select as its host, as the platform shell last listed them.
+    pub(crate) hosts: Vec<String>,
+}
+
+impl Screens {
+    /// Shows a snapshot in the views; runs on the Slint thread. `client` reaches the
+    /// selected host's store and Discuss bridge once its first proof succeeded.
+    pub(crate) fn show(&mut self, app: &MobileApp, snapshot: Snapshot, client: Option<PipeClient>) {
+        let connected = snapshot.connection == hermes::ConnectionPhase::ConnectedProof;
+        let store = client.as_ref().and_then(PipeClient::store);
+        let held = store.as_ref();
+        let marks = client.as_ref().map(PipeClient::marks).unwrap_or_default();
+        self.dashboard.show(app, &snapshot, held, &marks);
+        app.set_project_model(match &self.project.open {
+            Some(project) => self.project.model(app, project, held, &marks, connected),
+            None => Default::default(),
+        });
+        app.set_ticket_model(self.ticket.model(app, held, connected));
+        app.set_me_model(self.me.model(app, &snapshot, held, &self.hosts));
+        self.chat
+            .show(app, &snapshot, &self.me.preferences, held, client.as_ref());
+        self.chat_pages
+            .show(app, self.chat.open.as_ref(), held, client.as_ref(), connected);
+        app.set_file_model(match self.file.open.clone() {
+            Some((ticket, document)) => {
+                let shown = file::filed(held, &ticket, document);
+                self.file.model(&shown, &self.me.preferences.reading)
+            }
+            None => {
+                self.file.clear();
+                Default::default()
+            }
+        });
+        self.shown = Some((snapshot, client));
+    }
+
+    /// Opens a picker on the Chat screen and shows its choices.
+    pub(crate) fn set_picker_kind(&mut self, app: &MobileApp, kind: ChatPickerKind) {
+        self.chat.picker_kind = kind;
+        self.chat.picker_search.clear();
+        self.reshow(app);
+    }
+
+    /// Filters the open picker's already-loaded choices.
+    pub(crate) fn set_picker_search(&mut self, app: &MobileApp, search: &str) {
+        self.chat.picker_search = search.to_lowercase();
+        self.reshow(app);
+    }
+
+    /// Draws again after the open conversation's own state changed.
+    pub(crate) fn reshow(&mut self, app: &MobileApp) {
+        if let Some((snapshot, client)) = self.shown.clone() {
+            self.show(app, snapshot, client);
+        }
+    }
+}

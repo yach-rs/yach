@@ -1,5 +1,6 @@
 //! Mobile launch and backend lifecycle.
 
+mod bridges;
 mod controller;
 #[expect(
     clippy::disallowed_macros,
@@ -9,7 +10,6 @@ mod labels;
 mod pairing;
 mod platform;
 mod proof;
-mod scanner;
 
 use std::io::Error;
 use std::path::PathBuf;

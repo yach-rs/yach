@@ -1,0 +1,146 @@
+import { MobileTheme } from "../theme.slint";
+import { MobileLabels } from "../labels.slint";
+import { ButtonStyle, ChatMark, Reason, StateMark } from "types.slint";
+import { MobileButton } from "buttons.slint";
+
+export component ReasonLine inherits Text {
+    in property <Reason> reason;
+    text: root.reason == Reason.add-host-unavailable ? MobileLabels.reason-add-host
+        : root.reason == Reason.os-notification-unavailable ? MobileLabels.reason-notifications
+        : root.reason == Reason.workspace-file-link-unavailable ? MobileLabels.reason-workspace-link
+        : root.reason == Reason.preferences-not-persisted ? MobileLabels.reason-preferences
+        : root.reason == Reason.blame-unavailable ? MobileLabels.reason-blame
+        : root.reason == Reason.not-authorized ? MobileLabels.reason-not-authorized
+        : root.reason == Reason.host-error ? MobileLabels.reason-host-error
+        : root.reason == Reason.timed-out ? MobileLabels.reason-timed-out
+        : root.reason == Reason.stale-generation ? MobileLabels.reason-stale
+        : root.reason == Reason.transport-unavailable ? MobileLabels.reason-transport-unavailable
+        : MobileLabels.reason-highlight-unknown;
+    color: MobileTheme.muted;
+    font-family: MobileTheme.default-interface;
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
+export component StateDot inherits Rectangle {
+    in property <StateMark> mark: StateMark.none;
+    private property <color> ink: root.mark == StateMark.active ? MobileTheme.active
+        : root.mark == StateMark.approval ? MobileTheme.approval
+        : root.mark == StateMark.decision ? MobileTheme.decision
+        : root.mark == StateMark.passed ? MobileTheme.passed
+        : root.mark == StateMark.failed ? MobileTheme.failed
+        : root.mark == StateMark.warning ? MobileTheme.warning
+        : root.mark == StateMark.upcoming ? MobileTheme.upcoming
+        : root.mark == StateMark.delegated ? MobileTheme.delegated : MobileTheme.waiting;
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    background: root.mark == StateMark.none || root.mark == StateMark.waiting ? transparent : root.ink;
+    border-width: root.mark == StateMark.waiting ? 1px : 0px;
+    border-color: root.ink;
+}
+
+export component ChatState inherits HorizontalLayout {
+    in property <ChatMark> mark: ChatMark.loading;
+    in property <int> subagent-count: 0;
+    in property <Reason> reason: Reason.transport-unavailable;
+    spacing: 6px;
+
+    StateDot {
+        visible: root.mark != ChatMark.no-chat && root.mark != ChatMark.loading && root.mark != ChatMark.unavailable;
+        mark: root.mark == ChatMark.idle ? StateMark.waiting
+            : root.mark == ChatMark.working ? StateMark.active
+            : root.mark == ChatMark.build-running ? StateMark.approval
+            : root.mark == ChatMark.subagents-working ? StateMark.delegated : StateMark.decision;
+    }
+
+    Text {
+        text: root.mark == ChatMark.no-chat ? MobileLabels.state-no-chat
+            : root.mark == ChatMark.idle ? MobileLabels.state-idle
+            : root.mark == ChatMark.working ? MobileLabels.state-working
+            : root.mark == ChatMark.build-running ? MobileLabels.state-build-running
+            : root.mark == ChatMark.subagents-working ? (root.subagent-count > 0 ? "\{root.subagent-count} " : "") + MobileLabels.state-subagents-working
+            : root.mark == ChatMark.needs-decision ? MobileLabels.state-needs-decision
+            : root.mark == ChatMark.unavailable ? "" : MobileLabels.common-loading;
+        color: root.mark == ChatMark.working ? MobileTheme.active
+            : root.mark == ChatMark.build-running ? MobileTheme.blue
+            : root.mark == ChatMark.subagents-working ? MobileTheme.delegated
+            : root.mark == ChatMark.needs-decision ? MobileTheme.decision : MobileTheme.muted;
+        font-family: MobileTheme.default-interface;
+    }
+
+    if root.mark == ChatMark.unavailable: ReasonLine {
+        reason: root.reason;
+    }
+}
+
+export component StatePill inherits Rectangle {
+    in property <string> label;
+    in property <color> ink: MobileTheme.upcoming;
+    in property <bool> filled: false;
+    in property <bool> selected: false;
+    in property <bool> publication: false;
+    in property <bool> interactive: false;
+    callback clicked();
+    min-height: 28px;
+    min-width: 40px;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? MobileTheme.blue : root.ink;
+    border-radius: root.publication ? 4px : 14px;
+    background: root.filled ? root.ink : transparent;
+
+    Text {
+        text: root.label;
+        color: root.filled ? MobileTheme.canvas : root.ink;
+        font-family: MobileTheme.default-code;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    TouchArea {
+        enabled: root.interactive;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component EmptyLine inherits Text {
+    in property <string> message;
+    text: root.message;
+    color: MobileTheme.muted;
+    font-family: MobileTheme.default-interface;
+    wrap: word-wrap;
+}
+
+export component LoadingLine inherits Text {
+    in property <string> message: MobileLabels.common-loading;
+    text: root.message;
+    color: MobileTheme.muted;
+    font-family: MobileTheme.default-interface;
+    wrap: word-wrap;
+}
+
+export component OutcomeUnknownLine inherits Text {
+    text: MobileLabels.common-outcome-unknown;
+    color: MobileTheme.warning;
+    font-family: MobileTheme.default-interface;
+    wrap: word-wrap;
+}
+
+export component ErrorLine inherits HorizontalLayout {
+    in property <string> message: MobileLabels.common-error;
+    callback retry();
+    spacing: 8px;
+
+    Text {
+        text: root.message;
+        color: MobileTheme.failed;
+        font-family: MobileTheme.default-interface;
+        wrap: word-wrap;
+    }
+
+    MobileButton {
+        label: MobileLabels.common-retry;
+        style: ButtonStyle.quiet;
+        clicked => { root.retry(); }
+    }
+}

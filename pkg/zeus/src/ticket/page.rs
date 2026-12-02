@@ -18,9 +18,7 @@ use crate::components::sonya_bar::SonyaBar;
 use crate::components::task_workbooks::TaskWorkbookChoices;
 use hades::project::canvas::{CanvasBuiltins, CanvasSelection, CanvasSelectionKind, CanvasSurface};
 use hades::project::{EnsureMode, EnsureSonyaScopeSessionInput, SonyaScope, dispatch_ensure_sonya_scope_session};
-use hades::tasks::{
-    ListStageTasksInput, SetTaskPayloadInput, TaskId, dispatch_list_stage_tasks, dispatch_set_task_payload,
-};
+use hades::tasks::{SetTaskPayloadInput, TaskId, dispatch_set_task_payload};
 use hades::ticket::{
     EntryStatus, LaunchCurrentStageInput, LaunchFailure, RenameStageInput, RenameTicketInput, SequenceDefinition,
     Ticket, TicketDetail, TicketEntry, TicketError, TicketId, TicketState, dispatch_launch_current_stage,
@@ -28,7 +26,7 @@ use hades::ticket::{
 };
 use hades::user::WorkshopRoom;
 use hades::workshop::LinkMode;
-use hermes::{DiscussBridge, Scope};
+use hermes::{DiscussBridge, shared};
 use {
     super::ContinueIn, super::WorkLocation, super::canvas_host, super::strip, super::ticket_share,
     crate::components::machine_row, crate::components::reviews_rail::ReviewsRail,
@@ -762,20 +760,8 @@ impl TicketPage {
         let ticket_id = self.ticket_id.clone();
         let project_id = self.ticket().map(|ticket| ticket.project_id.0);
         let spawned = self.domains.runtime.spawn(async move {
-            let tasks = store
-                .query(Scope::Ticket, &ticket_id.0, &stage_number.to_string(), |requests| {
-                    let ticket_id = ticket_id.clone();
-                    async move {
-                        dispatch_list_stage_tasks(
-                            &requests,
-                            ListStageTasksInput {
-                                ticket_id,
-                                stage_number,
-                            },
-                        )
-                        .await
-                    }
-                })
+            let tasks = shared::stage_tasks(&ticket_id, stage_number)
+                .ask(&store)
                 .await
                 .ok()
                 .map(|output| output.tasks.clone());

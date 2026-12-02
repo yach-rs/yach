@@ -684,6 +684,48 @@ impl State {
         }
     }
 
+    /// Takes a followed host's events for one session at the host's own offsets; `replace` starts the session
+    /// over at `epoch` and `start`. Pending requests are the host's to report, so replayed ones are not held.
+    pub(super) fn follow_events(
+        &mut self,
+        id: DiscussSessionId,
+        replace: bool,
+        (epoch, start): (u64, u64),
+        events: Vec<DiscussStreamEvent>,
+    ) {
+        let pending = self
+            .sessions
+            .get(&id)
+            .map(|session| session.pending.clone())
+            .unwrap_or_default();
+        if replace {
+            self.sessions.remove(&id);
+            self.held_options.remove(&id);
+            self.held_modes.remove(&id);
+            if let Some(session) = self.session(id) {
+                session.connection_generation = epoch;
+                session.truncated_events = start;
+                session.epoch_start_offset = start;
+            }
+        }
+        for event in events {
+            if let Some(session) = self.sessions.get_mut(&id) {
+                session.pending.clear();
+            }
+            self.stream(event);
+        }
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.pending = pending;
+        }
+    }
+
+    /// Replaces one session's pending requests with those a followed host reports.
+    pub(super) fn follow_pending(&mut self, id: DiscussSessionId, pending: Vec<DiscussStreamEvent>) {
+        if let Some(session) = self.session(id) {
+            session.pending = pending.into_iter().map(Arc::new).collect();
+        }
+    }
+
     pub(super) fn interrupted(&mut self, message: SessionIssue) {
         self.issue = Some(message);
         for session in self.sessions.values_mut() {

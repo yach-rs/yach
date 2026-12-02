@@ -12,4 +12,33 @@ workspace = true
 slint-build = { workspace = true }
 
 [dependencies]
-slint = { workspace = true }
+# internal
+corv = { workspace = true }
+hades = { workspace = true }
+hermes = { workspace = true }
+
+# exernal
+agent-client-protocol = { workspace = true }
+markdown = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+slint = { workspace = true, features = ["unstable-fontique-012"] }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tree-sitter = { workspace = true }
+tree-sitter-bash = { workspace = true }
+tree-sitter-c = { workspace = true }
+tree-sitter-cpp = { workspace = true }
+tree-sitter-css = { workspace = true }
+tree-sitter-go = { workspace = true }
+tree-sitter-highlight = { workspace = true }
+tree-sitter-html = { workspace = true }
+tree-sitter-javascript = { workspace = true }
+tree-sitter-json = { workspace = true }
+tree-sitter-md = { workspace = true }
+tree-sitter-python = { workspace = true }
+tree-sitter-rust = { workspace = true }
+tree-sitter-toml-ng = { workspace = true }
+tree-sitter-typescript = { workspace = true }
+tree-sitter-yaml = { workspace = true }
+uuid = { workspace = true }

@@ -9,7 +9,7 @@ use hades::ticket::{ChildSource, SequenceDefinition, Ticket, TicketReadView, Tic
 use hades::utils::session_enqueue::SessionEnqueue;
 use tokio::sync::watch;
 
-use super::{SharedProjects, StoreChange};
+use super::{Store, StoreChange};
 
 /// Stable destination inserted into a message, not a session identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,7 +102,8 @@ mod tests {
     use serde_json::json;
 
     use super::super::builds::LiveLogs;
-    use super::super::{Inner, SharedProjects, State, StoreChange, StoredTicket, TicketSlot};
+    use super::super::types::{Inner, State, TicketSlot};
+    use super::super::{Store, StoreChange, StoredTicket};
     use super::{Candidate, MessageRecipient, MessageRecipientAddress, eligible_ticket, resolve};
 
     #[derive(Default)]
@@ -166,7 +167,7 @@ mod tests {
         .unwrap()
     }
 
-    fn store(ticket: Ticket, sonya: DiscussSessionId) -> (SharedProjects, Arc<Mutex<Vec<SonyaScopeSession>>>) {
+    fn store(ticket: Ticket, sonya: DiscussSessionId) -> (Store, Arc<Mutex<Vec<SonyaScopeSession>>>) {
         let associations = Arc::new(Mutex::new(vec![SonyaScopeSession {
             scope: SonyaScope::Project {
                 project_id: ProjectId("project".into()),
@@ -206,9 +207,13 @@ mod tests {
         );
         state.ticket_order.push(id);
         state.tickets_loaded = Some(Ok(()));
-        let store = SharedProjects {
+        let store = Store {
             inner: Arc::new(Inner {
-                requests: BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned())),
+                reads: crate::store::host::Reads {
+                    requests: BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned())),
+                    remote: None,
+                },
+                events: tokio::sync::broadcast::channel(1).1,
                 runtime: tokio::runtime::Handle::current(),
                 state: Mutex::new(state),
                 changes,
@@ -449,7 +454,7 @@ fn resolve(candidates: &[Candidate]) -> HashMap<DiscussSessionId, Vec<MessageRec
     result
 }
 
-impl SharedProjects {
+impl Store {
     /// Returns the held suggestions for a qualified session without reading the bus.
     pub fn messageable_recipients(&self, session: DiscussSessionId) -> Vec<MessageRecipient> {
         self.inner
@@ -482,7 +487,7 @@ impl SharedProjects {
         self.inner.runtime.spawn(async move {
             loop {
                 let Some(inner) = weak.upgrade() else { break };
-                let store = SharedProjects { inner };
+                let store = Store { inner };
                 store.recompute_recipients(source.as_ref()).await;
                 drop(store);
                 tokio::select! {
@@ -506,10 +511,11 @@ impl SharedProjects {
     }
 
     async fn recompute_recipients(&self, source: &dyn SessionEnqueue) {
-        let associations = dispatch_list_sonya_scope_sessions(&self.inner.requests, ListSonyaScopeSessionsInput {})
-            .await
-            .ok()
-            .map(|output| output.sessions);
+        let associations =
+            dispatch_list_sonya_scope_sessions(&self.inner.reads.requests, ListSonyaScopeSessionsInput {})
+                .await
+                .ok()
+                .map(|output| output.sessions);
         let mut candidates = Vec::new();
         if let Some(associations) = associations {
             for association in associations {

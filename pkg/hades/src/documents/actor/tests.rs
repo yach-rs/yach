@@ -509,6 +509,11 @@ async fn filing_create_revise_stale_and_immutable_location() {
         panic!("unexpected response")
     };
     assert_eq!(version, 1);
+    let document = actor
+        .get_ticket_document(filing_origin().ticket_id, document_id)
+        .await
+        .unwrap();
+    assert!(matches!(document.content_type, kea::KnowledgeContentType::Markdown));
     let mut other_kind = filing_request("other kind", Some(document_id), Some(1));
     if let DocumentsRequestPayload::FileTicketDocument { kind, .. } = &mut other_kind {
         *kind = "other".into();

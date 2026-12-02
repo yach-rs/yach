@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 
 use hades::utils::acp_registry::{cached_models_icon, refresh_models_icon};
 
-use super::{GlobalUnit, SharedProjects, StoreChange};
+use super::{GlobalUnit, Store, StoreChange};
 
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 const LOGO_REFRESH: Duration = Duration::from_secs(86_400);
@@ -56,7 +56,7 @@ impl ModelCatalog {
     }
 }
 
-impl SharedProjects {
+impl Store {
     /// Starts following Corv's disposable catalog copy in the approved cache directory.
     pub fn follow_models(&self, cache_root: &Path) {
         let path = cache_root.join("models.dev/catalog.json");

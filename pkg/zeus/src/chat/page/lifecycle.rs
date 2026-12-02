@@ -6,10 +6,10 @@ use std::{
 
 use aves::bus::BusRpcContext;
 use corv::{
-    DiscussConfigOption, DiscussSessionId, DiscussSessionInfo, DiscussSessionSetup, DiscussTranscriptPage,
-    ListProvidersInput, ListSessionsInput, LoadSessionInput, NewSessionInput, RemoveSessionInput, RenameSessionInput,
-    SetConfigOptionInput, dispatch_list_providers, dispatch_list_sessions, dispatch_load_session,
-    dispatch_remove_session, dispatch_rename_session, dispatch_set_config_option,
+    DiscussConfigOption, DiscussError, DiscussSessionId, DiscussSessionInfo, DiscussSessionSetup,
+    DiscussTranscriptPage, ListProvidersInput, LoadSessionInput, NewSessionInput, RemoveSessionInput,
+    RenameSessionInput, SetConfigOptionInput, dispatch_list_providers, dispatch_load_session, dispatch_remove_session,
+    dispatch_rename_session, dispatch_set_config_option,
 };
 use gpui::{AppContext as _, Context, VisualContext as _, Window};
 use tokio::{runtime::Handle, sync::watch};
@@ -17,7 +17,7 @@ use tokio::{runtime::Handle, sync::watch};
 use crate::chat::EmbeddedAction;
 use crate::components::file_viewer::ViewerHost;
 use crate::utils::bus_watch::watch_bridge_with;
-use hades::project::{ListSonyaScopeSessionsInput, SonyaScope, dispatch_list_sonya_scope_sessions};
+use hades::project::SonyaScope;
 use hades::ticket::{ListArchivedTicketSessionsInput, dispatch_list_archived_ticket_sessions};
 
 use super::agent_menu::load_team_leaders;
@@ -29,7 +29,7 @@ use hades::{
         remove_chat_session_settings, save_provider_agent, save_provider_agent_model, save_provider_model_effort,
     },
 };
-use hermes::{BridgeError, DiscussBridge, GlobalUnit, Scope};
+use hermes::{BridgeError, DiscussBridge, GlobalUnit, Scope, shared};
 use {
     crate::application::shell::services::DomainServices,
     crate::chat::transcript::EarlierHistory,
@@ -467,20 +467,12 @@ impl ChatPage {
         let data_dir = self.data_dir.clone();
         let projects = store.projects();
         let task = runtime.spawn(async move {
-            let sessions = store
-                .query(Scope::Sessions, "", "", |bus| async move {
-                    dispatch_list_sessions(&bus, ListSessionsInput {}).await
-                })
-                .await;
+            let sessions = shared::sessions().ask(&store).await;
             let builtin = hades::project::list_builtin_agent_sessions(&data_dir)
                 .await
                 .ok();
             let leaders = load_team_leaders(&store).await;
-            let associations = store
-                .query(Scope::Sessions, "", "", |bus| async move {
-                    dispatch_list_sonya_scope_sessions(&bus, ListSonyaScopeSessionsInput {}).await
-                })
-                .await;
+            let associations = shared::scopes().ask(&store).await;
             let image_dirs = load_provider_image_dirs(&bus).await;
             // A failed read keeps the previous set rather than showing archived chats again.
             let archived = store
@@ -532,7 +524,8 @@ impl ChatPage {
                     }
                     this.sessions = match result {
                         Ok(output) => SessionListLoad::Ready(this.listed(output.sessions.clone())),
-                        Err(error) => SessionListLoad::Failed(Arc::new(error)),
+                        // This machine reads its own bus, so a failed read always carries its error.
+                        Err(error) => SessionListLoad::Failed(Arc::new(error.unwrap_or(DiscussError::ChannelRecv))),
                     };
                     this.hide_workshop_tabs(cx);
                     this.restore_selected_tab(cx);
@@ -1700,10 +1693,8 @@ impl ChatPage {
                 Some(store) => {
                     store.invalidate(Scope::Sessions, "");
                     Some(
-                        store
-                            .query(Scope::Sessions, "", "", |bus| async move {
-                                dispatch_list_sessions(&bus, ListSessionsInput {}).await
-                            })
+                        shared::sessions()
+                            .ask(store)
                             .await
                             .map(|output| output.sessions.clone()),
                     )
@@ -1731,7 +1722,10 @@ impl ChatPage {
                                     this.rename_open = false;
                                 }
                                 None => this.rename_open = false,
-                                Some(Err(error)) => this.action_error = Some(Arc::new(BridgeError::from(error))),
+                                Some(Err(error)) => {
+                                    let error = error.unwrap_or(DiscussError::ChannelRecv);
+                                    this.action_error = Some(Arc::new(BridgeError::from(error)));
+                                }
                             }
                         }
                         Err(error) => this.action_error = Some(Arc::new(BridgeError::from(error))),

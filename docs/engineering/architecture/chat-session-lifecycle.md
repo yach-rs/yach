@@ -33,8 +33,8 @@ references:
   - pkg/hermes/src/discuss/manager.rs
   - pkg/hermes/src/discuss/state.rs
   - pkg/hermes/src/discuss/queue.rs
-  - pkg/hermes/src/projects.rs
-  - pkg/hermes/src/projects/recipients.rs
+  - pkg/hermes/src/store/types.rs
+  - pkg/hermes/src/store/recipients.rs
   - pkg/poseidon/src/desktop/bridges/mod.rs
   - ../aves/docs/architecture/corv/discuss-domain.md
   - ../aves/crates/corv/src/discuss/session.rs
@@ -113,7 +113,7 @@ Agents message other live sessions through one generated Project operation, `que
 - **Label.** The host prefixes `[Message from {agent} · ticket "{title}"]` or `[Message from {agent} · project Sonya]` (`labels/project.rs`). The agent cannot set it. The Corv turn shape and rendering are unchanged.
 - **Response.** One `SessionMessageResult { result }`, where `result` is `Direct { outcome }` (`Queued` or `Refused { reason }`) or `Broadcast { outcomes }`. A direct send folds any seam refusal into `TargetUnavailable`; the four `EnqueueRefusal` variants stay internal. No outcome carries a session id. `Queued` means the queue accepted the entry. It does not promise delivery or a reply.
 - **Frozen broadcast.** `ProjectTicketSessions` first resolves every project ticket and keeps eligible, non-self targets. Only then does it enqueue, once each, to the original session. A refusal at insertion reports `queued: false`. Tickets with no eligible target at resolution are omitted. No targets return an empty `Broadcast`.
-- **Recipient list** (`projects/recipients.rs`). `SharedProjects::messageable_recipients(session)` reads an in-memory, advisory cache for the `@` picker. A requester qualifies only as the exact current-stage session, or as a Sonya session with a durable association, and only while eligible; its own entry is excluded. Each recompute dispatches `ListSonyaScopeSessions`; a failed read yields empty suggestions, not stale ones. Recomputes run on store refresh and on `DiscussBridge::subscribe_recipient_eligibility()`, whose counter moves only when a (ready, admitted, busy) tuple changes. A changed cache emits `StoreChange::Sessions`. Driver and ticket prechecks run at enqueue, not in the picker.
+- **Recipient list** (`store/recipients.rs`). `Store::messageable_recipients(session)` reads an in-memory, advisory cache for the `@` picker. A requester qualifies only as the exact current-stage session, or as a Sonya session with a durable association, and only while eligible; its own entry is excluded. Each recompute dispatches `ListSonyaScopeSessions`; a failed read yields empty suggestions, not stale ones. Recomputes run on store refresh and on `DiscussBridge::subscribe_recipient_eligibility()`, whose counter moves only when a (ready, admitted, busy) tuple changes. A changed cache emits `StoreChange::Sessions`. Driver and ticket prechecks run at enqueue, not in the picker.
 - **Placement.** `ticket/placement.rs::set` stores `None` when the selected machine is this machine's transport identity, so a stored explicit placement names an admitted remote machine. Project's local check and the recipient list's placement check both exclude such stages.
 
 ## Inspectors, providers and session start

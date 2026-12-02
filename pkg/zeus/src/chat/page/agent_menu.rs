@@ -14,7 +14,7 @@ use super::{ChatPage, OptionChoice};
 use crate::application::shell::services::stored_discuss_query;
 use crate::components::frame::cycled;
 use hades::utils::{acp_registry, agents};
-use hermes::SharedProjects;
+use hermes::Store;
 use {
     crate::components::{Button, Icon, ProviderIcon, ProviderMark},
     crate::labels::chat as labels,
@@ -37,7 +37,7 @@ struct CatalogTeam {
 }
 
 /// The user's own team leaders from the team catalog; `None` when the catalog can't be read.
-pub(super) async fn load_team_leaders(store: &SharedProjects) -> Option<Vec<OptionChoice>> {
+pub(super) async fn load_team_leaders(store: &Store) -> Option<Vec<OptionChoice>> {
     let value = stored_discuss_query(store, "listTeamCatalog").await.ok()?;
     let catalog: TeamCatalog = serde_json::from_value(value).ok()?;
     Some(

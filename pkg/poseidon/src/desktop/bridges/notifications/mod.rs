@@ -26,7 +26,7 @@ use crate::ticket::{
 use hades::app::YachBackend;
 use hades::gate::{GateBroadcast, GateEvaluation, StageRunBasis};
 use hades::utils::events::YachBroadcast;
-use hermes::{DiscussBridge, Scope, SharedProjects};
+use hermes::{DiscussBridge, Scope, Store};
 use zeus::labels::notifications as labels;
 use zeus::settings::NotificationRouteSettings;
 use zeus::utils::desktop_action::{DesktopAction, OpenTarget};
@@ -46,7 +46,7 @@ pub(crate) struct NotificationInputs {
     pub(crate) app: Arc<YachBackend>,
     pub(crate) discuss: DiscussBridge,
     /// The Hermes store the notifier reads session names through.
-    pub(crate) store: SharedProjects,
+    pub(crate) store: Store,
     pub(crate) enabled: watch::Receiver<bool>,
     pub(crate) routes: watch::Receiver<NotificationRouteSettings>,
     /// The window loop's action queue; absent for launches without windows.

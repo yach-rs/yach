@@ -11,7 +11,7 @@ use tokio::task::JoinHandle;
 use corv::DiscussStreamEvent;
 
 use hades::app::YachBackend;
-use hermes::{DiscussBridge, SharedProjects};
+use hermes::{DiscussBridge, Store};
 use zeus::settings::NotificationRouteSettings;
 use zeus::utils::desktop_action::DesktopAction;
 
@@ -20,7 +20,7 @@ use notifications::NotificationInputs;
 pub(super) struct Bridges {
     discuss_bridge: DiscussBridge,
     /// The one Hermes store, shared by the notifier and every window.
-    store: SharedProjects,
+    store: Store,
     discuss_stream: JoinHandle<()>,
     notifications: JoinHandle<()>,
     shutdown: watch::Sender<bool>,
@@ -35,7 +35,7 @@ impl Bridges {
     ) -> Self {
         let connection = app.harness_connection();
         let broadcasts = connection.bus_broadcasts;
-        let store = SharedProjects::start(
+        let store = Store::start(
             connection.bus_requests.clone(),
             executor.clone(),
             app.subscribe_broadcasts(),
@@ -80,7 +80,7 @@ impl Bridges {
         self.discuss_bridge.clone()
     }
 
-    pub(super) fn store(&self) -> SharedProjects {
+    pub(super) fn store(&self) -> Store {
         self.store.clone()
     }
 

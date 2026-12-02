@@ -77,6 +77,11 @@ pub use messages::{
     EnsureSonyaScopeSessionInput, GetSonyaScopeForSessionInput, ListSonyaScopeSessionsInput, SonyaScopeSession,
     dispatch_ensure_sonya_scope_session, dispatch_get_sonya_scope_for_session, dispatch_list_sonya_scope_sessions,
 };
+pub use messages::{
+    ListProjectTicketsInput, ProjectFoundOutput, ProjectTasksListedOutput, ProjectTicketsListedOutput,
+    ProjectsListedOutput, SonyaScopeForSessionFoundOutput, SonyaScopeSessionEnsuredOutput,
+    SonyaScopeSessionsListedOutput, WorkbooksListedOutput,
+};
 pub use messages::{ReadPublicationContextInput, ReadPublicationRecordsInput};
 pub use transfer::{FetchError, TransferError};
 pub use workspace::WorkspaceError;
@@ -119,7 +124,10 @@ pub(crate) use messages::ResolveTicketCommitInput;
 pub use messages::StagePairingAdoptionInput;
 pub(crate) use messages::{AcknowledgeDelegatedTrialInput, ReadDelegatedTrialInput};
 pub(crate) use messages::{ApplyTaskRevisionInput, RestoreTaskRevisionInput};
-pub use messages::{ApproveWorkspaceSetupCommandInput, ListWorkspaceSetupInput, dispatch_list_workspace_setup};
+pub use messages::{
+    ApproveWorkspaceSetupCommandInput, ListWorkspaceSetupInput, WorkspaceSetupListedOutput,
+    dispatch_list_workspace_setup,
+};
 pub use messages::{
     CaptureTaskInput, LandExecutionInput, ReadLandedAttributionInput, ReadLandedFileInput, ReadStageLandingInput,
     ReadWorkLocationInput, SaveWorkspaceIntentInput, SetWorkspaceCancelModeInput,

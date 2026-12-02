@@ -1,7 +1,7 @@
 //! Personal saved Responses listed in the Command picker after the provider commands.
 
 use gpui::{Context, Focusable as _, Subscription, Window};
-use hermes::{SharedProjects, UserUnit};
+use hermes::{Store, UserUnit};
 
 use super::Composer;
 use crate::components::project_store::ProjectStore;
@@ -11,7 +11,7 @@ use hades::utils::response_template::{ResponseContext, expand};
 #[derive(Default)]
 pub(super) struct ResponsesList {
     /// The store the saved responses are read from.
-    pub(super) user: Option<SharedProjects>,
+    pub(super) user: Option<Store>,
     pub(super) entries: Vec<SavedResponse>,
     pub(super) loading: bool,
     pub(super) failed: bool,
@@ -20,7 +20,7 @@ pub(super) struct ResponsesList {
 
 impl Composer {
     /// Supplies the store the saved responses are read from.
-    pub(super) fn set_response_store(&mut self, store: Option<SharedProjects>, cx: &mut Context<Self>) {
+    pub(super) fn set_response_store(&mut self, store: Option<Store>, cx: &mut Context<Self>) {
         self.responses.user = store;
         self.responses._watch = ProjectStore::watch_user(UserUnit::SavedResponses, cx, |this: &mut Self, cx| {
             this.refresh_responses(cx)

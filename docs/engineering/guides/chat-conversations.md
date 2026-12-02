@@ -12,7 +12,7 @@ references:
   - pkg/zeus/src/chat/composer/mention_picker/matching.rs
   - pkg/zeus/src/chat/composer/mention_picker.rs
   - pkg/hades/src/project/session_messaging.rs
-  - pkg/hermes/src/projects/recipients.rs
+  - pkg/hermes/src/store/recipients.rs
   - pkg/zeus/src/chat/composer/responses.rs
   - pkg/zeus/src/chat/composer/commands.rs
   - pkg/hades/src/utils/response_template.rs

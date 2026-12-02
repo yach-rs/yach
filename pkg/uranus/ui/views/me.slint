@@ -1,0 +1,541 @@
+import { ScrollView, Slider } from "std-widgets.slint";
+import { MobileTheme } from "../theme.slint";
+import { MobileLabels } from "../labels.slint";
+import { ButtonStyle, LoadStatus, Reason } from "../components/types.slint";
+import { BinaryToggle, MobileButton } from "../components/buttons.slint";
+import {
+    EmptyLine,
+    ErrorLine,
+    LoadingLine,
+    OutcomeUnknownLine,
+    ReasonLine,
+} from "../components/status.slint";
+
+export enum MeHostState { disconnected, checking, connected, unreachable }
+export enum MeDisplayChoice { default, always-show, always-hide }
+export enum MeDisplayField { tool-calls, subagents, thinking }
+export enum MeTypography { default, literata, geist, warm, technical }
+export enum MeNotificationGroup { needs-you, tickets, problems }
+
+export struct MeHost { id: string, name: string, fact: string }
+export struct MeBill { image: image, description: string }
+export struct MeNotification { id: string, label: string, group: MeNotificationGroup, enabled: bool }
+export struct MeModel {
+    status: LoadStatus,
+    name: string,
+    avatar: image,
+    avatar-letter: string,
+    selected-host: string,
+    host-state: MeHostState,
+    hosts: [MeHost],
+    bills: [MeBill],
+    bill-count: string,
+    tool-calls: MeDisplayChoice,
+    subagents: MeDisplayChoice,
+    thinking: MeDisplayChoice,
+    typography: MeTypography,
+    text-size: float,
+    line-height: float,
+    notifications: bool,
+    events: [MeNotification],
+}
+
+component MeHeading inherits Rectangle {
+    in property <string> title;
+    in property <string> summary;
+    in property <string> icon;
+    in property <color> ink;
+    in property <bool> open;
+    callback clicked();
+    min-height: MobileTheme.touch-target;
+    background: transparent;
+
+    HorizontalLayout {
+        spacing: 8px;
+
+        Text {
+            text: root.icon;
+            color: root.ink;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: root.title;
+            color: MobileTheme.foreground;
+            font-family: MobileTheme.default-heading;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: root.open ? "" : root.summary;
+            color: MobileTheme.muted;
+            font-family: MobileTheme.default-interface;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: root.open ? "⌃" : "⌄";
+            color: MobileTheme.muted;
+            vertical-alignment: center;
+        }
+    }
+
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component MeDisplayControl inherits VerticalLayout {
+    in property <string> title;
+    in property <MeDisplayChoice> value;
+    callback changed(MeDisplayChoice);
+    spacing: 4px;
+
+    Text {
+        text: root.title;
+        color: MobileTheme.foreground;
+        font-family: MobileTheme.default-interface;
+    }
+
+    HorizontalLayout {
+        MobileButton {
+            label: MobileLabels.me-default;
+            style: root.value == MeDisplayChoice.default ? ButtonStyle.filled : ButtonStyle.outlined;
+            clicked => { root.changed(MeDisplayChoice.default); }
+        }
+
+        MobileButton {
+            label: MobileLabels.me-always-show;
+            style: root.value == MeDisplayChoice.always-show ? ButtonStyle.filled : ButtonStyle.outlined;
+            clicked => { root.changed(MeDisplayChoice.always-show); }
+        }
+
+        MobileButton {
+            label: MobileLabels.me-always-hide;
+            style: root.value == MeDisplayChoice.always-hide ? ButtonStyle.filled : ButtonStyle.outlined;
+            clicked => { root.changed(MeDisplayChoice.always-hide); }
+        }
+    }
+}
+
+component MeEventRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <bool> checked;
+    callback changed(bool);
+
+    Text {
+        text: root.label;
+        color: MobileTheme.foreground;
+        font-family: MobileTheme.default-interface;
+        vertical-alignment: center;
+    }
+
+    BinaryToggle {
+        checked: root.checked;
+        toggled(value) => { root.changed(value); }
+    }
+}
+
+export component MeView inherits Rectangle {
+    in property <MeModel> model;
+    callback back();
+    callback retry-profile();
+    callback switch-host(string);
+    callback retry-host();
+    callback display-changed(MeDisplayField, MeDisplayChoice);
+    callback typography-changed(MeTypography);
+    callback text-size-changed(float);
+    callback line-height-changed(float);
+    callback notifications-changed(bool);
+    callback notification-changed(string, bool);
+    private property <bool> you-open: true;
+    private property <bool> machines-open: false;
+    private property <bool> chat-open: false;
+    private property <bool> reading-open: false;
+    private property <bool> notifications-open: false;
+    private property <bool> hosts-open: false;
+    private property <bool> typography-open: false;
+    background: MobileTheme.canvas;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        HorizontalLayout {
+            padding: 12px;
+            spacing: 8px;
+
+            MobileButton {
+                label: "‹";
+                style: ButtonStyle.quiet;
+                clicked => { root.back(); }
+            }
+
+            Text {
+                text: MobileLabels.me-title;
+                color: MobileTheme.foreground;
+                font-family: MobileTheme.default-heading;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
+
+        ScrollView {
+            VerticalLayout {
+                padding: 16px;
+                spacing: 8px;
+                if root.model.status == LoadStatus.loading || root.model.status == LoadStatus.idle: LoadingLine {
+                    message: MobileLabels.me-loading;
+                }
+                if root.model.status == LoadStatus.error-with-retry || root.model.status == LoadStatus.unavailable: ErrorLine {
+                    message: MobileLabels.me-error;
+                    retry => { root.retry-profile(); }
+                }
+                if root.model.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+                MeHeading {
+                    title: MobileLabels.me-you;
+                    summary: root.model.name;
+                    icon: "♙";
+                    ink: MobileTheme.blue;
+                    open: root.you-open;
+                    clicked => { root.you-open = !root.you-open; }
+                }
+
+                if root.you-open && root.model.status == LoadStatus.populated: VerticalLayout {
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        spacing: 12px;
+
+                        Rectangle {
+                            width: 56px;
+                            height: 56px;
+                            background: MobileTheme.floating;
+                            border-color: MobileTheme.blue;
+                            border-width: 1px;
+                            border-radius: 4px;
+
+                            Text {
+                                text: root.model.avatar-letter;
+                                color: MobileTheme.purple;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            Image {
+                                source: root.model.avatar;
+                                image-fit: contain;
+                            }
+                        }
+
+                        VerticalLayout {
+                            Text {
+                                text: root.model.name;
+                                color: MobileTheme.foreground;
+                                font-family: MobileTheme.default-heading;
+                            }
+
+                            Text {
+                                text: MobileLabels.me-host + ": " + root.model.selected-host;
+                                color: MobileTheme.muted;
+                                font-family: MobileTheme.default-interface;
+                            }
+
+                            Text {
+                                text: MobileLabels.me-harness + ": " + MobileLabels.me-harness-unavailable;
+                                color: MobileTheme.muted;
+                                font-family: MobileTheme.default-interface;
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: MobileLabels.me-bills;
+                        color: MobileTheme.muted;
+                        font-family: MobileTheme.default-interface;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        for bill in root.model.bills: Image {
+                            source: bill.image;
+                            width: 60px;
+                            height: 75px;
+                            image-fit: contain;
+                            accessible-label: bill.description;
+                        }
+                        Text {
+                            text: root.model.bill-count;
+                            color: MobileTheme.foreground;
+                            font-family: MobileTheme.default-interface;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if root.model.bills.length == 0: EmptyLine {
+                        message: MobileLabels.me-no-bills;
+                    }
+                }
+                Rectangle {
+                    height: 1px;
+                    background: MobileTheme.edge;
+                }
+
+                MeHeading {
+                    title: MobileLabels.me-machines;
+                    summary: root.model.selected-host + " · " + (root.model.host-state == MeHostState.connected ? MobileLabels.me-connected : root.model.host-state == MeHostState.checking ? MobileLabels.me-checking : root.model.host-state == MeHostState.unreachable ? MobileLabels.me-unreachable : MobileLabels.me-disconnected);
+                    icon: "▣";
+                    ink: MobileTheme.cyan;
+                    open: root.machines-open;
+                    clicked => { root.machines-open = !root.machines-open; }
+                }
+
+                if root.machines-open: VerticalLayout {
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+
+                        MobileButton {
+                            label: root.model.selected-host == "" ? MobileLabels.me-select-host : root.model.selected-host;
+                            clicked => { root.hosts-open = !root.hosts-open; }
+                        }
+
+                        MobileButton {
+                            label: "+";
+                            enabled: false;
+                        }
+                    }
+
+                    ReasonLine {
+                        reason: Reason.add-host-unavailable;
+                    }
+
+                    if root.hosts-open: VerticalLayout {
+                        for host in root.model.hosts: MobileButton {
+                            label: host.name + " · " + host.fact;
+                            clicked => { root.hosts-open = false; root.switch-host(host.id); }
+                        }
+                        if root.model.hosts.length == 0: EmptyLine {
+                            message: MobileLabels.me-no-machines;
+                        }
+                    }
+                    if root.model.host-state == MeHostState.checking: LoadingLine {
+                        message: MobileLabels.me-checking;
+                    }
+                    if root.model.host-state == MeHostState.connected: EmptyLine {
+                        message: MobileLabels.me-connected;
+                    }
+                    if root.model.host-state == MeHostState.disconnected: EmptyLine {
+                        message: MobileLabels.me-disconnected;
+                    }
+                    if root.model.host-state == MeHostState.unreachable: ErrorLine {
+                        message: MobileLabels.me-unreachable;
+                        retry => { root.retry-host(); }
+                    }
+                }
+                Rectangle {
+                    height: 1px;
+                    background: MobileTheme.edge;
+                }
+
+                MeHeading {
+                    title: MobileLabels.me-chat-view;
+                    summary: root.model.tool-calls == MeDisplayChoice.default ? MobileLabels.me-default : root.model.tool-calls == MeDisplayChoice.always-show ? MobileLabels.me-always-show : MobileLabels.me-always-hide;
+                    icon: "▱";
+                    ink: MobileTheme.blue;
+                    open: root.chat-open;
+                    clicked => { root.chat-open = !root.chat-open; }
+                }
+
+                if root.chat-open: VerticalLayout {
+                    spacing: 10px;
+
+                    MeDisplayControl {
+                        title: MobileLabels.me-tool-calls;
+                        value: root.model.tool-calls;
+                        changed(value) => { root.display-changed(MeDisplayField.tool-calls, value); }
+                    }
+
+                    MeDisplayControl {
+                        title: MobileLabels.me-subagents;
+                        value: root.model.subagents;
+                        changed(value) => { root.display-changed(MeDisplayField.subagents, value); }
+                    }
+
+                    MeDisplayControl {
+                        title: MobileLabels.me-thinking;
+                        value: root.model.thinking;
+                        changed(value) => { root.display-changed(MeDisplayField.thinking, value); }
+                    }
+
+                    ReasonLine {
+                        reason: Reason.preferences-not-persisted;
+                    }
+                }
+                Rectangle {
+                    height: 1px;
+                    background: MobileTheme.edge;
+                }
+
+                MeHeading {
+                    title: MobileLabels.me-reading;
+                    summary: root.model.typography == MeTypography.default ? MobileTheme.default-name : root.model.typography == MeTypography.literata ? MobileTheme.literata-name : root.model.typography == MeTypography.geist ? MobileTheme.geist-name : root.model.typography == MeTypography.warm ? MobileTheme.warm-name : MobileTheme.technical-name;
+                    icon: "▥";
+                    ink: MobileTheme.yellow;
+                    open: root.reading-open;
+                    clicked => { root.reading-open = !root.reading-open; }
+                }
+
+                if root.reading-open: VerticalLayout {
+                    spacing: 8px;
+
+                    Text {
+                        text: MobileLabels.me-typography;
+                        color: MobileTheme.foreground;
+                        font-family: MobileTheme.default-interface;
+                    }
+
+                    MobileButton {
+                        label: root.model.typography == MeTypography.default ? MobileTheme.default-name : root.model.typography == MeTypography.literata ? MobileTheme.literata-name : root.model.typography == MeTypography.geist ? MobileTheme.geist-name : root.model.typography == MeTypography.warm ? MobileTheme.warm-name : MobileTheme.technical-name;
+                        clicked => { root.typography-open = !root.typography-open; }
+                    }
+
+                    if root.typography-open: VerticalLayout {
+                        MobileButton {
+                            label: MobileTheme.default-name;
+                            clicked => { root.typography-open = false; root.typography-changed(MeTypography.default); }
+                        }
+
+                        MobileButton {
+                            label: MobileTheme.literata-name;
+                            clicked => { root.typography-open = false; root.typography-changed(MeTypography.literata); }
+                        }
+
+                        MobileButton {
+                            label: MobileTheme.geist-name;
+                            clicked => { root.typography-open = false; root.typography-changed(MeTypography.geist); }
+                        }
+
+                        MobileButton {
+                            label: MobileTheme.warm-name;
+                            clicked => { root.typography-open = false; root.typography-changed(MeTypography.warm); }
+                        }
+
+                        MobileButton {
+                            label: MobileTheme.technical-name;
+                            clicked => { root.typography-open = false; root.typography-changed(MeTypography.technical); }
+                        }
+                    }
+                    Text {
+                        text: MobileLabels.me-text-size;
+                        color: MobileTheme.foreground;
+                        font-family: MobileTheme.default-interface;
+                    }
+
+                    Slider {
+                        minimum: 50;
+                        maximum: 200;
+                        value: root.model.text-size;
+                        changed(value) => { root.text-size-changed(value); }
+                    }
+
+                    Text {
+                        text: MobileLabels.me-line-height;
+                        color: MobileTheme.foreground;
+                        font-family: MobileTheme.default-interface;
+                    }
+
+                    Slider {
+                        minimum: 100;
+                        maximum: 250;
+                        value: root.model.line-height;
+                        changed(value) => { root.line-height-changed(value); }
+                    }
+
+                    ReasonLine {
+                        reason: Reason.preferences-not-persisted;
+                    }
+                }
+                Rectangle {
+                    height: 1px;
+                    background: MobileTheme.edge;
+                }
+
+                MeHeading {
+                    title: MobileLabels.me-notifications;
+                    summary: root.model.notifications ? MobileLabels.me-on : MobileLabels.me-off;
+                    icon: "♧";
+                    ink: MobileTheme.orange;
+                    open: root.notifications-open;
+                    clicked => { root.notifications-open = !root.notifications-open; }
+                }
+
+                if root.notifications-open: VerticalLayout {
+                    spacing: 6px;
+
+                    MeEventRow {
+                        label: MobileLabels.me-notifications;
+                        checked: root.model.notifications;
+                        changed(value) => { root.notifications-changed(value); }
+                    }
+
+                    Text {
+                        text: MobileLabels.me-needs-you;
+                        color: MobileTheme.muted;
+                        font-family: MobileTheme.default-interface;
+                    }
+
+                    for event in root.model.events: VerticalLayout {
+                        if event.group == MeNotificationGroup.needs-you: MeEventRow {
+                            label: event.label;
+                            checked: event.enabled;
+                            changed(value) => { root.notification-changed(event.id, value); }
+                        }
+                    }
+                    Text {
+                        text: MobileLabels.me-tickets;
+                        color: MobileTheme.muted;
+                        font-family: MobileTheme.default-interface;
+                    }
+
+                    for event in root.model.events: VerticalLayout {
+                        if event.group == MeNotificationGroup.tickets: MeEventRow {
+                            label: event.label;
+                            checked: event.enabled;
+                            changed(value) => { root.notification-changed(event.id, value); }
+                        }
+                    }
+                    Text {
+                        text: MobileLabels.me-problems;
+                        color: MobileTheme.muted;
+                        font-family: MobileTheme.default-interface;
+                    }
+
+                    for event in root.model.events: VerticalLayout {
+                        if event.group == MeNotificationGroup.problems: MeEventRow {
+                            label: event.label;
+                            checked: event.enabled;
+                            changed(value) => { root.notification-changed(event.id, value); }
+                        }
+                    }
+                    EmptyLine {
+                        message: MobileLabels.me-notifications-connected-only;
+                    }
+
+                    ReasonLine {
+                        reason: Reason.os-notification-unavailable;
+                    }
+
+                    ReasonLine {
+                        reason: Reason.preferences-not-persisted;
+                    }
+                }
+                Rectangle {
+                    height: 1px;
+                    background: MobileTheme.edge;
+                }
+            }
+        }
+    }
+}

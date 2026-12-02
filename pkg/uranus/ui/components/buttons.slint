@@ -1,0 +1,74 @@
+import { MobileTheme } from "../theme.slint";
+import { ButtonStyle } from "types.slint";
+
+export component MobileButton inherits VerticalLayout {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <string> reason;
+    in property <ButtonStyle> style: ButtonStyle.outlined;
+    callback clicked();
+    spacing: 3px;
+
+    Rectangle {
+        min-height: MobileTheme.touch-target;
+        border-radius: 4px;
+        border-width: root.style == ButtonStyle.quiet ? 0px : 1px;
+        border-color: root.enabled && root.style == ButtonStyle.filled ? MobileTheme.blue : MobileTheme.edge;
+        background: root.enabled && root.style == ButtonStyle.filled ? MobileTheme.blue : transparent;
+
+        Text {
+            text: root.label;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            color: !root.enabled ? MobileTheme.muted : root.style == ButtonStyle.filled ? MobileTheme.canvas : MobileTheme.foreground;
+            font-family: MobileTheme.default-interface;
+        }
+
+        TouchArea {
+            enabled: root.enabled;
+            clicked => { root.clicked(); }
+        }
+    }
+
+    if !root.enabled && root.reason != "": Text {
+        text: root.reason;
+        color: MobileTheme.muted;
+        font-size: 12px;
+        font-family: MobileTheme.default-interface;
+        wrap: word-wrap;
+    }
+}
+
+export component BinaryToggle inherits Rectangle {
+    in property <bool> checked: false;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    width: 44px;
+    height: MobileTheme.touch-target;
+    background: transparent;
+
+    Rectangle {
+        x: 2px;
+        y: (parent.height - self.height) / 2;
+        width: 40px;
+        height: 22px;
+        border-radius: 11px;
+        background: root.checked && root.enabled ? MobileTheme.blue : MobileTheme.floating;
+        border-width: 1px;
+        border-color: MobileTheme.edge;
+
+        Rectangle {
+            x: root.checked ? parent.width - self.width - 2px : 2px;
+            y: 2px;
+            width: 18px;
+            height: 18px;
+            border-radius: 9px;
+            background: root.enabled ? MobileTheme.foreground : MobileTheme.muted;
+        }
+    }
+
+    TouchArea {
+        enabled: root.enabled;
+        clicked => { root.toggled(!root.checked); }
+    }
+}

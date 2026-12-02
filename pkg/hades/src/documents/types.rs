@@ -3,6 +3,7 @@ use aves::bus::DispatchContextError;
 use aves::runtime::GeneratedCallError;
 use aves::utils::database::DatabaseError;
 use corv::DiscussError;
+use kea::KnowledgeContentType;
 use serde::{Deserialize, Serialize};
 use serde_json::Error as JsonError;
 use thiserror::Error;
@@ -195,6 +196,8 @@ pub struct DocumentVersion {
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketDocument {
+    /// Current content type; historical versions do not record their own type.
+    pub content_type: KnowledgeContentType,
     pub versions: Vec<DocumentVersion>,
 }
 

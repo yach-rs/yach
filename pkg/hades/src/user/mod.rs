@@ -19,6 +19,7 @@ pub use messages::{UserRequest, UserRequestPayload, UserResponse};
 pub(crate) use actor::{normalize_image, read_avatar_file};
 pub(crate) use domain::LocalSonyaProjectId;
 pub use domain::{UserDomain, UserSudoService};
+pub use messages::SavedResponseCreatedOutput;
 pub use messages::dispatch_get_user_state;
 pub use messages::{FinishFirstTouchInput, RecordExistingProfileInput, RecordProviderConnectedInput};
 pub use messages::{GetUserPublicIdentityInput, dispatch_get_user_public_identity};

@@ -27,16 +27,16 @@ references:
   - pkg/poseidon/src/mobile/proof.rs
   - pkg/poseidon/src/mobile/platform.rs
   - pkg/poseidon/src/mobile/labels.rs
-  - pkg/poseidon/src/mobile/scanner/android.rs
-  - pkg/poseidon/src/mobile/scanner/ios.rs
+  - pkg/poseidon/src/mobile/bridges/android.rs
+  - pkg/poseidon/src/mobile/bridges/ios.rs
   - pkg/poseidon/src/desktop/application.rs
-  - pkg/hermes/src/pipe.rs
+  - pkg/hermes/src/pipe/transport.rs
   - pkg/hades/src/project/handle.rs
   - pkg/hades/src/enclave/mod.rs
   - pkg/zeus/src/workshop/machine_management.rs
   - pkg/uranus/src/lib.rs
   - pkg/uranus/ui/app.slint
-  - pkg/uranus/ui/screens.slint
+  - pkg/uranus/ui/views/pairing.slint
 ---
 
 ## Pairing and adoption
@@ -75,7 +75,7 @@ The host shows the invitation from the Workshop machine panel. **Pair mobile** c
 
 ### Pipe
 
-Aves gives each admitted, authenticated peer one bidirectional pipe on the existing gossip connection (`register_pipe_consumer`, `../aves/crates/aves/src/machine/peering.rs`). Its send and receive halves are revocable wrappers. `PipeBridge` (`pkg/hermes/src/pipe.rs`) is the consumer registered on each backend's Machine services, by `pkg/poseidon/src/desktop/application.rs` and `pkg/poseidon/src/mobile/controller.rs`. A frame is a 2-byte big-endian length of 17, a kind byte (1 ping, 2 pong, 3 receipt), and a 16-byte nonce. The host answers ping with pong itself and emits a proof only for a receipt that matches its outstanding nonce. Poseidon orchestrates the phone's steps; Uranus only renders the mobile screens and never touches pairing or the pipe; Zeus's Workshop panel shows the QR and celebrates on `PeerProof` without owning any connectivity logic.
+Aves gives each admitted, authenticated peer one bidirectional pipe on the existing gossip connection (`register_pipe_consumer`, `../aves/crates/aves/src/machine/peering.rs`). Its send and receive halves are revocable wrappers. `PipeBridge` (`pkg/hermes/src/pipe/transport.rs`) is the consumer registered on each backend's Machine services, by `pkg/poseidon/src/desktop/application.rs` and `pkg/poseidon/src/mobile/controller.rs`. A frame is a 2-byte big-endian length of 17, a kind byte (1 ping, 2 pong, 3 receipt), and a 16-byte nonce. The host answers ping with pong itself and emits a proof only for a receipt that matches its outstanding nonce. Poseidon orchestrates the phone's steps; Uranus only renders the mobile screens and never touches pairing or the pipe; Zeus's Workshop panel shows the QR and celebrates on `PeerProof` without owning any connectivity logic.
 
 ### Credentials and getters
 
@@ -90,7 +90,7 @@ Messages are from `pkg/poseidon/src/mobile/labels.rs`.
 
 | Condition | Source behavior |
 |---|---|
-| iOS scanner | Always "The scanner is unavailable on this device." VisionKit's scanner is Swift-only and iOS scanning is deferred (`scanner/ios.rs`). |
+| iOS scanner | Always "The scanner is unavailable on this device." VisionKit's scanner is Swift-only and iOS scanning is deferred (`bridges/ios.rs`). |
 | Invalid invitation | "This invitation is invalid or expired. Please scan another." |
 | Root plaintext or locked | "Pairing could not be completed. Please try again." |
 | Adoption not ready | Retries 2 s apart, up to 8 adoption attempts in total, then the pairing failure. Retry starts again. |
@@ -104,7 +104,7 @@ Messages are from `pkg/poseidon/src/mobile/labels.rs`.
 
 - No physical device, cross-network or relay verification.
 - `controller.rs`, `pairing.rs` and `proof.rs` compile only for Android or iOS. Their tests do not run in `make zedy` or desktop `make test`.
-- `pkg/hermes/src/pipe.rs` tests only the frame round-trip. Ping, pong, receipt and cancellation have no behavioral test.
+- `pkg/hermes/src/pipe/transport.rs` tests only the frame round-trip. Ping, pong, receipt and cancellation have no behavioral test.
 - No test covers the Aves handoff between two machines.
 - Aves `auth/keystore.rs` returns non-`NoEntry` load errors without creating a key, but no test exercises that branch. Its tests cover only a mock round trip and an empty namespace.
 

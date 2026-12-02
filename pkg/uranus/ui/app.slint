@@ -1,9 +1,45 @@
-import { Action, ProgressMark } from "screens.slint";
-import { MobileLabels } from "labels.slint";
+import { MobileTheme } from "theme.slint";
+export { MobileLabels } from "labels.slint";
+import { PairingView, PairingScreen } from "views/pairing.slint";
+import { ViewStack, MobileView } from "shell.slint";
+import { DashboardView, DashboardGroup } from "views/dashboard.slint";
+import { ChatPageRow, LoadStatus, PageDetail } from "components/types.slint";
+import {
+    ProjectView,
+    ProjectViewModel,
+    ProjectSection,
+} from "views/project.slint";
+import {
+    TicketView,
+    TicketViewModel,
+    TicketActionKind,
+    TicketSectionKind,
+} from "views/ticket.slint";
+import {
+    ChatView,
+    ChatViewModel,
+    ChatPickerKind,
+} from "views/chat.slint";
+import { ChatFieldKind } from "views/chat-questions.slint";
+import {
+    ChatPages,
+    WorkbookSlot,
+    WorkbookGroup,
+    BuildDefinition,
+    OutputLine,
+} from "views/chat-pages.slint";
+import { FileViewer, FileViewerModel } from "views/file.slint";
+import {
+    MeView,
+    MeModel,
+    MeDisplayField,
+    MeDisplayChoice,
+    MeTypography,
+} from "views/me.slint";
 
 // State and actions are supplied by the mobile host; no pairing logic lives here.
 export component MobileApp inherits Window {
-    in property <int> screen: 0;
+    in property <PairingScreen> screen;
     in property <float> fill: 0;
     in property <string> scan-error;
     in property <string> failure-message;
@@ -11,53 +47,283 @@ export component MobileApp inherits Window {
     callback scan();
     callback cancel();
     callback retry();
-    background: #1a1b26;
+    callback open-dashboard();
+    out property <MobileView> current-view: stack.current-view;
+    out property <int> stack-entry-id: stack.entry-id;
+    out property <string> current-project-id: stack.current.project-id;
+    out property <string> current-ticket-id: stack.current.ticket-id;
+    out property <string> current-chat-id: stack.current.chat-id;
+    out property <string> current-file-id: stack.current.file-id;
+    out property <int> current-chat-tab: stack.current.chat-tab;
+    in property <image> dashboard-avatar;
+    in property <LoadStatus> dashboard-status;
+    in property <[DashboardGroup]> dashboard-groups;
+    in property <ProjectViewModel> project-model;
+    in property <TicketViewModel> ticket-model;
+    in property <ChatViewModel> chat-model;
+    in property <FileViewerModel> file-model;
+    in property <MeModel> me-model;
+    in property <LoadStatus> page-status;
+    in property <string> page-error;
+    in property <[WorkbookSlot]> page-slots;
+    in property <[WorkbookGroup]> page-loaded-workbooks;
+    in property <[WorkbookGroup]> page-other-workbooks;
+    in property <[ChatPageRow]> page-tasks-by-dependency;
+    in property <[ChatPageRow]> page-tasks-by-title;
+    in property <string> page-task-progress;
+    in property <[ChatPageRow]> page-reviews;
+    in property <bool> page-can-create-review;
+    in property <string> page-create-review-reason;
+    in property <[BuildDefinition]> page-builds;
+    in property <[ChatPageRow]> page-runs;
+    in property <PageDetail> page-detail;
+    in property <bool> page-can-cancel-run;
+    in property <string> page-cancel-run-reason;
+    in property <[OutputLine]> page-stdout-lines;
+    in property <[OutputLine]> page-stderr-lines;
+    in property <LoadStatus> page-mutation-status;
+    in property <string> page-mutation-message;
+    callback open-project(string);
+    callback open-ticket(string, string);
+    callback open-chat(string, string, string);
+    callback open-file(string, string);
+    callback open-me();
+    callback restore-view(MobileView, string, string, string, string, int, int);
+    callback dashboard-retry();
+    callback dashboard-retry-group(string);
+    callback project-retry(ProjectSection);
+    callback new-ticket(string, string);
+    callback ticket-selected-stage(int);
+    callback ticket-action(TicketActionKind, int);
+    callback ticket-rename(string);
+    callback ticket-open-task(int, string);
+    callback ticket-open-review(int, string);
+    callback ticket-open-workbook(int, string);
+    callback ticket-retry();
+    callback ticket-retry-section(int, TicketSectionKind);
+    callback ticket-retry-mutation();
+    callback ticket-back-detail();
+    callback ticket-approve-setup();
+    callback ticket-cancel-setup();
+    callback chat-tab-changed(int);
+    callback chat-approve();
+    callback chat-rename(string);
+    callback chat-reset();
+    callback chat-remove();
+    callback chat-load-earlier(string);
+    callback chat-retry-transcript();
+    callback chat-retry-action();
+    callback chat-save-response(string, string);
+    callback chat-copy-message(string);
+    callback chat-message-details(string);
+    callback chat-send(string);
+    callback chat-cancel-turn();
+    callback chat-attach();
+    callback chat-remove-attachment(string);
+    callback chat-queue-send-now(string);
+    callback chat-queue-edit(string, string);
+    callback chat-queue-delete(string);
+    callback chat-picker-opened(ChatPickerKind);
+    callback chat-picker-search(ChatPickerKind, string);
+    callback chat-picker-selected(ChatPickerKind, string);
+    callback chat-config-selected(string, string);
+    callback chat-picker-retry(ChatPickerKind);
+    callback chat-permission-answer(string, string);
+    callback chat-question-answer(string, ChatFieldKind, string);
+    callback chat-question-toggle(string, string, bool);
+    callback chat-question-back(string);
+    callback page-open-task(string);
+    callback page-open-review(string);
+    callback page-new-review(string);
+    callback page-run-build(string);
+    callback page-select-run(string);
+    callback page-cancel-run(string);
+    callback page-retry(int);
+    callback page-back-detail();
+    callback file-retry();
+    callback file-request-blame();
+    callback file-retry-blame();
+    callback me-retry-profile();
+    callback me-switch-host(string);
+    callback me-retry-host();
+    callback me-display-changed(MeDisplayField, MeDisplayChoice);
+    callback me-typography-changed(MeTypography);
+    callback me-text-size-changed(float);
+    callback me-line-height-changed(float);
+    callback me-notifications-changed(bool);
+    callback me-notification-changed(string, bool);
+    callback chat-queue-retry();
+    callback row-visibility-changed(string, string, bool);
+    public function navigate-project(project: string) {
+        stack.push({ view: MobileView.project, project-id: project });
+    }
+    public function navigate-ticket(project: string, ticket: string) {
+        stack.push({ view: MobileView.ticket, project-id: project, ticket-id: ticket });
+    }
+    public function navigate-chat(project: string, ticket: string, chat: string) {
+        stack.push({ view: MobileView.chat, project-id: project, ticket-id: ticket, chat-id: chat });
+    }
+    public function navigate-file(project: string, file: string) {
+        stack.push({
+            view: MobileView.file-viewer,
+            project-id: project,
+            ticket-id: stack.current.project-id == project ? stack.current.ticket-id : "",
+            file-id: file
+        });
+    }
+    public function go-back() {
+        stack.go-back();
+        root.restore-view(stack.current-view, stack.current.project-id, stack.current.ticket-id, stack.current.chat-id, stack.current.file-id, stack.current.chat-tab, stack.entry-id);
+    }
+    background: MobileTheme.canvas;
 
-    VerticalLayout {
-        padding: 32px;
-        spacing: 20px;
-        alignment: center;
+    if !stack.entered: PairingView {
+        screen: root.screen;
+        fill: root.fill;
+        scan-error: root.scan-error;
+        failure-message: root.failure-message;
+        progress-message: root.progress-message;
+        scan => { root.scan(); }
+        retry => { root.retry(); }
+        get-started => { stack.enter(); back-scope.focus(); }
+    }
+    stack := ViewStack {
+        visible: self.entered;
+        open-dashboard => { root.open-dashboard(); }
+        open-project(id) => { root.open-project(id); }
+        open-ticket(project, ticket) => { root.open-ticket(project, ticket); }
+        open-chat(project, ticket, chat) => { root.open-chat(project, ticket, chat); }
+        open-file(project, file) => { root.open-file(project, file); }
+        open-me => { root.open-me(); }
 
-        if root.screen == 0: ProgressMark { fill: root.fill; }
-        if root.screen == 0: Text { text: root.progress-message; color: #c0caf5; horizontal-alignment: center; wrap: word-wrap; }
+        back-scope := FocusScope {
+            key-pressed(event) => { if event.text == Key.Back && stack.entered { root.go-back(); accept } else { reject } }
+            if stack.current-view == MobileView.dashboard: DashboardView {
+                avatar: root.dashboard-avatar;
+                status: root.dashboard-status;
+                groups: root.dashboard-groups;
+                open-me => { stack.push({ view: MobileView.me }); }
+                open-project(id) => { stack.push({ view: MobileView.project, project-id: id }); }
+                open-ticket(project, ticket) => { stack.push({ view: MobileView.ticket, project-id: project, ticket-id: ticket }); }
+                open-chat(project, ticket, chat) => { stack.push({ view: MobileView.chat, project-id: project, ticket-id: ticket, chat-id: chat }); }
+                retry => { root.dashboard-retry(); }
+                retry-group(id) => { root.dashboard-retry-group(id); }
+                row-visibility-changed(ticket, session, visible) => { if stack.current-view == MobileView.dashboard { root.row-visibility-changed(ticket, session, visible); } }
+            }
+            if stack.current-view == MobileView.project: ProjectView {
+                model: root.project-model;
+                back => { root.go-back(); }
+                open-ticket(id) => { stack.push({ view: MobileView.ticket, project-id: stack.current.project-id, ticket-id: id }); }
+                open-chat(id) => { stack.push({ view: MobileView.chat, project-id: stack.current.project-id, chat-id: id }); }
+                retry(section) => { root.project-retry(section); }
+                new-ticket(title, instruction) => { root.new-ticket(title, instruction); }
+                row-visibility-changed(ticket, session, visible) => { if stack.current-view == MobileView.project { root.row-visibility-changed(ticket, session, visible); } }
+            }
+            if stack.current-view == MobileView.ticket: TicketView {
+                model: root.ticket-model;
+                back => { root.go-back(); }
+                open-project => { stack.push({ view: MobileView.project, project-id: stack.current.project-id }); }
+                selected-stage(stage) => { root.ticket-selected-stage(stage); }
+                action(kind, stage) => { root.ticket-action(kind, stage); }
+                rename(value) => { root.ticket-rename(value); }
+                open-task(stage, id) => { root.ticket-open-task(stage, id); }
+                open-review(stage, id) => { root.ticket-open-review(stage, id); }
+                open-workbook(stage, id) => { root.ticket-open-workbook(stage, id); }
+                retry => { root.ticket-retry(); }
+                retry-section(stage, section) => { root.ticket-retry-section(stage, section); }
+                retry-mutation => { root.ticket-retry-mutation(); }
+                back-detail => { root.ticket-back-detail(); }
+                approve-setup => { root.ticket-approve-setup(); }
+                cancel-setup => { root.ticket-cancel-setup(); }
+            }
+            if stack.current-view == MobileView.chat: ChatView {
+                model: root.chat-model;
+                current-tab: stack.current.chat-tab;
+                tab-changed(tab) => { stack.current.chat-tab = tab; root.chat-tab-changed(tab); }
+                back => { root.go-back(); }
+                open-project => { stack.push({ view: MobileView.project, project-id: stack.current.project-id }); }
+                open-ticket => { stack.push({ view: MobileView.ticket, project-id: stack.current.project-id, ticket-id: stack.current.ticket-id }); }
+                approve => { root.chat-approve(); }
+                rename(value) => { root.chat-rename(value); }
+                reset => { root.chat-reset(); }
+                remove => { root.chat-remove(); }
+                load-earlier(cursor) => { root.chat-load-earlier(cursor); }
+                retry-transcript => { root.chat-retry-transcript(); }
+                retry-action => { root.chat-retry-action(); }
+                save-response(id, name) => { root.chat-save-response(id, name); }
+                copy-message(id) => { root.chat-copy-message(id); }
+                message-details(id) => { root.chat-message-details(id); }
+                send(text) => { root.chat-send(text); }
+                cancel-turn => { root.chat-cancel-turn(); }
+                attach => { root.chat-attach(); }
+                remove-attachment(id) => { root.chat-remove-attachment(id); }
+                queue-send-now(id) => { root.chat-queue-send-now(id); }
+                queue-edit(id, text) => { root.chat-queue-edit(id, text); }
+                queue-delete(id) => { root.chat-queue-delete(id); }
+                retry-queue => { root.chat-queue-retry(); }
+                picker-opened(kind) => { root.chat-picker-opened(kind); }
+                picker-search(kind, text) => { root.chat-picker-search(kind, text); }
+                picker-selected(kind, id) => { root.chat-picker-selected(kind, id); }
+                config-selected(option, value) => { root.chat-config-selected(option, value); }
+                picker-retry(kind) => { root.chat-picker-retry(kind); }
+                permission-answer(id, option) => { root.chat-permission-answer(id, option); }
+                question-answer(id, kind, value) => { root.chat-question-answer(id, kind, value); }
+                question-toggle(id, option, checked) => { root.chat-question-toggle(id, option, checked); }
+                question-back(id) => { root.chat-question-back(id); }
 
-        if root.screen == 1: Text { text: MobileLabels.pair-phone; color: #c0caf5; font-size: 24px; horizontal-alignment: center; }
-        if root.screen == 1: Text { text: MobileLabels.scan-instruction; color: #a9b1d6; horizontal-alignment: center; wrap: word-wrap; }
-        if root.screen == 1 && root.scan-error != "": Text { text: root.scan-error; color: #f7768e; horizontal-alignment: center; wrap: word-wrap; }
-        if root.screen == 1: Action { label: MobileLabels.scan-code; clicked => { root.scan(); } }
-
-        if root.screen == 2: ProgressMark { indeterminate: true; }
-        if root.screen == 2: Text { text: MobileLabels.confirm-instruction; color: #a9b1d6; horizontal-alignment: center; wrap: word-wrap; }
-
-        if root.screen == 3: Text { text: MobileLabels.finishing-setup; color: #c0caf5; font-size: 24px; horizontal-alignment: center; }
-        if root.screen == 3: ProgressMark { indeterminate: true; }
-
-        if root.screen == 4: ProgressMark { indeterminate: true; }
-        if root.screen == 4: Text {
-            text: root.failure-message == "" ? MobileLabels.confirm-instruction : MobileLabels.retrying-identity;
-            color: #a9b1d6; horizontal-alignment: center; wrap: word-wrap;
-        }
-        if root.screen == 4 && root.failure-message != "": Text { text: root.failure-message; color: #f7768e; horizontal-alignment: center; wrap: word-wrap; }
-
-        if root.screen == 5: ProgressMark { fill: root.fill; }
-        if root.screen == 5: Text { text: root.progress-message; color: #c0caf5; horizontal-alignment: center; wrap: word-wrap; }
-
-        if root.screen == 6: Text { text: MobileLabels.connection-failed; color: #f7768e; font-size: 24px; horizontal-alignment: center; }
-        if root.screen == 6: Text { text: root.failure-message; color: #c0caf5; horizontal-alignment: center; wrap: word-wrap; }
-        if root.screen == 6: Action { label: MobileLabels.retry; clicked => { root.retry(); } }
-
-        if root.screen == 7: Rectangle {
-            horizontal-stretch: 1;
-            height: min(self.width, 360px);
-            Image {
-                x: (parent.width - self.width) / 2;
-                width: parent.height;
-                height: parent.height;
-                source: @image-url("../../content/logos/bill/bill-pairing.png");
-                image-fit: contain;
+                ChatPages {
+                    page: stack.current.chat-tab;
+                    status: root.page-status;
+                    error: root.page-error;
+                    slots: root.page-slots;
+                    loaded-workbooks: root.page-loaded-workbooks;
+                    other-workbooks: root.page-other-workbooks;
+                    tasks-by-dependency: root.page-tasks-by-dependency;
+                    tasks-by-title: root.page-tasks-by-title;
+                    task-progress: root.page-task-progress;
+                    reviews: root.page-reviews;
+                    can-create-review: root.page-can-create-review;
+                    create-review-reason: root.page-create-review-reason;
+                    builds: root.page-builds;
+                    runs: root.page-runs;
+                    detail: root.page-detail;
+                    can-cancel-run: root.page-can-cancel-run;
+                    cancel-run-reason: root.page-cancel-run-reason;
+                    stdout-lines: root.page-stdout-lines;
+                    stderr-lines: root.page-stderr-lines;
+                    mutation-status: root.page-mutation-status;
+                    mutation-message: root.page-mutation-message;
+                    open-document(id) => { stack.push({ view: MobileView.file-viewer, project-id: stack.current.project-id, ticket-id: stack.current.ticket-id, file-id: id }); }
+                    open-task(id) => { root.page-open-task(id); }
+                    open-review(id) => { root.page-open-review(id); }
+                    new-review(value) => { root.page-new-review(value); }
+                    run-build(id) => { root.page-run-build(id); }
+                    select-run(id) => { root.page-select-run(id); }
+                    cancel-run(id) => { root.page-cancel-run(id); }
+                    retry(page) => { root.page-retry(page); }
+                    back-detail => { root.page-back-detail(); }
+                }
+            }
+            if stack.current-view == MobileView.file-viewer: FileViewer {
+                model: root.file-model;
+                back => { root.go-back(); }
+                retry => { root.file-retry(); }
+                request-blame => { root.file-request-blame(); }
+                retry-blame => { root.file-retry-blame(); }
+            }
+            if stack.current-view == MobileView.me: MeView {
+                model: root.me-model;
+                back => { root.go-back(); }
+                retry-profile => { root.me-retry-profile(); }
+                switch-host(id) => { root.me-switch-host(id); }
+                retry-host => { root.me-retry-host(); }
+                display-changed(field, value) => { root.me-display-changed(field, value); }
+                typography-changed(value) => { root.me-typography-changed(value); }
+                text-size-changed(value) => { root.me-text-size-changed(value); }
+                line-height-changed(value) => { root.me-line-height-changed(value); }
+                notifications-changed(value) => { root.me-notifications-changed(value); }
+                notification-changed(id, value) => { root.me-notification-changed(id, value); }
             }
         }
-        if root.screen == 7: Text { text: MobileLabels.pairing-complete; color: #c0caf5; font-size: 24px; horizontal-alignment: center; }
-        if root.screen == 7: Text { text: MobileLabels.pairing-complete-detail; color: #a9b1d6; horizontal-alignment: center; wrap: word-wrap; }
     }
 }

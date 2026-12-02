@@ -40,7 +40,6 @@ pub(crate) use apply_builds::validate_build;
 pub use domain::{WorkshopDomain, WorkshopSudoService};
 pub use messages::DismissSuggestionInput;
 pub use messages::WorkshopBroadcast;
-pub(crate) use messages::workshop_operation_descriptors_with_root_error;
 pub use messages::{
     ApplyWorkshopPermissionVersionInput, AttachWorkshopPermissionSetInput, CreateWorkshopPermissionSetInput,
     DetachWorkshopPermissionSetInput, ListWorkshopPermissionSetsInput, ResolveWorkshopPermissionTargetInput,
@@ -80,6 +79,7 @@ pub use messages::{
     PermissionSetAttachedOutput, PermissionSetCreatedOutput, PermissionSetDetachedOutput, PermissionSetsListedOutput,
     PermissionTargetResolvedOutput, PermissionVersionAppliedOutput, PermissionVersionSavedOutput,
 };
+pub use messages::{ProjectBuildsListedOutput, workshop_operation_descriptors_with_root_error};
 pub use permission_sets::PermissionProjectResolution;
 pub use permission_store::{PermissionAssignment, PermissionDefinition, PermissionTarget, PermissionVersion};
 // --- context delivery (subtask 11) ---

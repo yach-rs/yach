@@ -1,0 +1,135 @@
+import { MobileTheme } from "../theme.slint";
+import { MobileLabels } from "../labels.slint";
+import { ButtonStyle } from "../components/types.slint";
+import { MobileButton } from "../components/buttons.slint";
+import { YakMark } from "../components/yak.slint";
+
+// What the phone shows before its views: startup, pairing with a host, and the connection
+// proof. The platform shell picks the screen; no pairing logic lives here.
+export enum PairingScreen {
+    startup,
+    scan,
+    confirm-host,
+    restart,
+    waiting-for-host,
+    proof,
+    failure,
+    celebration }
+
+component PairingTitle inherits Text {
+        color: MobileTheme.foreground;
+        font-family: MobileTheme.default-heading;
+        font-size: 24px;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+
+component PairingLine inherits Text {
+        in property <bool> failed: false;
+        color: root.failed ? MobileTheme.failed : MobileTheme.muted;
+        font-family: MobileTheme.default-interface;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+
+export component PairingView inherits Rectangle {
+        in property <PairingScreen> screen;
+        in property <float> fill: 0;
+        in property <string> scan-error;
+        in property <string> failure-message;
+        in property <string> progress-message;
+        callback scan();
+        callback retry();
+        callback get-started();
+        background: MobileTheme.canvas;
+
+        VerticalLayout {
+            padding: 32px;
+            spacing: 20px;
+            alignment: center;
+
+            if root.screen == PairingScreen.startup || root.screen == PairingScreen.proof: YakMark {
+                fill: root.fill;
+            }
+            if root.screen == PairingScreen.startup || root.screen == PairingScreen.proof: PairingLine {
+                text: root.progress-message;
+                color: MobileTheme.foreground;
+            }
+
+            if root.screen == PairingScreen.scan: PairingTitle {
+                text: MobileLabels.pairing-title;
+            }
+            if root.screen == PairingScreen.scan: PairingLine {
+                text: MobileLabels.pairing-scan-instruction;
+            }
+            if root.screen == PairingScreen.scan && root.scan-error != "": PairingLine {
+                text: root.scan-error;
+                failed: true;
+            }
+            if root.screen == PairingScreen.scan: MobileButton {
+                label: MobileLabels.pairing-scan-code;
+                style: ButtonStyle.filled;
+                clicked => { root.scan(); }
+            }
+
+            if root.screen == PairingScreen.restart: PairingTitle {
+                text: MobileLabels.pairing-finishing-setup;
+            }
+            if root.screen == PairingScreen.confirm-host || root.screen == PairingScreen.restart || root.screen == PairingScreen.waiting-for-host: YakMark {
+                indeterminate: true;
+            }
+            if root.screen == PairingScreen.confirm-host: PairingLine {
+                text: MobileLabels.pairing-confirm-instruction;
+            }
+            if root.screen == PairingScreen.waiting-for-host: PairingLine {
+                text: root.failure-message == "" ? MobileLabels.pairing-confirm-instruction : MobileLabels.pairing-retrying-identity;
+            }
+            if root.screen == PairingScreen.waiting-for-host && root.failure-message != "": PairingLine {
+                text: root.failure-message;
+                failed: true;
+            }
+
+            if root.screen == PairingScreen.failure: PairingTitle {
+                text: MobileLabels.pairing-connection-failed;
+                color: MobileTheme.failed;
+            }
+            if root.screen == PairingScreen.failure: PairingLine {
+                text: root.failure-message;
+                color: MobileTheme.foreground;
+            }
+            if root.screen == PairingScreen.failure: MobileButton {
+                label: MobileLabels.common-retry;
+                style: ButtonStyle.filled;
+                clicked => { root.retry(); }
+            }
+
+            if root.screen == PairingScreen.celebration: Rectangle {
+                horizontal-stretch: 1;
+                height: min(self.width, 360px);
+
+                Image {
+                    x: (parent.width - self.width) / 2;
+                    width: parent.height;
+                    height: parent.height;
+                    source: @image-url("../../../content/logos/bill/bill-pairing.png");
+                    image-fit: contain;
+                }
+            }
+            if root.screen == PairingScreen.celebration: PairingTitle {
+                text: MobileLabels.pairing-complete;
+            }
+            if root.screen == PairingScreen.celebration: PairingLine {
+                text: MobileLabels.pairing-complete-detail;
+            }
+        }
+
+        if root.screen == PairingScreen.celebration: MobileButton {
+            x: 32px;
+            y: parent.height - self.height - 32px;
+            width: parent.width - 64px;
+            height: MobileTheme.touch-target;
+            label: MobileLabels.welcome-get-started;
+            style: ButtonStyle.filled;
+            clicked => { root.get-started(); }
+        }
+    }

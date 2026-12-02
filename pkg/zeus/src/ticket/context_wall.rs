@@ -6,12 +6,9 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
 };
 use gpui_kit::component::ActiveTheme as _;
-use hades::documents::{
-    BundlePinState, DocumentSummary, GetTicketDocumentInput, ReadTicketDocumentVersionsInput, TicketBundle,
-    dispatch_get_ticket_document, dispatch_read_ticket_document_versions,
-};
+use hades::documents::{BundlePinState, DocumentSummary, TicketBundle};
 use hades::ticket::TicketId;
-use hermes::Scope;
+use hermes::shared;
 
 use super::context_reader::Reader;
 use crate::application::shell::services::DomainServices;
@@ -125,46 +122,9 @@ impl ContextWall {
         let store = self.domains.store.clone();
         let ticket_id = self.ticket_id.clone();
         let task = self.domains.runtime.spawn(async move {
-            // One held answer per document, and one per pair of versions read from it.
-            let document_key = id.0.to_string();
-            let mut versions_key = document_key.clone();
-            for part in [Some(version), compare_with] {
-                versions_key.push('/');
-                if let Some(part) = part {
-                    versions_key.push_str(&part.to_string());
-                }
-            }
-            let document = store
-                .query(Scope::Ticket, &ticket_id.0, &document_key, |requests| {
-                    let ticket_id = ticket_id.clone();
-                    async move {
-                        dispatch_get_ticket_document(
-                            &requests,
-                            GetTicketDocumentInput {
-                                ticket_id,
-                                document_id: id,
-                            },
-                        )
-                        .await
-                    }
-                })
-                .await;
-            let snapshots = store
-                .query(Scope::Ticket, &ticket_id.0, &versions_key, |requests| {
-                    let ticket_id = ticket_id.clone();
-                    async move {
-                        dispatch_read_ticket_document_versions(
-                            &requests,
-                            ReadTicketDocumentVersionsInput {
-                                ticket_id,
-                                document_id: id,
-                                version,
-                                compare_with,
-                            },
-                        )
-                        .await
-                    }
-                })
+            let document = shared::document(&ticket_id, id).ask(&store).await;
+            let snapshots = shared::document_versions(&ticket_id, id, version, compare_with)
+                .ask(&store)
                 .await;
             (document, snapshots)
         });

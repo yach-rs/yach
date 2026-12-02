@@ -18,7 +18,7 @@ references:
   - pkg/hades/src/documents/forwarder.rs
   - pkg/hades/src/app.rs
   - pkg/migrations/0107_reviews.sql
-  - pkg/hermes/src/projects.rs
+  - pkg/hermes/src/store/changes.rs
 ---
 
 # Reviews Domain
@@ -86,7 +86,7 @@ Create and update validate the supplied tasks and workbooks before the writer op
 
 ## Invalidation in Hermes
 
-`pkg/hermes/src/projects.rs` maps `ReviewBroadcast::ReviewsChanged { ticket_id }` to the same ticket-scoped path used for tasks and documents. It marks the ticket's held queries stale and announces `StoreChange::Ticket { ticket_id, project_id }`. Surfaces subscribed to that ticket re-read; other tickets are untouched.
+`pkg/hermes/src/store/changes.rs` maps `ReviewBroadcast::ReviewsChanged { ticket_id }` to the same ticket-scoped path used for tasks and documents. It marks the ticket's held queries stale and announces `StoreChange::Ticket { ticket_id, project_id }`. Surfaces subscribed to that ticket re-read; other tickets are untouched.
 
 ## Related
 

@@ -10,11 +10,9 @@ use crate::components::rail::{RailDetail, RailRow, rail_empty, rail_failure, rai
 use crate::components::task_order::{TaskOrder, ordered};
 use crate::components::task_workbooks::{TaskWorkbookChoices, task_workbook_ids, workbook_labels};
 use crate::labels::tasks as labels;
-use hades::tasks::{
-    ListStageTasksInput, StageTask, StageTasks, TaskFieldKind, TaskId, TaskProgress, dispatch_list_stage_tasks,
-};
+use hades::tasks::{StageTask, StageTasks, TaskFieldKind, TaskId, TaskProgress};
 use hades::ticket::TicketId;
-use hermes::Scope;
+use hermes::shared;
 
 pub(super) struct TasksRail {
     ticket: TicketId,
@@ -75,21 +73,8 @@ impl TasksRail {
         let project_id = self.project.clone();
         let ticket_id = self.ticket.clone();
         let spawned = self.domains.runtime.spawn(async move {
-            let stage_key = stage_number.to_string();
             let (tasks, workbooks) = tokio::join!(
-                store.query(Scope::Ticket, &ticket_id.0, &stage_key, |requests| {
-                    let ticket_id = ticket_id.clone();
-                    async move {
-                        dispatch_list_stage_tasks(
-                            &requests,
-                            ListStageTasksInput {
-                                ticket_id,
-                                stage_number,
-                            },
-                        )
-                        .await
-                    }
-                }),
+                shared::stage_tasks(&ticket_id, stage_number).ask(&store),
                 TaskWorkbookChoices::load(&store, project_id, ticket_id.clone()),
             );
             tasks.map(|output| (output.tasks.clone(), workbooks))

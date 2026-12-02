@@ -12,13 +12,13 @@ use crate::application::shell::services::DomainServices;
 use crate::components::masthead::Masthead;
 use hades::project::Project;
 use hades::ticket::TicketId;
-use hermes::{GlobalUnit, ProjectList, SharedProjects, StoreChange, UserUnit};
+use hermes::{GlobalUnit, ProjectList, Store, StoreChange, UserUnit};
 
 /// Holds the project list and the identity blocks, and turns each store change into a notification of exactly
 /// the units it concerns. Observing the store itself follows the project list only.
 pub(crate) struct ProjectStore {
     domains: Option<DomainServices>,
-    shared: Option<SharedProjects>,
+    shared: Option<Store>,
     projects: Option<ProjectList>,
     identities: HashMap<String, Entity<Masthead>>,
     project_units: HashMap<String, Entity<StoreUnit>>,

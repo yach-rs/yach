@@ -15,11 +15,11 @@ use self::sticky_notes::StickyNotes;
 use hades::gate::StageRunBasis;
 use hades::ticket::{ApproveStageInput, ProjectId, Ticket};
 use hades::user::{DayBriefing, DayBriefingAction, DayBriefingMoved, DayBriefingWaiting};
-use hermes::UserUnit;
+use hermes::{UserUnit, stage_run};
 use {
     crate::application::shell::services::DomainServices, crate::application::theme, crate::components::Button,
     crate::components::markdown::markdown, crate::components::project_store::ProjectStore,
-    crate::labels::my_day as labels, crate::ticket::commands::gate_controls, crate::ticket::commands::stage_run,
+    crate::labels::my_day as labels, crate::ticket::commands::gate_controls,
 };
 
 pub(crate) enum MyDayEvent {

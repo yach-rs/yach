@@ -15,8 +15,8 @@ use gpui_kit::component::{ActiveTheme as _, IconName, button::ButtonVariants as 
 use crate::components::Button;
 use crate::components::marks::{compact_track, ticket_dot};
 use crate::ticket::ContinueIn;
-use hades::gate::GateEvaluation;
-use hades::ticket::{CloseReason, CurrentFactKind, EntryStatus, TicketReadView, TicketState};
+use hades::ticket::TicketReadView;
+use hermes::{TicketAction, ticket_actions};
 use {
     crate::labels::dashboard as labels, crate::labels::project_view as project_labels,
     crate::labels::ticket as ticket_labels,
@@ -103,56 +103,21 @@ impl RowAction {
 
 /// Every action that applies to `view`, ranked: the first two are the row's buttons, the rest go in ⋯.
 pub(crate) fn ranked_actions(view: &TicketReadView) -> Vec<RowAction> {
-    let ticket = &view.ticket;
-    let current = ticket
-        .entries
-        .iter()
-        .position(|entry| entry.stage_number == ticket.current_stage);
-    let entry = current.and_then(|index| ticket.entries.get(index));
-    let gate = current
-        .and_then(|index| view.gates.get(index))
-        .and_then(Option::as_ref);
-    let decision = matches!(view.current_fact.kind, CurrentFactKind::DecisionDue);
-    let gate_state = gate.and_then(|gate| gate.state);
-    let active = matches!(ticket.state, TicketState::Active);
-    let closed = matches!(ticket.state, TicketState::Closed { .. });
-    let session = entry.and_then(|entry| entry.session_id);
-    let mut actions = Vec::new();
-    if ticket.setup_approval_due() {
-        actions.push(RowAction::ApproveSetup);
-    }
-    if decision && gate_state == Some(GateEvaluation::WaitingForApproval) {
-        actions.push(RowAction::Approve);
-    }
-    if decision && gate_state == Some(GateEvaluation::Blocked) {
-        actions.push(RowAction::GiveDirection);
-    }
-    if active && entry.is_some_and(|entry| entry.status == EntryStatus::Upcoming && entry.execution_id.is_none()) {
-        actions.push(RowAction::Start);
-    }
-    actions.push(RowAction::OpenTicket);
-    if let Some(session) = session {
-        actions.push(RowAction::OpenChat(session));
-    }
-    if closed {
-        actions.push(RowAction::Reopen);
-    }
-    actions.push(RowAction::Inspect);
-    let archivable = match &ticket.state {
-        TicketState::Closed { reason } => matches!(
-            reason,
-            CloseReason::Completed | CloseReason::Published | CloseReason::Cancelled
-        ),
-        TicketState::Active => ticket.landing_lost(),
-        _ => false,
-    };
-    if archivable {
-        actions.push(RowAction::Archive);
-    }
-    if active && !ticket.landing_lost() {
-        actions.push(RowAction::Cancel);
-    }
-    actions
+    ticket_actions(view)
+        .into_iter()
+        .map(|action| match action {
+            TicketAction::ApproveSetup => RowAction::ApproveSetup,
+            TicketAction::Approve => RowAction::Approve,
+            TicketAction::GiveDirection => RowAction::GiveDirection,
+            TicketAction::Start => RowAction::Start,
+            TicketAction::OpenTicket => RowAction::OpenTicket,
+            TicketAction::OpenChat(session) => RowAction::OpenChat(session),
+            TicketAction::Reopen => RowAction::Reopen,
+            TicketAction::Inspect => RowAction::Inspect,
+            TicketAction::Archive => RowAction::Archive,
+            TicketAction::Cancel => RowAction::Cancel,
+        })
+        .collect()
 }
 
 /// What a page hands the shared row beyond the ticket itself.

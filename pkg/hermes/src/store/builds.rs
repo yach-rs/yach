@@ -23,7 +23,7 @@ use hades::ticket::{
 };
 use hades::utils::events::YachBroadcast;
 
-use super::{GlobalUnit, Scope, SharedProjects, StoreChange, Stored};
+use super::{GlobalUnit, Scope, Store, StoreChange, Stored};
 
 /// The active-build summary shared by the status bar and Chat.
 #[derive(Debug, Eq, PartialEq)]
@@ -34,7 +34,7 @@ pub struct RunningBuilds {
     pub sessions: HashSet<DiscussSessionId>,
 }
 
-impl SharedProjects {
+impl Store {
     /// Takes the cached active-build summary without dispatching a read.
     pub fn running_builds(&self) -> Option<Stored<RunningBuilds>> {
         self.state().running_builds.clone()
@@ -217,7 +217,7 @@ fn read_tail(path: &Path, offset: &mut u64, retained: &mut Vec<u8>) -> bool {
     true
 }
 
-impl SharedProjects {
+impl Store {
     /// One build run of `ticket_id` by its own id. `read` fetches the row; the caller supplies the privileged
     /// ticket read, as with `query`.
     pub async fn build_run<Fut>(
@@ -246,7 +246,7 @@ impl SharedProjects {
                 }),
             });
         };
-        let logs = self.follow(run_id, paths);
+        let logs = self.follow_build_logs(run_id, paths);
         // A finish that landed while the stream was being opened leaves the row stale; read it again.
         let current = self
             .build_run_row(ticket_id, run_id, &row_key, &read)
@@ -317,7 +317,7 @@ impl SharedProjects {
     }
 
     /// Subscribes to the run's live stream, starting its watcher when nobody follows it yet.
-    fn follow(&self, run_id: Uuid, paths: (PathBuf, PathBuf)) -> watch::Receiver<Arc<BuildLogs>> {
+    fn follow_build_logs(&self, run_id: Uuid, paths: (PathBuf, PathBuf)) -> watch::Receiver<Arc<BuildLogs>> {
         let mut live = self.inner.live.lock();
         if let Some(entry) = live.get(&run_id)
             && !entry.task.is_finished()
@@ -342,12 +342,7 @@ impl SharedProjects {
     }
 
     /// Feeds one run's stream from a watcher on its log folder until nobody follows it.
-    async fn watch_logs(
-        store: SharedProjects,
-        run_id: Uuid,
-        sender: Arc<watch::Sender<Arc<BuildLogs>>>,
-        reader: LogReader,
-    ) {
+    async fn watch_logs(store: Store, run_id: Uuid, sender: Arc<watch::Sender<Arc<BuildLogs>>>, reader: LogReader) {
         let (events, mut incoming) = mpsc::channel(1);
         let names = (reader.paths.0.clone(), reader.paths.1.clone());
         let filter = LogReader::new(names);

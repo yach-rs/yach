@@ -77,6 +77,7 @@ notify-rust = { workspace = true }
 tray-icon = { workspace = true }
 
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+base64 = { workspace = true }
 uranus = { workspace = true }
 keyring-core = { workspace = true }
 slint = { workspace = true }

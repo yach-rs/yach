@@ -891,6 +891,32 @@ impl DiscussBridge {
         Ok(())
     }
 
+    /// Feeds a bridge that follows a paired host with one session's events, at the host's own
+    /// `(epoch, offset)`; `replace` starts the session over there.
+    pub(crate) fn follow_events(
+        &self,
+        id: DiscussSessionId,
+        replace: bool,
+        start: (u64, u64),
+        events: Vec<DiscussStreamEvent>,
+    ) -> Result<(), BridgeError> {
+        self.update(|state| state.follow_events(id, replace, start, events))
+    }
+
+    /// Replaces one session's pending requests with those the followed host reports.
+    pub(crate) fn follow_pending(
+        &self,
+        id: DiscussSessionId,
+        pending: Vec<DiscussStreamEvent>,
+    ) -> Result<(), BridgeError> {
+        self.update(|state| state.follow_pending(id, pending))
+    }
+
+    /// Applies one of the followed host's Discuss broadcasts.
+    pub(crate) fn follow_broadcast(&self, event: DiscussBroadcast) -> Result<(), BridgeError> {
+        self.update(|state| state.broadcast(event))
+    }
+
     fn notify_recipient_eligibility(&self) {
         self.recipient_eligibility_changed
             .send_modify(|revision| *revision = revision.wrapping_add(1));

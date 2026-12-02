@@ -1,0 +1,120 @@
+import { MobileTheme } from "../theme.slint";
+import { MobileLabels } from "../labels.slint";
+import { ButtonStyle } from "../components/types.slint";
+import { MobileButton } from "../components/buttons.slint";
+
+export enum ChatTurnKind { user, agent, tool, subagent, thinking }
+export enum ChatDisplayPreference { default, always-show, always-hide }
+
+export struct ChatTurn {
+    id: string,
+    kind: ChatTurnKind,
+    author: string,
+    time: string,
+    text: string,
+    detail: string,
+    status: string,
+    active: bool,
+    expanded: bool,
+    can-save: bool,
+    can-copy: bool,
+    has-details: bool,
+    // The first live turn after saved ones: turns just above may repeat below.
+    boundary: bool,
+}
+
+export component TranscriptRow inherits Rectangle {
+    in property <ChatTurn> turn;
+    private property <bool> detail-open: false;
+    private property <string> turn-id: root.turn.id;
+    changed turn-id => { root.detail-open = false; }
+    callback save(string);
+    callback copy(string);
+    callback details(string);
+    background: transparent;
+
+    Rectangle {
+        x: 7px;
+        width: 1px;
+        height: parent.height;
+        background: MobileTheme.edge;
+    }
+
+    Rectangle {
+        x: 3px;
+        y: 10px;
+        width: 9px;
+        height: 9px;
+        border-radius: 5px;
+        background: root.turn.kind == ChatTurnKind.user ? MobileTheme.blue : root.turn.kind == ChatTurnKind.agent ? MobileTheme.cyan : MobileTheme.muted;
+    }
+
+    HorizontalLayout {
+        padding-left: 22px;
+        padding-bottom: 16px;
+        spacing: 6px;
+
+        VerticalLayout {
+            spacing: 5px;
+
+            HorizontalLayout {
+                spacing: 6px;
+
+                Text {
+                    text: root.turn.author;
+                    color: MobileTheme.foreground;
+                    font-family: MobileTheme.default-interface;
+                    font-weight: 700;
+                }
+
+                Text {
+                    text: root.turn.time;
+                    color: MobileTheme.muted;
+                    font-family: MobileTheme.default-interface;
+                    font-size: 12px;
+                }
+            }
+
+            message-text := TextInput {
+                text: root.turn.text;
+                color: MobileTheme.foreground;
+                font-family: MobileTheme.default-prose;
+                single-line: false;
+                read-only: true;
+                wrap: word-wrap;
+            }
+
+            if root.turn.status != "": Text {
+                text: root.turn.status;
+                color: MobileTheme.muted;
+                font-family: MobileTheme.default-interface;
+                font-size: 12px;
+            }
+            if root.detail-open && root.turn.detail != "": Text {
+                text: root.turn.detail;
+                color: MobileTheme.foreground;
+                font-family: MobileTheme.default-code;
+                wrap: word-wrap;
+            }
+        }
+
+        VerticalLayout {
+            if root.turn.can-save: MobileButton {
+                label: MobileLabels.chat-star;
+                style: ButtonStyle.quiet;
+                clicked => { root.save(root.turn.id); }
+            }
+            if root.turn.can-copy: MobileButton {
+                label: MobileLabels.chat-copy;
+                style: ButtonStyle.quiet;
+                clicked => { message-text.select-all(); message-text.copy(); message-text.clear-selection(); }
+            }
+            if root.turn.has-details: MobileButton {
+                label: MobileLabels.chat-details;
+                style: ButtonStyle.quiet;
+                enabled: root.turn.detail != "";
+                clicked => { root.detail-open = !root.detail-open; }
+            }
+        }
+    }
+}

@@ -1,0 +1,159 @@
+import { LineEdit } from "std-widgets.slint";
+import { MobileTheme } from "../theme.slint";
+import { MobileLabels } from "../labels.slint";
+import { ButtonStyle } from "types.slint";
+import { MobileButton } from "buttons.slint";
+
+// A floating sheet over a view: a title, then whatever the view puts in it.
+export component Sheet inherits Rectangle {
+    in property <string> title;
+    height: content.preferred-height;
+    background: MobileTheme.floating;
+    border-color: MobileTheme.edge;
+    border-width: 1px;
+    border-radius: 4px;
+
+    content := VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        Text {
+            text: root.title;
+            color: MobileTheme.foreground;
+            font-family: MobileTheme.default-heading;
+        }
+
+        @children
+    }
+}
+
+export component PromptSheet inherits Rectangle {
+    in property <string> title;
+    in-out property <string> value;
+    in property <bool> can-submit: true;
+    in property <string> disabled-reason;
+    callback submit(string);
+    callback cancel();
+    background: MobileTheme.floating;
+    border-color: MobileTheme.edge;
+    border-width: 1px;
+    border-radius: 4px;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        Text {
+            text: root.title;
+            color: MobileTheme.foreground;
+            font-family: MobileTheme.default-heading;
+        }
+
+        LineEdit {
+            text <=> root.value;
+            placeholder-text: MobileLabels.common-name;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            MobileButton {
+                label: MobileLabels.common-cancel;
+                clicked => { root.cancel(); }
+            }
+
+            MobileButton {
+                label: MobileLabels.common-save;
+                style: ButtonStyle.filled;
+                enabled: root.can-submit;
+                reason: root.disabled-reason;
+                clicked => { root.submit(root.value); }
+            }
+        }
+    }
+}
+
+export component ConfirmationDialog inherits Rectangle {
+    in property <string> message;
+    in property <string> confirm-label: MobileLabels.common-confirm;
+    in property <bool> enabled: true;
+    in property <string> reason;
+    callback confirmed();
+    callback cancelled();
+    background: MobileTheme.floating;
+    border-color: MobileTheme.edge;
+    border-width: 1px;
+    border-radius: 4px;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        Text {
+            text: root.message;
+            color: MobileTheme.foreground;
+            font-family: MobileTheme.default-interface;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            MobileButton {
+                label: MobileLabels.common-cancel;
+                clicked => { root.cancelled(); }
+            }
+
+            MobileButton {
+                label: root.confirm-label;
+                enabled: root.enabled;
+                reason: root.reason;
+                clicked => { root.confirmed(); }
+            }
+        }
+    }
+}
+
+export component DockedPanel inherits Rectangle {
+    in-out property <string> search-text;
+    in property <string> search-placeholder: MobileLabels.common-search;
+    callback search-changed(string);
+    background: MobileTheme.floating;
+    border-color: MobileTheme.edge;
+    border-width: 1px;
+    border-radius: 4px;
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+
+        LineEdit {
+            text <=> root.search-text;
+            placeholder-text: root.search-placeholder;
+            edited => { root.search-changed(self.text); }
+        }
+
+        @children
+    }
+}
+
+export component DecisionCard inherits Rectangle {
+    in property <string> title;
+    background: MobileTheme.floating;
+    border-color: MobileTheme.decision;
+    border-width: 1px;
+    border-radius: 4px;
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+
+        Text {
+            text: root.title;
+            color: MobileTheme.decision;
+            font-family: MobileTheme.default-interface;
+        }
+
+        @children
+    }
+}

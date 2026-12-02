@@ -1,9 +1,9 @@
-//! The user's own units of the store: the profile state, the local avatar, the sticky notes and the saved
-//! responses. Each is loaded once at start and read again only when a User broadcast names it.
+//! The user's own units of the store: the profile state, the avatar, the sticky notes and the saved
+//! responses. Each is loaded once at start and read again only when a User broadcast names it. A store
+//! that follows a host holds that host's user.
 
 use std::future::Future;
 
-use aves::bus::BusRpcContext;
 use serde::Serialize;
 
 use hades::enclave::EnclaveBroadcast;
@@ -15,7 +15,9 @@ use hades::user::{
 };
 use hades::utils::events::YachBroadcast;
 
-use super::{SharedProjects, Slot, StoreChange, Stored};
+use super::host::Reads;
+use super::types::Slot;
+use super::{Store, StoreChange, Stored};
 
 /// One of the user's units; a change to it is announced as [`StoreChange::User`].
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -64,42 +66,65 @@ fn identity_slot(units: &mut UserUnits) -> &mut Slot<UserPublicIdentity> {
     &mut units.public_identity
 }
 
-async fn read_identity(requests: BusRpcContext) -> Result<UserPublicIdentity, ()> {
-    dispatch_get_user_public_identity(&requests, GetUserPublicIdentityInput {})
+async fn read_identity(reads: Reads) -> Result<UserPublicIdentity, ()> {
+    reads
+        .user(
+            "getUserPublicIdentity",
+            GetUserPublicIdentityInput {},
+            |requests, input| async move { dispatch_get_user_public_identity(&requests, input).await },
+        )
         .await
         .map(|output| output.identity)
         .map_err(|_| ())
 }
 
-async fn read_state(requests: BusRpcContext) -> Result<UserState, ()> {
-    dispatch_get_user_state(&requests, GetUserStateInput {})
+async fn read_state(reads: Reads) -> Result<UserState, ()> {
+    reads
+        .user("getUserState", GetUserStateInput {}, |requests, input| async move {
+            dispatch_get_user_state(&requests, input).await
+        })
         .await
         .map(|output| output.state)
         .map_err(|_| ())
 }
 
-async fn read_avatar(requests: BusRpcContext) -> Result<Avatar, ()> {
-    dispatch_read_local_avatar(&requests, ReadLocalAvatarInput {})
+async fn read_avatar(reads: Reads) -> Result<Avatar, ()> {
+    reads
+        .user(
+            "readLocalAvatar",
+            ReadLocalAvatarInput {},
+            |requests, input| async move { dispatch_read_local_avatar(&requests, input).await },
+        )
         .await
         .map(|output| output.png)
         .map_err(|_| ())
 }
 
-async fn read_notes(requests: BusRpcContext) -> Result<Vec<StickyNote>, ()> {
-    dispatch_list_sticky_notes(&requests, ListStickyNotesInput {})
+async fn read_notes(reads: Reads) -> Result<Vec<StickyNote>, ()> {
+    reads
+        .user(
+            "listStickyNotes",
+            ListStickyNotesInput {},
+            |requests, input| async move { dispatch_list_sticky_notes(&requests, input).await },
+        )
         .await
         .map(|output| output.notes)
         .map_err(|_| ())
 }
 
-async fn read_responses(requests: BusRpcContext) -> Result<Vec<SavedResponse>, ()> {
-    dispatch_list_saved_responses(&requests, ListSavedResponsesInput {})
+async fn read_responses(reads: Reads) -> Result<Vec<SavedResponse>, ()> {
+    reads
+        .user(
+            "listSavedResponses",
+            ListSavedResponsesInput {},
+            |requests, input| async move { dispatch_list_saved_responses(&requests, input).await },
+        )
         .await
         .map(|output| output.responses)
         .map_err(|_| ())
 }
 
-impl SharedProjects {
+impl Store {
     /// The profile; `None` until the first read finishes.
     pub fn user_state(&self) -> Option<Stored<UserState>> {
         self.state().user.state.value.clone()
@@ -169,12 +194,8 @@ impl SharedProjects {
     }
 
     /// Reads one user unit, with one read in flight; a unit mid-read is read once more after it finishes.
-    fn read_user<T, Fut>(
-        &self,
-        unit: UserUnit,
-        slot: fn(&mut UserUnits) -> &mut Slot<T>,
-        read: fn(BusRpcContext) -> Fut,
-    ) where
+    fn read_user<T, Fut>(&self, unit: UserUnit, slot: fn(&mut UserUnits) -> &mut Slot<T>, read: fn(Reads) -> Fut)
+    where
         T: Serialize + Send + Sync + 'static,
         Fut: Future<Output = Result<T, ()>> + Send + 'static,
     {
@@ -190,7 +211,7 @@ impl SharedProjects {
         let store = self.clone();
         self.inner.runtime.spawn(async move {
             loop {
-                let result = read(store.inner.requests.clone()).await;
+                let result = read(store.inner.reads.clone()).await;
                 let (again, changed) = {
                     let mut state = store.state();
                     let slot = slot(&mut state.user);

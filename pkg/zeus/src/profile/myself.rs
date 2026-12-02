@@ -92,6 +92,7 @@ pub(crate) struct MyselfPage {
     generation: u64,
     focus_handle: FocusHandle,
     _store_watches: [Option<Subscription>; 2],
+    _names_watch: gpui::Task<()>,
     _user_watches: [Option<Subscription>; 2],
     _rotation_watch: Option<Subscription>,
     /// The album, created the first time All Bills is opened and shown in place of the profile.
@@ -161,6 +162,14 @@ impl MyselfPage {
     }
 
     pub(crate) fn new(domains: DomainServices, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut names = domains.machine_names.clone();
+        let names_watch = cx.spawn(async move |weak, cx| {
+            while names.changed().await.is_ok() {
+                if weak.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        });
         let watches = [
             ProjectStore::watch_global(GlobalUnit::Machine, cx, |page: &mut Self, cx| page.refresh(cx)),
             ProjectStore::watch_global(GlobalUnit::Enclave, cx, |page: &mut Self, cx| page.refresh(cx)),
@@ -179,6 +188,7 @@ impl MyselfPage {
             generation: 0,
             focus_handle: cx.focus_handle(),
             _store_watches: watches,
+            _names_watch: names_watch,
             // The profile and avatar come from the store; a profile change can change the certified machines.
             _user_watches: [
                 ProjectStore::watch_user(UserUnit::State, cx, |page: &mut Self, cx| page.refresh(cx)),
@@ -198,18 +208,15 @@ impl MyselfPage {
         let generation = self.generation;
         self.sync_avatar(cx);
         let held_user = self.domains.store.user_state();
-        self.user = match &held_user {
-            None => Load::Loading,
-            Some(Ok(state)) => Load::Ready(state.as_ref().clone()),
-            Some(Err(())) => Load::Failed,
+        match &held_user {
+            None => {}
+            Some(Ok(state)) => self.user = Load::Ready(state.as_ref().clone()),
+            Some(Err(())) => self.user = Load::Failed,
+        }
+        let expected_user = match &self.user {
+            Load::Ready(state) => state.public_id,
+            _ => None,
         };
-        let expected_user = held_user
-            .and_then(Result::ok)
-            .and_then(|state| state.public_id);
-        self.root = Load::Loading;
-        self.certified = Load::Loading;
-        self.sonya = Load::Loading;
-        self.machine = Load::Loading;
         let domains = self.domains.clone();
         // Each part is held by the store until a machine, enclave or profile change.
         let task = domains.runtime.clone().spawn(async move {
@@ -256,7 +263,7 @@ impl MyselfPage {
     /// Takes the avatar the store holds now.
     fn sync_avatar(&mut self, cx: &mut Context<Self>) {
         self.avatar = match self.domains.store.avatar() {
-            None => Load::Loading,
+            None => return,
             Some(Ok(avatar)) => Load::Ready(
                 avatar
                     .as_ref()
@@ -543,8 +550,19 @@ impl MyselfPage {
         ));
         for (index, key) in status.peers.admitted_remote_machines.iter().enumerate() {
             let binding = certified_bindings.and_then(|bindings| find_binding(bindings, key));
+            let names = self.domains.machine_names.borrow();
+            let name = names.name(key);
+            let fallback = key.to_uppercase();
             machine_branches.push(machine_branch(
-                machine_card(index + 1, key, false, &self.root, &self.sonya, binding, cx),
+                machine_card(
+                    index + 1,
+                    name.unwrap_or(&fallback),
+                    false,
+                    &self.root,
+                    &self.sonya,
+                    binding,
+                    cx,
+                ),
                 trust_label(binding, &self.certified),
                 branch_width,
                 cx,
@@ -848,30 +866,6 @@ fn machine_card(
     binding: Option<&SignedBody<MachineBound>>,
     cx: &mut Context<MyselfPage>,
 ) -> Stateful<Div> {
-    let state_line = if local {
-        let locked = matches!(
-            root,
-            Load::Ready(RootSnapshot {
-                status: RootStatus::Locked { .. },
-                ..
-            })
-        );
-        if matches!(
-            root,
-            Load::Ready(RootSnapshot {
-                status: RootStatus::Unlocked { .. } | RootStatus::Plaintext { .. },
-                ..
-            })
-        ) {
-            labels::UNLOCKED_HERE
-        } else if locked {
-            labels::LOCKED_HERE
-        } else {
-            labels::ROOT_STATE_UNREPORTED
-        }
-    } else {
-        labels::ROOT_STATE_UNREPORTED
-    };
     let header = div()
         .id(("myself-machine-card", index))
         .w_full()
@@ -899,35 +893,10 @@ fn machine_card(
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(div().min_w_0().truncate().child(if local {
-                            section_heading(name.to_owned()).into_any_element()
-                        } else {
-                            mono_text(name.to_owned()).into_any_element()
-                        }))
-                        .child(
-                            div()
-                                .text_color(cx.theme().muted_foreground)
-                                .flex()
-                                .flex_col()
-                                .child(if local {
-                                    labels::THIS_MACHINE
-                                } else {
-                                    labels::LIVENESS_UNAVAILABLE
-                                })
-                                .when(
-                                    !local
-                                        || matches!(
-                                            root,
-                                            Load::Ready(RootSnapshot {
-                                                status: RootStatus::Plaintext { .. }
-                                                    | RootStatus::Unlocked { .. }
-                                                    | RootStatus::Locked { .. },
-                                                ..
-                                            })
-                                        ),
-                                    |details| details.child(state_line),
-                                ),
-                        ),
+                        .child(div().min_w_0().truncate().child(section_heading(name.to_owned())))
+                        .when(local, |head| {
+                            head.child(div().text_color(cx.theme().muted_foreground).child(labels::THIS_MACHINE))
+                        }),
                 ),
         );
     div()
@@ -955,11 +924,6 @@ fn machine_card(
                         .border_color(cx.theme().border)
                         .pt(px(6.0))
                         .child(labels::UNAVAILABLE),
-                )
-                .child(
-                    div()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(labels::CREDENTIALS_UNAVAILABLE_REASON),
                 ),
         )
 }
@@ -1035,11 +999,6 @@ fn keys_box(
                         .text()
                         .label(labels::ADD_KEY_WRAPPING)
                         .on_click(cx.listener(|page, _, window, cx| page.open_identity_keys(window, cx))),
-                )
-                .child(
-                    div()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(labels::ADD_KEY_WRAPPING_HINT),
                 ),
         );
     } else {
@@ -1061,13 +1020,9 @@ fn keys_box(
                             Button::new("myself-rotate-remote-wrapping")
                                 .text()
                                 .label(labels::ROTATE)
+                                .tooltip(labels::WRAPPING_ROTATION_UNAVAILABLE)
                                 .disabled(true),
                         )),
-                )
-                .child(
-                    div()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(labels::WRAPPING_ROTATION_UNAVAILABLE),
                 ),
         );
         if binding.is_some() {
@@ -1121,13 +1076,9 @@ fn key_row(index: usize, authority: &'static str, wrapping: String, unlocked: bo
                     Button::new(("myself-rotate-wrapping", index))
                         .text()
                         .label(labels::ROTATE)
+                        .tooltip(labels::WRAPPING_ROTATION_UNAVAILABLE)
                         .disabled(true),
                 )),
-        )
-        .child(
-            div()
-                .text_color(cx.theme().muted_foreground)
-                .child(labels::WRAPPING_ROTATION_UNAVAILABLE),
         )
 }
 
@@ -1154,20 +1105,17 @@ fn agent_row(wrapping: &'static str, cx: &Context<MyselfPage>) -> Div {
                             Button::new("myself-revoke-sonya")
                                 .text()
                                 .label(labels::REVOKE)
+                                .tooltip(labels::AGENT_KEY_ACTIONS_UNAVAILABLE)
                                 .disabled(true),
                         )
                         .child(
                             Button::new("myself-rotate-sonya")
                                 .text()
                                 .label(labels::ROTATE)
+                                .tooltip(labels::AGENT_KEY_ACTIONS_UNAVAILABLE)
                                 .disabled(true),
                         ),
                 )),
-        )
-        .child(
-            div()
-                .text_color(cx.theme().muted_foreground)
-                .child(labels::AGENT_KEY_ACTIONS_UNAVAILABLE),
         )
 }
 

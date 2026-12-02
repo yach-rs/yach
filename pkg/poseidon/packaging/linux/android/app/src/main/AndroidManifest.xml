@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
-
-    <application android:label="Yach">
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <application android:label="Yach" android:icon="@mipmap/ic_launcher">
         <meta-data
             android:name="com.google.mlkit.vision.DEPENDENCIES"
             android:value="barcode_ui" />
         <activity
-            android:name="android.app.NativeActivity"
+            android:name=".YachActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="true">
             <meta-data

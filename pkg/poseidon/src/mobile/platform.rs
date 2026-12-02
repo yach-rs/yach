@@ -7,10 +7,90 @@ use std::sync::Arc;
 use hades::utils::error::YachError;
 use keyring_core::api::CredentialStore;
 #[cfg(target_os = "android")]
+use jni::{
+    Env, EnvUnowned, JValue, errors::Result as JniResult, jni_sig, jni_str,
+    objects::{JClass, JObject, JString},
+    sys::{JNI_TRUE, jboolean},
+    vm::JavaVM,
+};
+#[cfg(target_os = "android")]
 use slint::android::AndroidApp;
+#[cfg(target_os = "android")]
+use {std::sync::Mutex, tokio::sync::oneshot};
 
 #[cfg(target_os = "android")]
 pub(crate) type Context = AndroidApp;
+
+#[cfg(target_os = "android")]
+static NOTIFICATION_PERMISSION: Mutex<Option<oneshot::Sender<bool>>> = Mutex::new(None);
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+extern "system" fn Java_me_yach_mobile_YachActivity_notificationPermissionResult(
+    _: EnvUnowned<'_>,
+    _: JClass<'_>,
+    enabled: jboolean,
+) {
+    if let Ok(mut pending) = NOTIFICATION_PERMISSION.lock()
+        && let Some(reply) = pending.take()
+    {
+        let _ = reply.send(enabled == JNI_TRUE);
+    }
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn request_notification_permission(app: &Context) -> Option<oneshot::Receiver<bool>> {
+    let (reply, result) = oneshot::channel();
+    {
+        let mut pending = NOTIFICATION_PERMISSION.lock().ok()?;
+        if pending.is_some() {
+            return None;
+        }
+        *pending = Some(reply);
+    }
+    if with_activity(app, |env, activity| {
+        env.call_method(activity, jni_str!("requestNotificationPermission"), jni_sig!("()V"), &[])?;
+        Ok(())
+    }).is_err() {
+        let _ = NOTIFICATION_PERMISSION.lock().ok()?.take();
+        return None;
+    }
+    Some(result)
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn post_notification(
+    app: &Context, channel: &str, channel_name: &str, id: i32, title: &str, body: &str,
+) -> JniResult<bool> {
+    with_activity(app, |env, activity| {
+        let channel = JString::from_str(env, channel)?;
+        let channel_name = JString::from_str(env, channel_name)?;
+        let title = JString::from_str(env, title)?;
+        let body = JString::from_str(env, body)?;
+        env.call_method(
+            activity,
+            jni_str!("postNotification"),
+            jni_sig!("(Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;)Z"),
+            &[JValue::Object(channel.as_ref()), JValue::Object(channel_name.as_ref()), JValue::Int(id),
+              JValue::Object(title.as_ref()), JValue::Object(body.as_ref())],
+        )?.z()
+    })
+}
+
+#[cfg(target_os = "android")]
+fn with_activity<T>(app: &Context, call: impl FnOnce(&mut Env<'_>, &JObject<'_>) -> JniResult<T>) -> JniResult<T> {
+    // AndroidApp owns the VM and activity references for the duration of the call.
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
+    vm.attach_current_thread_for_scope(|env| -> JniResult<T> {
+        let raw = app.activity_as_ptr().cast();
+        let activity = unsafe { env.as_cast_raw::<JObject>(&raw)? };
+        let result = call(env, &activity);
+        if env.exception_check() {
+            let _ = env.exception_clear();
+        }
+        result
+    })
+}
 
 #[cfg(target_os = "ios")]
 #[derive(Clone)]

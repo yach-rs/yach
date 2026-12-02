@@ -246,6 +246,8 @@ impl Actor {
         match payload {
             payload @ (WorkshopRequestPayload::CreateWorkshopPermissionSet { .. }
             | WorkshopRequestPayload::SaveWorkshopPermissionSetVersion { .. }
+            | WorkshopRequestPayload::RenameWorkshopPermissionSet { .. }
+            | WorkshopRequestPayload::DeleteWorkshopPermissionSet { .. }
             | WorkshopRequestPayload::ListWorkshopPermissionSets { .. }
             | WorkshopRequestPayload::ResolveWorkshopPermissionTarget { .. }
             | WorkshopRequestPayload::AttachWorkshopPermissionSet { .. }

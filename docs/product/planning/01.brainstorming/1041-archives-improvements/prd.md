@@ -1,5 +1,5 @@
 ---
-title: 1041 Revisit Archives
+title: 1041 Improve Archives
 description: Archive ticket data in Parquet and remove its live copies.
 updated: 2026-12-01
 references:

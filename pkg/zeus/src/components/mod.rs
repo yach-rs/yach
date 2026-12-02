@@ -10,6 +10,7 @@ pub(crate) mod file_reader;
 pub(crate) mod file_viewer;
 pub(crate) mod frame;
 pub(crate) mod front_matter;
+pub(crate) mod fullscreen;
 pub(crate) mod layout;
 pub(crate) mod library;
 pub(crate) mod machine_row;

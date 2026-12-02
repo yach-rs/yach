@@ -1,13 +1,15 @@
 //! Permission assignment helpers for the installed team's harness.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    App, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, button::ButtonVariants as _, checkbox::Checkbox, popover::Popover,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, button::ButtonVariants as _,
+    popover::Popover, switch::Switch,
 };
 use hades::project::ProjectMachineKind;
 use hades::workshop::{
@@ -238,35 +240,72 @@ impl TeamAssignments {
                     .small()
                     .label(labels::PERMISSION_ADD_SETS),
             )
-            .content(move |_, _, _| {
+            .content(move |_, _, cx| {
+                let theme = cx.theme();
+                let (muted, hover) = (theme.muted_foreground, theme.selection);
+                let mut list = div()
+                    .id("team-permission-choices")
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .max_h(px(320.0))
+                    .overflow_y_scroll();
+                for (index, (id, name, assignment)) in choices.iter().enumerate() {
+                    let (id, target, owner, assignment) =
+                        (id.clone(), target.clone(), owner.clone(), assignment.clone());
+                    let on = assignment.is_some();
+                    let toggle: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
+                        let _ = owner.update(cx, |view, cx| {
+                            if let Some(assignment) = &assignment {
+                                view.perform(AssignmentAction::Detach(detach_request(assignment.clone())), cx);
+                            } else {
+                                view.attach(target.clone(), id.clone(), cx);
+                            }
+                        });
+                    });
+                    let switch_toggle = Rc::clone(&toggle);
+                    list = list.child(
+                        div()
+                            .id(("team-permission-choice", index))
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .px(px(12.0))
+                            .py(px(8.0))
+                            .rounded(px(2.0))
+                            .cursor_pointer()
+                            .hover(move |row| row.bg(hover))
+                            .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                            .child(
+                                Switch::new(("team-permission-switch", index))
+                                    .checked(on)
+                                    .on_change(move |_, _, cx| switch_toggle(cx)),
+                            )
+                            .on_click(move |_, _, cx| toggle(cx)),
+                    );
+                }
+                if choices.is_empty() {
+                    list = list.child(
+                        div()
+                            .px(px(12.0))
+                            .py(px(8.0))
+                            .text_sm()
+                            .text_color(muted)
+                            .child(labels::LIBRARY_NO_MATCHES),
+                    );
+                }
                 div()
                     .flex()
                     .flex_col()
-                    .children(search.as_ref().map(Input::new))
-                    .children(
-                        choices
-                            .iter()
-                            .enumerate()
-                            .map(|(index, (id, name, assignment))| {
-                                let (id, target, owner, assignment) =
-                                    (id.clone(), target.clone(), owner.clone(), assignment.clone());
-                                Checkbox::new(("team-permission-choice", index))
-                                    .label(name.clone())
-                                    .checked(assignment.is_some())
-                                    .on_change(move |_, _, cx| {
-                                        let _ = owner.update(cx, |view, cx| {
-                                            if let Some(assignment) = &assignment {
-                                                view.perform(
-                                                    AssignmentAction::Detach(detach_request(assignment.clone())),
-                                                    cx,
-                                                );
-                                            } else {
-                                                view.attach(target.clone(), id.clone(), cx);
-                                            }
-                                        });
-                                    })
-                            }),
-                    )
+                    .gap_2()
+                    .w(px(360.0))
+                    .children(search.as_ref().map(|search| {
+                        Input::new(search)
+                            .focus_bordered(false)
+                            .prefix(Icon::new(IconName::Search).small().text_color(muted))
+                            .w_full()
+                    }))
+                    .child(list)
             })
     }
 
@@ -275,7 +314,7 @@ impl TeamAssignments {
         if let Some(catalog) = &self.catalog {
             let direct = direct_assignments(&catalog.assignments, target, &self.provider);
             if direct.is_empty() {
-                rows = rows.child(library::muted(empty, cx));
+                rows = rows.child(div().px_3().py_2().child(library::muted(empty, cx)));
             }
             for (index, entry) in direct.iter().enumerate() {
                 let set = catalog
@@ -284,7 +323,7 @@ impl TeamAssignments {
                     .find(|set| set.id == entry.set_id);
                 let name = set.map_or_else(|| entry.set_id.clone(), |set| set.name.clone());
                 let latest = set.and_then(|set| set.versions.iter().map(|version| version.revision).max());
-                let mut actions = div().flex().items_center().gap_2();
+                let mut actions = div().flex().items_center().justify_end().gap_2();
                 for (direction, neighbor, label) in [
                     (
                         "up",
@@ -302,7 +341,7 @@ impl TeamAssignments {
                                 .concat()
                                 .into(),
                         ))
-                        .ghost()
+                        .outline()
                         .small()
                         .label(label)
                         .disabled(to.is_none() || self.busy)
@@ -332,10 +371,8 @@ impl TeamAssignments {
                 }
                 let assignment_id = entry.id.clone();
                 actions = actions.child(
-                    Button::new(ElementId::Name(["permission-detach-", &entry.id].concat().into()))
-                        .ghost()
-                        .small()
-                        .label(labels::LIBRARY_REMOVE)
+                    library::remove_button(ElementId::Name(["permission-detach-", &entry.id].concat().into()))
+                        .disabled(self.busy)
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.perform(AssignmentAction::Detach(detach_request(assignment_id.clone())), cx)
                         })),
@@ -344,36 +381,22 @@ impl TeamAssignments {
                     id: entry.id.clone(),
                     name: name.clone(),
                 };
-                let grip = div()
-                    .id(ElementId::Name(["permission-grip-", &entry.id].concat().into()))
-                    .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
-                    .child(
-                        Button::new(ElementId::Name(["permission-grip-button-", &entry.id].concat().into()))
-                            .ghost()
-                            .small()
-                            .label(labels::PERMISSION_REORDER),
-                    );
                 let target = target.clone();
                 let destination = entry.id.clone();
                 rows = rows.child(
                     div()
                         .id(ElementId::Name(["permission-drop-", &entry.id].concat().into()))
+                        .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
                         .on_drop(cx.listener(move |view, drag: &AssignmentDrag, _, cx| {
                             view.reorder(&target, &drag.id, &destination, cx)
                         }))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .child(grip)
-                                .child(library::list_row(
-                                    index == 0,
-                                    name,
-                                    Some(labels::permission_approved_revision(entry.approved_revision).into()),
-                                    Some(actions.into_any_element()),
-                                    cx,
-                                )),
-                        ),
+                        .child(library::list_row(
+                            index == 0,
+                            name,
+                            None,
+                            Some(actions.into_any_element()),
+                            cx,
+                        )),
                 );
             }
         } else if self.error.is_none() {
@@ -382,25 +405,53 @@ impl TeamAssignments {
         rows
     }
 
-    /// A keyboard-operable disclosure to place beneath an agent's model row.
-    /// The parent observes this entity and calls this for each member on render.
-    pub(super) fn agent_disclosure(&self, agent_id: &str, agent_name: &str, cx: &mut Context<Self>) -> Div {
+    /// The names of the sets that apply to an agent across projects: the team's, then its own.
+    pub(super) fn agent_set_names(&self, agent_id: &str) -> Vec<String> {
+        let Some(catalog) = &self.catalog else { return Vec::new() };
+        let mut names: Vec<String> = Vec::new();
+        for (_, assignments) in inherited_groups(&catalog.assignments, &self.team_id, agent_id, &self.provider) {
+            for entry in assignments {
+                let name = catalog
+                    .definitions
+                    .iter()
+                    .find(|set| set.id == entry.set_id)
+                    .map_or_else(|| entry.set_id.clone(), |set| set.name.clone());
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        names
+    }
+
+    /// The Show/Hide Permissions button beside an agent's model selector.
+    pub(super) fn permissions_toggle(&self, agent_id: &str, agent_name: &str, cx: &mut Context<Self>) -> Button {
         let expanded = self.expanded_agent.as_deref() == Some(agent_id);
         let id = agent_id.to_owned();
-        let toggle = Button::new(ElementId::Name(["permission-disclosure-", agent_id].concat().into()))
-            .ghost()
-            .small()
-            .label(labels::permission_disclosure(agent_name, expanded))
+        Button::new(ElementId::Name(["permission-disclosure-", agent_id].concat().into()))
+            .outline()
+            .label(if expanded {
+                labels::PERMISSION_HIDE
+            } else {
+                labels::PERMISSION_SHOW
+            })
+            .accessibility_label(labels::permission_disclosure(agent_name, expanded))
             .on_click(cx.listener(move |view, _, _, cx| {
                 view.expanded_agent = toggle_expanded(view.expanded_agent.as_deref(), &id);
                 view.selected_project = None;
                 cx.notify();
-            }));
-        let mut result = div().flex().flex_col().child(toggle);
-        if expanded {
-            result = result.child(self.agent_permissions(agent_id, cx));
-        }
-        result
+            }))
+    }
+
+    /// The agent's permissions, shown beneath its row while expanded.
+    pub(super) fn agent_panel(&self, agent_id: &str, cx: &mut Context<Self>) -> Option<Div> {
+        (self.expanded_agent.as_deref() == Some(agent_id)).then(|| {
+            self.agent_permissions(agent_id, cx)
+                .px_3()
+                .py_3()
+                .border_t_1()
+                .border_color(cx.theme().border)
+        })
     }
 
     fn project_picker(&self, projects: &[(String, String)], selected: Option<&str>, cx: &Context<Self>) -> Popover {
@@ -463,9 +514,9 @@ impl TeamAssignments {
             .flex()
             .items_center()
             .gap_2()
-            .child(labels::PERMISSION_IN_PROJECT)
+            .child(div().flex_1().child(labels::PERMISSION_IN_PROJECT))
             .child(self.project_picker(&projects, selected, cx));
-        let mut project_rows = div().flex().flex_col();
+        let mut project_rows = div().flex().flex_col().gap_3();
         if let Some(project_id) = selected {
             let target = PermissionTarget::AgentProject {
                 agent_id: agent_id.to_owned(),
@@ -486,13 +537,13 @@ impl TeamAssignments {
         let mut body = div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_3()
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(labels::PERMISSION_ALL_PROJECTS)
+                    .child(div().flex_1().child(labels::PERMISSION_ALL_PROJECTS))
                     .child(self.picker("agent-global-permission-picker", global.clone(), cx)),
             )
             .child(self.direct_rows(&global, labels::PERMISSION_NONE, cx))
@@ -508,7 +559,7 @@ impl TeamAssignments {
         let mut group = div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_2()
             .child(labels::PERMISSION_INHERITED);
         if let Some(catalog) = &self.catalog {
             for (label, assignments) in inherited_groups(&catalog.assignments, &self.team_id, agent_id, &self.provider)
@@ -517,22 +568,16 @@ impl TeamAssignments {
                     continue;
                 }
                 group = group.child(library::muted(label, cx));
-                for entry in assignments {
+                let mut list = library::list_box(cx);
+                for (index, entry) in assignments.into_iter().enumerate() {
                     let name = catalog
                         .definitions
                         .iter()
                         .find(|set| set.id == entry.set_id)
                         .map_or_else(|| entry.set_id.clone(), |set| set.name.clone());
-                    group = group.child(library::list_row(
-                        true,
-                        name,
-                        Some(SharedString::from(labels::permission_approved_revision(
-                            entry.approved_revision,
-                        ))),
-                        None,
-                        cx,
-                    ));
+                    list = list.child(library::list_row(index == 0, name, None, None, cx));
                 }
+                group = group.child(list);
             }
         }
         group
@@ -547,12 +592,12 @@ impl TeamAssignments {
             .flex()
             .flex_col()
             .gap_2()
-            .child(self.direct_rows(&target, labels::PERMISSION_NONE, cx))
-            .child(self.picker("team-permission-picker", target, cx));
+            .child(self.direct_rows(&target, labels::PERMISSION_NONE, cx));
         if let Some(error) = &self.error {
             content = content.child(div().text_color(cx.theme().danger).child(error.clone()));
         }
-        library::section(labels::TEAM_PERMISSIONS, None::<Div>, content, cx)
+        let picker = self.picker("team-permission-picker", target, cx);
+        library::section(labels::TEAM_PERMISSIONS, Some(picker), content, cx)
     }
 }
 
@@ -867,7 +912,6 @@ mod tests {
         assert_eq!(newer_revision(1, Some(3)), Some(3));
         assert_eq!(newer_revision(3, Some(3)), None);
         assert_eq!(newer_revision(3, None), None);
-        assert_eq!(labels::permission_approved_revision(1), "v1 approved");
     }
 
     #[test]

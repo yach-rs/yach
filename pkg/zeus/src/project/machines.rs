@@ -43,10 +43,6 @@ impl ProjectView {
         if shown && self.current_tab() == ProjectTab::Files {
             self.refresh_files(cx);
         }
-        if shown && self.current_tab() == ProjectTab::Machines {
-            self.builds.update(cx, |builds, cx| builds.refresh(cx));
-            self.refresh_sharing(cx);
-        }
     }
 
     /// Takes the project, its tickets with their details, its routines and its repository facts from the

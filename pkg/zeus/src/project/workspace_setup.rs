@@ -43,10 +43,13 @@ pub(crate) fn open(
     });
     let weak = editor.downgrade();
     let body = editor.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, window, _| {
         let weak = weak.clone();
+        // Same width as the other Manage modals, such as Build access.
+        let width = (window.viewport_size().width - px(48.0)).min(px(960.0));
         dialog
             .title(title)
+            .w(width)
             .centered()
             .close_button(false)
             .overlay_closable(false)

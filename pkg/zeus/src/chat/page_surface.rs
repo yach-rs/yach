@@ -1,7 +1,7 @@
 use crate::application::theme::mono_text;
 use crate::chat::{
     builds_rail::BuildsRail,
-    fullscreen::{FullscreenContent, FullscreenEvent, FullscreenView},
+    fullscreen::{FullscreenContent, FullscreenView},
     page::ChatPage,
     reading::AssistantReadingView,
     requests::{RequestsEvent, RequestsView},
@@ -9,6 +9,7 @@ use crate::chat::{
     transcript::TranscriptExpansion,
     workbook_rail::WorkbookRail,
 };
+use crate::components::fullscreen::FullscreenEvent;
 use crate::components::reviews_rail::ReviewsRail;
 use crate::settings::store::{AssistantReadingSettings, ReadingScope};
 use aves::bus::BusRpcContext;

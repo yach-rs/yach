@@ -328,12 +328,6 @@ impl ProjectView {
                 .min_h_0()
                 .child(self.context.clone())
                 .into_any_element(),
-            ProjectTab::Machines => scroll("project-machines-scroll")
-                .child(layout::section_header(labels::BUILD_ACCESS, cx))
-                .child(self.builds.clone())
-                .child(layout::section_header(labels::PROJECT_SHARING, cx))
-                .child(self.sharing.clone())
-                .into_any_element(),
             ProjectTab::Now => {
                 let mut panel = scroll("project-canvas-scroll").child(self.canvases[0].clone());
                 if let Some(rows) = &self.rows

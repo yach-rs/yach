@@ -240,11 +240,7 @@ impl FileReader {
             doc.text = body.to_owned();
         }
         let text = doc.text.clone();
-        let state = cx.new(|cx| {
-            TextViewState::markdown(&text, cx)
-                .scrollable(true)
-                .selectable(true)
-        });
+        let state = cx.new(|cx| TextViewState::markdown(&text, cx).selectable(true));
         self.markdown_watch = Some(cx.observe(&state, |this: &mut Self, state, cx| {
             let snapshot = state.read(cx).rendered_text();
             if this.searched.as_ref() == Some(&snapshot) {
@@ -453,7 +449,9 @@ impl Render for FileReader {
                         _ => None,
                     };
                     let view = markdown::styled(
-                        TextView::new(state).on_link_click(markdown::open_web_link),
+                        TextView::new(state)
+                            .scrollable(true)
+                            .on_link_click(markdown::open_web_link),
                         Some(&reading),
                     );
                     body = body.child(
@@ -462,16 +460,18 @@ impl Render for FileReader {
                             .flex_col()
                             .flex_1()
                             .min_h_0()
+                            .self_center()
+                            .gap_3()
                             .w(relative(width))
                             .children(
                                 doc.frontmatter
                                     .clone()
                                     .map(|map| front_matter::table(map, marked)),
                             )
-                            .child(div().flex_1().min_h_0().child(view)),
+                            .child(div().flex().flex_1().min_h_0().child(view)),
                     );
                 } else if let Some(editor) = &self.editor {
-                    let mut source = div().flex().flex_1().min_h_0().w(relative(width));
+                    let mut source = div().flex().flex_1().min_h_0().min_w_0();
                     if self.wants_blame && matches!(self.blame, Some(Load::Ready(_))) {
                         source = source.child(self.gutter(editor, cx));
                     }
@@ -482,7 +482,14 @@ impl Render for FileReader {
                             .h_full()
                             .child(Editor::new(editor).readonly(true).size_full()),
                     );
-                    body = body.child(rail_code_box(source, cx).flex().flex_1().min_h_0());
+                    body = body.child(
+                        rail_code_box(source, cx)
+                            .flex()
+                            .flex_1()
+                            .min_h_0()
+                            .self_center()
+                            .w(relative(width)),
+                    );
                 }
                 match &self.blame {
                     Some(Load::Loading) => body = body.child(rail_empty(labels::BLAME_LOADING, cx)),

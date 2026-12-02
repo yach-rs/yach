@@ -3,6 +3,7 @@ use gpui::{
     AppContext as _, Context, InteractiveElement as _, IntoElement, KeyDownEvent, MouseMoveEvent, ParentElement as _,
     Render, Styled as _, Window, div,
 };
+use gpui_kit::component::ActiveTheme as _;
 
 use super::view::{DomainStreamStatus, FirstTouchScreen, YachUserInterface};
 use super::workspace::Workspace;
@@ -10,6 +11,7 @@ use crate::application::overlays::{coordinator::Overlay, manager::HostEvent};
 use crate::chat::ChatPageEvent;
 use crate::commands::keyboard::workspace_key_context;
 use crate::commands::{COMMANDS, CommandContext, dispatch_registered_command};
+use crate::components::workbook_gallery::OpenGalleryImage;
 use crate::dashboard::DashboardEvent;
 use crate::labels::diagnostics as labels;
 use crate::labels::just_do_it as just_do_it_labels;
@@ -129,16 +131,35 @@ impl Render for YachUserInterface {
         let view = self.framed_workspace_view(window, cx);
         let root = div()
             .size_full()
+            .relative()
             .key_context(workspace_key_context(BindingWorkspace::Global))
+            .on_action(cx.listener(|this, action: &OpenGalleryImage, window, cx| {
+                if let Some(selection) = action.0.clone() {
+                    this.show_gallery(selection, window, cx);
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.gallery.is_some() {
+                    if event.keystroke.key == "escape" {
+                        this.close_gallery(window, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 this.overlays
                     .update(cx, |host, cx| host.handle_key_down(event, window, cx));
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                if this.gallery.is_some() {
+                    return;
+                }
                 this.overlays
                     .update(cx, |host, cx| host.update_pointer(event.position, window, cx));
             }))
             .on_mouse_exit(cx.listener(|this, _, window, cx| {
+                if this.gallery.is_some() {
+                    return;
+                }
                 this.overlays.update(cx, |host, cx| {
                     host.update_pointer(gpui::point(gpui::px(-1.0), gpui::px(-1.0)), window, cx)
                 });
@@ -166,9 +187,17 @@ impl Render for YachUserInterface {
             })
             .when(self.first_touch == FirstTouchScreen::Finished, |root| {
                 root.child(self.overlays.clone())
-            });
+            })
+            .children(self.gallery.as_ref().map(|gallery| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .bg(cx.theme().background)
+                    .child(gallery.view.clone())
+            }));
 
-        if self.first_touch == FirstTouchScreen::Finished {
+        if self.first_touch == FirstTouchScreen::Finished && self.gallery.is_none() {
             COMMANDS
                 .iter()
                 .fold(root, |root, command| command.install_handler(root, cx))

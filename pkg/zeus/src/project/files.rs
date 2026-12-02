@@ -1,16 +1,17 @@
 //! Project Files page, composed from the shared browsing parts.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{
     AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, div,
 };
 use hades::project::{
-    BlameSource, GetProjectVaultInput, ProjectError, RepositoryEntryKind, dispatch_get_project_vault,
+    BlameSource, GetProjectVaultInput, ProjectError, RepositoryEntry, RepositoryEntryKind, dispatch_get_project_vault,
 };
 use tokio::fs;
 
-use crate::application::shell::services::{DomainServices, reader_inputs, repository_tree, vault_search};
+use crate::application::shell::services::{DomainServices, reader_inputs, repository_directory, vault_search};
 use crate::components::caret_tree::{CaretTree, CaretTreeEvent, TreeRow, TreeRowKind, first_file};
 use crate::components::file_reader::{FileReader, ReaderDocument};
 use crate::components::layout;
@@ -26,6 +27,11 @@ enum Load {
     Loading,
     Unavailable,
     Failed,
+    Ready,
+}
+
+enum FolderRead {
+    Loading,
     Ready,
 }
 
@@ -52,7 +58,8 @@ pub(crate) struct FilesView {
     repository: Load,
     vault_rows: Vec<TreeRow>,
     repository_rows: Vec<TreeRow>,
-    truncated: bool,
+    repository_vault: Option<PathBuf>,
+    repository_folders: HashMap<String, FolderRead>,
     selected: Option<Selection>,
     vault_generation: u64,
     repository_generation: u64,
@@ -89,8 +96,10 @@ impl FilesView {
                 }
             }),
             cx.subscribe(&repository_tree, |view: &mut Self, _, event: &CaretTreeEvent, cx| {
-                if let CaretTreeEvent::Select(path) = event {
-                    view.open_repository(path.clone(), cx);
+                match event {
+                    CaretTreeEvent::Select(path) => view.open_repository(path.clone(), cx),
+                    CaretTreeEvent::Expanded(path) => view.load_repository_folder(path.clone(), cx),
+                    CaretTreeEvent::CheckedChange { .. } => {}
                 }
             }),
             cx.subscribe(&search, |view: &mut Self, _, event: &VaultSearchEvent, cx| {
@@ -116,7 +125,8 @@ impl FilesView {
             repository: Load::Loading,
             vault_rows: Vec::new(),
             repository_rows: Vec::new(),
-            truncated: false,
+            repository_vault: None,
+            repository_folders: HashMap::new(),
             selected: None,
             vault_generation: 0,
             repository_generation: 0,
@@ -162,13 +172,7 @@ impl FilesView {
             self.selected = None;
         }
         self.vault_rows.clear();
-        self.repository_rows.clear();
-        self.truncated = false;
         self.vault_tree.update(cx, |tree, cx| {
-            tree.set_rows(Vec::new(), cx);
-            tree.set_selected(None, cx);
-        });
-        self.repository_tree.update(cx, |tree, cx| {
             tree.set_rows(Vec::new(), cx);
             tree.set_selected(None, cx);
         });
@@ -253,6 +257,13 @@ impl FilesView {
         self.repository_generation = self.repository_generation.wrapping_add(1);
         let generation = self.repository_generation;
         self.repository = Load::Loading;
+        self.repository_rows.clear();
+        self.repository_vault = None;
+        self.repository_folders.clear();
+        self.repository_tree.update(cx, |tree, cx| {
+            tree.set_rows(Vec::new(), cx);
+            tree.set_selected(None, cx);
+        });
         let Some(root) = self.root.clone() else {
             self.repository = Load::Unavailable;
             cx.notify();
@@ -266,7 +277,8 @@ impl FilesView {
                 Err(ProjectError::AgentProjectHasNoVault) => None,
                 Err(_) => return Err(()),
             };
-            repository_tree(root, vault).await
+            let entries = repository_directory(root, PathBuf::new(), vault.clone()).await?;
+            Ok((vault, entries))
         });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
@@ -275,23 +287,10 @@ impl FilesView {
                     return;
                 }
                 match result {
-                    Ok(Ok((entries, truncated))) => {
-                        view.truncated = truncated;
-                        view.repository_rows = entries
-                            .into_iter()
-                            .map(|entry| {
-                                TreeRow::new(
-                                    entry.path,
-                                    match entry.kind {
-                                        RepositoryEntryKind::File => TreeRowKind::File,
-                                        RepositoryEntryKind::Directory => TreeRowKind::Directory,
-                                    },
-                                )
-                            })
-                            .collect();
-                        view.repository_tree
-                            .update(cx, |tree, cx| tree.set_rows(view.repository_rows.clone(), cx));
+                    Ok(Ok((vault, entries))) => {
+                        view.repository_vault = vault;
                         view.repository = Load::Ready;
+                        view.add_repository_entries(entries, cx);
                     }
                     _ => {
                         view.repository_rows.clear();
@@ -304,6 +303,67 @@ impl FilesView {
         })
         .detach();
         cx.notify();
+    }
+
+    fn load_repository_folder(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        if !matches!(self.repository, Load::Ready) || self.repository_folders.contains_key(&path) {
+            return;
+        }
+        self.repository_folders.insert(path.clone(), FolderRead::Loading);
+        self.repository_tree.update(cx, |tree, cx| {
+            tree.set_folder_note(path.clone(), Some(labels::FOLDER_LOADING), cx);
+        });
+        let generation = self.repository_generation;
+        let folder = PathBuf::from(path.as_str());
+        let vault = self.repository_vault.clone();
+        let task = self.domains.runtime.spawn(repository_directory(root, folder, vault));
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |view, cx| {
+                if view.repository_generation != generation {
+                    return;
+                }
+                let note = match result {
+                    Ok(Ok(entries)) => {
+                        let empty = entries.is_empty();
+                        view.repository_folders.insert(path.clone(), FolderRead::Ready);
+                        view.add_repository_entries(entries, cx);
+                        view.select_first(cx);
+                        empty.then_some(labels::FOLDER_EMPTY)
+                    }
+                    _ => {
+                        view.repository_folders.remove(&path);
+                        Some(labels::FOLDER_FAILED)
+                    }
+                };
+                view.repository_tree
+                    .update(cx, |tree, cx| tree.set_folder_note(path, note, cx));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn add_repository_entries(&mut self, entries: Vec<RepositoryEntry>, cx: &mut Context<Self>) {
+        let tree = self.repository_tree.read(cx);
+        let expanded = entries
+            .iter()
+            .filter(|entry| entry.kind == RepositoryEntryKind::Directory && tree.is_expanded(&entry.path))
+            .map(|entry| entry.path.clone())
+            .collect::<Vec<_>>();
+        self.repository_rows.extend(entries.into_iter().map(|entry| {
+            let kind = match entry.kind {
+                RepositoryEntryKind::File => TreeRowKind::File,
+                RepositoryEntryKind::Directory => TreeRowKind::Directory,
+            };
+            TreeRow::new(entry.path, kind)
+        }));
+        self.repository_tree
+            .update(cx, |tree, cx| tree.set_rows(self.repository_rows.clone(), cx));
+        for path in expanded {
+            self.load_repository_folder(path, cx);
+        }
     }
 
     fn select_first(&mut self, cx: &mut Context<Self>) {
@@ -327,10 +387,7 @@ impl FilesView {
             Some(Selection::Repository { root, path }) => {
                 self.root.as_ref() == Some(root)
                     && matches!(self.repository, Load::Ready)
-                    && self
-                        .repository_rows
-                        .iter()
-                        .any(|row| matches!(row.kind, TreeRowKind::File) && row.target == *path)
+                    && self.repository_selection_exists(path)
             }
             None => false,
         };
@@ -355,6 +412,23 @@ impl FilesView {
             self.open_vault(path, None, cx);
         } else if let Some(path) = first_file(&self.repository_rows).map(str::to_owned) {
             self.open_repository(path, cx);
+        }
+    }
+
+    /// Keep the current file until a loaded directory can confirm it or one of its parents is gone.
+    fn repository_selection_exists(&self, path: &str) -> bool {
+        let mut entry = path;
+        let mut kind = TreeRowKind::File;
+        loop {
+            let parent = entry.rsplit_once('/').map(|(parent, _)| parent);
+            if parent.is_none_or(|folder| matches!(self.repository_folders.get(folder), Some(FolderRead::Ready)))
+                && !self.repository_rows.iter().any(|row| row.kind == kind && row.path == entry)
+            {
+                return false;
+            }
+            let Some(parent) = parent else { return true };
+            entry = parent;
+            kind = TreeRowKind::Directory;
         }
     }
 
@@ -483,9 +557,6 @@ impl Render for FilesView {
                 )),
                 Load::Ready => body.child(self.repository_tree.clone()),
             };
-            if self.truncated {
-                body = body.child(library::list_note(labels::TRUNCATED, cx));
-            }
         }
         library::frame(
             library::sidebar_titled("project-files", labels::FILES, body, cx),

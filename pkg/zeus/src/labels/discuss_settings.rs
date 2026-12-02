@@ -49,8 +49,6 @@ pub(crate) const HEADERS: &str = "Connection headers (JSON array)";
 pub(crate) const TOOLS_ACCESS: &str = "Enable Yach MCP tools";
 pub(crate) const PROVIDER_IMAGE_DIR: &str = "Image folder (chat shows images saved here as thumbnails)";
 pub(crate) const DEFAULT_SESSION_CONFIG: &str = "Default session configuration (JSON value)";
-pub(crate) const WORKSPACE_COPY_SOURCES: &str =
-    "Workspace-copy sources (JSON string array or null for provider defaults)";
 pub(crate) const DEFAULT_CONFIG_INVALID: &str = "Enter a valid JSON value for the default session configuration.";
 pub(crate) const SOURCES_INVALID: &str = "Enter a JSON array of relative paths, or null to use provider defaults.";
 pub(crate) const PROVIDER_DEFINITION_INVALID: &str = "The complete provider definition is invalid.";

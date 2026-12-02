@@ -684,13 +684,25 @@ pub(crate) const PERMISSION_LOADING: &str = "Loading permissions…";
 pub(crate) const PERMISSION_LOAD_FAILED: &str = "Could not load permissions.";
 pub(crate) const PERMISSION_SAVE_FAILED: &str = "Could not save permissions.";
 pub(crate) const PERMISSION_EMPTY: &str = "No permission sets yet.";
-pub(crate) const PERMISSION_HARNESS: &str = "Harness";
-pub(crate) const PERMISSION_HARNESS_FIXED: &str = "Harness is fixed after saving.";
 pub(crate) const PERMISSION_CHOOSE_HARNESS: &str = "Choose a harness";
-pub(crate) const PERMISSION_NATIVE_POLICY: &str = "Native policy";
-pub(crate) const PERMISSION_HISTORY: &str = "Version history";
-pub(crate) const PERMISSION_APPROVED: &str = "Approved";
-pub(crate) const PERMISSION_SAVED: &str = "Saved";
+pub(crate) const PERMISSION_SEPARATOR: &str = " · ";
+pub(crate) const PERMISSION_LIST_SEPARATOR: &str = ", ";
+pub(crate) fn permission_attachments(count: usize) -> String {
+    if count == 1 {
+        "1 Attachment".to_owned()
+    } else {
+        format!("{count} Attachments")
+    }
+}
+pub(crate) fn permission_attached_to(names: &str) -> String {
+    format!("Attached to {names}")
+}
+pub(crate) fn permission_agent_in_project(agent: &str, project: &str) -> String {
+    format!("{agent} in {project}")
+}
+pub(crate) fn agent_role_permissions(role: &str, names: &str) -> String {
+    format!("{role} · Permissions: {names}")
+}
 pub(crate) const PERMISSION_SCHEMA_UNAVAILABLE: &str = "Policy schema is unavailable.";
 pub(crate) fn permission_invalid(error: &str) -> String {
     format!("Invalid policy: {error}")
@@ -703,14 +715,12 @@ pub(crate) const PERMISSION_NO_PROJECTS: &str = "No user projects.";
 pub(crate) const TEAM_PERMISSIONS: &str = "Team permissions";
 pub(crate) const PERMISSION_ADD_SETS: &str = "Add sets";
 pub(crate) const PERMISSION_FIND_SET: &str = "Find a permission set";
-pub(crate) const PERMISSION_REORDER: &str = "Reorder assignment";
+pub(crate) const PERMISSION_SHOW: &str = "Show Permissions";
+pub(crate) const PERMISSION_HIDE: &str = "Hide Permissions";
 pub(crate) const PERMISSION_NEWER_SAVED: &str = "Newer saved version";
 pub(crate) const PERMISSION_APPLY: &str = "Apply";
 pub(crate) const PERMISSION_ASSIGN_FAILED: &str = "Could not update the permission assignment.";
 pub(crate) const PERMISSION_ORDER_FULL: &str = "No further assignments can be added at this position.";
-pub(crate) fn permission_approved_revision(revision: i64) -> String {
-    format!("v{revision} approved")
-}
 pub(crate) const PERMISSION_ALL_PROJECTS: &str = "All projects";
 pub(crate) const PERMISSION_IN_PROJECT: &str = "In project";
 pub(crate) const PERMISSION_CHOOSE_PROJECT: &str = "Choose a project";

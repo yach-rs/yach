@@ -10,7 +10,7 @@ use corv::DiscussSessionId;
 use data_url::{DataUrl, DataUrlError, forgiving_base64::InvalidBase64};
 use gif::{ColorOutput, DecodeOptions as GifDecodeOptions, DecodingError as GifDecodingError};
 use gpui::{
-    AnyElement, App, Asset, Bounds, Context, Div, EventEmitter, FocusHandle, ImageCacheError, ImageSource, Img,
+    AnyElement, App, Asset, Bounds, Context, Div, EventEmitter, ImageCacheError, ImageSource, Img,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, Pixels, Point, Render, RenderImage, ScrollEvent, SharedString, SharedUri, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, canvas, div, img, point, px, size,
@@ -26,6 +26,8 @@ use image::{
 use image_webp::{DecodingError as WebPDecodingError, WebPDecoder as WebPMetadataDecoder};
 use thiserror::Error;
 use url::Url;
+
+use crate::components::fullscreen::{FullscreenEvent, FullscreenFrame};
 
 use {
     crate::chat::transcript::TranscriptExpansion, crate::chat::transcript::TranscriptExpansionHandler,
@@ -816,11 +818,6 @@ fn render_table(table: &TableData) -> AnyElement {
     )
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum FullscreenEvent {
-    Close,
-}
-
 const MIN_DIAGRAM_ZOOM: f32 = 0.25;
 const MAX_DIAGRAM_ZOOM: f32 = 8.0;
 const DIAGRAM_ZOOM_STEP: f32 = 1.25;
@@ -879,8 +876,7 @@ impl DiagramViewport {
 /// which retains and restores the chat page and its focus target.
 pub(super) struct FullscreenView {
     content: FullscreenContent,
-    focus_handle: FocusHandle,
-    focus_on_first_render: bool,
+    frame: FullscreenFrame,
     diagram: DiagramViewport,
 }
 
@@ -888,14 +884,9 @@ impl FullscreenView {
     pub(super) fn new(content: FullscreenContent, cx: &mut Context<Self>) -> Self {
         Self {
             content,
-            focus_handle: cx.focus_handle(),
-            focus_on_first_render: true,
+            frame: FullscreenFrame::new(cx),
             diagram: DiagramViewport::default(),
         }
-    }
-
-    fn close(&self, cx: &mut Context<Self>) {
-        cx.emit(FullscreenEvent::Close);
     }
 
     /// Keyboard camera controls stay inside this viewer and leave Tab to native Kit controls.
@@ -984,7 +975,7 @@ impl FullscreenView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.focus_handle.focus(window, cx);
+                    this.frame.focus().focus(window, cx);
                     this.diagram.drag = Some(event.position);
                     cx.stop_propagation();
                 }),
@@ -1035,22 +1026,20 @@ impl EventEmitter<FullscreenEvent> for FullscreenView {}
 
 impl Render for FullscreenView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.focus_on_first_render {
-            self.focus_on_first_render = false;
-            cx.on_next_frame(window, |view, window, cx| view.focus_handle.focus(window, cx));
-        }
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
-            .track_focus(&self.focus_handle)
+        let diagram = matches!(self.content, FullscreenContent::Diagram(_));
+        let controls = diagram.then(|| self.diagram_controls(cx));
+        let content = self.render_content(cx);
+        let footer = diagram.then(|| {
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(labels::DIAGRAM_PAN_HINT)
+                .into_any_element()
+        });
+        self.frame
+            .render(controls, content, footer, window, cx)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    this.close(cx);
-                    cx.stop_propagation();
-                } else if !event.keystroke.modifiers.control
+                if !event.keystroke.modifiers.control
                     && !event.keystroke.modifiers.alt
                     && !event.keystroke.modifiers.platform
                     && this.diagram_key(&event.keystroke.key)
@@ -1058,35 +1047,6 @@ impl Render for FullscreenView {
                     cx.notify();
                     cx.stop_propagation();
                 }
-            }))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .children(matches!(self.content, FullscreenContent::Diagram(_)).then(|| self.diagram_controls(cx)))
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("chat-fullscreen-close")
-                            .label(labels::CLOSE_FULLSCREEN)
-                            .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.render_content(cx)),
-            )
-            .children(matches!(self.content, FullscreenContent::Diagram(_)).then(|| {
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(labels::DIAGRAM_PAN_HINT)
             }))
     }
 }
@@ -1266,7 +1226,7 @@ mod tests {
         let window = visual.windows()[0];
         visual.update_window_entity(&host, |host, window, app| {
             let view = host.view.read(app);
-            assert!(view.focus_handle.is_focused(window));
+            assert!(view.frame.focus().is_focused(window));
             let FullscreenContent::Table(content) = &view.content else {
                 panic!("fullscreen table content changed kind");
             };

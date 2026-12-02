@@ -545,20 +545,35 @@ fn render_team_group(page: &WorkshopPage, team: &TeamEntry, cx: &mut Context<Wor
                     )
                     .into_any_element()
             });
+        let (toggle, panel, sets) = page.team.teams.assignments.as_ref().map_or((None, None, Vec::new()), |assignments| {
+            assignments.entity.update(cx, |view, cx| {
+                (
+                    Some(view.permissions_toggle(&member.agent_id, &member.name, cx)),
+                    view.agent_panel(&member.agent_id, cx),
+                    view.agent_set_names(&member.agent_id),
+                )
+            })
+        });
+        let meta = if sets.is_empty() {
+            role.to_owned()
+        } else {
+            labels::agent_role_permissions(role, &sets.join(labels::PERMISSION_LIST_SEPARATOR))
+        };
+        let trailing = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .children(model)
+            .children(toggle)
+            .into_any_element();
         agents = agents.child(library::list_row(
             index == 0,
             member.name.clone(),
-            Some(role.into()),
-            model,
+            Some(meta.into()),
+            Some(trailing),
             cx,
         ));
-        if let Some(assignments) = &page.team.teams.assignments {
-            agents = agents.child(
-                assignments
-                    .entity
-                    .update(cx, |view, cx| view.agent_disclosure(&member.agent_id, &member.name, cx)),
-            );
-        }
+        agents = agents.children(panel);
     }
     let mut agent_section =
         div()

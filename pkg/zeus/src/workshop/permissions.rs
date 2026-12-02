@@ -1,11 +1,11 @@
 //! Harness-native permission set definitions and revision history.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use corv::{GetProviderPolicySchemaInput, ProviderRuntimeState, dispatch_get_provider_policy_schema};
 use gpui::{
-    AppContext as _, Context, Div, ElementId, Entity, ParentElement as _, Render, Styled as _, Subscription, Window,
-    div, rems,
+    AppContext as _, Context, ElementId, Entity, ParentElement as _, Render, Styled as _, Subscription, Window, div,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
@@ -13,18 +13,22 @@ use gpui_kit::component::{
     input::{Editor, EditorState},
     popover::Popover,
 };
+use hades::app::discuss_context_operation;
 use hades::project::validate_slot_value;
+use hades::utils::acp_registry;
 use hades::workshop::{
-    CreateWorkshopPermissionSetInput, ListWorkshopPermissionSetsInput, PermissionAssignment, PermissionDefinition,
-    PermissionSetsListedOutput, SaveWorkshopPermissionSetVersionInput, WorkshopError,
-    dispatch_create_workshop_permission_set, dispatch_list_workshop_permission_sets,
-    dispatch_save_workshop_permission_set_version,
+    CreateWorkshopPermissionSetInput, DeleteWorkshopPermissionSetInput, ListWorkshopPermissionSetsInput,
+    PermissionAssignment, PermissionDefinition, PermissionSetsListedOutput, PermissionTarget, RenameWorkshopPermissionSetInput,
+    SaveWorkshopPermissionSetVersionInput, WorkshopError, dispatch_create_workshop_permission_set,
+    dispatch_delete_workshop_permission_set, dispatch_list_workshop_permission_sets,
+    dispatch_rename_workshop_permission_set, dispatch_save_workshop_permission_set_version,
 };
 use hermes::GlobalUnit;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::application::shell::services::DomainServices;
 use crate::components::{Button, InputState, library, project_store::ProjectStore};
+use crate::labels::providers as provider_labels;
 use crate::labels::workshop as labels;
 
 struct Draft {
@@ -75,14 +79,74 @@ fn save_request(
     }
 }
 
-fn history(set: &PermissionDefinition, assignments: &[PermissionAssignment]) -> Vec<(i64, bool)> {
-    let mut versions: Vec<_> = set
-        .versions
+/// Display names for permission targets, read from the installed team catalog.
+#[derive(Default)]
+struct TargetNames {
+    teams: BTreeMap<String, String>,
+    agents: BTreeMap<String, String>,
+}
+
+impl TargetNames {
+    fn from_catalog(catalog: &Value) -> Self {
+        let mut names = Self::default();
+        let entries = catalog.get("entries").and_then(Value::as_array);
+        for entry in entries.into_iter().flatten() {
+            let Some(leader) = entry.get("leaderId").and_then(Value::as_str) else { continue };
+            if let Some(name) = entry.get("name").and_then(Value::as_str) {
+                names.teams.insert(leader.to_owned(), name.to_owned());
+            }
+            for member in entry.get("members").and_then(Value::as_array).into_iter().flatten() {
+                if let (Some(id), Some(name)) = (
+                    member.get("agentId").and_then(Value::as_str),
+                    member.get("name").and_then(Value::as_str),
+                ) {
+                    names.agents.insert(id.to_owned(), name.to_owned());
+                }
+            }
+        }
+        names
+    }
+
+    fn agent<'a>(&'a self, id: &'a str) -> &'a str {
+        self.agents.get(id).map_or(id, String::as_str)
+    }
+
+    /// One name per attachment of the set, in first-seen order without repeats.
+    fn attachments(&self, set_id: &str, assignments: &[PermissionAssignment], projects: &[(String, String)]) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for entry in assignments.iter().filter(|entry| entry.set_id == set_id) {
+            let name = match &entry.target {
+                PermissionTarget::Team { team_id } => self.teams.get(team_id).cloned().unwrap_or_else(|| self.agent(team_id).to_owned()),
+                PermissionTarget::AgentGlobal { agent_id } => self.agent(agent_id).to_owned(),
+                PermissionTarget::AgentProject { agent_id, project_id } => {
+                    let project = projects
+                        .iter()
+                        .find(|(id, _)| id == project_id)
+                        .map_or(project_id.as_str(), |(_, name)| name.as_str());
+                    labels::permission_agent_in_project(self.agent(agent_id), project)
+                }
+            };
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+    }
+}
+
+fn provider_label(id: &str) -> String {
+    acp_registry::display_name(id).map_or_else(|| id.to_owned(), provider_labels::provider_name)
+}
+
+fn latest_revision(set: &PermissionDefinition) -> Option<i64> {
+    set.versions.iter().map(|version| version.revision).max()
+}
+
+fn latest_payload(set: &PermissionDefinition) -> Option<&Value> {
+    set.versions
         .iter()
-        .map(|version| (version.revision, approved(assignments, &set.id, version.revision)))
-        .collect();
-    versions.sort_by_key(|(revision, _)| std::cmp::Reverse(*revision));
-    versions
+        .max_by_key(|version| version.revision)
+        .map(|version| &version.payload)
 }
 
 fn row_harness(set: &PermissionDefinition) -> &str {
@@ -96,18 +160,14 @@ fn validated_payload(schema: Option<&Value>, text: &str) -> Result<Value, String
     Ok(value)
 }
 
-fn approved(assignments: &[PermissionAssignment], id: &str, revision: i64) -> bool {
-    assignments
-        .iter()
-        .any(|entry| entry.set_id == id && entry.approved_revision == revision)
-}
-
 pub(super) struct Permissions {
     domains: DomainServices,
     search: Entity<InputState>,
     order: Entity<library::OrderState>,
     providers: Vec<String>,
     catalog: Option<Arc<PermissionSetsListedOutput>>,
+    /// Team names by leader ID and agent names by agent ID, for naming attachments.
+    names: TargetNames,
     draft: Option<Draft>,
     error: Option<String>,
     saving: bool,
@@ -133,6 +193,7 @@ impl Permissions {
                 .map(|p| p.provider_name)
                 .collect(),
             catalog: None,
+            names: TargetNames::default(),
             draft: None,
             error: None,
             saving: false,
@@ -155,11 +216,20 @@ impl Permissions {
         let generation = self.generation;
         let store = self.domains.store.clone();
         let task = self.domains.runtime.spawn(async move {
-            store
+            let names = store
+                .query_global(GlobalUnit::DiscussCatalog, "listTeamCatalog", |requests| async move {
+                    let operation = discuss_context_operation("listTeamCatalog").ok_or(())?;
+                    (operation.dispatch)(requests, json!({})).await.map_err(|_| ())
+                })
+                .await
+                .map(|catalog| TargetNames::from_catalog(&catalog))
+                .unwrap_or_default();
+            let sets = store
                 .query_global(GlobalUnit::Permissions, "sets", |requests| async move {
                     dispatch_list_workshop_permission_sets(&requests, ListWorkshopPermissionSetsInput {}).await
                 })
-                .await
+                .await;
+            (sets, names)
         });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
@@ -168,8 +238,9 @@ impl Permissions {
                     return;
                 }
                 match result {
-                    Ok(Ok(catalog)) => {
+                    Ok((Ok(catalog), names)) => {
                         view.catalog = Some(catalog);
+                        view.names = names;
                         view.error = None;
                     }
                     _ => view.error = Some(labels::PERMISSION_LOAD_FAILED.to_owned()),
@@ -269,25 +340,44 @@ impl Permissions {
         if name.is_empty() {
             return;
         }
-        let request = match save_request(draft.saved.as_ref(), name, harness, payload) {
-            Ok(request) => request,
-            Err(error) => {
-                self.error = Some(error.to_string());
-                cx.notify();
-                return;
+        let rename = draft
+            .saved
+            .as_ref()
+            .filter(|set| set.name != name)
+            .map(|set| RenameWorkshopPermissionSetInput {
+                set_id: set.id.clone(),
+                name: name.clone(),
+            });
+        let payload_changed = draft.saved.as_ref().is_none_or(|set| latest_payload(set) != Some(&payload));
+        let request = if payload_changed {
+            match save_request(draft.saved.as_ref(), name, harness, payload) {
+                Ok(request) => Some(request),
+                Err(error) => {
+                    self.error = Some(error.to_string());
+                    cx.notify();
+                    return;
+                }
             }
+        } else {
+            None
         };
         let requests = self.domains.requests.clone();
         let task = self.domains.runtime.spawn(async move {
+            if let Some(input) = rename {
+                dispatch_rename_workshop_permission_set(&requests, input)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
             match request {
-                SaveRequest::Version(input) => dispatch_save_workshop_permission_set_version(&requests, input)
+                Some(SaveRequest::Version(input)) => dispatch_save_workshop_permission_set_version(&requests, input)
                     .await
                     .map(|_| ())
                     .map_err(|e| e.to_string()),
-                SaveRequest::Create(input) => dispatch_create_workshop_permission_set(&requests, input)
+                Some(SaveRequest::Create(input)) => dispatch_create_workshop_permission_set(&requests, input)
                     .await
                     .map(|_| ())
                     .map_err(|e| e.to_string()),
+                None => Ok(()),
             }
         });
         self.saving = true;
@@ -305,6 +395,42 @@ impl Permissions {
                         view.refresh(cx);
                     }
                     Ok(Err(error)) => view.error = Some(error),
+                    Err(_) => view.error = Some(labels::PERMISSION_SAVE_FAILED.to_owned()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn remove(&mut self, set_id: String, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let requests = self.domains.requests.clone();
+        let input = DeleteWorkshopPermissionSetInput { set_id: set_id.clone() };
+        let task = self
+            .domains
+            .runtime
+            .spawn(async move { dispatch_delete_workshop_permission_set(&requests, input).await });
+        self.saving = true;
+        self.error = None;
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |view, cx| {
+                view.saving = false;
+                match result {
+                    Ok(Ok(_)) => {
+                        if view.draft.as_ref().and_then(|d| d.saved.as_ref()).is_some_and(|s| s.id == set_id) {
+                            view.draft = None;
+                        }
+                        view.domains
+                            .store
+                            .invalidate_global(GlobalUnit::Permissions);
+                        view.refresh(cx);
+                    }
+                    Ok(Err(error)) => view.error = Some(error.to_string()),
                     Err(_) => view.error = Some(labels::PERMISSION_SAVE_FAILED.to_owned()),
                 }
                 cx.notify();
@@ -387,7 +513,17 @@ impl Render for Permissions {
                     .as_ref()
                     .and_then(|d| d.saved.as_ref())
                     .is_some_and(|d| d.id == set.id),
-                library::pill(labels::PERMISSIONS, library::PillTone::Grape, cx),
+                library::pill(
+                    labels::permission_attachments(
+                        self.catalog
+                            .iter()
+                            .flat_map(|c| &c.assignments)
+                            .filter(|entry| entry.set_id == set.id)
+                            .count(),
+                    ),
+                    library::PillTone::Grape,
+                    cx,
+                ),
                 (
                     icon(),
                     (set.created_at >= 0).then(|| set.created_at.saturating_mul(1000)),
@@ -395,12 +531,27 @@ impl Render for Permissions {
                 cx,
             );
             let (id, name, set) = (set.id.clone(), set.name.clone(), set.clone());
+            let (rename_view, remove_view) = (cx.weak_entity(), cx.weak_entity());
+            let (rename_set, remove_id) = (set.clone(), id.clone());
+            let rename = library::ItemAction::offered(move |window, cx| {
+                let _ = rename_view.update(cx, |view, cx| {
+                    if view.draft.as_ref().and_then(|d| d.saved.as_ref()).map(|s| &s.id) != Some(&rename_set.id) {
+                        view.edit(Some(rename_set.clone()), window, cx);
+                    }
+                    if let Some(draft) = &view.draft {
+                        library::focus_name(&draft.name, window, cx);
+                    }
+                });
+            });
+            let remove = library::ItemAction::offered(move |_, cx| {
+                let _ = remove_view.update(cx, |view, cx| view.remove(remove_id.clone(), cx));
+            });
             cards.push(
                 id,
                 name,
                 card,
                 cx.listener(move |view, _, window, cx| view.edit(Some(set.clone()), window, cx)),
-                library::CardMenu::new(library::ItemAction::NotOffered, library::ItemAction::NotOffered),
+                library::CardMenu::new(rename, remove),
             );
         }
         if !visible {
@@ -419,6 +570,11 @@ impl Render for Permissions {
                 cx,
             ));
         }
+        let header_actions = self
+            .draft
+            .as_ref()
+            .and_then(|d| d.saved.as_ref())
+            .and_then(|set| cards.actions(&set.id));
         let create = library::new_button("permission-new", labels::PERMISSION_NEW)
             .disabled(self.saving || self.catalog.is_none())
             .on_click(cx.listener(|view, _, window, cx| view.edit(None, window, cx)));
@@ -432,16 +588,38 @@ impl Render for Permissions {
         );
         let detail = if let Some(draft) = &self.draft {
             let validation = validated_payload(draft.schema.as_ref(), draft.payload.read(cx).value().as_ref());
+            let name = draft.name.read(cx).value().trim().to_owned();
             let dirty = draft.saved.as_ref().is_none_or(|set| {
-                set.versions
-                    .iter()
-                    .max_by_key(|v| v.revision)
-                    .is_none_or(|v| {
+                set.name != name
+                    || latest_payload(set).is_none_or(|saved| {
                         !validation
                             .as_ref()
-                            .is_ok_and(|payload| payload == &v.payload)
+                            .is_ok_and(|payload| payload == saved)
                     })
             });
+            let mut subtitle = draft.harness.as_deref().map(provider_label).into_iter().collect::<Vec<_>>();
+            if let Some(set) = &draft.saved {
+                subtitle.extend(latest_revision(set).map(labels::permission_revision));
+                let projects = self
+                    .domains
+                    .store
+                    .projects()
+                    .and_then(Result::ok)
+                    .map(|projects| {
+                        projects
+                            .iter()
+                            .map(|project| (project.id.clone(), project.name.clone()))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let assigned = self.catalog.as_ref().map_or(&[][..], |c| c.assignments.as_slice());
+                let attachments = self.names.attachments(&set.id, assigned, &projects);
+                if !attachments.is_empty() {
+                    subtitle.push(labels::permission_attached_to(
+                        &attachments.join(labels::PERMISSION_LIST_SEPARATOR),
+                    ));
+                }
+            }
             let mut header = library::DetailHeader::new(
                 icon(),
                 draft
@@ -449,67 +627,47 @@ impl Render for Permissions {
                     .as_ref()
                     .map_or(labels::PERMISSION_NEW, |s| s.name.as_str())
                     .to_owned(),
-                draft.harness.clone().unwrap_or_default(),
-            );
-            if draft.saved.is_none() {
-                header = header.name(&draft.name);
-            }
-            let mut history_rows = library::list_box(cx);
-            if let Some(set) = &draft.saved {
-                let assignments = self
-                    .catalog
-                    .as_ref()
-                    .map(|c| c.assignments.as_slice())
-                    .unwrap_or_default();
-                for (index, (revision, is_approved)) in history(set, assignments).into_iter().enumerate() {
-                    history_rows = history_rows.child(library::list_row(
-                        index == 0,
-                        labels::permission_revision(revision),
-                        Some(
-                            if is_approved {
-                                labels::PERMISSION_APPROVED
-                            } else {
-                                labels::PERMISSION_SAVED
-                            }
-                            .into(),
-                        ),
-                        None,
+                subtitle.join(labels::PERMISSION_SEPARATOR),
+            )
+            .name(&draft.name);
+            match &draft.saved {
+                Some(set) => {
+                    let count = self
+                        .catalog
+                        .iter()
+                        .flat_map(|c| &c.assignments)
+                        .filter(|entry| entry.set_id == set.id)
+                        .count();
+                    header = header.pill(library::pill(
+                        labels::permission_attachments(count),
+                        library::PillTone::Grape,
                         cx,
                     ));
+                    if let Some(actions) = header_actions {
+                        header = header.actions(actions);
+                    }
                 }
+                None => header = header.control(self.harness_picker(draft, cx)),
             }
-            let mut policy = div().flex().flex_col().gap_2().child(
-                div().min_h(rems(16.0)).child(
-                    Editor::new(&draft.payload)
-                        .h_full()
-                        .w_full()
-                        .disabled(self.saving),
-                ),
-            );
+            let mut body = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .gap_2()
+                .px_3()
+                .py_4()
+                .child(
+                    div().flex().flex_col().flex_1().min_h_0().child(
+                        Editor::new(&draft.payload)
+                            .h_full()
+                            .w_full()
+                            .disabled(self.saving),
+                    ),
+                );
             if let Err(error) = &validation {
-                policy = policy.child(div().text_color(cx.theme().danger).child(error.clone()));
+                body = body.child(div().text_color(cx.theme().danger).child(error.clone()));
             }
-            let body = library::panel()
-                .child(library::section(
-                    labels::PERMISSION_HARNESS,
-                    None::<Div>,
-                    div()
-                        .child(self.harness_picker(draft, cx))
-                        .child(labels::PERMISSION_HARNESS_FIXED),
-                    cx,
-                ))
-                .child(library::section(
-                    labels::PERMISSION_NATIVE_POLICY,
-                    None::<Div>,
-                    policy,
-                    cx,
-                ))
-                .child(library::section(
-                    labels::PERMISSION_HISTORY,
-                    None::<Div>,
-                    history_rows,
-                    cx,
-                ));
             let cancel = library::cancel_button("permissions-cancel")
                 .disabled(self.saving || !dirty)
                 .on_click(cx.listener(|view, _, window, cx| {
@@ -522,13 +680,13 @@ impl Render for Permissions {
                     }
                 }));
             let save = library::save_button("permissions-save")
-                .disabled(self.saving || !dirty || validation.is_err() || draft.name.read(cx).value().trim().is_empty())
+                .disabled(self.saving || !dirty || validation.is_err() || name.is_empty())
                 .on_click(cx.listener(|view, _, _, cx| view.save(cx)));
             let mut footer = library::DetailFooter::new(cancel, save);
             if let Some(error) = &self.error {
                 footer = footer.error(error.clone());
             }
-            library::detail("permissions-editor", header, body, footer, cx)
+            library::detail_fill(header, body, footer, cx)
         } else {
             library::empty_detail(self.error.as_deref().unwrap_or(labels::PERMISSION_EMPTY), cx)
         };
@@ -572,21 +730,11 @@ mod tests {
     }
 
     #[test]
-    fn revision_is_approved_only_when_assigned() {
-        let entry = PermissionAssignment {
-            id: "a".into(),
-            target: hades::workshop::PermissionTarget::Team { team_id: "t".into() },
-            harness: "h".into(),
-            set_id: "s".into(),
-            approved_revision: 2,
-            position: 0,
-            created_at: 0,
-        };
-        assert!(approved(&[entry.clone()], "s", 2));
-        assert!(!approved(&[entry.clone()], "s", 3));
+    fn the_latest_revision_labels_the_set() {
         let set = definition();
         assert_eq!(row_harness(&set), "opencode");
-        assert_eq!(history(&set, &[entry]), vec![(2, true), (1, false)]);
+        assert_eq!(latest_revision(&set), Some(2));
+        assert_eq!(latest_payload(&set), Some(&json!({"mode":"deny"})));
     }
 
     #[test]

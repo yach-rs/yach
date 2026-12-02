@@ -1,6 +1,6 @@
 ---
 title: 1035 Document and Vault Viewer
-description: Reading documents, vaults and repository files in Yach: the Files tab, Project Context as agent load, the Workshop Vault page, and one Reading settings control for every file reader.
+description: "Reading documents, vaults and repository files in Yach: the Files tab, Project Context as agent load, the Workshop Vault page, and one Reading settings control for every file reader."
 updated: 2026-12-01
 ---
 

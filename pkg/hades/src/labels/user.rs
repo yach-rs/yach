@@ -1,6 +1,7 @@
 pub(crate) const STICKY_NOTE_BLANK: &str = "Enter a note.";
 pub(crate) const STICKY_NOTE_NOT_FOUND: &str = "The note no longer exists.";
 pub(crate) const PERMISSION_SET_NOT_FOUND: &str = "The permission set was not found";
+pub(crate) const PERMISSION_SET_ASSIGNED: &str = "Remove this set from every team and agent before deleting it";
 pub(crate) const PERMISSION_STALE: &str = "The permission set changed since it was read";
 pub(crate) const PERMISSION_HARNESS_IMMUTABLE: &str = "A permission set's harness cannot be changed";
 pub(crate) const PERMISSION_HARNESS_MISMATCH: &str = "The permission set belongs to a different harness";

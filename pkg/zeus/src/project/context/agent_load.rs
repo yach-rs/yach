@@ -518,9 +518,13 @@ impl AgentLoad {
                 .label(book.name.clone())
                 .outline()
                 .small()
-                .text_color(if on { cx.theme().background } else { color })
-                .bg(if on { color } else { cx.theme().background })
-                .border_color(color)
+                .text_color(cx.theme().foreground)
+                .bg(if on {
+                    color.opacity(0.18)
+                } else {
+                    cx.theme().background
+                })
+                .border_color(color.opacity(0.55))
                 .disabled(self.draft.is_some())
                 .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
                     if event.keystroke.key == "menu"
@@ -872,22 +876,21 @@ impl AgentLoad {
         files
     }
 
+    fn file_tone(role: Option<WorkbookFileRole>) -> IconTone {
+        match role {
+            None => IconTone::Yellow,
+            Some(WorkbookFileRole::Doc) => IconTone::Blue,
+            Some(WorkbookFileRole::Exemplar) => IconTone::Violet,
+        }
+    }
+
     fn bar(&self, files: &[LoadFile], books: &[Workbook], total: usize, cx: &mut Context<Self>) -> Div {
-        let mut bar = div().flex().w_full();
+        let mut bar = div().flex().w_full().h(rems(2.25));
         for (index, (path, tokens, source, book, contributors, _)) in files.iter().enumerate() {
-            let color = book
-                .map(|(id, role)| {
-                    let tone = self
-                        .order
-                        .read(cx)
-                        .tone(&["project-workbooks/", &id.to_string()].concat());
-                    if role == WorkbookFileRole::Exemplar {
-                        tone.exemplar_color(cx)
-                    } else {
-                        tone.color(cx)
-                    }
-                })
-                .unwrap_or(cx.theme().yellow);
+            if *tokens == 0 {
+                continue;
+            }
+            let color = Self::file_tone(book.map(|(_, role)| role)).color(cx);
             let open = self.open_file.clone();
             let source = source.clone();
             let key_open = open.clone();
@@ -917,27 +920,23 @@ impl AgentLoad {
                         .tone(&["project-workbooks/", &id.to_string()].concat())
                 })
                 .collect::<Vec<_>>();
-            let dimmed = self.hovered.is_some_and(|hovered| hovered != index);
-            let label = if total > 0 && *tokens as f32 / total as f32 >= 0.06 {
-                path.clone()
-            } else {
-                String::new()
+            let fill_opacity = match self.hovered {
+                Some(hovered) if hovered == index => 0.55,
+                Some(_) => 0.18,
+                None => 0.32,
             };
             bar = bar.child(
                 div()
                     .id(("agent-load-segment", index))
                     .focusable()
-                    .w(relative(if total == 0 { 0.0 } else { *tokens as f32 / total as f32 }))
-                    .bg(if dimmed { color.opacity(0.4) } else { color })
+                    .w(relative(*tokens as f32 / total as f32))
+                    .bg(color.opacity(fill_opacity))
                     .border_1()
                     .border_color(if self.hovered == Some(index) {
                         cx.theme().foreground
                     } else {
-                        color
+                        color.opacity(fill_opacity)
                     })
-                    .p_2()
-                    .overflow_hidden()
-                    .child(label)
                     .tooltip(move |_, cx| {
                         cx.new(|_| SegmentTooltip {
                             text: tip.clone(),
@@ -961,13 +960,14 @@ impl AgentLoad {
         div()
             .flex()
             .flex_col()
+            .gap_1()
+            .child(bar)
             .child(
                 div()
                     .flex()
                     .justify_end()
                     .child(workshop_labels::workbook_tokens(total)),
             )
-            .child(bar)
     }
 
     fn panels(&mut self, files: &[LoadFile], cx: &mut Context<Self>) -> Div {
@@ -1020,19 +1020,7 @@ impl AgentLoad {
                     String::new()
                 };
                 let label = labels::file_summary(path, &count, &workshop_labels::workbook_tokens(*tokens));
-                let color = book
-                    .map(|(id, role)| {
-                        let tone = self
-                            .order
-                            .read(cx)
-                            .tone(&["project-workbooks/", &id.to_string()].concat());
-                        if role == WorkbookFileRole::Exemplar {
-                            tone.exemplar_color(cx)
-                        } else {
-                            tone.color(cx)
-                        }
-                    })
-                    .unwrap_or(cx.theme().yellow);
+                let color = Self::file_tone(book.map(|(_, role)| role)).color(cx);
                 let row_scroll = handle.clone();
                 let row_focus = focus.clone();
                 let key_open = open.clone();

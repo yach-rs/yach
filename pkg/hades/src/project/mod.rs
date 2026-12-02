@@ -185,7 +185,9 @@ pub use messages::{ReadProjectChecksInput, dispatch_read_project_checks};
 pub use messages::{ReadProjectDirtyCountInput, dispatch_read_project_dirty_count};
 pub(crate) use messages::{ReadProjectGitHistoryInput, dispatch_read_project_git_history};
 pub use messages::{RespondToSharingInvitationInput, dispatch_respond_to_sharing_invitation};
-pub use repository_tree::{RepositoryEntry, RepositoryEntryKind, tree as repository_tree};
+pub use repository_tree::{
+    RepositoryEntry, RepositoryEntryKind, directory as repository_directory, tree as repository_tree,
+};
 pub use types::SharingInvitationResponse;
 pub use workbooks::{
     ResolvedWorkbooks, Workbook, WorkbookFile, WorkbookFileRef, WorkbookFileRole, WorkbookLevel, WorkbookLocation,

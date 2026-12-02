@@ -228,17 +228,6 @@ impl IconTone {
             Self::Green => theme.colors.success,
         }
     }
-
-    /// The same theme hue at a deeper shade for workbook exemplars.
-    #[expect(
-        clippy::disallowed_types,
-        reason = "Derives the exemplar shade from the active theme role"
-    )]
-    pub(crate) fn exemplar_color(self, cx: &App) -> gpui::Hsla {
-        let mut color = self.color(cx);
-        color.l *= 0.7;
-        color
-    }
 }
 
 #[cfg(test)]

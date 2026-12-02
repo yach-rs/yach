@@ -252,8 +252,6 @@ impl Render for VaultEditor {
                     .flex()
                     .justify_end()
                     .gap_2()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
                     .child(
                         Button::new("vault-cancel")
                             .label(labels::CANCEL)

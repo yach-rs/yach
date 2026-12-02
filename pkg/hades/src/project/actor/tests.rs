@@ -262,6 +262,71 @@ fn repository_tree_reports_entry_limit() {
 }
 
 #[test]
+fn repository_tree_keeps_shallow_siblings_before_truncating() {
+    use std::path::Path;
+
+    use crate::project::repository_tree::tree;
+    let root = tempfile::tempdir().unwrap();
+    for folder in ["pkg", "target"] {
+        let parent = root.path().join(folder);
+        let nested = parent.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(parent.join("visible"), "x").unwrap();
+        for index in 0..500 {
+            std::fs::write(nested.join(index.to_string()), "x").unwrap();
+        }
+    }
+
+    let (entries, truncated) = tree(root.path(), None).unwrap();
+
+    assert!(truncated);
+    for expected in ["pkg/visible", "target/visible"] {
+        assert!(entries.iter().any(|entry| Path::new(&entry.path) == Path::new(expected)));
+    }
+}
+
+#[test]
+fn repository_directory_lists_immediate_children_without_the_tree_limit() {
+    use std::path::Path;
+
+    use crate::project::repository_tree::directory;
+
+    let root = tempfile::tempdir().unwrap();
+    let large = root.path().join("large");
+    for folder in ["large", "src", "docs", ".git"] {
+        std::fs::create_dir(root.path().join(folder)).unwrap();
+    }
+    for index in 0..501 {
+        std::fs::write(large.join(index.to_string()), "x").unwrap();
+    }
+    std::fs::write(root.path().join("src/main.rs"), "x").unwrap();
+    let vault = std::fs::canonicalize(root.path().join("docs")).unwrap();
+
+    let mut entries = directory(root.path(), Path::new(""), Some(&vault)).unwrap();
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    assert_eq!(entries.iter().map(|entry| entry.path.as_str()).collect::<Vec<_>>(), ["large", "src"]);
+    assert_eq!(directory(root.path(), Path::new("large"), Some(&vault)).unwrap().len(), 501);
+    assert_eq!(directory(root.path(), Path::new("src"), Some(&vault)).unwrap()[0].path, "src/main.rs");
+    assert!(directory(root.path(), Path::new("docs"), Some(&vault)).unwrap().is_empty());
+    assert!(directory(root.path(), Path::new(".git"), Some(&vault)).is_err());
+    assert!(directory(root.path(), Path::new("../"), Some(&vault)).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn repository_directory_refuses_to_open_an_internal_symlink() {
+    use std::path::Path;
+
+    use crate::project::repository_tree::directory;
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("src")).unwrap();
+    std::os::unix::fs::symlink(root.path().join("src"), root.path().join("link")).unwrap();
+
+    assert!(directory(root.path(), Path::new("link"), None).is_err());
+}
+
+#[test]
 fn repository_tree_without_vault_keeps_docs() {
     use crate::project::repository_tree::tree;
     let root = tempfile::tempdir().unwrap();

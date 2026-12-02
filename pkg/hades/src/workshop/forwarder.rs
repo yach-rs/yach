@@ -55,6 +55,8 @@ pub(super) async fn expected_submitter(
         WorkshopRequestPayload::ListStageBuildingBlocks
         | WorkshopRequestPayload::CreateWorkshopPermissionSet { .. }
         | WorkshopRequestPayload::SaveWorkshopPermissionSetVersion { .. }
+        | WorkshopRequestPayload::RenameWorkshopPermissionSet { .. }
+        | WorkshopRequestPayload::DeleteWorkshopPermissionSet { .. }
         | WorkshopRequestPayload::ListWorkshopPermissionSets { .. }
         | WorkshopRequestPayload::ResolveWorkshopPermissionTarget { .. }
         | WorkshopRequestPayload::AttachWorkshopPermissionSet { .. }

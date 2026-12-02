@@ -685,10 +685,8 @@ impl Render for ProviderEditor {
             root = root.child(field(label, control, cx));
         }
         let session_config = self.json_input(window, cx);
-        let copy_sources = self.sources_input(window, cx);
         root = root
             .child(field(labels::DEFAULT_SESSION_CONFIG, Input::new(&session_config), cx))
-            .child(field(labels::WORKSPACE_COPY_SOURCES, Input::new(&copy_sources), cx))
             .child(
                 Switch::new("provider-application-tools")
                     .label(labels::TOOLS_ACCESS)
@@ -818,9 +816,6 @@ impl ProviderEditor {
 
     fn json_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         self.input("default_session_config", self.default_config_text.clone(), window, cx)
-    }
-    fn sources_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
-        self.input("workspace_copy_sources", self.sources_text.clone(), window, cx)
     }
 }
 

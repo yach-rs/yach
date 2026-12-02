@@ -29,7 +29,7 @@ use hades::enclave::EnclaveManagementService;
 use hades::gate::GateSudoService;
 use hades::project::{
     BlameSource, RepositoryEntry, RepositoryTextError, blame, read_confined_file, read_repository_text,
-    repository_tree as walk_repository_tree,
+    repository_directory as list_repository_directory, repository_tree as walk_repository_tree,
 };
 use hades::project::{
     ListWorkbooksInput, ProjectSudoService, ReadLandedAttributionInput, ReadLandedFileInput, ReadWorkLocationInput,
@@ -156,6 +156,17 @@ pub(crate) fn reader_inputs(domains: DomainServices, scope: ReaderScope) -> Read
 /// Walk a project root on the runtime's blocking pool.
 pub(crate) async fn repository_tree(root: PathBuf, vault: Option<PathBuf>) -> Result<(Vec<RepositoryEntry>, bool), ()> {
     spawn_blocking(move || walk_repository_tree(&root, vault.as_deref()).map_err(|_| ()))
+        .await
+        .map_err(|_| ())?
+}
+
+/// Read one repository directory on the runtime's blocking pool.
+pub(crate) async fn repository_directory(
+    root: PathBuf,
+    folder: PathBuf,
+    vault: Option<PathBuf>,
+) -> Result<Vec<RepositoryEntry>, ()> {
+    spawn_blocking(move || list_repository_directory(&root, &folder, vault.as_deref()).map_err(|_| ()))
         .await
         .map_err(|_| ())?
 }

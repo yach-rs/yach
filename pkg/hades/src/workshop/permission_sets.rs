@@ -184,6 +184,14 @@ impl Actor {
                     permission_store::save_version(&mut connection, &set_id, &payload, expected_revision).await?;
                 WorkshopResponse::PermissionVersionSaved { revision }
             }
+            Request::RenameWorkshopPermissionSet { set_id, name } => {
+                permission_store::rename_definition(&connection, &set_id, &name).await?;
+                WorkshopResponse::PermissionSetRenamed { set_id }
+            }
+            Request::DeleteWorkshopPermissionSet { set_id } => {
+                permission_store::delete_definition(&mut connection, &set_id).await?;
+                WorkshopResponse::PermissionSetDeleted { set_id }
+            }
             Request::ListWorkshopPermissionSets {} => {
                 return Ok(WorkshopResponse::PermissionSetsListed {
                     definitions: permission_store::list_definitions(&connection).await?,

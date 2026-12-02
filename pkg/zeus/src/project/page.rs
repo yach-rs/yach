@@ -120,16 +120,14 @@ pub(crate) enum ProjectTab {
     Changes,
     Files,
     Context,
-    Machines,
     Manage,
 }
 
-const ALL_TABS: [ProjectTab; 6] = [
+const ALL_TABS: [ProjectTab; 5] = [
+    ProjectTab::Now,
     ProjectTab::Changes,
     ProjectTab::Files,
     ProjectTab::Context,
-    ProjectTab::Machines,
-    ProjectTab::Now,
     ProjectTab::Manage,
 ];
 
@@ -139,7 +137,7 @@ impl ProjectTab {
         match self {
             Self::Now => Some(ViewKey::Now),
             Self::Context => Some(ViewKey::Context),
-            Self::Changes | Self::Files | Self::Machines | Self::Manage => None,
+            Self::Changes | Self::Files | Self::Manage => None,
         }
     }
 }
@@ -674,10 +672,6 @@ impl ProjectView {
         if tab == ProjectTab::Files {
             self.refresh_files(cx);
         }
-        if tab == ProjectTab::Machines {
-            self.builds.update(cx, |view, cx| view.refresh(cx));
-            self.refresh_sharing(cx);
-        }
         cx.notify();
     }
 
@@ -802,16 +796,10 @@ impl ProjectView {
     fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut tabs = frame::tab_group(cx);
         for (index, (id, label, tab, icon)) in [
+            ("now", labels::ABOUT, ProjectTab::Now, frame::TabIcon::Now),
             ("changes", labels::CHANGES, ProjectTab::Changes, frame::TabIcon::Changes),
             ("files", labels::FILES, ProjectTab::Files, frame::TabIcon::Files),
             ("context", labels::CONTEXT, ProjectTab::Context, frame::TabIcon::Context),
-            (
-                "machines",
-                labels::MACHINES,
-                ProjectTab::Machines,
-                frame::TabIcon::Machines,
-            ),
-            ("now", labels::ABOUT, ProjectTab::Now, frame::TabIcon::Now),
             ("manage", labels::MANAGE, ProjectTab::Manage, frame::TabIcon::Manage),
         ]
         .into_iter()
@@ -1346,11 +1334,15 @@ impl ProjectView {
         #[derive(Clone, Copy)]
         enum Action {
             Setup,
+            Builds,
+            Sharing,
             Archives,
             Vault,
         }
         [
             ("manage-workspace-setup", labels::SETUP_COMMAND, Action::Setup),
+            ("manage-build-access", labels::BUILD_ACCESS, Action::Builds),
+            ("manage-project-sharing", labels::PROJECT_SHARING, Action::Sharing),
             ("manage-execution-records", labels::RECORDS_COMMAND, Action::Archives),
             (
                 "manage-project-vault",
@@ -1378,6 +1370,14 @@ impl ProjectView {
                 on_click: Rc::new(move |window, cx| {
                     let _ = page.update(cx, |view, cx| match action {
                         Action::Setup => view.edit_setup(window, cx),
+                        Action::Builds => {
+                            view.builds.update(cx, |builds, cx| builds.refresh(cx));
+                            view.open_manage_dialog(labels::BUILD_ACCESS, view.builds.clone(), window, cx);
+                        }
+                        Action::Sharing => {
+                            view.refresh_sharing(cx);
+                            view.open_manage_dialog(labels::PROJECT_SHARING, view.sharing.clone(), window, cx);
+                        }
                         Action::Archives => view.open_archives_dialog(window, cx),
                         Action::Vault => {
                             if let Some(root) = view

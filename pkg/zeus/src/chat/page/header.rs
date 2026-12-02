@@ -611,9 +611,7 @@ impl ChatPage {
             .children(limitations)
             .child(status)
             .children(parts.context)
-            .when(!self.hosted_info_bar, |bar| {
-                bar.child(self.render_conversation_menu(id, parts.details, menu_trigger, false, cx))
-            })
+            .child(self.render_conversation_menu(id, parts.details, menu_trigger, false, cx))
             .when(self.embedded_session.is_some() && !self.hosted_info_bar, |bar| {
                 bar.child(self.render_reading_toggle(cx))
             })
@@ -840,6 +838,8 @@ impl ChatPage {
         let weak = cx.weak_entity();
         let on_open = weak.clone();
         let removable = self.can_remove_session(id);
+        // A hosted bar has no rename field, so it offers no rename.
+        let renamable = !self.hosted_info_bar;
         Popover::new("chat-conversation-menu")
             .anchor(Anchor::TopRight)
             .open(self.conversation_menu_open)
@@ -869,7 +869,7 @@ impl ChatPage {
                     .when(!with_facts && details.has_problems(), |menu| {
                         menu.child(details.render_problems(cx))
                     })
-                    .child(
+                    .children(renamable.then(|| {
                         menu_item("chat-rename", labels::RENAME_SESSION, None, cx).on_click(move |_, _, cx| {
                             let _ = rename.update(cx, |this, cx| {
                                 this.conversation_menu_open = false;
@@ -877,8 +877,8 @@ impl ChatPage {
                                 this.rename_input_session = None;
                                 cx.notify();
                             });
-                        }),
-                    )
+                        })
+                    }))
                     .child(
                         menu_item("chat-reset", labels::RESET_SESSION, None, cx).on_click(move |_, _, cx| {
                             let _ = reset.update(cx, |this, cx| this.reset_session(id, cx));

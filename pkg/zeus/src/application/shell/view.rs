@@ -1,7 +1,8 @@
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyView, App, AppContext as _, Context, Entity, FocusHandle, Global, Subscription, Task, WeakEntity, Window,
+    AnyView, App, AppContext as _, Context, Entity, FocusHandle, Global, Subscription, Task, WeakEntity, WeakFocusHandle,
+    Window,
 };
 
 use super::super::overlays::{
@@ -17,7 +18,9 @@ use super::workspace::Workspace;
 use crate::chat::{ChatPage, ChatPageEvent, EmbeddedChatInputs};
 use crate::commands::keyboard::{EffectiveBindingProvider, init as keyboard_init};
 use crate::commands::{CommandContext, validate_registry};
+use crate::components::fullscreen::FullscreenEvent;
 use crate::components::project_store::ProjectStore;
+use crate::components::workbook_gallery::{GalleryFullscreen, GallerySelection};
 use crate::dashboard::{Dashboard, DashboardEvent};
 use crate::onboarding::provider_screen::ProviderScreen;
 use crate::profile::{MyselfEvent, MyselfPage};
@@ -44,6 +47,12 @@ struct OpenShells(Vec<WeakEntity<YachUserInterface>>);
 
 impl Global for OpenShells {}
 
+pub(super) struct OpenGallery {
+    pub(super) view: Entity<GalleryFullscreen>,
+    _events: Subscription,
+    return_focus: Option<WeakFocusHandle>,
+}
+
 /// Shows `target` in the first live shell window; the caller has already brought a window up.
 pub(crate) fn open_target(target: OpenTarget, cx: &mut App) {
     let shells = cx.default_global::<OpenShells>();
@@ -56,6 +65,7 @@ pub(crate) fn open_target(target: OpenTarget, cx: &mut App) {
 pub(crate) struct YachUserInterface {
     pub(crate) runtime_services: UserInterfaceRuntime,
     pub(crate) overlays: Entity<OverlayManager>,
+    pub(super) gallery: Option<OpenGallery>,
     pub(crate) workspace: Workspace,
     pub(crate) workspace_generation: u64,
     pub(crate) first_touch: FirstTouchScreen,
@@ -563,6 +573,7 @@ impl YachUserInterface {
             provider_events: None,
             command_context: CommandContext::None,
             overlays: host,
+            gallery: None,
             shell_state: boot_state,
             restore_view,
             domain_stream_status: DomainStreamStatus::Current,
@@ -590,6 +601,30 @@ impl YachUserInterface {
             _host_events: host_events,
             workspace_focus_handle,
         }
+    }
+
+    pub(super) fn show_gallery(&mut self, selection: GallerySelection, window: &mut Window, cx: &mut Context<Self>) {
+        if self.gallery.is_some() {
+            return;
+        }
+        let view = cx.new(|cx| GalleryFullscreen::new(selection, cx));
+        let return_focus = window.focused(cx).map(|focus| focus.downgrade());
+        let events = cx.subscribe_in(&view, window, |shell, _, _: &FullscreenEvent, window, cx| {
+            shell.close_gallery(window, cx);
+        });
+        self.gallery = Some(OpenGallery {
+            view,
+            _events: events,
+            return_focus,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn close_gallery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(gallery) = self.gallery.take() else { return };
+        let focus = gallery.return_focus.and_then(|focus| focus.upgrade());
+        window.focus(focus.as_ref().unwrap_or(&self.workspace_focus_handle), cx);
+        cx.notify();
     }
 
     pub(crate) fn record_domain_event(&mut self, event: BusUpdate, cx: &mut Context<Self>) {

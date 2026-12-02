@@ -642,10 +642,9 @@ impl State {
         if reserved {
             session.turn_active = active_turn;
         }
-        Ok(
-            (!session.is_inspector && session.phase == SessionPhase::Starting && session.command_error.is_none())
-                .then_some(session.connection_generation),
-        )
+        Ok((!session.is_inspector
+            && matches!(session.phase, SessionPhase::Starting | SessionPhase::Ready))
+        .then_some(session.connection_generation))
     }
 
     /// Acknowledge an ensured worker without inventing a SessionReady broadcast.
@@ -653,10 +652,10 @@ impl State {
         if let Some(session) = self.sessions.get_mut(&id)
             && !session.is_inspector
             && session.connection_generation == generation
-            && session.phase == SessionPhase::Starting
-            && session.command_error.is_none()
+            && matches!(session.phase, SessionPhase::Starting | SessionPhase::Ready)
         {
             session.phase = SessionPhase::Ready;
+            session.command_error = None;
         }
     }
 
@@ -794,6 +793,24 @@ mod tests {
         assert_eq!(session.events.len(), event_count);
         assert_eq!(session.pending.len(), pending_count);
         assert!(!state.prepare_reconnect(id).unwrap());
+    }
+
+    #[test]
+    fn ensuring_an_already_ready_sonya_clears_the_previous_attachment_error() {
+        let mut state = State::default();
+        let id = DiscussSessionId::new();
+        state.broadcast(DiscussBroadcast::SessionReady { discuss_session_id: id });
+        state.command_failed(id, "previous attachment failed".into());
+        assert!(state.sessions[&id].connection_failed());
+
+        let generation = state.prepare_sonya_reconnect(id, false).unwrap().unwrap();
+        assert!(state.sessions[&id].connection_failed());
+        state.acknowledge_sonya_reconnect(id, generation);
+
+        let session = &state.sessions[&id];
+        assert!(session.is_ready());
+        assert!(!session.connection_failed());
+        assert_eq!(session.connection_generation, 0);
     }
 
     #[test]

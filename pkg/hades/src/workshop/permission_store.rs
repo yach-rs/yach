@@ -20,6 +20,10 @@ const LIST_ASSIGNMENTS: &str = include_str!("queries/permission_list_assignments
 const LIST_ALL_ASSIGNMENTS: &str = include_str!("queries/permission_list_all_assignments.sql");
 const LIST_AGENT_PROJECTS: &str = include_str!("queries/permission_list_agent_projects.sql");
 const SET_POSITION: &str = include_str!("queries/permission_set_position.sql");
+const RENAME_DEFINITION: &str = include_str!("queries/permission_rename_definition.sql");
+const ASSIGNMENT_COUNT: &str = include_str!("queries/permission_set_assignment_count.sql");
+const DELETE_VERSIONS: &str = include_str!("queries/permission_delete_versions.sql");
+const DELETE_DEFINITION: &str = include_str!("queries/permission_delete_definition.sql");
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum PermissionError {
@@ -47,6 +51,9 @@ pub(super) enum PermissionError {
     /// The revision does not advance the approved pin.
     #[error("{self:?}")]
     VersionNotNewer,
+    /// A set still assigned to a team or agent cannot be removed.
+    #[error("{self:?}")]
+    SetAssigned,
     /// An assignment's approved revision is missing.
     #[error("{self:?}")]
     MissingApprovedRevision,
@@ -209,6 +216,42 @@ pub(super) async fn list_definitions(connection: &Connection) -> Result<Vec<Perm
         }
     }
     Ok(definitions)
+}
+
+/// Rename a definition; its harness and revisions are unchanged.
+pub(super) async fn rename_definition(connection: &Connection, id: &str, name: &str) -> Result<(), PermissionError> {
+    if name.trim().is_empty() {
+        return Err(PermissionError::InvalidData);
+    }
+    if connection.execute(RENAME_DEFINITION, (id, name.trim())).await? != 1 {
+        return Err(PermissionError::SetNotFound);
+    }
+    Ok(())
+}
+
+/// Remove an unassigned definition with its revisions; an assigned set is refused.
+pub(super) async fn delete_definition(connection: &mut Connection, id: &str) -> Result<(), PermissionError> {
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let mut rows = tx.query(ASSIGNMENT_COUNT, (id,)).await?;
+    let assigned: i64 = rows
+        .next()
+        .await?
+        .ok_or(PermissionError::InvalidData)?
+        .get(0)?;
+    drop(rows);
+    if assigned > 0 {
+        tx.rollback().await?;
+        return Err(PermissionError::SetAssigned);
+    }
+    tx.execute(DELETE_VERSIONS, (id,)).await?;
+    if tx.execute(DELETE_DEFINITION, (id,)).await? != 1 {
+        tx.rollback().await?;
+        return Err(PermissionError::SetNotFound);
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 pub(super) async fn insert_assignment(

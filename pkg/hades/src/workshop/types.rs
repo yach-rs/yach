@@ -74,6 +74,9 @@ pub enum WorkshopError {
     /// Applying a revision must advance the assignment.
     #[error("{}", labels::PERMISSION_VERSION_NOT_NEWER)]
     PermissionVersionNotNewer,
+    /// The set is still assigned and cannot be removed.
+    #[error("{}", labels::PERMISSION_SET_ASSIGNED)]
+    PermissionSetAssigned,
     /// An approved revision is absent.
     #[error("{}", labels::PERMISSION_MISSING_REVISION)]
     PermissionMissingApprovedRevision,
@@ -214,6 +217,7 @@ impl WorkshopError {
             Self::PermissionVersionNotInLineage => "permission_version_not_in_lineage",
             Self::PermissionVersionNotNewer => "permission_version_not_newer",
             Self::PermissionMissingApprovedRevision => "permission_missing_approved_revision",
+            Self::PermissionSetAssigned => "permission_set_assigned",
             Self::NotFound => "not_found",
             Self::InvalidInput => "invalid_input",
             Self::InvalidBuild(error) => error.as_str(),
@@ -262,6 +266,7 @@ impl From<PermissionError> for WorkshopError {
             PermissionError::VersionNotInLineage => Self::PermissionVersionNotInLineage,
             PermissionError::VersionNotNewer => Self::PermissionVersionNotNewer,
             PermissionError::MissingApprovedRevision => Self::PermissionMissingApprovedRevision,
+            PermissionError::SetAssigned => Self::PermissionSetAssigned,
             PermissionError::InvalidData => Self::InvalidInput,
             PermissionError::Database(error) => error.into(),
             PermissionError::Json(error) => error.into(),

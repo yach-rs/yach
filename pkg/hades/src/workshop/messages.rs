@@ -46,6 +46,12 @@ pub enum WorkshopRequestPayload {
         expected_revision: i64,
         harness: Option<String>,
     },
+    /// Rename a permission set.
+    #[operation(name = "renameWorkshopPermissionSet", kind = "mutation", response = PermissionSetRenamedOutput, response_variant = "PermissionSetRenamed")]
+    RenameWorkshopPermissionSet { set_id: String, name: String },
+    /// Delete a permission set that no team or agent uses.
+    #[operation(name = "deleteWorkshopPermissionSet", kind = "mutation", response = PermissionSetDeletedOutput, response_variant = "PermissionSetDeleted")]
+    DeleteWorkshopPermissionSet { set_id: String },
     /// Read definitions, revision histories and approved assignments.
     #[operation(name = "listWorkshopPermissionSets", kind = "query", response = PermissionSetsListedOutput, response_variant = "PermissionSetsListed")]
     ListWorkshopPermissionSets {},
@@ -304,6 +310,12 @@ mod responses {
         PermissionVersionSaved {
             revision: i64,
         },
+        PermissionSetRenamed {
+            set_id: String,
+        },
+        PermissionSetDeleted {
+            set_id: String,
+        },
         PermissionSetsListed {
             definitions: Vec<PermissionDefinition>,
             assignments: Vec<PermissionAssignment>,
@@ -453,7 +465,7 @@ pub use responses::{
     BuildDeletedOutput, BuildSavedOutput, FinishedWorkListedOutput, JustDoItSetFoundOutput,
     LinkedPlacementAppliedOutput, LinkedPlacementFoundOutput, LinkedStageDefinitionsListedOutput, LinksListedOutput,
     PermissionAssignmentsReorderedOutput, PermissionSetAttachedOutput, PermissionSetCreatedOutput,
-    PermissionSetDetachedOutput, PermissionSetsListedOutput, PermissionTargetResolvedOutput,
+    PermissionSetDeletedOutput, PermissionSetDetachedOutput, PermissionSetRenamedOutput, PermissionSetsListedOutput, PermissionTargetResolvedOutput,
     PermissionVersionAppliedOutput, PermissionVersionSavedOutput, ProjectBuildsListedOutput, ProjectPatchAppliedOutput,
     ProjectPatchDismissedOutput, ProjectPatchProposedOutput, ProjectPatchesListedOutput, ReadinessCheckedOutput,
     ResearcherSessionOpenedOutput, ResearchersListedOutput, RoomBillEvidenceSubmittedOutput,

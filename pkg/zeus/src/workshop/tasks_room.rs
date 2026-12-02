@@ -99,7 +99,6 @@ struct SchemaForm {
     name: Entity<InputState>,
     fields: Vec<FieldRow>,
     attachments: Vec<ProjectId>,
-    saved_fields: Vec<String>,
     capture: CaptureState,
     capture_error: Option<&'static str>,
     _subscription: Subscription,
@@ -134,17 +133,6 @@ fn field_row(field: TaskField, window: &mut Window, cx: &mut Context<WorkshopPag
 }
 
 fn schema_form(schema: Option<TaskSchema>, window: &mut Window, cx: &mut Context<WorkshopPage>) -> SchemaForm {
-    let saved_fields = schema
-        .as_ref()
-        .map(|schema| {
-            schema
-                .fields
-                .iter()
-                .filter(|field| field.kind == TaskFieldKind::FileList)
-                .map(|field| field.name.clone())
-                .collect()
-        })
-        .unwrap_or_default();
     let capture = if schema.is_some() {
         CaptureState::Loading
     } else {
@@ -166,7 +154,6 @@ fn schema_form(schema: Option<TaskSchema>, window: &mut Window, cx: &mut Context
             .map(|field| field_row(field, window, cx))
             .collect(),
         attachments,
-        saved_fields,
         capture,
         capture_error: None,
         _subscription: subscription,
@@ -494,54 +481,26 @@ impl WorkshopPage {
         .detach();
     }
 
+    /// Picks the capture field in the form; Save applies it to the revision it writes.
     fn set_capture_field(&mut self, name: String, enabled: bool, cx: &mut Context<Self>) {
         if self.tasks.saving {
             return;
         }
-        let Some(id) = self.tasks.selected_schema else {
-            return;
-        };
-        let Some(domains) = self.data.domains.clone() else {
-            return;
-        };
         let Some(form) = &mut self.tasks.schema_form else {
             return;
         };
-        if !matches!(form.capture, CaptureState::Ready(_)) || !form.saved_fields.contains(&name) {
+        let CaptureState::Ready(current) = &form.capture else {
             return;
-        }
+        };
+        let choice = if enabled {
+            Some(name)
+        } else if current.as_ref() == Some(&name) {
+            None
+        } else {
+            return;
+        };
+        form.capture = CaptureState::Ready(choice);
         form.capture_error = None;
-        self.tasks.saving = true;
-        let generation = self.tasks.capture_generation;
-        let field_name = enabled.then_some(name);
-        let requested = field_name.clone();
-        let task = domains.runtime.spawn(async move {
-            domains
-                .tasks
-                .set_task_schema_capture_field(SetTaskSchemaCaptureFieldInput {
-                    schema_id: id,
-                    field_name,
-                })
-                .await
-        });
-        cx.spawn(async move |weak, cx| {
-            let result = task.await;
-            let _ = weak.update(cx, |page, cx| {
-                page.tasks.saving = false;
-                if page.tasks.capture_generation == generation
-                    && page.tasks.selected_schema == Some(id)
-                    && let Some(form) = &mut page.tasks.schema_form
-                {
-                    if matches!(result, Ok(Ok(_))) {
-                        form.capture = CaptureState::Ready(requested);
-                    } else {
-                        form.capture_error = Some(task_labels::CAPTURE_SAVE_FAILED);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
         cx.notify();
     }
 
@@ -649,6 +608,16 @@ impl WorkshopPage {
             fields: schema_fields(&rows),
         };
         let attachments = form.attachments.clone();
+        // A loading or failed designation is left as stored rather than cleared.
+        let capture = match &form.capture {
+            // A choice whose File list field was renamed, retyped or removed is cleared.
+            CaptureState::Ready(choice) => Some(choice.clone().filter(|name| {
+                rows.iter()
+                    .any(|(row, kind, _)| row == name && *kind == TaskFieldKind::FileList)
+            })),
+            CaptureState::Loading | CaptureState::Failed => None,
+        };
+        let domains = self.data.domains.clone();
         let handle = window.window_handle();
         self.tasks.saving = true;
         self.tasks.error = None;
@@ -674,6 +643,28 @@ impl WorkshopPage {
                 }
                 Err(error) => Err(error),
             };
+            // Saving writes a new revision, so the capture choice is designated on it.
+            let capture_failed = match (&result, capture, domains) {
+                (Ok(schema), Some(field_name), Some(domains)) => {
+                    let schema_id = schema.id;
+                    let runtime = domains.runtime.clone();
+                    !matches!(
+                        runtime
+                            .spawn(async move {
+                                domains
+                                    .tasks
+                                    .set_task_schema_capture_field(SetTaskSchemaCaptureFieldInput {
+                                        schema_id,
+                                        field_name,
+                                    })
+                                    .await
+                            })
+                            .await,
+                        Ok(Ok(_))
+                    )
+                }
+                _ => false,
+            };
             let _ = cx.update_window(handle, |_, window, cx| {
                 let _ = weak.update(cx, |page, cx| {
                     page.tasks.saving = false;
@@ -681,7 +672,11 @@ impl WorkshopPage {
                         Ok(schema) => {
                             page.tasks.selected_schema = Some(schema.id);
                             let (id, revision) = (schema.id, schema.revision);
-                            page.tasks.schema_form = Some(schema_form(Some(schema), window, cx));
+                            let mut form = schema_form(Some(schema), window, cx);
+                            if capture_failed {
+                                form.capture_error = Some(task_labels::CAPTURE_SAVE_FAILED);
+                            }
+                            page.tasks.schema_form = Some(form);
                             page.load_capture_field(id, revision, cx);
                         }
                         Err(error) => page.tasks.error = Some(error),
@@ -833,32 +828,26 @@ fn render_schema_editor(
         let remove = library::remove_button(("task-field-remove", index))
             .disabled(saving)
             .on_click(cx.listener(move |page, _, _, cx| page.remove_task_field(index, cx)));
+        // A file list's capture toggle sits in its row, between the kind and Required.
+        let capture = (row.kind == TaskFieldKind::FileList).then(|| {
+            let name = row.name.read(cx).value().to_string();
+            let checked = matches!(&form.capture, CaptureState::Ready(Some(field)) if field == &name);
+            let disabled = saving || name.trim().is_empty() || !matches!(form.capture, CaptureState::Ready(_));
+            Switch::new(("task-field-capture", index))
+                .label(task_labels::CAPTURE_FIELD)
+                .checked(checked)
+                .disabled(disabled)
+                .on_change(cx.listener(move |page, enabled: &bool, _, cx| {
+                    page.set_capture_field(name.clone(), *enabled, cx)
+                }))
+        });
         fields = fields.child(library::field_row(
             Input::new(&row.name).disabled(saving).w_full(),
             kind,
-            required,
+            div().flex().items_center().gap_3().children(capture).child(required),
             remove,
             cx,
         ));
-        if row.kind == TaskFieldKind::FileList {
-            let name = row.name.read(cx).value().to_string();
-            let checked = matches!(&form.capture, CaptureState::Ready(Some(field)) if field == &name);
-            let disabled = saving
-                || page.tasks.selected_schema.is_none()
-                || !form.saved_fields.contains(&name)
-                || !matches!(form.capture, CaptureState::Ready(_));
-            fields = fields.child(
-                div().px_4().pb_2().child(
-                    Switch::new(("task-field-capture", index))
-                        .label(task_labels::CAPTURE_FIELD)
-                        .checked(checked)
-                        .disabled(disabled)
-                        .on_change(cx.listener(move |page, enabled: &bool, _, cx| {
-                            page.set_capture_field(name.clone(), *enabled, cx)
-                        })),
-                ),
-            );
-        }
     }
     let add_field = div().child(
         Button::new("task-field-add")

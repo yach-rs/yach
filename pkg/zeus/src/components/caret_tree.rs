@@ -1,7 +1,7 @@
 //! Shared caret-based file tree.
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -84,6 +84,7 @@ pub(crate) fn first_file(rows: &[TreeRow]) -> Option<&str> {
 
 pub(crate) enum CaretTreeEvent {
     Select(String),
+    Expanded(String),
     CheckedChange { path: String, checked: bool },
 }
 
@@ -91,6 +92,7 @@ pub(crate) enum CaretTreeEvent {
 pub(crate) struct CaretTree {
     rows: Vec<TreeRow>,
     expanded: HashSet<String>,
+    folder_notes: HashMap<String, &'static str>,
     checked: Option<HashSet<String>>,
     selected: Option<String>,
     cursor: Option<String>,
@@ -106,6 +108,7 @@ impl CaretTree {
         let mut tree = Self {
             rows,
             expanded: HashSet::new(),
+            folder_notes: HashMap::new(),
             checked,
             selected: None,
             cursor: None,
@@ -132,6 +135,7 @@ impl CaretTree {
     pub(crate) fn set_rows(&mut self, mut rows: Vec<TreeRow>, cx: &mut Context<Self>) {
         rows.sort_by(tree_order);
         self.rows = rows;
+        self.folder_notes.retain(|path, _| self.rows.iter().any(|row| &row.path == path));
         self.expand_checked();
         if !self
             .rows
@@ -139,6 +143,19 @@ impl CaretTree {
             .any(|row| Some(&row.path) == self.cursor.as_ref())
         {
             self.cursor = self.visible().first().map(|row| row.path.clone());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn is_expanded(&self, path: &str) -> bool {
+        self.expanded.contains(path)
+    }
+
+    pub(crate) fn set_folder_note(&mut self, path: String, note: Option<&'static str>, cx: &mut Context<Self>) {
+        if let Some(note) = note {
+            self.folder_notes.insert(path, note);
+        } else {
+            self.folder_notes.remove(&path);
         }
         cx.notify();
     }
@@ -167,10 +184,12 @@ impl CaretTree {
             .collect()
     }
 
-    fn toggle_folder(&mut self, path: &str) {
-        if !self.expanded.remove(path) {
-            self.expanded.insert(path.to_owned());
+    fn expand_folder(&mut self, path: String, cx: &mut Context<Self>) -> bool {
+        if !self.expanded.insert(path.clone()) {
+            return false;
         }
+        cx.emit(CaretTreeEvent::Expanded(path));
+        true
     }
 
     fn toggle_check(&mut self, target: String, cx: &mut Context<Self>) {
@@ -194,7 +213,11 @@ impl CaretTree {
         };
         self.cursor = Some(row.path.clone());
         match row.kind {
-            TreeRowKind::Directory => self.toggle_folder(&row.path),
+            TreeRowKind::Directory => {
+                if !self.expanded.remove(&row.path) {
+                    self.expand_folder(row.path, cx);
+                }
+            }
             TreeRowKind::File => {
                 self.selected = Some(row.target.clone());
                 cx.emit(CaretTreeEvent::Select(row.target));
@@ -234,7 +257,7 @@ impl CaretTree {
             }
             "right" => {
                 if let Some(row) = current.filter(|row| row.kind == TreeRowKind::Directory)
-                    && !self.expanded.insert(row.path.clone())
+                    && !self.expand_folder(row.path.clone(), cx)
                 {
                     let prefix = [row.path.as_str(), "/"].concat();
                     if let Some(child) = visible
@@ -366,6 +389,9 @@ impl Render for CaretTree {
                 .child(Icon::new(icon).xsmall().text_color(muted))
                 .child(div().min_w_0().truncate().child(label));
             tree = tree.child(item);
+            if expanded && let Some(note) = self.folder_notes.get(&path) {
+                tree = tree.child(div().pl(px(indent + 12.0)).text_sm().text_color(muted).child(*note));
+            }
         }
         tree
     }

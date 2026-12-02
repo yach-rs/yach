@@ -8,8 +8,8 @@ use aves::coordination::{
     ShareScope, UserId,
 };
 use gpui::{
-    AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Window, div, prelude::FluentBuilder as _,
+    AppContext as _, Context, Div, ElementId, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
 };
 use gpui_kit::component::{Disableable as _, button::ButtonVariants as _};
 
@@ -27,6 +27,8 @@ use hades::project::{
 };
 use hades::ticket::{ProjectId, TicketId};
 use hermes::Scope;
+
+use super::sharing_notices::{OpenReceivedStories, SharingNotices};
 use {
     crate::components::Button, crate::components::Input, crate::components::InputState, crate::labels::project_view,
     crate::labels::project_view::terrain_sharing as labels,
@@ -213,7 +215,11 @@ pub(crate) struct View {
     power: Entity<InputState>,
     split: Entity<InputState>,
     details: bool,
+    notices: Entity<SharingNotices>,
+    _notice_events: Subscription,
 }
+
+impl EventEmitter<OpenReceivedStories> for View {}
 
 impl View {
     pub(crate) fn new(
@@ -225,7 +231,13 @@ impl View {
         let invitee = cx.new(|cx| InputState::new(window, cx));
         let power = cx.new(|cx| InputState::new(window, cx));
         let split = cx.new(|cx| InputState::new(window, cx).placeholder(labels::SPLIT_HINT));
+        let notices = cx.new(|cx| SharingNotices::new(domains.clone(), cx));
+        let notice_events = cx.subscribe(&notices, |_, _, event: &OpenReceivedStories, cx| {
+            cx.emit(OpenReceivedStories(event.0.clone()));
+        });
         Self {
+            notices,
+            _notice_events: notice_events,
             project_id,
             domains,
             state: State::default(),
@@ -1029,6 +1041,6 @@ impl Render for View {
         if let Some(error) = self.state.error {
             body = body.child(error);
         }
-        body
+        body.child(self.notices.clone())
     }
 }

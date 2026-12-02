@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use gpui::{Animation, AnimationExt as _, App, IntoElement, ParentElement as _, Pixels, RenderOnce, Styled as _, Window, div, svg};
+use gpui::{
+    Animation, AnimationExt as _, App, IntoElement, ParentElement as _, Pixels, RenderOnce, Styled as _, Window, div,
+    svg,
+};
 use gpui_kit::component::ActiveTheme as _;
 
 /// The Yach yak mark; views tint it through the theme.
@@ -26,7 +29,11 @@ impl AppSpinner {
 
     /// Loops the fill for a wait without a measurable duration.
     pub(crate) fn indeterminate(size: Pixels, reduce_motion: bool) -> Self {
-        Self { size, progress: 0.5, indeterminate: !reduce_motion }
+        Self {
+            size,
+            progress: 0.5,
+            indeterminate: !reduce_motion,
+        }
     }
 }
 
@@ -54,9 +61,12 @@ impl RenderOnce for AppSpinner {
         let fill = if self.indeterminate {
             fill.with_animation(
                 "yak-indeterminate-fill",
-                Animation::new(Duration::from_secs(2)).repeat().with_max_fps(30.0),
+                Animation::new(Duration::from_secs(2))
+                    .repeat()
+                    .with_max_fps(30.0),
                 move |fill, progress| fill.h(size * (1.0 - (2.0 * progress - 1.0).abs())),
-            ).into_any_element()
+            )
+            .into_any_element()
         } else {
             fill.into_any_element()
         };

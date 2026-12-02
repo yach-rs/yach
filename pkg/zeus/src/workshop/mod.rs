@@ -142,7 +142,6 @@ pub(crate) enum WorkshopPageEvent {
     SendSonyaMessage { text: String },
     SendResearcherMessage { room: WorkshopRoom, text: String },
     OpenIdentityKeys,
-    OpenReceivedStories(hades::ticket::ProjectId),
     Chat(crate::chat::ChatPageEvent),
 }
 
@@ -248,7 +247,7 @@ pub(crate) struct WorkshopPage {
     room_selected_item: Option<String>,
     terrain_projects: Vec<(String, String)>,
     terrain: Option<Entity<RefinedTerrain>>,
-    machine_identity: Option<(Entity<machine_identity::MachineIdentity>, Subscription)>,
+    machine_identity: Option<Entity<machine_identity::MachineIdentity>>,
     machine_management: Option<(Entity<machine_management::MachinesView>, Subscription)>,
     active: bool,
     refined_project: Option<String>,
@@ -1122,17 +1121,13 @@ impl WorkshopPage {
                     if self.machine_identity.is_none()
                         && let Some(domains) = self.data.domains.clone()
                     {
-                        let view = cx.new(|cx| machine_identity::MachineIdentity::new(domains, cx));
-                        let events = cx.subscribe(&view, |_, _, event: &machine_identity::OpenReceivedStories, cx| {
-                            cx.emit(WorkshopPageEvent::OpenReceivedStories(event.0.clone()));
-                        });
-                        self.machine_identity = Some((view, events));
+                        self.machine_identity = Some(cx.new(|cx| machine_identity::MachineIdentity::new(domains, cx)));
                     }
                     let mut sections = self.machine_sections(cx);
                     sections.extend(
                         self.machine_identity
-                            .as_ref()
-                            .map(|(view, _)| view.clone().into_any_element()),
+                            .clone()
+                            .map(IntoElement::into_any_element),
                     );
                     layout::settings_page(sections, cx)
                 } else {

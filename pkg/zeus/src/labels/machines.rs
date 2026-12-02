@@ -5,16 +5,16 @@ pub(crate) const LOAD_FAILED: &str = "Machines could not be loaded.";
 pub(crate) const OPERATION_INTERRUPTED: &str = "The operation was interrupted. Try again.";
 pub(crate) const NAME: &str = "Name";
 pub(crate) const RENAME: &str = "Rename";
+pub(crate) const SAVE_NAME: &str = "Save";
+pub(crate) const PEER_NAME: &str = "Name this machine";
 pub(crate) const RENAMING: &str = "Saving…";
 pub(crate) const RENAME_EMPTY: &str = "Enter a machine name.";
 pub(crate) const RENAMED: &str = "Machine renamed.";
-pub(crate) const ADMITTED_PEERS: &str = "Admitted machines";
-pub(crate) const NO_PEERS: &str = "No other machines are admitted.";
+pub(crate) const PAIRED: &str = "Paired Machines";
+pub(crate) const NO_PEERS: &str = "No other machines are paired.";
 pub(crate) const PLAINTEXT_ROOT_GUIDANCE: &str =
     "A plaintext root is not protected by an app password. Add one to protect this identity.";
 pub(crate) const PROTECTION: &str = "Identity protection";
-pub(crate) const PROTECTION_PURPOSE: &str = "The app password or security key that guards this identity.";
-pub(crate) const PROTECTED: &str = "This identity is protected and unlocked.";
 pub(crate) const ROOT_LOCKED: &str = "This identity is protected but locked. Unlock it to pair.";
 pub(crate) const ROOTLESS: &str =
     "This machine has no identity root. Accept an invitation from one of your machines to join its identity.";
@@ -38,9 +38,9 @@ pub(crate) const GENERATE_ROOT_KEY_NO_PIN: &str =
     "This security key has no PIN or fingerprint set, so it can't protect a root. Set one on the key and check again.";
 pub(crate) const GENERATE_ROOT_RECHECK: &str = "Check again";
 pub(crate) const GENERATE_ROOT_TOUCH: &str = "Unlock via your security key: touch it now.";
-pub(crate) const GENERATE_ROOT_KEY_FAILED: &str = "The root was created, but the security key could not protect it. Add protection from Open identity key.";
+pub(crate) const GENERATE_ROOT_KEY_FAILED: &str =
+    "The root was created, but the security key could not protect it. Add protection from Open identity key.";
 pub(crate) const PAIR: &str = "Pair another machine";
-pub(crate) const PAIR_MOBILE: &str = "Pair mobile";
 pub(crate) const MOBILE_CONNECTED: &str = "Connected with your machine";
 pub(crate) const QR_FAILED: &str = "The invitation could not be encoded as a QR code.";
 pub(crate) const INVITATION_EXPIRED: &str = "The invitation expired. Create a new one to pair.";
@@ -68,7 +68,6 @@ pub(crate) const REMOVE: &str = "Remove machine";
 pub(crate) const REMOVING: &str = "Removing — delivery pending";
 pub(crate) const REMOVED: &str = "Removed";
 pub(crate) const PENDING_PEERS: &str = "Awaiting delivery to:";
-pub(crate) const REMOVAL_WARNING: &str = "A removed machine keeps anything it could already read.";
 pub(crate) const REMOVAL_STARTED: &str = "Machine removal recorded. Delivery will retry until complete.";
 pub(crate) const RETRY: &str = "Retry";
 pub(crate) const PLACE_TITLE: &str = "Move phase to";
@@ -82,14 +81,9 @@ pub(crate) const ROUTINE_MOVE_LOAD_FAILED: &str = "Routines or machines could no
 pub(crate) const ROUTINE_MOVE_SAVED: &str = "Routine moved. Close this dialog to continue.";
 
 pub(crate) fn peer_label(key: &str) -> String {
-    format!("Machine {}", &key[..key.len().min(8)])
+    format!("Machine {}", key[..key.len().min(8)].to_uppercase())
 }
 
 pub(crate) fn rename_failed(error: &str) -> String {
     format!("The machine could not be renamed: {error}")
 }
-
-pub(crate) fn admitted_count(count: usize) -> String {
-    format!("{ADMITTED_PEERS} ({count})")
-}
-pub(crate) const SAME_USER_PAIRING_INTENT: &str = "Pair another machine belonging to you.";

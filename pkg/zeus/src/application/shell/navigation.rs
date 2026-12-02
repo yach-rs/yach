@@ -429,12 +429,6 @@ impl YachUserInterface {
                     shell.pending_host_events.push(HostEvent::OpenIdentityKeys);
                     cx.notify();
                 }
-                WorkshopPageEvent::OpenReceivedStories(id) => {
-                    shell
-                        .pending_host_events
-                        .push(HostEvent::OpenProjectRecords(id.clone()));
-                    cx.notify();
-                }
             });
             self.workshop = Some(page);
             self.workshop_events = Some(events);
@@ -709,6 +703,9 @@ impl YachUserInterface {
                             CommandContext::Project(project_id.clone()),
                         ))
                     }
+                    ProjectViewEvent::OpenProjectRecords(id) => shell
+                        .pending_host_events
+                        .push(HostEvent::OpenProjectRecords(id.clone())),
                     ProjectViewEvent::OpenWorkshop { room, schemas } => {
                         let destination = if *schemas {
                             WorkshopDestination::Workbooks(WorkbookSegment::Ticket)

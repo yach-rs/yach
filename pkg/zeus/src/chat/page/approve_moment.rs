@@ -22,8 +22,8 @@ use super::ChatPage;
 use {
     crate::application::overlays::coordinator::overlay_transition_easing, crate::components::BILL_SCENES,
     crate::components::Button, crate::components::bill_art_path, crate::components::moment::StepFailure,
-    crate::components::moment::StepSpinner, crate::components::moment::StepState, crate::components::moment::bill_moment,
-    crate::components::moment::step_screen, crate::labels::chat as labels,
+    crate::components::moment::StepSpinner, crate::components::moment::StepState,
+    crate::components::moment::bill_moment, crate::components::moment::step_screen, crate::labels::chat as labels,
 };
 
 /// Whatever leaves slides up quickly; whatever arrives slides down a little slower.

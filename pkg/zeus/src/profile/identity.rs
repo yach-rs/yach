@@ -481,10 +481,7 @@ impl IdentityArea {
         let Load::Ready(snapshot) = &self.loaded else {
             return;
         };
-        if self.busy
-            || !matches!(snapshot.status, RootStatus::Unlocked { .. })
-            || snapshot.mechanisms.is_empty()
-        {
+        if self.busy || !matches!(snapshot.status, RootStatus::Unlocked { .. }) || snapshot.mechanisms.is_empty() {
             return;
         }
         let decisions = cx.new(|cx| RotationDecisions::new(snapshot.mechanisms.clone(), window, cx));
@@ -874,13 +871,19 @@ impl Render for IdentityArea {
             .child(
                 Button::new("identity-key-details")
                     .text()
-                    .label(if self.show_details { labels::HIDE_DETAILS } else { labels::SHOW_DETAILS })
+                    .label(if self.show_details {
+                        labels::HIDE_DETAILS
+                    } else {
+                        labels::SHOW_DETAILS
+                    })
                     .on_click(cx.listener(|area, _, _, cx| {
                         area.show_details = !area.show_details;
                         cx.notify();
                     })),
             )
-            .when(self.show_details, |body| body.child(self.public_identity(cx)).child(deliveries))
+            .when(self.show_details, |body| {
+                body.child(self.public_identity(cx)).child(deliveries)
+            })
     }
 }
 

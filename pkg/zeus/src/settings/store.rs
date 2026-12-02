@@ -128,6 +128,50 @@ const SHELL_STATE_SECTION: &str = "shell_state";
 const WORKSHOP_ORDER_SECTION: &str = "workshop_order";
 const TERMINAL_SECTION: &str = "terminal";
 pub(crate) const NOTIFICATIONS_SECTION: &str = "notifications";
+const MACHINE_NAMES_SECTION: &str = "machine_names";
+
+/// The names the user gave paired machines, by lowercase hex machine key.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct MachineNameSettings {
+    names: BTreeMap<String, String>,
+}
+
+impl MachineNameSettings {
+    /// The given name for a machine key in either hex case, if the user named it.
+    pub(crate) fn name(&self, key: &str) -> Option<&str> {
+        self.names
+            .get(&key.to_ascii_lowercase())
+            .map(String::as_str)
+    }
+}
+
+/// Names one paired machine; an empty name returns it to its key.
+pub(crate) async fn save_machine_name(context: &BusRpcContext, key: &str, name: &str) -> Result<(), ConfigError> {
+    let current = dispatch_get_config_section(
+        context,
+        GetConfigSectionInput {
+            section: MACHINE_NAMES_SECTION.to_owned(),
+        },
+    )
+    .await?;
+    let mut settings: MachineNameSettings = serde_json::from_value(current.value)?;
+    let key = key.to_ascii_lowercase();
+    if name.is_empty() {
+        settings.names.remove(&key);
+    } else {
+        settings.names.insert(key, name.to_owned());
+    }
+    dispatch_save_config_section(
+        context,
+        SaveConfigSectionInput {
+            section: MACHINE_NAMES_SECTION.to_owned(),
+            value: serde_json::to_value(settings)?,
+        },
+    )
+    .await?;
+    Ok(())
+}
 static DESKTOP_SETTINGS_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static WORKSHOP_ORDER_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -496,6 +540,8 @@ pub struct ConfigWatches {
     pub(crate) _keybinding_overrides: watch::Receiver<KeybindingOverridesSettings>,
     pub(crate) _shell_state: watch::Receiver<ShellStateSettings>,
     pub notification_routes: watch::Receiver<NotificationRouteSettings>,
+    pub(crate) machine_names: watch::Receiver<MachineNameSettings>,
+    machine_names_sender: watch::Sender<MachineNameSettings>,
     notification_routes_sender: watch::Sender<NotificationRouteSettings>,
     appearance_sender: watch::Sender<AppearanceSettings>,
     assistant_reading_sender: watch::Sender<AssistantReadingSettings>,
@@ -617,7 +663,11 @@ pub async fn register(
     let (notification_routes_sender, notification_routes) = watch::channel(NotificationRouteSettings::default());
     register_section::<NotificationRouteSettings>(app, NOTIFICATIONS_SECTION, notification_routes_sender.clone())
         .await?;
+    let (machine_names_sender, machine_names) = watch::channel(MachineNameSettings::default());
+    register_section::<MachineNameSettings>(app, MACHINE_NAMES_SECTION, machine_names_sender.clone()).await?;
     Ok(ConfigWatches {
+        machine_names,
+        machine_names_sender,
         notification_routes,
         notification_routes_sender,
         terminal,
@@ -698,6 +748,9 @@ pub async fn load_config(
     watches
         .notification_routes_sender
         .send_replace(load_section::<NotificationRouteSettings>(app, NOTIFICATIONS_SECTION).await?);
+    watches
+        .machine_names_sender
+        .send_replace(load_section::<MachineNameSettings>(app, MACHINE_NAMES_SECTION).await?);
     Ok(watches)
 }
 

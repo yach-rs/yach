@@ -1,5 +1,6 @@
 pub(crate) mod builds;
 pub(crate) mod sharing;
+pub(crate) mod sharing_notices;
 
 use std::mem;
 use std::sync::Arc;

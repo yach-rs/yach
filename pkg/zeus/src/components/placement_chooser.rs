@@ -113,7 +113,7 @@ impl Render for PlacementChooser {
                 for (index, choice) in choices.iter().cloned().enumerate() {
                     let label = match &choice {
                         None => labels::THIS_MACHINE.to_owned(),
-                        Some(machine) => labels::peer_label(&machine.to_string()),
+                        Some(machine) => self.domains.machine_name(&machine.to_string()),
                     };
                     column = column.child(
                         Button::new(("placement-choice", index))

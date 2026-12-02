@@ -1,8 +1,8 @@
 use aves::coordination::{MachineId, PublicKey};
 use gpui::prelude::*;
-use gpui::{Context, Div, div, px};
+use gpui::{Context, Div, DragMoveEvent, KeyDownEvent, Render, Window, div, px, relative};
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
 
 use crate::components::Button;
 use crate::labels::profile as profile_labels;
@@ -24,8 +24,10 @@ pub(super) struct PersonalValidatorsState {
     chain: Load<PersonalChainState>,
     roster: Load<PersonalValidatorRoster>,
     creator: Load<CreatorDescriptorState>,
+    /// Each certified machine's share of voting power, in whole percent summing to 100.
     draft: Vec<(MachineId, u32)>,
-    total: u64,
+    /// The split last read from the chain or sent to it; a different draft is an unapplied change.
+    committed: Vec<(MachineId, u32)>,
     update: Option<PersonalValidatorUpdate>,
     busy: bool,
     failed: bool,
@@ -42,7 +44,7 @@ impl PersonalValidatorsState {
             roster: Load::Loading,
             creator: Load::Loading,
             draft: Vec::new(),
-            total: 0,
+            committed: Vec::new(),
             update: None,
             busy: false,
             failed: false,
@@ -104,19 +106,8 @@ impl MachineIdentity {
                 }
                 match result {
                     Ok(Ok(roster)) => {
-                        if !page.personal_validators.dirty {
-                            page.personal_validators.total = roster.total;
-                            page.personal_validators.draft = roster
-                                .validators
-                                .iter()
-                                .filter_map(|weight| {
-                                    u32::try_from(weight.parts)
-                                        .ok()
-                                        .map(|parts| (weight.machine, parts))
-                                })
-                                .collect();
-                        }
                         page.personal_validators.roster = Load::Ready(roster);
+                        page.sync_validator_draft();
                     }
                     _ => page.personal_validators.roster = Load::Failed,
                 }
@@ -156,63 +147,80 @@ impl MachineIdentity {
         }
     }
 
-    fn add_validator(&mut self, machine: MachineId, cx: &mut Context<Self>) {
-        if !self
-            .personal_validators
-            .draft
-            .iter()
-            .any(|(current, _)| *current == machine)
-        {
-            self.personal_validators.draft.push((machine, 1));
-            self.personal_validators.update = None;
-            self.personal_validators.dirty = true;
-            cx.notify();
-        }
-    }
-
-    fn remove_validator(&mut self, machine: MachineId, cx: &mut Context<Self>) {
-        self.personal_validators
-            .draft
-            .retain(|(current, _)| *current != machine);
-        self.personal_validators.update = None;
-        self.personal_validators.dirty = true;
-        cx.notify();
-    }
-
-    fn adjust_validator_parts(&mut self, machine: MachineId, delta: i8, cx: &mut Context<Self>) {
-        if let Some((_, parts)) = self
-            .personal_validators
-            .draft
-            .iter_mut()
-            .find(|(current, _)| *current == machine)
-        {
-            *parts = if delta > 0 {
-                parts.saturating_add(u32::from(delta as u8))
-            } else {
-                parts.saturating_sub(u32::from(delta.unsigned_abs())).max(1)
-            };
-            self.personal_validators.update = None;
-            self.personal_validators.dirty = true;
-            cx.notify();
-        }
-    }
-
-    fn adjust_validator_total(&mut self, delta: i8, cx: &mut Context<Self>) {
-        self.personal_validators.total = if delta > 0 {
-            self.personal_validators
-                .total
-                .saturating_add(u64::from(delta as u8))
-        } else {
-            self.personal_validators
-                .total
-                .saturating_sub(u64::from(delta.unsigned_abs()))
+    /// Shows the chain's committed split as whole percentages, unless an edit is still waiting on it.
+    pub(super) fn sync_validator_draft(&mut self) {
+        let (Load::Ready(roster), Load::Ready(certified)) = (&self.personal_validators.roster, &self.certified) else {
+            return;
         };
-        self.personal_validators.update = None;
-        self.personal_validators.dirty = true;
+        let parts = |machine: MachineId| {
+            roster
+                .validators
+                .iter()
+                .find(|weight| weight.machine == machine)
+                .map_or(0, |weight| u128::from(weight.parts))
+        };
+        let sum: u128 = certified
+            .bindings
+            .iter()
+            .map(|binding| parts(binding.body.machine))
+            .sum();
+        let mut chain: Vec<(MachineId, u32)> = certified
+            .bindings
+            .iter()
+            .map(|binding| {
+                let machine = binding.body.machine;
+                (machine, (parts(machine) * 100).checked_div(sum).unwrap_or(0) as u32)
+            })
+            .collect();
+        // Rounding goes to the largest share. With no split committed, this machine validates alone.
+        let remainder = 100_u32.saturating_sub(chain.iter().map(|(_, share)| share).sum());
+        let holder = if sum == 0 {
+            chain
+                .iter()
+                .position(|(machine, _)| {
+                    self.local
+                        .as_ref()
+                        .is_some_and(|(local, _)| *local == full_hex(&machine.0))
+                })
+                .unwrap_or(0)
+        } else {
+            (0..chain.len())
+                .max_by_key(|index| chain[*index].1)
+                .unwrap_or(0)
+        };
+        if let Some((_, share)) = chain.get_mut(holder) {
+            *share += remainder;
+        }
+        let state = &mut self.personal_validators;
+        if !state.dirty || chain == state.draft {
+            state.draft = chain.clone();
+            state.committed = chain;
+            state.dirty = false;
+        }
+    }
+
+    /// Moves power between the two machines either side of one divider; `fraction` is its place along the bar.
+    fn move_validator_boundary(&mut self, index: usize, fraction: f32, cx: &mut Context<Self>) {
+        let state = &mut self.personal_validators;
+        if index + 1 >= state.draft.len() {
+            return;
+        }
+        let before: u32 = state.draft[..index].iter().map(|(_, share)| share).sum();
+        let pair = state.draft[index].1 + state.draft[index + 1].1;
+        let target = ((fraction.clamp(0.0, 1.0) * 100.0).round() as u32).clamp(before, before + pair);
+        let share = target - before;
+        if state.draft[index].1 == share {
+            return;
+        }
+        state.draft[index].1 = share;
+        state.draft[index + 1].1 = pair - share;
+        state.update = None;
+        state.failed = false;
+        state.dirty = true;
         cx.notify();
     }
 
-    pub(super) fn apply_personal_validators(&mut self, cx: &mut Context<Self>) {
+    fn apply_personal_validators(&mut self, cx: &mut Context<Self>) {
         let root_unlocked = matches!(
             &self.root,
             Load::Ready(RootSnapshot {
@@ -222,7 +230,6 @@ impl MachineIdentity {
         );
         if self.personal_validators.busy
             || !root_unlocked
-            || (self.personal_validators.draft.is_empty() && self.personal_validators.total != 0)
             || !matches!(
                 &self.personal_validators.chain,
                 Load::Ready(PersonalChainState::Hosted { .. })
@@ -233,11 +240,16 @@ impl MachineIdentity {
         self.personal_validators.busy = true;
         self.personal_validators.failed = false;
         let generation = self.personal_validators.generation;
-        let machines = self.personal_validators.draft.clone();
-        let total = self.personal_validators.total;
+        let draft = self.personal_validators.draft.clone();
+        // Shares are whole percentages of a total of 100, so each machine's weight is its share.
+        let machines = draft
+            .iter()
+            .copied()
+            .filter(|(_, share)| *share > 0)
+            .collect();
         let requests = self.domains.requests.clone();
         let task = self.domains.runtime.spawn(async move {
-            dispatch_set_personal_validators(&requests, SetPersonalValidatorsInput { machines, total }).await
+            dispatch_set_personal_validators(&requests, SetPersonalValidatorsInput { machines, total: 100 }).await
         });
         cx.spawn(async move |weak, app| {
             let result = task.await;
@@ -252,11 +264,20 @@ impl MachineIdentity {
                             .store
                             .invalidate_global(GlobalUnit::PersonalChain);
                         page.personal_validators.roster = Load::Ready(output.update.roster.clone());
-                        page.personal_validators.dirty = output.update.power_status
-                            != PersonalValidatorSubmissionState::Committed
-                            || output.update.split_status != PersonalValidatorSubmissionState::Committed;
+                        let settled = |status: &PersonalValidatorSubmissionState| {
+                            matches!(
+                                status,
+                                PersonalValidatorSubmissionState::Committed
+                                    | PersonalValidatorSubmissionState::Rejected
+                            )
+                        };
+                        // An edit the chain hasn't settled keeps its place until the chain shows it.
+                        page.personal_validators.dirty =
+                            !settled(&output.update.power_status) || !settled(&output.update.split_status);
+                        page.personal_validators.committed = draft;
                         page.personal_validators.update = Some(output.update);
                         page.personal_validators.failed = false;
+                        page.sync_validator_draft();
                     }
                     _ => page.personal_validators.failed = true,
                 }
@@ -398,7 +419,7 @@ impl MachineIdentity {
                             .items_center()
                             .justify_between()
                             .gap(px(8.0))
-                            .child(labels::machine(&full_hex(&key.0)))
+                            .child(self.machine_name(&key.0))
                             .child(
                                 Button::new(("myself-personal-creator", index))
                                     .text()
@@ -421,7 +442,7 @@ impl MachineIdentity {
 
         match &state.roster {
             Load::Loading => panel = panel.child(profile_labels::LOADING),
-            Load::Failed if matches!(&state.chain, Load::Ready(PersonalChainState::Hosted { .. })) => {
+            Load::Failed if chain_hosted => {
                 panel = panel.child(validator_read_failure(
                     "workshop-validator-roster-retry",
                     labels::ROSTER_UNAVAILABLE,
@@ -429,130 +450,118 @@ impl MachineIdentity {
                 ));
             }
             Load::Failed => {}
-            Load::Ready(roster) => {
-                panel = panel.child(labels::total(state.total));
-                panel = panel.child(
+            Load::Ready(_) if state.draft.is_empty() => {
+                panel = panel.child(match &self.certified {
+                    Load::Failed => labels::ROSTER_UNAVAILABLE,
+                    _ => labels::NO_CERTIFIED_MACHINES,
+                });
+            }
+            Load::Ready(_) => {
+                let theme = cx.theme();
+                let muted = theme.muted_foreground;
+                let (track, thumb, focused) = (theme.border, theme.foreground, theme.blue);
+                let palette = [
+                    theme.blue,
+                    theme.green,
+                    theme.magenta,
+                    theme.yellow,
+                    theme.cyan,
+                    theme.red,
+                ];
+                let color = |index: usize| palette[index % palette.len()];
+                let mut legend = div().flex().flex_wrap().items_center().gap(px(20.0));
+                let mut bar = div()
+                    .id("validator-power")
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(14.0))
+                    .flex()
+                    .rounded(px(4.0))
+                    .bg(track);
+                for (index, (machine, share)) in state.draft.iter().enumerate() {
+                    legend = legend.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().size(px(10.0)).rounded_full().bg(color(index)))
+                            .child(self.machine_name(&machine.0))
+                            .child(div().text_color(muted).child(labels::share(*share))),
+                    );
+                    bar = bar.child(
+                        div()
+                            .h_full()
+                            .w(relative(*share as f32 / 100.0))
+                            .bg(color(index)),
+                    );
+                }
+                if can_edit && !state.busy {
+                    let mut boundary = 0;
+                    for (index, (_, share)) in state.draft.iter().enumerate().take(state.draft.len() - 1) {
+                        boundary += share;
+                        bar = bar.child(
+                            div()
+                                .id(("validator-power-handle", index))
+                                .absolute()
+                                .top(px(-5.0))
+                                .left(relative(boundary as f32 / 100.0))
+                                .ml(px(-5.0))
+                                .w(px(10.0))
+                                .h(px(24.0))
+                                .rounded(px(3.0))
+                                .bg(thumb)
+                                .cursor_col_resize()
+                                .focusable()
+                                .tab_index(0)
+                                .focus(move |style| style.bg(focused))
+                                .on_key_down(cx.listener(move |page, event: &KeyDownEvent, _, cx| {
+                                    let step = match event.keystroke.key.as_str() {
+                                        "left" => -1.0,
+                                        "right" => 1.0,
+                                        _ => return,
+                                    };
+                                    page.move_validator_boundary(index, (boundary as f32 + step) / 100.0, cx);
+                                    cx.stop_propagation();
+                                }))
+                                .on_drag(PowerHandle(index), |handle, _, _, cx| cx.new(|_| handle.clone())),
+                        );
+                    }
+                    bar = bar.on_drag_move(cx.listener(|page, event: &DragMoveEvent<PowerHandle>, _, cx| {
+                        let index = event.drag(cx).0;
+                        let fraction = (event.event.position.x - event.bounds.origin.x) / event.bounds.size.width;
+                        page.move_validator_boundary(index, fraction, cx);
+                    }));
+                }
+                let changed = state.draft != state.committed;
+                panel = panel.child(div().flex().py(px(6.0)).child(bar)).child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            Button::new("myself-validator-total-down")
-                                .text()
-                                .label(labels::DECREASE)
-                                .accessibility_label(labels::DECREASE_TOTAL)
-                                .disabled(!can_edit || state.busy || state.total == 0)
-                                .on_click(cx.listener(|page, _, _, cx| page.adjust_validator_total(-1, cx))),
-                        )
-                        .child(
-                            Button::new("myself-validator-total-up")
-                                .text()
-                                .label(labels::INCREASE)
-                                .accessibility_label(labels::INCREASE_TOTAL)
-                                .disabled(!can_edit || state.busy)
-                                .on_click(cx.listener(|page, _, _, cx| page.adjust_validator_total(1, cx))),
-                        ),
-                );
-                let certified = match &self.certified {
-                    Load::Ready(certified) => Some(&certified.bindings),
-                    _ => None,
-                };
-                if let Some(certified) = certified {
-                    if certified.is_empty() {
-                        panel = panel.child(labels::NO_CERTIFIED_MACHINES);
-                    }
-                    for (index, binding) in certified.iter().enumerate() {
-                        let key = binding.body.machine_key;
-                        let machine = binding.body.machine;
-                        let allocation = state.draft.iter().find(|(id, _)| *id == machine);
-                        let effective = roster
-                            .validators
-                            .iter()
-                            .find(|weight| weight.machine == machine)
-                            .map_or(0, |weight| weight.effective_weight);
-                        let mut row = div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(labels::machine(&full_hex(&key.0)))
-                            .child(labels::effective_weight(effective));
-                        if let Some(weight) = roster
-                            .validators
-                            .iter()
-                            .find(|weight| weight.machine == machine)
-                        {
-                            row = row.child(validator_status(&weight.state));
-                        }
-                        if let Some((_, parts)) = allocation {
-                            row = row
-                                .child(labels::parts(u64::from(*parts)))
-                                .child(
-                                    Button::new(("myself-validator-parts-down", index))
-                                        .text()
-                                        .label(labels::DECREASE)
-                                        .accessibility_label(labels::DECREASE_PARTS)
-                                        .disabled(!can_edit || state.busy || *parts <= 1)
-                                        .on_click(cx.listener(move |page, _, _, cx| {
-                                            page.adjust_validator_parts(machine, -1, cx)
-                                        })),
-                                )
-                                .child(
-                                    Button::new(("myself-validator-parts-up", index))
-                                        .text()
-                                        .label(labels::INCREASE)
-                                        .accessibility_label(labels::INCREASE_PARTS)
-                                        .disabled(!can_edit || state.busy)
-                                        .on_click(cx.listener(move |page, _, _, cx| {
-                                            page.adjust_validator_parts(machine, 1, cx)
-                                        })),
-                                )
-                                .child(
-                                    Button::new(("myself-validator-remove", index))
-                                        .text()
-                                        .label(labels::REMOVE)
-                                        .disabled(!can_edit || state.busy)
-                                        .on_click(
-                                            cx.listener(move |page, _, _, cx| page.remove_validator(machine, cx)),
-                                        ),
-                                );
-                        } else {
-                            row = row.child(
-                                Button::new(("myself-validator-add", index))
-                                    .text()
-                                    .label(labels::ADD)
-                                    .disabled(!can_edit || state.busy)
-                                    .on_click(cx.listener(move |page, _, _, cx| page.add_validator(machine, cx))),
-                            );
-                        }
-                        panel = panel.child(row);
-                    }
-                } else {
-                    panel = panel.child(labels::ROSTER_UNAVAILABLE);
-                }
-                if state.draft.is_empty() {
-                    panel = panel.child(labels::NO_VALIDATORS);
-                }
-                panel = panel.child(
-                    Button::new("myself-apply-personal-validators")
-                        .label(labels::APPLY)
-                        .disabled(state.busy || (state.draft.is_empty() && state.total != 0) || !can_edit)
-                        .on_click(cx.listener(|page, _, _, cx| page.apply_personal_validators(cx))),
+                        .justify_between()
+                        .gap(px(16.0))
+                        .min_h(px(28.0))
+                        .child(legend)
+                        .when(changed && can_edit, |row| {
+                            row.child(
+                                div().flex_shrink_0().child(
+                                    Button::new("myself-apply-personal-validators")
+                                        .primary()
+                                        .small()
+                                        .label(labels::APPLY)
+                                        .disabled(state.busy)
+                                        .on_click(cx.listener(|page, _, _, cx| page.apply_personal_validators(cx))),
+                                ),
+                            )
+                        }),
                 );
                 if let Some(update) = &state.update {
-                    panel = panel
-                        .child(labels::submission_status(
-                            labels::POWER_RECORD,
-                            validator_status(&update.power_status),
-                        ))
-                        .child(labels::submission_status(
-                            labels::SPLIT_RECORD,
-                            validator_status(&update.split_status),
-                        ));
                     if update.power_status == PersonalValidatorSubmissionState::Rejected
                         || update.split_status == PersonalValidatorSubmissionState::Rejected
                     {
                         panel = panel.child(labels::REJECTED);
+                    } else if state.dirty {
+                        panel = panel.child(div().text_color(muted).child(labels::PENDING));
                     }
                 }
                 if state.failed {
@@ -561,6 +570,16 @@ impl MachineIdentity {
             }
         }
         panel
+    }
+}
+
+/// The divider between two machines' shares while it is dragged; it draws nothing of its own.
+#[derive(Clone)]
+struct PowerHandle(usize);
+
+impl Render for PowerHandle {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
     }
 }
 
@@ -576,13 +595,4 @@ fn validator_read_failure(id: &'static str, message: &'static str, cx: &mut Cont
                     .invalidate_global(GlobalUnit::PersonalChain)
             })),
     )
-}
-
-fn validator_status(status: &PersonalValidatorSubmissionState) -> &'static str {
-    match status {
-        PersonalValidatorSubmissionState::Absent => labels::ABSENT,
-        PersonalValidatorSubmissionState::Admitted => labels::ADMITTED,
-        PersonalValidatorSubmissionState::Committed => labels::COMMITTED,
-        PersonalValidatorSubmissionState::Rejected => labels::REJECTED,
-    }
 }

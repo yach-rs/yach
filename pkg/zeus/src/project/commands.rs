@@ -235,7 +235,7 @@ impl Render for TaskChooser {
                 body = body.child(machine_labels::NO_PEERS);
             }
             for (index, machine) in self.machines.iter().cloned().enumerate() {
-                let label = machine_labels::peer_label(&machine.to_string());
+                let label = self.domains.machine_name(&machine.to_string());
                 body = body.child(
                     Button::new(("task-machine", index))
                         .label(label)

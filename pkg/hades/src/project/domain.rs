@@ -1,4 +1,4 @@
-use aves::auth::{AuthProjection};
+use aves::auth::AuthProjection;
 use aves::bus::{BusRpcContext, EventBus};
 use aves::runtime::{
     ConstructionFacade, DomainCallbacks, DomainDescriptorFactory, DomainFuture, dispatch_lifecycle_request,
@@ -178,13 +178,11 @@ pub(super) fn authorize_project_request(
         encryption_key,
         ..
     } = payload
-    {
-        if requester != &projection.issuer
+        && (requester != &projection.issuer
             || &machine_key.0 != projection.issuer.public_key().as_bytes()
-            || encryption_key != machine_key
-        {
-            return Err(ProjectError::PeerIdentityMismatch);
-        }
+            || encryption_key != machine_key)
+    {
+        return Err(ProjectError::PeerIdentityMismatch);
     }
     if let ProjectRequestPayload::FetchRepositoryPack { requester, .. }
     | ProjectRequestPayload::AuthorizeBuildRun { requester, .. }

@@ -1,21 +1,23 @@
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    Context, Entity, EventEmitter, IntoElement, ObjectFit, Render, Subscription, Task, WeakEntity, Window, div, img, px,
+    Context, Entity, EventEmitter, Focusable, IntoElement, ObjectFit, Render, Subscription, Task, WeakEntity, Window,
+    div, img, px,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName,
+    ActiveTheme as _, Disableable as _, IconName,
     button::ButtonVariants as _,
     input::{Input, InputState},
 };
-use zeroize::Zeroizing;
 use tokio::{
     runtime::Handle,
     sync::{broadcast, oneshot, watch::Receiver},
 };
+use zeroize::Zeroizing;
 
 use aves::auth::{AuthBroadcast, AuthSudoService, MachineIssuerId, PairingInvitation};
 use aves::bus::{BusSudoService, SetPeerConnectivityInput};
@@ -33,6 +35,7 @@ use crate::components::{
     qr_code,
 };
 use crate::labels::identity as identity_labels;
+use crate::settings::store::save_machine_name;
 use hades::enclave::{
     AddFidoMechanismInput, CreateRootInput, EnclaveManagementService, ProbeSecurityKeyInput, ReadRootStateInput,
     RootStatus, SecretString, SecurityKeyStatus,
@@ -44,8 +47,6 @@ use hades::project::{
 use hades::user::BillScene;
 use hades::utils::events::YachBroadcast;
 use {crate::components::Button, crate::components::WindowExt as _, crate::labels::machines as labels};
-
-const MOBILE_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><path fill="currentColor" d="M176 16H80a24 24 0 0 0-24 24v176a24 24 0 0 0 24 24h96a24 24 0 0 0 24-24V40a24 24 0 0 0-24-24Zm8 200a8 8 0 0 1-8 8H80a8 8 0 0 1-8-8V40a8 8 0 0 1 8-8h96a8 8 0 0 1 8 8Zm-44-20a12 12 0 1 1-12-12 12 12 0 0 1 12 12Z"/></svg>"#;
 
 enum PairState {
     Idle,
@@ -103,13 +104,16 @@ pub(super) struct MachinesView {
     project: Arc<dyn ProjectSudoService>,
     pairing: PairState,
     removing_machine: bool,
+    /// One name field per paired machine, by its key.
+    name_inputs: HashMap<String, Entity<InputState>>,
+    name_error: Option<String>,
     celebrated_peer: Option<MachineIssuerId>,
     previous_proof: Option<PeerProof>,
     peer_proof: Receiver<Option<PeerProof>>,
     removals: Vec<RemovalStatus>,
     invite_allowed: bool,
-    /// The root's state in words, from the same read that decides `invite_allowed`.
-    protection: &'static str,
+    /// What the root needs, from the same read that decides `invite_allowed`; nothing when it is protected.
+    protection: Option<&'static str>,
     /// Whether the last root read found no root on this machine; offers Generate identity root.
     rootless: bool,
     invite_generation: u64,
@@ -139,14 +143,20 @@ impl MachinesView {
             loop {
                 match broadcasts.recv().await {
                     Ok(YachBroadcast::Auth(AuthBroadcast::PairingCandidateAdded { invitation, peer })) => {
-                        if weak.update(app, |view, cx| {
-                            if matches!(&view.pairing, PairState::Invitation { invitation: shown, .. }
+                        if weak
+                            .update(app, |view, cx| {
+                                if matches!(&view.pairing, PairState::Invitation { invitation: shown, .. }
                                 if shown.fingerprint() == invitation)
-                            {
-                                view.pairing = PairState::Candidate { peer, require_root: true };
-                                cx.notify();
-                            }
-                        }).is_err() {
+                                {
+                                    view.pairing = PairState::Candidate {
+                                        peer,
+                                        require_root: true,
+                                    };
+                                    cx.notify();
+                                }
+                            })
+                            .is_err()
+                        {
                             break;
                         }
                     }
@@ -202,12 +212,14 @@ impl MachinesView {
             project,
             pairing: PairState::Idle,
             removing_machine: false,
+            name_inputs: HashMap::new(),
+            name_error: None,
             celebrated_peer: None,
             previous_proof: None,
             peer_proof,
             removals: Vec::new(),
             invite_allowed: false,
-            protection: labels::PROTECTION_UNKNOWN,
+            protection: Some(labels::PROTECTION_UNKNOWN),
             rootless: false,
             invite_generation: 0,
             load_generation: 0,
@@ -305,10 +317,7 @@ impl MachinesView {
                     .await
                     .map_err(|e| e.to_string())?
                     .invitation;
-                Ok(PairState::Invitation {
-                    invitation,
-                    expires,
-                })
+                Ok(PairState::Invitation { invitation, expires })
             },
             cx,
         );
@@ -335,7 +344,10 @@ impl MachinesView {
                     .await
                     .map_err(|e| e.to_string())?;
                 let peer = auth
-                    .first_contact(FirstContactInput { invitation, wait_for_confirmation: false })
+                    .first_contact(FirstContactInput {
+                        invitation,
+                        wait_for_confirmation: false,
+                    })
                     .await
                     .map_err(|e| e.to_string())?
                     .peer;
@@ -431,20 +443,20 @@ impl MachinesView {
         let task = self.runtime.spawn(async move {
             match stored_root_state(&domains).await {
                 Ok((status, mechanisms)) => match status {
-                    RootStatus::Unlocked { .. } if !mechanisms.is_empty() => (true, labels::PROTECTED, false),
+                    RootStatus::Unlocked { .. } if !mechanisms.is_empty() => (true, None, false),
                     RootStatus::Unlocked { .. } | RootStatus::Plaintext { .. } => {
-                        (false, labels::PLAINTEXT_ROOT_GUIDANCE, false)
+                        (false, Some(labels::PLAINTEXT_ROOT_GUIDANCE), false)
                     }
-                    RootStatus::Locked { .. } => (false, labels::ROOT_LOCKED, false),
-                    RootStatus::Rootless => (false, labels::ROOTLESS, true),
+                    RootStatus::Locked { .. } => (false, Some(labels::ROOT_LOCKED), false),
+                    RootStatus::Rootless => (false, Some(labels::ROOTLESS), true),
                 },
-                Err(_) => (false, labels::PROTECTION_UNKNOWN, false),
+                Err(_) => (false, Some(labels::PROTECTION_UNKNOWN), false),
             }
         });
         cx.spawn(async move |weak, cx| {
             let (allowed, protection, rootless) =
                 task.await
-                    .unwrap_or((false, labels::PROTECTION_UNKNOWN, false));
+                    .unwrap_or((false, Some(labels::PROTECTION_UNKNOWN), false));
             let _ = weak.update(cx, |view, cx| {
                 if view.invite_generation == generation {
                     view.invite_allowed = allowed;
@@ -509,7 +521,9 @@ impl MachinesView {
                 let removals = domains
                     .store
                     .query_global(GlobalUnit::Machine, "removals", |_| async move {
-                        project.list_machine_removals(ListMachineRemovalsInput {}).await
+                        project
+                            .list_machine_removals(ListMachineRemovalsInput {})
+                            .await
                     })
                     .await
                     .map_err(|error| error.to_string())?
@@ -555,7 +569,33 @@ impl MachinesView {
         );
     }
 
-    fn render_peers(&mut self, status: &MachineStatus, cx: &mut Context<Self>) -> gpui::Div {
+    /// Saves the name the user gave a paired machine; the rest of Yach shows it in place of the key.
+    fn name_machine(&mut self, key: String, name: String, cx: &mut Context<Self>) {
+        let edited = key.clone();
+        let requests = self.domains.requests.clone();
+        let task = self.runtime.spawn(async move {
+            save_machine_name(&requests, &key, &name)
+                .await
+                .map_err(|error| error.to_string())
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |view, cx| {
+                view.name_error = match result {
+                    Ok(Ok(())) => {
+                        view.name_inputs.remove(&edited);
+                        None
+                    }
+                    Ok(Err(error)) => Some(labels::rename_failed(&error)),
+                    Err(_) => Some(labels::OPERATION_INTERRUPTED.to_owned()),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_peers(&mut self, status: &MachineStatus, _window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let peers = &status.peers.admitted_remote_machines;
         let mut list = div().w_full().flex().flex_col().gap(px(8.0));
         if peers.is_empty() {
@@ -563,15 +603,61 @@ impl MachinesView {
         } else {
             for (index, key) in peers.iter().enumerate() {
                 let issuer = key.parse::<MachineIssuerId>().ok();
+                let given = self
+                    .domains
+                    .machine_names
+                    .borrow()
+                    .name(key)
+                    .map(str::to_owned);
+                let field = self.name_inputs.get(key).cloned();
+                let named = key.clone();
+                let identity = if let Some(input) = &field {
+                    Input::new(input)
+                        .aria_label(labels::NAME)
+                        .w(px(220.0))
+                        .into_any_element()
+                } else {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(mono_text(given.clone().unwrap_or_else(|| key.to_uppercase())))
+                        .into_any_element()
+                };
                 list = list.child(
                     div()
                         .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(div().min_w_0().truncate().child(mono_text(key.clone())))
-                        .child(action(
+                        .items_center()
+                        .gap_2()
+                        .child(identity)
+                        .child(
+                            Button::new(("settings-machines-name", index))
+                                .outline()
+                                .label(if field.is_some() {
+                                    labels::SAVE_NAME
+                                } else {
+                                    labels::RENAME
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if let Some(field) = &field {
+                                        let name = field.read(cx).value().trim().to_owned();
+                                        this.name_machine(named.clone(), name, cx);
+                                    } else {
+                                        let input = cx.new(|cx| {
+                                            let mut state = InputState::new(window, cx).placeholder(labels::PEER_NAME);
+                                            if let Some(name) = &given {
+                                                state.set_value(name.clone(), window, cx);
+                                            }
+                                            state
+                                        });
+                                        window.focus(&input.read(cx).focus_handle(cx), cx);
+                                        this.name_inputs.insert(named.clone(), input);
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(
                             Button::new(("settings-machines-remove", index))
-                                .text()
+                                .outline()
                                 .label(labels::REMOVE)
                                 .disabled(issuer.is_none())
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -579,7 +665,7 @@ impl MachinesView {
                                         this.remove_machine(issuer.clone(), cx);
                                     }
                                 })),
-                        )),
+                        ),
                 );
             }
         }
@@ -587,7 +673,7 @@ impl MachinesView {
             let mut row = div()
                 .flex()
                 .flex_col()
-                .child(removal.machine_id.clone())
+                .child(mono_text(removal.machine_id.to_uppercase()))
                 .child(if removal.state == "removed" {
                     labels::REMOVED
                 } else {
@@ -596,7 +682,7 @@ impl MachinesView {
             if !removal.pending_peers.is_empty() {
                 row = row.child(labels::PENDING_PEERS);
                 for peer in &removal.pending_peers {
-                    row = row.child(peer.clone());
+                    row = row.child(mono_text(peer.to_uppercase()));
                 }
             }
             list = list.child(row);
@@ -618,7 +704,8 @@ impl MachinesView {
                     list.child(identity_labels::REMOVAL_ROTATION_UNAVAILABLE)
                 });
         }
-        list.child(hint(labels::REMOVAL_WARNING, cx))
+        list.children(self.name_error.clone().map(|error| hint(error, cx)))
+            .child(self.render_pairing(cx))
     }
 
     fn open_pairing(&mut self, title: &'static str, incoming: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -638,7 +725,9 @@ impl MachinesView {
             self.invite(cx);
         }
         window.open_dialog(cx, move |dialog_box, window, _| {
-            dialog_box.title(title).centered()
+            dialog_box
+                .title(title)
+                .centered()
                 .w((window.viewport_size().width - px(48.0)).min(px(460.0)))
                 .child(dialog.clone())
         });
@@ -646,37 +735,31 @@ impl MachinesView {
 
     fn render_pairing(&self, cx: &mut Context<Self>) -> gpui::Div {
         let busy = matches!(self.pairing, PairState::Busy);
-        let mut panel = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(
-                div().flex().items_center().gap_2()
-                    .child(
-                        Button::new("settings-machines-pair")
-                            .outline()
-                            .icon(IconName::Cpu)
-                            .label(labels::PAIR)
-                            .disabled(busy || !self.invite_allowed)
-                            .on_click(cx.listener(|this, _, window, cx| this.open_pairing(labels::PAIR, false, window, cx))),
-                    )
-                    .child(
-                        Button::new("settings-machines-pair-mobile")
-                            .outline()
-                            .icon(Icon::default().data(MOBILE_ICON))
-                            .label(labels::PAIR_MOBILE)
-                            .disabled(busy || !self.invite_allowed)
-                            .on_click(cx.listener(|this, _, window, cx| this.open_pairing(labels::PAIR_MOBILE, false, window, cx))),
-                    )
-                    .child(
-                        Button::new("settings-machines-accept")
-                            .outline()
-                            .label(labels::ACCEPT)
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, window, cx| this.open_pairing(labels::ACCEPT, true, window, cx))),
-                    ),
-            );
+        let mut panel = div().w_full().flex().flex_col().gap(px(8.0)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    Button::new("settings-machines-pair")
+                        .outline()
+                        .icon(IconName::Cpu)
+                        .label(labels::PAIR)
+                        .disabled(busy || !self.invite_allowed)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_pairing(labels::PAIR, false, window, cx)),
+                        ),
+                )
+                .child(
+                    Button::new("settings-machines-accept")
+                        .outline()
+                        .label(labels::ACCEPT)
+                        .disabled(busy)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_pairing(labels::ACCEPT, true, window, cx)),
+                        ),
+                ),
+        );
         if self.removing_machine {
             panel = match &self.pairing {
                 PairState::Busy => panel.child(layout::loading_line(labels::PAIRING_BUSY, cx)),
@@ -698,7 +781,9 @@ struct PairingDialog {
 impl Render for PairingDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = div().w_full().flex().flex_col().gap_3();
-        let Some(owner) = self.owner.upgrade() else { return panel; };
+        let Some(owner) = self.owner.upgrade() else {
+            return panel;
+        };
         let view = owner.read(cx);
         let panel = match &view.pairing {
             PairState::Idle => panel,
@@ -721,7 +806,7 @@ impl Render for PairingDialog {
                                     .flex()
                                     .flex_col()
                                     .child(labels::MOBILE_CONNECTED)
-                                    .child(peer.to_string()),
+                                    .child(mono_text(peer.to_string().to_uppercase())),
                             ),
                     )
                 } else {
@@ -737,7 +822,9 @@ impl Render for PairingDialog {
                         .text()
                         .label(labels::RETRY)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let _ = this.owner.update(cx, |view, cx| view.retry_adoption(peer.clone(), cx));
+                            let _ = this
+                                .owner
+                                .update(cx, |view, cx| view.retry_adoption(peer.clone(), cx));
                         })),
                 )
             }
@@ -753,7 +840,9 @@ impl Render for PairingDialog {
                         .text()
                         .label(labels::RETRY)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let _ = this.owner.update(cx, |view, cx| view.trust(peer.clone(), require_root, cx));
+                            let _ = this
+                                .owner
+                                .update(cx, |view, cx| view.trust(peer.clone(), require_root, cx));
                         })),
                 )
             }
@@ -769,8 +858,12 @@ impl Render for PairingDialog {
                     .child(visual)
                     .child(hint(labels::INVITATION_SECRET_WARNING, cx))
                     .child(
-                        Button::new("pairing-copy-invitation").outline().label(labels::COPY_INVITATION)
-                            .on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()))),
+                        Button::new("pairing-copy-invitation")
+                            .outline()
+                            .label(labels::COPY_INVITATION)
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()))
+                            }),
                     )
             }
             PairState::Candidate { peer, require_root } => {
@@ -785,39 +878,61 @@ impl Render for PairingDialog {
                         .border_color(cx.theme().border)
                         .pt_3()
                         .child(
-                            div().flex_1().min_w_0().flex().flex_col().gap_1()
-                                .child(if require_root { labels::INVITATION_ACCEPTED } else { labels::AUTHENTICATED_PEER })
-                                .child(div().text_color(cx.theme().muted_foreground).child(mono_text(peer.to_string()))),
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(if require_root {
+                                    labels::INVITATION_ACCEPTED
+                                } else {
+                                    labels::AUTHENTICATED_PEER
+                                })
+                                .child(
+                                    div()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(mono_text(peer.to_string().to_uppercase())),
+                                ),
                         )
-                        .child(div().flex_shrink_0().child(
-                            Button::new("settings-machines-confirm-trust")
-                                .primary()
-                                .label(labels::CONFIRM_TRUST)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let _ = this.owner.update(cx, |view, cx| view.trust(peer.clone(), require_root, cx));
-                                })),
-                        )),
+                        .child(
+                            div().flex_shrink_0().child(
+                                Button::new("settings-machines-confirm-trust")
+                                    .primary()
+                                    .label(labels::CONFIRM_TRUST)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let _ = this
+                                            .owner
+                                            .update(cx, |view, cx| view.trust(peer.clone(), require_root, cx));
+                                    })),
+                            ),
+                        ),
                 )
             }
         };
         if let Some(input) = self.invitation.clone()
             && matches!(owner.read(cx).pairing, PairState::Idle | PairState::Failed(_))
         {
-            return panel.child(hint(labels::ACCEPT_WARNING, cx))
+            return panel
+                .child(hint(labels::ACCEPT_WARNING, cx))
                 .child(Input::new(&input).aria_label(labels::INVITATION))
-                .child(action(Button::new("pairing-accept-code").primary().label(labels::ACCEPT)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let text = input.read(cx).value().to_string();
-                        input.update(cx, |state, cx| state.set_value(String::new(), window, cx));
-                        let _ = this.owner.update(cx, |view, cx| view.accept(text, cx));
-                    }))));
+                .child(action(
+                    Button::new("pairing-accept-code")
+                        .primary()
+                        .label(labels::ACCEPT)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let text = input.read(cx).value().to_string();
+                            input.update(cx, |state, cx| state.set_value(String::new(), window, cx));
+                            let _ = this.owner.update(cx, |view, cx| view.accept(text, cx));
+                        })),
+                ));
         }
         panel
     }
 }
 
 impl Render for MachinesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match &self.status {
             StatusState::Loading => div()
                 .w_full()
@@ -838,16 +953,14 @@ impl Render for MachinesView {
                 ),
             StatusState::Ready(status) => {
                 let status = status.clone();
-                let count = labels::admitted_count(status.peers.admitted_remote_machines.len());
-                let peers = self.render_peers(&status, cx);
-                let pairing = self.render_pairing(cx);
+                let peers = self.render_peers(&status, window, cx);
                 // Always shown, so the way to the identity keys stays visible once the root is protected.
                 let protection = div()
                     .w_full()
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
-                    .child(hint(self.protection, cx))
+                    .children(self.protection.map(|needed| hint(needed, cx)))
                     .when(self.rootless, |section| {
                         section.child(action(
                             Button::new("workshop-generate-root")
@@ -868,30 +981,13 @@ impl Render for MachinesView {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .child(settings_section(
-                        labels::PROTECTION,
-                        Some(labels::PROTECTION_PURPOSE.into()),
-                        protection,
-                        cx,
-                    ))
+                    .child(settings_section(labels::PROTECTION, None, protection, cx))
                     .child(
                         div()
                             .w_full()
                             .border_t_1()
                             .border_color(cx.theme().border)
-                            .child(settings_section(labels::ADMITTED_PEERS, Some(count.into()), peers, cx)),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .border_t_1()
-                            .border_color(cx.theme().border)
-                            .child(settings_section(
-                                labels::PAIR,
-                                Some(labels::SAME_USER_PAIRING_INTENT.into()),
-                                pairing,
-                                cx,
-                            )),
+                            .child(settings_section(labels::PAIRED, None, peers, cx)),
                     );
             }
         };
@@ -957,7 +1053,11 @@ impl GenerateRoot {
                 })
                 .await
         });
-        let created = async move { matches!(task.await, Ok(Ok(_))).then_some(()).ok_or(labels::GENERATE_ROOT_FAILED) };
+        let created = async move {
+            matches!(task.await, Ok(Ok(_)))
+                .then_some(())
+                .ok_or(labels::GENERATE_ROOT_FAILED)
+        };
         self.finish(created, window, cx);
     }
 
@@ -1051,7 +1151,11 @@ impl Render for GenerateRoot {
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .child(div().text_color(cx.theme().warning).child(labels::GENERATE_ROOT_WARNING))
+            .child(
+                div()
+                    .text_color(cx.theme().warning)
+                    .child(labels::GENERATE_ROOT_WARNING),
+            )
             .child(crate::components::library::segmented(
                 "generate-root-protection",
                 [labels::GENERATE_ROOT_PASSWORD, labels::GENERATE_ROOT_SECURITY_KEY].map(gpui::SharedString::from),
@@ -1087,13 +1191,15 @@ impl Render for GenerateRoot {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(div().text_color(cx.theme().danger).child(
-                            if self.key == KeyCheck::Missing {
-                                labels::GENERATE_ROOT_KEY_MISSING
-                            } else {
-                                labels::GENERATE_ROOT_KEY_NO_PIN
-                            },
-                        ))
+                        .child(
+                            div()
+                                .text_color(cx.theme().danger)
+                                .child(if self.key == KeyCheck::Missing {
+                                    labels::GENERATE_ROOT_KEY_MISSING
+                                } else {
+                                    labels::GENERATE_ROOT_KEY_NO_PIN
+                                }),
+                        )
                         .child(
                             Button::new("generate-root-recheck")
                                 .outline()
@@ -1127,9 +1233,7 @@ impl Render for GenerateRoot {
                                     || (self.fido
                                         && !matches!(
                                             self.key,
-                                            KeyCheck::Found(
-                                                SecurityKeyStatus::Ready | SecurityKeyStatus::PinRequired
-                                            )
+                                            KeyCheck::Found(SecurityKeyStatus::Ready | SecurityKeyStatus::PinRequired)
                                         )),
                             )
                             .on_click(cx.listener(|body, _, window, cx| body.submit(window, cx))),

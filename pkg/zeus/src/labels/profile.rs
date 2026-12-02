@@ -76,7 +76,6 @@ pub(crate) const ROTATE_ROOT_KEY: &str = "Rotate root key";
 
 pub(crate) mod personal_validators {
     pub const TITLE: &str = "Personal chain validators";
-    pub const PURPOSE: &str = "Choose which of your machines validate your personal chain.";
     pub const BOOTSTRAP_REQUIRED: &str = "Choose which of your certified machines creates your personal chain.";
     pub const CONFLICT: &str = "The personal-chain creator descriptor conflicts with the pinned descriptor.";
     pub const INITIALIZING: &str = "Your personal chain is initializing.";
@@ -87,67 +86,18 @@ pub(crate) mod personal_validators {
     pub const ROSTER_UNAVAILABLE: &str =
         "Yach couldn’t load your validator list. Retry before changing validator weights.";
     pub const NO_CERTIFIED_MACHINES: &str = "No certified machines are available.";
-    pub const NO_VALIDATORS: &str = "No machines are assigned as validators.";
-    pub(crate) const TOTAL: &str = "Total voting power";
-    pub(crate) const PARTS: &str = "Split parts";
-    pub(crate) const EFFECTIVE_WEIGHT: &str = "Effective weight";
-    pub const POWER_RECORD: &str = "Voting power";
-    pub const SPLIT_RECORD: &str = "Machine split";
-    pub const ADMITTED: &str = "Admitted";
-    pub const COMMITTED: &str = "Committed";
     pub const REJECTED: &str = "Rejected; the previous roster remains in force.";
-    pub const ABSENT: &str = "Not submitted";
+    pub const PENDING: &str = "Waiting for your personal chain to commit the change.";
     pub const APPLY: &str = "Apply validator changes";
-    pub const ADD: &str = "Add validator";
-    pub const REMOVE: &str = "Remove validator";
     pub const SELECT_CREATOR: &str = "Select as creator";
     pub const UPDATE_FAILED: &str = "Validator changes could not be applied.";
     pub const CREATOR_FAILED: &str = "Creator selection could not be saved.";
     pub const CREATOR_AUTHORITY_UNAVAILABLE: &str =
         "Creator selection is unavailable until root authority is reported.";
-    pub const DECREASE: &str = "−";
-    pub const INCREASE: &str = "+";
-    pub const DECREASE_TOTAL: &str = "Decrease total voting power";
-    pub const INCREASE_TOTAL: &str = "Increase total voting power";
-    pub const DECREASE_PARTS: &str = "Decrease split parts";
-    pub const INCREASE_PARTS: &str = "Increase split parts";
 
-    fn value(value: u64) -> String {
-        value.to_string()
-    }
-
-    pub fn machine(key: &str) -> String {
-        let mut label = String::from("Machine · ");
-        label.push_str(key);
-        label
-    }
-
-    pub fn effective_weight(weight: u64) -> String {
-        let mut label = String::from(EFFECTIVE_WEIGHT);
-        label.push_str(": ");
-        label.push_str(&value(weight));
-        label
-    }
-
-    pub fn parts(parts: u64) -> String {
-        let mut label = String::from(PARTS);
-        label.push_str(": ");
-        label.push_str(&value(parts));
-        label
-    }
-
-    pub fn total(total: u64) -> String {
-        let mut label = String::from(TOTAL);
-        label.push_str(": ");
-        label.push_str(&value(total));
-        label
-    }
-
-    pub fn submission_status(record: &str, status: &str) -> String {
-        let mut label = String::from(record);
-        label.push_str(": ");
-        label.push_str(status);
-        label
+    /// One machine's share of voting power.
+    pub fn share(percent: u32) -> String {
+        format!("{percent}%")
     }
 }
 
@@ -159,7 +109,6 @@ pub(crate) mod sharing_notices {
         format!("Project: {project}")
     }
     pub const TITLE: &str = "Sharing invitations";
-    pub const PURPOSE: &str = "Review invitations to shared projects and open stories shared with you.";
     pub const LOADING: &str = "Loading sharing invitations…";
     pub const RECEIPTS_LOADING: &str = "Checking local receipt state…";
     pub const RECEIPTS_UNAVAILABLE: &str = "Local receipt state is unavailable.";

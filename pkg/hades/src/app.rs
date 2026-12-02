@@ -38,10 +38,10 @@ use crate::documents::{DocumentsDomain, documents_operation_descriptors_with_roo
 use crate::enclave::{EnclaveDomain, EnclaveManagementService, LoadRootInput};
 use crate::gate::{GateDomain, GateSudoService, gate_operation_descriptors_with_root_error};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+use crate::project::ProjectError;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::project::workspace::WorkspaceError;
 use crate::project::workspace::YachWorkspaceHook;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-use crate::project::ProjectError;
 use crate::project::{
     ProjectDomain, ProjectSudoService, ensure_sonya_project, project_operation_descriptors_with_root_error,
 };

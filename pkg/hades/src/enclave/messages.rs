@@ -257,10 +257,10 @@ mod responses {
 pub use responses::{
     CertificateAnchorAdoptedOutput, CertificateAnchorReadOutput, CertificateHistoryReadOutput,
     CertifiedMachinesReadOutput, CreatorDescriptorStateReadOutput, EnclaveResponse, MachineBindingReadOutput,
-    MachineBindingSignedOutput, MachineCertificatesImportedOutput, MachineUnbindingSignedOutput, MechanismAddedOutput, SecurityKeyProbedOutput,
+    MachineBindingSignedOutput, MachineCertificatesImportedOutput, MachineUnbindingSignedOutput, MechanismAddedOutput,
     MechanismRemovedOutput, RootCreatedOutput, RootLoadedOutput, RootLockedOutput, RootRecordSignedOutput,
     RootRotatedOutput, RootStateReadOutput, RootUnlockedOutput, RotationAcceptedOutput, RotationBundleReadOutput,
-    SonyaPublicKeyReadOutput,
+    SecurityKeyProbedOutput, SonyaPublicKeyReadOutput,
 };
 
 /// Outbound-only root custody events.

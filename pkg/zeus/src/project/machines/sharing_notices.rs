@@ -1,11 +1,14 @@
 use aves::coordination::messages::{ListSharingNoticesInput, dispatch_list_sharing_notices};
 use aves::coordination::{SharingDecision, SharingNoticeKey, SharingNoticeRecord, SharingNoticeState, SharingResponse};
 use gpui::prelude::*;
-use gpui::{Context, Div, div, px};
+use gpui::{Context, Div, EventEmitter, Render, Subscription, Window, div, px};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
 
+use crate::application::shell::services::DomainServices;
+use crate::application::theme::section_heading;
 use crate::components::Button;
 use crate::components::machine_row::stored_anchor;
+use crate::components::project_store::ProjectStore;
 use crate::labels::profile::sharing_notices as labels;
 use crate::labels::project_view;
 use hades::project::{
@@ -14,13 +17,31 @@ use hades::project::{
     SharingReceiptPhase, SharingReceiptResponseState, dispatch_dismiss_received_story_notice,
     dispatch_list_received_story_notices, dispatch_list_sharing_receipts, dispatch_respond_to_sharing_invitation,
 };
+use hades::ticket::ProjectId;
 use hades::user::{PersonalChainState, ReadPersonalChainStateInput, dispatch_read_personal_chain_state};
 use hermes::GlobalUnit;
 
-use super::{Load, MachineIdentity, OpenReceivedStories};
+#[derive(Clone)]
+enum Load<T> {
+    Loading,
+    Ready(T),
+    Failed,
+}
+
+/// Asks the owner to open the stories received for a project.
+pub(crate) struct OpenReceivedStories(pub(crate) ProjectId);
+
+/// Invitations to shared projects and stories shared with the user, shown in Project sharing.
+pub(crate) struct SharingNotices {
+    domains: DomainServices,
+    sharing_notices: SharingNoticesState,
+    _watches: [Option<Subscription>; 3],
+}
+
+impl EventEmitter<OpenReceivedStories> for SharingNotices {}
 
 #[derive(Clone)]
-pub(super) struct SharingNoticesState {
+struct SharingNoticesState {
     notices: Load<Vec<SharingNoticeRecord>>,
     receipts: Load<Vec<SharingReceipt>>,
     stories: Load<Vec<ReceivedStoryNotice>>,
@@ -37,7 +58,7 @@ enum SharingActionFailure {
 }
 
 impl SharingNoticesState {
-    pub(super) fn new() -> Self {
+    fn new() -> Self {
         Self {
             notices: Load::Loading,
             receipts: Load::Loading,
@@ -49,8 +70,19 @@ impl SharingNoticesState {
     }
 }
 
-impl MachineIdentity {
-    pub(crate) fn refresh_sharing_notices(&mut self, cx: &mut Context<Self>) {
+impl SharingNotices {
+    pub(super) fn new(domains: DomainServices, cx: &mut Context<Self>) -> Self {
+        let mut view = Self {
+            domains,
+            sharing_notices: SharingNoticesState::new(),
+            _watches: [GlobalUnit::Enclave, GlobalUnit::PersonalChain, GlobalUnit::Sharing]
+                .map(|unit| ProjectStore::watch_global(unit, cx, Self::refresh_sharing_notices)),
+        };
+        view.refresh_sharing_notices(cx);
+        view
+    }
+
+    fn refresh_sharing_notices(&mut self, cx: &mut Context<Self>) {
         self.sharing_notices.generation = self.sharing_notices.generation.wrapping_add(1);
         let generation = self.sharing_notices.generation;
         // Keep what is shown until the store answers, so a change never flashes the section back to loading.
@@ -215,7 +247,7 @@ impl MachineIdentity {
         cx.notify();
     }
 
-    pub(super) fn render_sharing_notices(&mut self, cx: &mut Context<Self>) -> Div {
+    fn render_sharing_notices(&mut self, cx: &mut Context<Self>) -> Div {
         let mut panel = div().w_full().flex().flex_col().gap(px(12.0));
         match &self.sharing_notices.notices {
             Load::Loading => panel = panel.child(labels::LOADING),
@@ -363,7 +395,9 @@ impl MachineIdentity {
             .border_t_1()
             .border_color(cx.theme().border)
             .pt(px(12.0))
-            .child(labels::invitation(&project_view::key_hex(&key.invitation.0)))
+            .child(labels::invitation(
+                &project_view::key_hex(&key.invitation.0).to_uppercase(),
+            ))
             .child(state)
             .child(revision_label)
             .child(
@@ -371,7 +405,7 @@ impl MachineIdentity {
                     .signer
                     .as_ref()
                     .map_or(labels::SIGNER_UNAVAILABLE.to_owned(), |signer| {
-                        labels::signed_by(&signer.to_string())
+                        labels::signed_by(&signer.to_string().to_uppercase())
                     }),
             )
             .child(match phase {
@@ -454,14 +488,16 @@ impl MachineIdentity {
             .border_t_1()
             .border_color(cx.theme().border)
             .pt(px(12.0))
-            .child(labels::invitation(&project_view::key_hex(&receipt.key.invitation.0)))
+            .child(labels::invitation(
+                &project_view::key_hex(&receipt.key.invitation.0).to_uppercase(),
+            ))
             .child(labels::revision(receipt.revision))
             .child(
                 receipt
                     .signer
                     .as_ref()
                     .map_or(labels::SIGNER_UNAVAILABLE.to_owned(), |signer| {
-                        labels::signed_by(&signer.to_string())
+                        labels::signed_by(&signer.to_string().to_uppercase())
                     }),
             )
             .child(phase)
@@ -480,5 +516,21 @@ impl MachineIdentity {
             row = row.child(labels::CONSENSUS_PENDING);
         }
         row
+    }
+}
+
+impl Render for SharingNotices {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let notices = self.render_sharing_notices(cx);
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .pt_3()
+            .child(section_heading(labels::TITLE))
+            .child(notices)
     }
 }

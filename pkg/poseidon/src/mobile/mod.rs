@@ -133,7 +133,6 @@ impl MobileSession {
         }
         Ok(())
     }
-
 }
 
 fn run(context: Context) -> Result<(), PlatformError> {

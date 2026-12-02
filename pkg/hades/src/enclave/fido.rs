@@ -277,7 +277,11 @@ pub(super) async fn probe() -> Result<super::types::SecurityKeyStatus, FidoError
     run_blocking(|| {
         let device = open_device()?;
         require_hmac_secret(&device)?;
-        let option = |option| device.enable_info_option(&option).map_err(|_| FidoError::CapabilityCheck);
+        let option = |option| {
+            device
+                .enable_info_option(&option)
+                .map_err(|_| FidoError::CapabilityCheck)
+        };
         Ok(match (option(InfoOption::Uv)?, option(InfoOption::ClientPin)?) {
             (Some(true), _) => SecurityKeyStatus::Ready,
             (_, Some(true)) => SecurityKeyStatus::PinRequired,

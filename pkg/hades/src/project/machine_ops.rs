@@ -199,7 +199,10 @@ impl Actor {
         connection
             .execute(COMPLETE_PAIRING_GRANT_SQL, (id.as_str(), value))
             .await?;
-        let _ = self.broadcasts.send(ProjectBroadcast::MachineTrustConfirmed).await;
+        let _ = self
+            .broadcasts
+            .send(ProjectBroadcast::MachineTrustConfirmed)
+            .await;
         Ok(ProjectResponse::ConnectionConfirmed)
     }
 

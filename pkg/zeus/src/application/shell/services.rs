@@ -54,7 +54,7 @@ use {
     crate::settings::store::KeybindingOverridesSettings,
     crate::settings::store::NotificationRouteSettings,
     crate::settings::store::ShellStateSettings,
-    crate::settings::store::{ReaderWatches, TerminalSettings},
+    crate::settings::store::{MachineNameSettings, ReaderWatches, TerminalSettings},
 };
 use {crate::utils::bus_watch::watch_bridge_with, crate::utils::bus_watch::watch_bus};
 
@@ -517,6 +517,8 @@ pub(crate) struct DomainServices {
     pub(crate) roots: ProfileRoots,
     pub(crate) terminal_settings: watch::Receiver<Option<TerminalSettings>>,
     pub(crate) readers: ReaderWatches,
+    /// The names the user gave paired machines.
+    pub(crate) machine_names: watch::Receiver<MachineNameSettings>,
     /// The shared store of projects, tickets, chat sessions and the user's own state; every surface reads them
     /// through it.
     pub(crate) store: SharedProjects,
@@ -527,6 +529,14 @@ impl DomainServices {
     /// Subscribe before an authoritative read; handle lag by rereading affected state.
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<YachBroadcast> {
         (self.subscribe)()
+    }
+
+    /// What to call a paired machine: the name the user gave it, otherwise its short key.
+    pub(crate) fn machine_name(&self, key: &str) -> String {
+        self.machine_names
+            .borrow()
+            .name(key)
+            .map_or_else(|| crate::labels::machines::peer_label(key), str::to_owned)
     }
 
     #[cfg(test)]
@@ -552,6 +562,7 @@ impl DomainServices {
             roots: ProfileRoots::new(Default::default(), Default::default()),
             terminal_settings: watch::channel(None).1,
             readers: ReaderWatches::for_test(),
+            machine_names: watch::channel(MachineNameSettings::default()).1,
             subscribe: Arc::new(move || broadcasts.subscribe()),
         }
     }
@@ -598,6 +609,7 @@ impl UserInterfaceInputs {
             workshop_reading,
             terminal,
             readers,
+            machine_names,
             _keybinding_overrides: keybinding_overrides,
             _shell_state: shell_state,
             notification_routes,
@@ -625,6 +637,7 @@ impl UserInterfaceInputs {
             roots,
             terminal_settings: terminal,
             readers,
+            machine_names,
             subscribe: {
                 let application = Arc::clone(&application);
                 Arc::new(move || application.subscribe_broadcasts())

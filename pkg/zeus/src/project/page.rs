@@ -106,6 +106,8 @@ pub(crate) enum ProjectViewEvent {
     CancelTicket(TicketId),
     ExecuteCommand(&'static str, CommandContext),
     ShowEverything(ProjectId),
+    /// Opens the stories received for a project, which may be another project.
+    OpenProjectRecords(ProjectId),
     OpenWorkshop {
         room: Option<hades::user::WorkshopRoom>,
         schemas: bool,
@@ -172,6 +174,7 @@ pub(crate) struct ProjectView {
     records_truncated: bool,
     shared_stories: shared_stories::State,
     pub(crate) sharing: Entity<crate::project::machines::sharing::View>,
+    _sharing_events: Subscription,
     pub(crate) builds: Entity<crate::project::machines::builds::View>,
     filter: FlowsFilter,
     /// The ticket row the keyboard selection is on.
@@ -287,6 +290,14 @@ impl ProjectView {
         let files = cx.new(|cx| FilesView::new(project_id.0.clone(), domains.clone(), window, cx));
         let sharing =
             cx.new(|cx| crate::project::machines::sharing::View::new(project_id.clone(), domains.clone(), window, cx));
+        let sharing_events = cx.subscribe_in(
+            &sharing,
+            window,
+            |_, _, event: &crate::project::machines::sharing_notices::OpenReceivedStories, window, cx| {
+                window.close_dialog(cx);
+                cx.emit(ProjectViewEvent::OpenProjectRecords(event.0.clone()));
+            },
+        );
         let builds = cx.new(|cx| crate::project::machines::builds::View::new(project_id.clone(), domains.clone(), cx));
         let mut view = Self {
             project_id,
@@ -302,6 +313,7 @@ impl ProjectView {
             records_truncated: false,
             shared_stories: shared_stories::State::default(),
             sharing,
+            _sharing_events: sharing_events,
             builds,
             filter: FlowsFilter::All,
             selected_ticket: None,

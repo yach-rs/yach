@@ -19,8 +19,8 @@ pub use domain::{EnclaveDomain, EnclaveManagementService, EnclaveRootSigningServ
 pub use messages::{
     AcceptRotationInput, AddFidoMechanismInput, AddPasswordMechanismInput, CreateRootInput, EnclaveBroadcast,
     ImportMachineCertificatesInput, LoadRootInput, LockRootInput, MintPersonalDescriptorInput, PersonalBootstrap,
-    ReadCertificateAnchorInput, ReadCertificateHistoryInput, ReadCertifiedMachinesInput,
-    ProbeSecurityKeyInput, ReadCreatorDescriptorStateInput, ReadMachineBindingInput, ReadRootStateInput, ReadRotationBundleInput,
+    ProbeSecurityKeyInput, ReadCertificateAnchorInput, ReadCertificateHistoryInput, ReadCertifiedMachinesInput,
+    ReadCreatorDescriptorStateInput, ReadMachineBindingInput, ReadRootStateInput, ReadRotationBundleInput,
     ReadSonyaPublicKeyInput, RemoveMechanismInput, RootRecord, RootRecordSignedOutput, RotateRootInput,
     SelectPersonalCreatorInput, SignMachineBindingInput, SignMachineUnbindingInput, SignRootRecordInput,
     UnlockFidoRootInput, UnlockRootInput,

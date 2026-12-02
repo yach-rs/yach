@@ -35,8 +35,8 @@ use super::messages::{
     EnclavePrivilegedSelectPersonalCreator, MintPersonalDescriptorInput, ReadCreatorDescriptorStateInput,
     RecordObservedDescriptorInput, SelectPersonalCreatorInput,
 };
-use super::messages::{EnclavePrivilegedSignRootRecord, SignRootRecordInput};
 use super::messages::{EnclavePrivilegedProbeSecurityKey, ProbeSecurityKeyInput, SecurityKeyProbedOutput};
+use super::messages::{EnclavePrivilegedSignRootRecord, SignRootRecordInput};
 use super::types::EnclaveError;
 
 /// Marker for Yach's enclave root-custody domain.

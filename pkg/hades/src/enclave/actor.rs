@@ -275,9 +275,7 @@ impl Actor {
             #[cfg(any(target_os = "android", target_os = "ios"))]
             EnclaveRequestPayload::ProbeSecurityKey
             | EnclaveRequestPayload::AddFidoMechanism { .. }
-            | EnclaveRequestPayload::UnlockFidoRoot { .. } => {
-                Err(EnclaveError::FidoDeviceUnavailable)
-            }
+            | EnclaveRequestPayload::UnlockFidoRoot { .. } => Err(EnclaveError::FidoDeviceUnavailable),
             EnclaveRequestPayload::SignMachineBinding { domain, binding } => {
                 let signed = self.sign_body(MACHINE_BOUND_PURPOSE, domain, binding)?;
                 self.keyring

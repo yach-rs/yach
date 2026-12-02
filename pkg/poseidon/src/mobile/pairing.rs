@@ -65,7 +65,9 @@ impl PairingFailure {
 #[derive(Debug)]
 pub(super) enum PairingState {
     Idle,
-    Candidate { peer: MachineIssuerId },
+    Candidate {
+        peer: MachineIssuerId,
+    },
     Confirmed {
         peer: MachineIssuerId,
         error: Option<PairingFailure>,
@@ -222,7 +224,10 @@ impl PairingServices for LivePairing {
             .backend
             .auth_sudo_service()
             // Exchange identities immediately. Adoption checks desktop trust on a fresh connection.
-            .first_contact(FirstContactInput { invitation, wait_for_confirmation: false })
+            .first_contact(FirstContactInput {
+                invitation,
+                wait_for_confirmation: false,
+            })
             .await
             .map_err(|error| PairingFailure::FirstContact(error.into()))?;
         Ok(result.peer)

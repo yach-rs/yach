@@ -1158,7 +1158,10 @@ impl PersonalChainWork {
         if let Err(state) = self.bind_machine_records(domain, bindings).await {
             tracing::debug!(?state, "Personal chain peer bindings still reconciling");
         }
-        if let Err(state) = self.unbind_machine_records(domain, history.bundle.unbindings).await {
+        if let Err(state) = self
+            .unbind_machine_records(domain, history.bundle.unbindings)
+            .await
+        {
             tracing::debug!(?state, "Personal chain unbindings still reconciling");
         }
         Ok(PersonalChainState::Hosted { domain, role })

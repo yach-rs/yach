@@ -133,7 +133,8 @@ impl MyselfPage {
                     .centered()
                     .w((viewport.width - px(48.0)).min(px(560.0)))
                     .child(
-                        div().id("identity-key-body")
+                        div()
+                            .id("identity-key-body")
                             .max_h(viewport.height * 0.7)
                             .overflow_y_scroll()
                             .child(keys.clone()),

@@ -256,9 +256,16 @@ pub(crate) fn launch_splash(
         .flex_col()
         .child(toolbar)
         .child(
-            step_screen(StepSpinner::Progress(px(200.0)), first_touch::LAUNCH_TITLE.into(), line, failure, &steps, cx)
-                .flex_1()
-                .min_h_0(),
+            step_screen(
+                StepSpinner::Progress(px(200.0)),
+                first_touch::LAUNCH_TITLE.into(),
+                line,
+                failure,
+                &steps,
+                cx,
+            )
+            .flex_1()
+            .min_h_0(),
         )
         .into_any_element()
 }

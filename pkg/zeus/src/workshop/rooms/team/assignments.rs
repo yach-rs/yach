@@ -8,8 +8,8 @@ use gpui::{
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, button::ButtonVariants as _,
-    popover::Popover, switch::Switch,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, button::ButtonVariants as _, popover::Popover,
+    switch::Switch,
 };
 use hades::project::ProjectMachineKind;
 use hades::workshop::{
@@ -407,7 +407,9 @@ impl TeamAssignments {
 
     /// The names of the sets that apply to an agent across projects: the team's, then its own.
     pub(super) fn agent_set_names(&self, agent_id: &str) -> Vec<String> {
-        let Some(catalog) = &self.catalog else { return Vec::new() };
+        let Some(catalog) = &self.catalog else {
+            return Vec::new();
+        };
         let mut names: Vec<String> = Vec::new();
         for (_, assignments) in inherited_groups(&catalog.assignments, &self.team_id, agent_id, &self.provider) {
             for entry in assignments {
@@ -581,29 +583,6 @@ impl TeamAssignments {
             }
         }
         group
-    }
-
-    /// The Team section, intended for composition in the installed team's detail.
-    fn section(&self, cx: &mut Context<Self>) -> Div {
-        let target = PermissionTarget::Team {
-            team_id: self.team_id.clone(),
-        };
-        let mut content = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(self.direct_rows(&target, labels::PERMISSION_NONE, cx));
-        if let Some(error) = &self.error {
-            content = content.child(div().text_color(cx.theme().danger).child(error.clone()));
-        }
-        let picker = self.picker("team-permission-picker", target, cx);
-        library::section(labels::TEAM_PERMISSIONS, Some(picker), content, cx)
-    }
-}
-
-impl Render for TeamAssignments {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
-        self.section(cx)
     }
 }
 

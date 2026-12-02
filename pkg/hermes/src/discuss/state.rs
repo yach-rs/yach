@@ -642,9 +642,10 @@ impl State {
         if reserved {
             session.turn_active = active_turn;
         }
-        Ok((!session.is_inspector
-            && matches!(session.phase, SessionPhase::Starting | SessionPhase::Ready))
-        .then_some(session.connection_generation))
+        Ok(
+            (!session.is_inspector && matches!(session.phase, SessionPhase::Starting | SessionPhase::Ready))
+                .then_some(session.connection_generation),
+        )
     }
 
     /// Acknowledge an ensured worker without inventing a SessionReady broadcast.

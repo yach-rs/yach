@@ -58,6 +58,10 @@ pub use messages::{
     dispatch_save_build,
 };
 pub use messages::{
+    DeleteWorkshopPermissionSetInput, RenameWorkshopPermissionSetInput, dispatch_delete_workshop_permission_set,
+    dispatch_rename_workshop_permission_set,
+};
+pub use messages::{
     DismissStageDraftInput, ListStageDraftsInput, SaveStageSetInput, dispatch_list_stage_drafts,
     dispatch_save_stage_set,
 };
@@ -71,10 +75,6 @@ pub use messages::{
     dispatch_list_workshop_suggestions, dispatch_list_workshop_trials, dispatch_list_workshop_work,
 };
 pub use messages::{OpenResearcherSessionInput, dispatch_open_researcher_session};
-pub use messages::{
-    DeleteWorkshopPermissionSetInput, RenameWorkshopPermissionSetInput, dispatch_delete_workshop_permission_set,
-    dispatch_rename_workshop_permission_set,
-};
 pub use messages::{PermissionAssignmentsReorderedOutput, ReorderWorkshopPermissionAssignmentsInput};
 pub use messages::{
     PermissionSetAttachedOutput, PermissionSetCreatedOutput, PermissionSetDetachedOutput, PermissionSetsListedOutput,

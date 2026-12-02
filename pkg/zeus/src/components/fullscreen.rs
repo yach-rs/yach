@@ -1,8 +1,8 @@
 //! The fullscreen viewer frame shared by Chat and workbook galleries.
 
 use gpui::{
-    AnyElement, Context, Div, EventEmitter, FocusHandle, InteractiveElement as _, KeyDownEvent,
-    ParentElement as _, Styled as _, Window, div,
+    AnyElement, Context, Div, EventEmitter, FocusHandle, InteractiveElement as _, KeyDownEvent, ParentElement as _,
+    Styled as _, Window, div,
 };
 
 use crate::components::Button;

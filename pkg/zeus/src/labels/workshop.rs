@@ -712,7 +712,6 @@ pub(crate) fn permission_revision(revision: i64) -> String {
 }
 pub(crate) const PERMISSION_NONE: &str = "No sets assigned";
 pub(crate) const PERMISSION_NO_PROJECTS: &str = "No user projects.";
-pub(crate) const TEAM_PERMISSIONS: &str = "Team permissions";
 pub(crate) const PERMISSION_ADD_SETS: &str = "Add sets";
 pub(crate) const PERMISSION_FIND_SET: &str = "Find a permission set";
 pub(crate) const PERMISSION_SHOW: &str = "Show Permissions";

@@ -519,11 +519,7 @@ impl AgentLoad {
                 .outline()
                 .small()
                 .text_color(cx.theme().foreground)
-                .bg(if on {
-                    color.opacity(0.18)
-                } else {
-                    cx.theme().background
-                })
+                .bg(if on { color.opacity(0.18) } else { cx.theme().background })
                 .border_color(color.opacity(0.55))
                 .disabled(self.draft.is_some())
                 .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
@@ -957,17 +953,12 @@ impl AgentLoad {
                     .on_click(move |_, window, cx| open(source.clone(), window, cx)),
             );
         }
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(bar)
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .child(workshop_labels::workbook_tokens(total)),
-            )
+        div().flex().flex_col().gap_1().child(bar).child(
+            div()
+                .flex()
+                .justify_end()
+                .child(workshop_labels::workbook_tokens(total)),
+        )
     }
 
     fn panels(&mut self, files: &[LoadFile], cx: &mut Context<Self>) -> Div {

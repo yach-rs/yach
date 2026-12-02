@@ -151,9 +151,9 @@ impl ChatPage {
                 .small()
                 .label(command_labels::APPROVE)
                 .disabled(busy)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.approve_stage(ticket.clone(), project.clone(), stage, cx)
-                }));
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.approve_stage(ticket.clone(), project.clone(), stage, cx)),
+                );
             if let Some(reason) = error {
                 approve = approve.tooltip(reason);
             }
@@ -317,13 +317,7 @@ impl ChatPage {
 
     /// Approves the current stage's gate after re-reading the ticket, as the dashboard row does: the
     /// ticket, stage and execution must still match and the gate must allow approval now.
-    fn approve_stage(
-        &mut self,
-        ticket: TicketId,
-        project: ProjectId,
-        stage: u32,
-        cx: &mut Context<Self>,
-    ) {
+    fn approve_stage(&mut self, ticket: TicketId, project: ProjectId, stage: u32, cx: &mut Context<Self>) {
         let Some(domains) = self.workshop_domains.clone() else {
             return;
         };

@@ -837,14 +837,19 @@ fn render_schema_editor(
                 .label(task_labels::CAPTURE_FIELD)
                 .checked(checked)
                 .disabled(disabled)
-                .on_change(cx.listener(move |page, enabled: &bool, _, cx| {
-                    page.set_capture_field(name.clone(), *enabled, cx)
-                }))
+                .on_change(
+                    cx.listener(move |page, enabled: &bool, _, cx| page.set_capture_field(name.clone(), *enabled, cx)),
+                )
         });
         fields = fields.child(library::field_row(
             Input::new(&row.name).disabled(saving).w_full(),
             kind,
-            div().flex().items_center().gap_3().children(capture).child(required),
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .children(capture)
+                .child(required),
             remove,
             cx,
         ));

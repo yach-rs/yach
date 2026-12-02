@@ -109,15 +109,6 @@ struct TeamAssignmentView {
     _watch: Subscription,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum TeamSection {
-    Agents,
-    Permissions,
-    Skills,
-}
-
-const TEAM_SECTION_ORDER: [TeamSection; 3] = [TeamSection::Agents, TeamSection::Permissions, TeamSection::Skills];
-
 impl TeamsState {
     fn write_failed(&mut self) {
         self.error = Some(labels::TEAM_CHANGE_FAILED);
@@ -126,16 +117,8 @@ impl TeamsState {
 
 #[cfg(test)]
 mod team_detail_tests {
-    use super::{TEAM_SECTION_ORDER, TeamSection, TeamsState};
+    use super::TeamsState;
     use crate::labels::workshop as labels;
-
-    #[test]
-    fn detail_orders_agents_permissions_then_skills() {
-        assert_eq!(
-            TEAM_SECTION_ORDER,
-            [TeamSection::Agents, TeamSection::Permissions, TeamSection::Skills]
-        );
-    }
 
     #[test]
     fn failed_team_write_uses_existing_visible_error() {
@@ -545,15 +528,20 @@ fn render_team_group(page: &WorkshopPage, team: &TeamEntry, cx: &mut Context<Wor
                     )
                     .into_any_element()
             });
-        let (toggle, panel, sets) = page.team.teams.assignments.as_ref().map_or((None, None, Vec::new()), |assignments| {
-            assignments.entity.update(cx, |view, cx| {
-                (
-                    Some(view.permissions_toggle(&member.agent_id, &member.name, cx)),
-                    view.agent_panel(&member.agent_id, cx),
-                    view.agent_set_names(&member.agent_id),
-                )
-            })
-        });
+        let (toggle, panel, sets) =
+            page.team
+                .teams
+                .assignments
+                .as_ref()
+                .map_or((None, None, Vec::new()), |assignments| {
+                    assignments.entity.update(cx, |view, cx| {
+                        (
+                            Some(view.permissions_toggle(&member.agent_id, &member.name, cx)),
+                            view.agent_panel(&member.agent_id, cx),
+                            view.agent_set_names(&member.agent_id),
+                        )
+                    })
+                });
         let meta = if sets.is_empty() {
             role.to_owned()
         } else {
@@ -608,25 +596,12 @@ fn render_team_group(page: &WorkshopPage, team: &TeamEntry, cx: &mut Context<Wor
     } else {
         None
     };
-    let mut agents = Some(agent_section);
-    let mut skills = skill_section;
-    let mut view = div().flex().flex_col().gap(px(28.0));
-    for section in TEAM_SECTION_ORDER {
-        match section {
-            TeamSection::Agents => view = view.children(agents.take()),
-            TeamSection::Permissions => {
-                view = view.children(
-                    page.team
-                        .teams
-                        .assignments
-                        .as_ref()
-                        .map(|view| view.entity.clone()),
-                )
-            }
-            TeamSection::Skills => view = view.children(skills.take()),
-        }
-    }
-    view
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(28.0))
+        .child(agent_section)
+        .children(skill_section)
 }
 
 fn render_team_draft(page: &WorkshopPage, draft: &TeamDraft, cx: &mut Context<WorkshopPage>) -> Div {

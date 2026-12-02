@@ -18,10 +18,11 @@ use hades::project::validate_slot_value;
 use hades::utils::acp_registry;
 use hades::workshop::{
     CreateWorkshopPermissionSetInput, DeleteWorkshopPermissionSetInput, ListWorkshopPermissionSetsInput,
-    PermissionAssignment, PermissionDefinition, PermissionSetsListedOutput, PermissionTarget, RenameWorkshopPermissionSetInput,
-    SaveWorkshopPermissionSetVersionInput, WorkshopError, dispatch_create_workshop_permission_set,
-    dispatch_delete_workshop_permission_set, dispatch_list_workshop_permission_sets,
-    dispatch_rename_workshop_permission_set, dispatch_save_workshop_permission_set_version,
+    PermissionAssignment, PermissionDefinition, PermissionSetsListedOutput, PermissionTarget,
+    RenameWorkshopPermissionSetInput, SaveWorkshopPermissionSetVersionInput, WorkshopError,
+    dispatch_create_workshop_permission_set, dispatch_delete_workshop_permission_set,
+    dispatch_list_workshop_permission_sets, dispatch_rename_workshop_permission_set,
+    dispatch_save_workshop_permission_set_version,
 };
 use hermes::GlobalUnit;
 use serde_json::{Value, json};
@@ -91,11 +92,18 @@ impl TargetNames {
         let mut names = Self::default();
         let entries = catalog.get("entries").and_then(Value::as_array);
         for entry in entries.into_iter().flatten() {
-            let Some(leader) = entry.get("leaderId").and_then(Value::as_str) else { continue };
+            let Some(leader) = entry.get("leaderId").and_then(Value::as_str) else {
+                continue;
+            };
             if let Some(name) = entry.get("name").and_then(Value::as_str) {
                 names.teams.insert(leader.to_owned(), name.to_owned());
             }
-            for member in entry.get("members").and_then(Value::as_array).into_iter().flatten() {
+            for member in entry
+                .get("members")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
                 if let (Some(id), Some(name)) = (
                     member.get("agentId").and_then(Value::as_str),
                     member.get("name").and_then(Value::as_str),
@@ -112,11 +120,20 @@ impl TargetNames {
     }
 
     /// One name per attachment of the set, in first-seen order without repeats.
-    fn attachments(&self, set_id: &str, assignments: &[PermissionAssignment], projects: &[(String, String)]) -> Vec<String> {
+    fn attachments(
+        &self,
+        set_id: &str,
+        assignments: &[PermissionAssignment],
+        projects: &[(String, String)],
+    ) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
         for entry in assignments.iter().filter(|entry| entry.set_id == set_id) {
             let name = match &entry.target {
-                PermissionTarget::Team { team_id } => self.teams.get(team_id).cloned().unwrap_or_else(|| self.agent(team_id).to_owned()),
+                PermissionTarget::Team { team_id } => self
+                    .teams
+                    .get(team_id)
+                    .cloned()
+                    .unwrap_or_else(|| self.agent(team_id).to_owned()),
                 PermissionTarget::AgentGlobal { agent_id } => self.agent(agent_id).to_owned(),
                 PermissionTarget::AgentProject { agent_id, project_id } => {
                     let project = projects
@@ -219,7 +236,9 @@ impl Permissions {
             let names = store
                 .query_global(GlobalUnit::DiscussCatalog, "listTeamCatalog", |requests| async move {
                     let operation = discuss_context_operation("listTeamCatalog").ok_or(())?;
-                    (operation.dispatch)(requests, json!({})).await.map_err(|_| ())
+                    (operation.dispatch)(requests, json!({}))
+                        .await
+                        .map_err(|_| ())
                 })
                 .await
                 .map(|catalog| TargetNames::from_catalog(&catalog))
@@ -348,7 +367,10 @@ impl Permissions {
                 set_id: set.id.clone(),
                 name: name.clone(),
             });
-        let payload_changed = draft.saved.as_ref().is_none_or(|set| latest_payload(set) != Some(&payload));
+        let payload_changed = draft
+            .saved
+            .as_ref()
+            .is_none_or(|set| latest_payload(set) != Some(&payload));
         let request = if payload_changed {
             match save_request(draft.saved.as_ref(), name, harness, payload) {
                 Ok(request) => Some(request),
@@ -422,7 +444,12 @@ impl Permissions {
                 view.saving = false;
                 match result {
                     Ok(Ok(_)) => {
-                        if view.draft.as_ref().and_then(|d| d.saved.as_ref()).is_some_and(|s| s.id == set_id) {
+                        if view
+                            .draft
+                            .as_ref()
+                            .and_then(|d| d.saved.as_ref())
+                            .is_some_and(|s| s.id == set_id)
+                        {
                             view.draft = None;
                         }
                         view.domains
@@ -535,7 +562,13 @@ impl Render for Permissions {
             let (rename_set, remove_id) = (set.clone(), id.clone());
             let rename = library::ItemAction::offered(move |window, cx| {
                 let _ = rename_view.update(cx, |view, cx| {
-                    if view.draft.as_ref().and_then(|d| d.saved.as_ref()).map(|s| &s.id) != Some(&rename_set.id) {
+                    if view
+                        .draft
+                        .as_ref()
+                        .and_then(|d| d.saved.as_ref())
+                        .map(|s| &s.id)
+                        != Some(&rename_set.id)
+                    {
                         view.edit(Some(rename_set.clone()), window, cx);
                     }
                     if let Some(draft) = &view.draft {
@@ -591,13 +624,15 @@ impl Render for Permissions {
             let name = draft.name.read(cx).value().trim().to_owned();
             let dirty = draft.saved.as_ref().is_none_or(|set| {
                 set.name != name
-                    || latest_payload(set).is_none_or(|saved| {
-                        !validation
-                            .as_ref()
-                            .is_ok_and(|payload| payload == saved)
-                    })
+                    || latest_payload(set)
+                        .is_none_or(|saved| !validation.as_ref().is_ok_and(|payload| payload == saved))
             });
-            let mut subtitle = draft.harness.as_deref().map(provider_label).into_iter().collect::<Vec<_>>();
+            let mut subtitle = draft
+                .harness
+                .as_deref()
+                .map(provider_label)
+                .into_iter()
+                .collect::<Vec<_>>();
             if let Some(set) = &draft.saved {
                 subtitle.extend(latest_revision(set).map(labels::permission_revision));
                 let projects = self
@@ -612,7 +647,10 @@ impl Render for Permissions {
                             .collect::<Vec<_>>()
                     })
                     .unwrap_or_default();
-                let assigned = self.catalog.as_ref().map_or(&[][..], |c| c.assignments.as_slice());
+                let assigned = self
+                    .catalog
+                    .as_ref()
+                    .map_or(&[][..], |c| c.assignments.as_slice());
                 let attachments = self.names.attachments(&set.id, assigned, &projects);
                 if !attachments.is_empty() {
                     subtitle.push(labels::permission_attached_to(

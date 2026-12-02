@@ -1,8 +1,8 @@
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyView, App, AppContext as _, Context, Entity, FocusHandle, Global, Subscription, Task, WeakEntity, WeakFocusHandle,
-    Window,
+    AnyView, App, AppContext as _, Context, Entity, FocusHandle, Global, Subscription, Task, WeakEntity,
+    WeakFocusHandle, Window,
 };
 
 use super::super::overlays::{

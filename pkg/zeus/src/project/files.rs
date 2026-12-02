@@ -95,13 +95,14 @@ impl FilesView {
                     view.open_vault(path.clone(), None, cx);
                 }
             }),
-            cx.subscribe(&repository_tree, |view: &mut Self, _, event: &CaretTreeEvent, cx| {
-                match event {
+            cx.subscribe(
+                &repository_tree,
+                |view: &mut Self, _, event: &CaretTreeEvent, cx| match event {
                     CaretTreeEvent::Select(path) => view.open_repository(path.clone(), cx),
                     CaretTreeEvent::Expanded(path) => view.load_repository_folder(path.clone(), cx),
                     CaretTreeEvent::CheckedChange { .. } => {}
-                }
-            }),
+                },
+            ),
             cx.subscribe(&search, |view: &mut Self, _, event: &VaultSearchEvent, cx| {
                 if let VaultSearchEvent::Chosen { path, matching } = event {
                     view.open_vault(path.clone(), Some(matching.clone()), cx);
@@ -310,14 +311,18 @@ impl FilesView {
         if !matches!(self.repository, Load::Ready) || self.repository_folders.contains_key(&path) {
             return;
         }
-        self.repository_folders.insert(path.clone(), FolderRead::Loading);
+        self.repository_folders
+            .insert(path.clone(), FolderRead::Loading);
         self.repository_tree.update(cx, |tree, cx| {
             tree.set_folder_note(path.clone(), Some(labels::FOLDER_LOADING), cx);
         });
         let generation = self.repository_generation;
         let folder = PathBuf::from(path.as_str());
         let vault = self.repository_vault.clone();
-        let task = self.domains.runtime.spawn(repository_directory(root, folder, vault));
+        let task = self
+            .domains
+            .runtime
+            .spawn(repository_directory(root, folder, vault));
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |view, cx| {
@@ -327,7 +332,8 @@ impl FilesView {
                 let note = match result {
                     Ok(Ok(entries)) => {
                         let empty = entries.is_empty();
-                        view.repository_folders.insert(path.clone(), FolderRead::Ready);
+                        view.repository_folders
+                            .insert(path.clone(), FolderRead::Ready);
                         view.add_repository_entries(entries, cx);
                         view.select_first(cx);
                         empty.then_some(labels::FOLDER_EMPTY)
@@ -352,13 +358,14 @@ impl FilesView {
             .filter(|entry| entry.kind == RepositoryEntryKind::Directory && tree.is_expanded(&entry.path))
             .map(|entry| entry.path.clone())
             .collect::<Vec<_>>();
-        self.repository_rows.extend(entries.into_iter().map(|entry| {
-            let kind = match entry.kind {
-                RepositoryEntryKind::File => TreeRowKind::File,
-                RepositoryEntryKind::Directory => TreeRowKind::Directory,
-            };
-            TreeRow::new(entry.path, kind)
-        }));
+        self.repository_rows
+            .extend(entries.into_iter().map(|entry| {
+                let kind = match entry.kind {
+                    RepositoryEntryKind::File => TreeRowKind::File,
+                    RepositoryEntryKind::Directory => TreeRowKind::Directory,
+                };
+                TreeRow::new(entry.path, kind)
+            }));
         self.repository_tree
             .update(cx, |tree, cx| tree.set_rows(self.repository_rows.clone(), cx));
         for path in expanded {
@@ -422,7 +429,10 @@ impl FilesView {
         loop {
             let parent = entry.rsplit_once('/').map(|(parent, _)| parent);
             if parent.is_none_or(|folder| matches!(self.repository_folders.get(folder), Some(FolderRead::Ready)))
-                && !self.repository_rows.iter().any(|row| row.kind == kind && row.path == entry)
+                && !self
+                    .repository_rows
+                    .iter()
+                    .any(|row| row.kind == kind && row.path == entry)
             {
                 return false;
             }

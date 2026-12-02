@@ -281,7 +281,11 @@ fn repository_tree_keeps_shallow_siblings_before_truncating() {
 
     assert!(truncated);
     for expected in ["pkg/visible", "target/visible"] {
-        assert!(entries.iter().any(|entry| Path::new(&entry.path) == Path::new(expected)));
+        assert!(
+            entries
+                .iter()
+                .any(|entry| Path::new(&entry.path) == Path::new(expected))
+        );
     }
 }
 
@@ -304,10 +308,28 @@ fn repository_directory_lists_immediate_children_without_the_tree_limit() {
 
     let mut entries = directory(root.path(), Path::new(""), Some(&vault)).unwrap();
     entries.sort_by(|a, b| a.path.cmp(&b.path));
-    assert_eq!(entries.iter().map(|entry| entry.path.as_str()).collect::<Vec<_>>(), ["large", "src"]);
-    assert_eq!(directory(root.path(), Path::new("large"), Some(&vault)).unwrap().len(), 501);
-    assert_eq!(directory(root.path(), Path::new("src"), Some(&vault)).unwrap()[0].path, "src/main.rs");
-    assert!(directory(root.path(), Path::new("docs"), Some(&vault)).unwrap().is_empty());
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect::<Vec<_>>(),
+        ["large", "src"]
+    );
+    assert_eq!(
+        directory(root.path(), Path::new("large"), Some(&vault))
+            .unwrap()
+            .len(),
+        501
+    );
+    assert_eq!(
+        directory(root.path(), Path::new("src"), Some(&vault)).unwrap()[0].path,
+        "src/main.rs"
+    );
+    assert!(
+        directory(root.path(), Path::new("docs"), Some(&vault))
+            .unwrap()
+            .is_empty()
+    );
     assert!(directory(root.path(), Path::new(".git"), Some(&vault)).is_err());
     assert!(directory(root.path(), Path::new("../"), Some(&vault)).is_err());
 }

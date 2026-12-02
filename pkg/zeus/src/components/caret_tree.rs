@@ -135,7 +135,8 @@ impl CaretTree {
     pub(crate) fn set_rows(&mut self, mut rows: Vec<TreeRow>, cx: &mut Context<Self>) {
         rows.sort_by(tree_order);
         self.rows = rows;
-        self.folder_notes.retain(|path, _| self.rows.iter().any(|row| &row.path == path));
+        self.folder_notes
+            .retain(|path, _| self.rows.iter().any(|row| &row.path == path));
         self.expand_checked();
         if !self
             .rows
@@ -390,7 +391,13 @@ impl Render for CaretTree {
                 .child(div().min_w_0().truncate().child(label));
             tree = tree.child(item);
             if expanded && let Some(note) = self.folder_notes.get(&path) {
-                tree = tree.child(div().pl(px(indent + 12.0)).text_sm().text_color(muted).child(*note));
+                tree = tree.child(
+                    div()
+                        .pl(px(indent + 12.0))
+                        .text_sm()
+                        .text_color(muted)
+                        .child(*note),
+                );
             }
         }
         tree

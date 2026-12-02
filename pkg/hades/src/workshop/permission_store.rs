@@ -223,7 +223,11 @@ pub(super) async fn rename_definition(connection: &Connection, id: &str, name: &
     if name.trim().is_empty() {
         return Err(PermissionError::InvalidData);
     }
-    if connection.execute(RENAME_DEFINITION, (id, name.trim())).await? != 1 {
+    if connection
+        .execute(RENAME_DEFINITION, (id, name.trim()))
+        .await?
+        != 1
+    {
         return Err(PermissionError::SetNotFound);
     }
     Ok(())

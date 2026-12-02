@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use gpui::{
     App, Asset, Context, Div, EventEmitter, Image, ImageCacheError, ImageFormat, ImageSource, Img,
-    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render, Styled as _, StyledImage as _,
-    Window, div, img, px, rems,
+    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render, Styled as _, StyledImage as _, Window,
+    div, img, px, rems,
 };
 use gpui_kit::component::{Sizable as _, scroll::ScrollableElement as _};
 use hades::documents::{DocumentsSudoService, GalleryImage, OpenTicketGalleryImageInput};
@@ -98,8 +98,18 @@ impl EventEmitter<FullscreenEvent> for GalleryFullscreen {}
 impl Render for GalleryFullscreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = section_heading(self.selection.title.clone()).into_any_element();
-        let image = self.selection.source.clone().image().size_full().object_fit(ObjectFit::Contain);
-        let mut body = div().size_full().flex().gap_4().child(div().flex_1().min_w_0().h_full().child(image));
+        let image = self
+            .selection
+            .source
+            .clone()
+            .image()
+            .size_full()
+            .object_fit(ObjectFit::Contain);
+        let mut body = div()
+            .size_full()
+            .flex()
+            .gap_4()
+            .child(div().flex_1().min_w_0().h_full().child(image));
         if !self.selection.caption.trim().is_empty() {
             body = body.child(
                 div()
@@ -111,7 +121,8 @@ impl Render for GalleryFullscreen {
                     .child(div().pr_2().child(self.selection.caption.clone())),
             );
         }
-        self.frame.render(Some(title), body.into_any_element(), None, window, cx)
+        self.frame
+            .render(Some(title), body.into_any_element(), None, window, cx)
     }
 }
 
@@ -192,7 +203,12 @@ impl GalleryReader {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(self.image(ticket, id).w_full().h(px(80.0)).object_fit(ObjectFit::Contain))
+                        .child(
+                            self.image(ticket, id)
+                                .w_full()
+                                .h(px(80.0))
+                                .object_fit(ObjectFit::Contain),
+                        )
                         .child(div().text_xs().truncate().child(title.clone())),
                 )
                 .on_click(move |_, window, cx| {
@@ -204,7 +220,14 @@ impl GalleryReader {
         while let Some(first) = tiles.next() {
             let second = tiles.next();
             let cell = |tile: Option<_>| div().flex_1().min_w_0().overflow_hidden().children(tile);
-            grid = grid.child(div().flex().gap_2().w_full().child(cell(Some(first))).child(cell(second)));
+            grid = grid.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .w_full()
+                    .child(cell(Some(first)))
+                    .child(cell(second)),
+            );
         }
         view.child(grid)
     }

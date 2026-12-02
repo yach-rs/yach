@@ -6,7 +6,9 @@ use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 use thiserror::Error;
 use tracing_subscriber::util::TryInitError;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tray_icon::menu::Error as MenuError;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tray_icon::{BadIcon, Error as TrayError};
 
 #[cfg(target_os = "macos")]
@@ -130,12 +132,15 @@ pub enum YachError {
     #[error("Duplicate compiled-in command ID: {0}")]
     DuplicateCommandId(&'static str),
     /// The native tray could not be created.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[error(transparent)]
     Tray(#[from] TrayError),
     /// The native tray menu could not be created.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[error(transparent)]
     Menu(#[from] MenuError),
     /// The tray icon pixels are invalid.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[error(transparent)]
     Icon(#[from] BadIcon),
     /// The embedded application image could not be decoded.
@@ -198,8 +203,11 @@ pub(crate) fn client_error_details(error: &YachError) -> Value {
         YachError::Workshop(error) => ("workshop", error.rpc_code()),
         YachError::Enclave(error) => ("enclave", error.rpc_code()),
         YachError::DuplicateCommandId(_) => ("yach", "duplicate_command_id"),
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         YachError::Tray(_) => ("yach", "tray"),
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         YachError::Menu(_) => ("yach", "menu"),
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         YachError::Icon(_) => ("yach", "icon"),
         YachError::Image(_) => ("yach", "image"),
         YachError::Window(_) => ("yach", "window"),

@@ -37,10 +37,13 @@ use tyto::{
 use crate::documents::{DocumentsDomain, documents_operation_descriptors_with_root_error};
 use crate::enclave::{EnclaveDomain, EnclaveManagementService, LoadRootInput};
 use crate::gate::{GateDomain, GateSudoService, gate_operation_descriptors_with_root_error};
-use crate::project::workspace::{WorkspaceError, YachWorkspaceHook};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use crate::project::workspace::WorkspaceError;
+use crate::project::workspace::YachWorkspaceHook;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use crate::project::ProjectError;
 use crate::project::{
-    ProjectDomain, ProjectError, ProjectSudoService, ensure_sonya_project,
-    project_operation_descriptors_with_root_error,
+    ProjectDomain, ProjectSudoService, ensure_sonya_project, project_operation_descriptors_with_root_error,
 };
 use crate::publishing::{PublishingDomain, publishing_operation_descriptors_with_root_error};
 use crate::reviews::{ReviewDomain, ReviewSudoService, review_operation_descriptors_with_root_error};
@@ -48,6 +51,7 @@ use crate::tasks::{TaskDomain, TaskSudoService, task_operation_descriptors_with_
 use crate::ticket::{ProjectId, TicketDomain, TicketSudoService, ticket_operation_descriptors_with_root_error};
 use crate::user::{LocalSonyaProjectId, UserDomain, UserSudoService, user_operation_descriptors_with_root_error};
 use crate::utils::agents as content_registry;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::utils::config::load_execution_workspace_settings;
 use crate::utils::database::maintain_database;
 use crate::utils::error::{YachError, client_error_details};
@@ -372,6 +376,7 @@ fn remote_operations() -> Vec<&'static [RequestOperationDescriptor<BusRpcContext
 /// Composes Yach's backend domains and runtime.
 pub struct YachBackend {
     data_dir: PathBuf,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     workspace_hook: Arc<YachWorkspaceHook>,
     session_enqueue: SessionEnqueueHandle,
     peer_inputs: PeerInputsSlot,
@@ -522,6 +527,7 @@ impl YachBackend {
         Ok(Self {
             runtime,
             data_dir,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             workspace_hook,
             session_enqueue,
             peer_inputs,
@@ -531,6 +537,7 @@ impl YachBackend {
     /// Seals configuration registration and starts the installed domains.
     pub async fn start(&mut self) -> Result<(), YachError> {
         let started = Instant::now();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if let Some(parent) = load_execution_workspace_settings(&self.runtime.rpc_context())
             .await?
             .parent

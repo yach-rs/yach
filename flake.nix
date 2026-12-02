@@ -45,68 +45,57 @@
           ];
         };
 
-        rustNativeCommonDeps = with pkgs; [
+        allOsDependencies = with pkgs; [
           pkg-config
         ];
 
-        rustNativeLinuxDeps = with pkgs; [
+        linuxOnlyDependencies = with pkgs; [
           # bus
           dbus
+
           # graphics
           libx11
           libxcb
           wayland
           wayland.dev
           vulkan-loader
+
           # keyboard
           libxkbcommon
           libxkbcommon.dev
+
           # usb
           udev
           udev.dev
+
           # fonts
           fontconfig
           fontconfig.dev
           freetype
           freetype.dev
+
           # notifications
           libayatana-appindicator
         ];
 
-        rustNativeDeps = rustNativeCommonDeps ++ pkgs.lib.optionals isLinux rustNativeLinuxDeps;
+        nativeDependencies = allOsDependencies ++ pkgs.lib.optionals isLinux linuxOnlyDependencies;
 
-        linuxRuntimeLibraryPath = pkgs.lib.makeLibraryPath rustNativeLinuxDeps;
+        linuxLibraryPah = pkgs.lib.makeLibraryPath linuxOnlyDependencies;
 
-        # commonPkgConfigPath = pkgs.lib.makeSearchPath "lib/pkgconfig" (
-        #   with pkgs;
-        #   [
-        #     libxkbcommon.dev
-        #   ]
-        # );
-
-        # Grab the right shell for the user and wrap it
         shellWrapper = pkgs.writeShellScript "nix-develop-shell" ''
           exec "''${SHELL}" -i
         '';
       in
       {
         devShells.default = pkgs.mkShell {
-          buildInputs = devDependencies ++ rustNativeDeps ++ [ rustToolchain ];
+          buildInputs = devDependencies ++ nativeDependencies ++ [ rustToolchain ];
 
           shell = shellWrapper;
 
           RUST_SRC_PATH = "${rustToolchain}/lib/rustlib/src/rust/library";
 
-          # PKG_CONFIG_PATH = commonPkgConfigPath + pkgs.lib.optionalString isLinux ":${linuxPkgConfigPath}";
-          # PKG_CONFIG_PATH = commonPkgConfigPath;
-
           shellHook = ''
-            # Native modules and runtime libraries
-            ${pkgs.lib.optionalString isLinux ''
-              export LD_LIBRARY_PATH="${pkgs.stdenv.cc.cc.lib}/lib:${linuxRuntimeLibraryPath}:$LD_LIBRARY_PATH"
-            ''}
-
-            # Wayland NVidia support/workaround
+            # Wayland nvidia support
             export WEBKIT_DISABLE_DMABUF_RENDERER="1"
 
             # OS level env vars
@@ -115,9 +104,58 @@
               export GIO_MODULE_DIR="${pkgs.glib-networking}/lib/gio/modules"
             ''}
 
-            echo "dev shell: rust version: $(rustc --version)"
+            # Linux packaging libs
+            ${pkgs.lib.optionalString isLinux ''
+              export LD_LIBRARY_PATH="${pkgs.stdenv.cc.cc.lib}/lib:${linuxLibraryPah}:$LD_LIBRARY_PATH"
+            ''}
+
+            echo "yach dev shell: rust version: $(rustc --version)"
           '';
         };
+
+        devShells.android =
+          let
+            androidEnv = pkgs.androidenv.override { licenseAccepted = true; };
+
+            androidPackages = androidEnv.composeAndroidPackages {
+              includeNDK = true;
+              includeCmake = false;
+
+              # AGP 8.9.2 in pkg/poseidon/packaging/linux/android/build.gradle.kts requires 35.0.0.
+              platformVersions = [ "35" ];
+              buildToolsVersions = [ "35.0.0" ];
+            };
+
+            sdkRoot = "${androidPackages.androidsdk}/libexec/android-sdk";
+
+            androidRust = (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml).override {
+              targets = [ "aarch64-linux-android" ];
+            };
+          in
+          pkgs.mkShell {
+            buildInputs = [
+              androidRust
+              pkgs.jdk17
+              pkgs.cargo-ndk
+              pkgs.gradle
+              pkgs.android-tools
+            ];
+
+            JAVA_HOME = "${pkgs.jdk17}";
+            ANDROID_HOME = sdkRoot;
+            ANDROID_SDK_ROOT = sdkRoot;
+            ANDROID_JAR = "${sdkRoot}/platforms/android-35/android.jar";
+            ANDROID_NDK_HOME = "${sdkRoot}/ndk/${androidPackages.ndk-bundle.version}";
+            GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${sdkRoot}/build-tools/${(builtins.head androidPackages.build-tools).version}/aapt2 \"-Dorg.gradle.jvmargs=-Xmx4g -XX:-HeapDumpOnOutOfMemoryError\"";
+
+            shellHook = ''
+              echo
+              echo "yach's android build shell"
+              echo
+              echo "$($ANDROID_HOME/platform-tools/adb --version && gradle --version && adb --version)"
+              echo
+            '';
+          };
       }
     );
 }

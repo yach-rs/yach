@@ -46,7 +46,7 @@ fn pairing_next(state: &PairingState, cancelled: bool, attempts: usize) -> Pairi
             error: Some(PairingFailure::Adoption(_)),
             ..
         } if attempts < 7 => PairingNext::Wait,
-        PairingState::AdoptionStaged { .. } => PairingNext::Depart,
+        PairingState::AdoptionStaged => PairingNext::Depart,
         _ => PairingNext::Fail,
     }
 }
@@ -297,7 +297,7 @@ async fn run(
                         let mut flow = PairingFlow::new(backend, data_dir);
                         flow.accept(&text).await;
                         match flow.state() {
-                            PairingState::Candidate { peer, .. } => {
+                            PairingState::Candidate { peer } => {
                                 let host = peer.to_string();
                                 let _ = ui.upgrade_in_event_loop(move |app| {
                                     app.set_host_name(host.into());
@@ -372,7 +372,7 @@ mod tests {
             peer: host(),
             error: None,
         };
-        let staged = PairingState::AdoptionStaged { peer: host() };
+        let staged = PairingState::AdoptionStaged;
         assert_eq!(pairing_next(&confirmed, true, 0), PairingNext::Cancel);
         assert_eq!(pairing_next(&staged, true, 0), PairingNext::Cancel);
         assert_eq!(pairing_next(&confirmed, false, 0), PairingNext::Continue);

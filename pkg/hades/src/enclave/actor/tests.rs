@@ -25,7 +25,9 @@ use zeroize::Zeroizing;
 use crate::utils::events::YachBroadcast;
 
 use super::super::cryptography::{EncryptedKeyBlob, decrypt_root_seed};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::super::fido::{Enrollment, FidoCredentialMetadata};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::super::types::RootMechanismKind;
 use super::super::{
     keystore::{MechanismPhase, MechanismState, ROOT_SEED_USER, ROOT_STATE_USER, RootKeyring},
@@ -39,6 +41,28 @@ use super::{Actor, root_state_broadcast};
 
 /// Keyring namespace literal; pinned here so a changed production constant fails the tests.
 const NAMESPACE: &str = "yach.enclave";
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[tokio::test]
+async fn fido_requests_refuse_without_a_device() {
+    let store = store();
+    let (mut actor, _) = actor(&store);
+    for request in [
+        EnclaveRequestPayload::AddFidoMechanism {
+            label: "Key".to_owned(),
+            pin: None,
+        },
+        EnclaveRequestPayload::UnlockFidoRoot {
+            mechanism_id: Uuid::new_v4(),
+            pin: None,
+        },
+    ] {
+        assert!(matches!(
+            actor.handle_message(request).await,
+            Err(EnclaveError::FidoDeviceUnavailable)
+        ));
+    }
+}
 
 #[tokio::test]
 async fn sonya_public_key_is_stable_across_actor_restart() {
@@ -63,6 +87,7 @@ async fn sonya_public_key_is_stable_across_actor_restart() {
     assert_eq!(raw(&store, "sonya-key-v1").unwrap().len(), 32);
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn fido_enrollment() -> Enrollment {
     Enrollment {
         metadata: FidoCredentialMetadata {
@@ -77,6 +102,7 @@ fn fido_enrollment() -> Enrollment {
 }
 
 #[tokio::test]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn fido_only_migrates_and_reloads_without_a_password() {
     let store = store();
     let (mut first, _broadcasts) = actor(&store);
@@ -125,6 +151,7 @@ async fn fido_only_migrates_and_reloads_without_a_password() {
 }
 
 #[tokio::test]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn fido_migration_failure_is_resumable_without_changing_identity() {
     let store = store();
     let (mut first, _broadcasts) = actor(&store);
@@ -167,6 +194,7 @@ async fn fido_migration_failure_is_resumable_without_changing_identity() {
 }
 
 #[tokio::test]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn fido_migration_resumes_after_plaintext_was_retired() {
     let store = store();
     let (mut first, _broadcasts) = actor(&store);
@@ -199,6 +227,7 @@ async fn fido_migration_resumes_after_plaintext_was_retired() {
 }
 
 #[tokio::test]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn fido_and_password_wraps_are_independent_and_removable() {
     let store = store();
     let (mut first, _broadcasts) = actor(&store);
@@ -228,6 +257,7 @@ async fn fido_and_password_wraps_are_independent_and_removable() {
 }
 
 #[tokio::test]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn last_fido_removal_preserves_the_identity_and_deletes_private_metadata() {
     let store = store();
     let (mut first, _broadcasts) = actor(&store);

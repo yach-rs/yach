@@ -38,14 +38,11 @@ pub(super) enum PairingFailure {
     Adoption(#[source] YachError),
 }
 
-/// Completed steps are retained in the state even when a later step fails.
+/// Retains the current pairing step for retry when a later step fails.
 #[derive(Debug)]
 pub(super) enum PairingState {
     Idle,
-    Candidate {
-        peer: MachineIssuerId,
-        error: Option<PairingFailure>,
-    },
+    Candidate { peer: MachineIssuerId },
     Confirmed {
         peer: MachineIssuerId,
         error: Option<PairingFailure>,
@@ -54,9 +51,7 @@ pub(super) enum PairingState {
         peer: MachineIssuerId,
         error: Option<PairingFailure>,
     },
-    AdoptionStaged {
-        peer: MachineIssuerId,
-    },
+    AdoptionStaged,
     Failed(PairingFailure),
     Cancelled,
 }
@@ -101,7 +96,7 @@ impl<S: PairingServices> PairingFlow<S> {
     pub(super) fn candidate(services: S, peer: MachineIssuerId) -> Self {
         Self {
             services,
-            state: PairingState::Candidate { peer, error: None },
+            state: PairingState::Candidate { peer },
         }
     }
 
@@ -118,7 +113,7 @@ impl<S: PairingServices> PairingFlow<S> {
             return;
         }
         self.state = match self.services.first_contact(text).await {
-            Ok(peer) => PairingState::Candidate { peer, error: None },
+            Ok(peer) => PairingState::Candidate { peer },
             Err(error) => PairingState::Failed(error),
         };
     }
@@ -126,20 +121,14 @@ impl<S: PairingServices> PairingFlow<S> {
     /// Confirm the candidate, or resume a previously confirmed step without reconfirming it.
     pub(super) async fn confirm_or_retry(&mut self) {
         let peer = match &self.state {
-            PairingState::Candidate { peer, .. } => {
+            PairingState::Candidate { peer } => {
                 let peer = peer.clone();
-                if let Err(error) = self.services.check_root().await {
-                    self.state = PairingState::Candidate {
-                        peer,
-                        error: Some(error),
-                    };
+                if self.services.check_root().await.is_err() {
+                    self.state = PairingState::Candidate { peer };
                     return;
                 }
-                if let Err(error) = self.services.confirm(peer.clone()).await {
-                    self.state = PairingState::Candidate {
-                        peer,
-                        error: Some(error),
-                    };
+                if self.services.confirm(peer.clone()).await.is_err() {
+                    self.state = PairingState::Candidate { peer };
                     return;
                 }
                 self.state = PairingState::Confirmed { peer, error: None };
@@ -160,7 +149,7 @@ impl<S: PairingServices> PairingFlow<S> {
             return;
         }
         self.state = match self.services.adopt(peer.clone()).await {
-            Ok(()) => PairingState::AdoptionStaged { peer },
+            Ok(()) => PairingState::AdoptionStaged,
             Err(error) => PairingState::Pinned {
                 peer,
                 error: Some(error),
@@ -170,7 +159,7 @@ impl<S: PairingServices> PairingFlow<S> {
 
     /// Stop presenting this flow; previously completed pairing effects are not reversed.
     pub(super) fn cancel(&mut self) {
-        if !matches!(self.state, PairingState::AdoptionStaged { .. }) {
+        if !matches!(self.state, PairingState::AdoptionStaged) {
             self.state = PairingState::Cancelled;
         }
     }
@@ -303,7 +292,7 @@ mod tests {
             }
         ));
         flow.confirm_or_retry().await;
-        assert!(matches!(flow.state(), PairingState::AdoptionStaged { .. }));
+        assert!(matches!(flow.state(), PairingState::AdoptionStaged));
         assert_eq!(
             *flow.services.calls.lock().unwrap(),
             ["contact", "confirm", "pin", "adopt", "adopt"]
@@ -319,7 +308,7 @@ mod tests {
             state: PairingState::Pinned { peer, error: None },
         };
         flow.confirm_or_retry().await;
-        assert!(matches!(flow.state(), PairingState::AdoptionStaged { .. }));
+        assert!(matches!(flow.state(), PairingState::AdoptionStaged));
         assert_eq!(*flow.services.calls.lock().unwrap(), ["adopt"]);
     }
 

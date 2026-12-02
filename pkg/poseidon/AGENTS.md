@@ -32,7 +32,7 @@ Owns the `yach` binary entry, desktop lifecycle, configuration-directory setup, 
 - Android exits after staged adoption and the user relaunches. iOS restarts the backend in-process. Do not add a second restart path.
 - One `PipeBridge` consumer is active per backend's `MachinePeerServices`. Desktop installs it in `desktop/application.rs`; mobile installs it in `mobile/controller.rs`, and installs again after an iOS in-process backend restart creates a new backend. Registering replaces the previous consumer.
 - The scanner stays platform-native: Google Code Scanner on Android, and an intentional `Unavailable` on iOS until a native scanner exists. Yach never decodes camera frames.
-- Packaging is Makefile-only: `make build_mobile_android` (cargo-ndk into `mobile/android/app/src/main/jniLibs`) and `make build_mobile_ios IOS_PROFILE=debug|release`, which the iOS project's build phase invokes. `make zedy` builds neither; run them only when packaging is in scope, and never as a validation substitute.
+- Packaging is Makefile-only: `make build_mobile_android` (cargo-ndk into `packaging/linux/android/app/src/main/jniLibs`) and `make build_mobile_ios IOS_PROFILE=debug|release`, which the iOS project's build phase invokes. `make zedy` builds neither; run them only when packaging is in scope, and never as a validation substitute.
 - Mobile sources compile only for their targets, so desktop `make test` does not run their tests. Evidence limits are in [machine pairing](../../docs/engineering/architecture/machine-pairing-and-removal.md#mobile-pairing-and-connectivity-proof).
 
 ## CLI

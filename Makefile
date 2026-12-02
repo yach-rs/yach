@@ -1,6 +1,4 @@
-.PHONY: zedy lint test build
-clean:
-	direnv exec . cargo clean --profile=dev
+.PHONY: fmt check lint build build_desktop build_mobile_base build_mobile_ios build_mobile_android test test_ci zedy
 
 fmt:
 	direnv exec . cargo fmt --all
@@ -8,25 +6,23 @@ fmt:
 check:
 	direnv exec . cargo check --workspace
 
+lint:
+	direnv exec . cargo clippy --workspace -- --deny warnings
+
 build:
 	direnv exec . cargo build --features=poseidon/qa,poseidon/profiler --profile=dev
 
-build_mobile:
-	direnv exec . cargo build --package=uranus --profile=release
+build_desktop:
+	direnv exec . cargo build --profile=release
 
-.PHONY: build_mobile_ios build_mobile_android
+build_mobile_base:
+	direnv exec . cargo build --package=uranus --profile=release
 
 build_mobile_ios:
 	direnv exec . cargo build --package=poseidon --target aarch64-apple-ios --bin yach $(if $(filter release,$(IOS_PROFILE)),--release)
 
 build_mobile_android:
-	direnv exec . cargo ndk -t arm64-v8a -o pkg/poseidon/mobile/android/app/src/main/jniLibs build -p poseidon --lib
-
-build_desktop:
-	direnv exec . cargo build --profile=release
-
-lint:
-	direnv exec . cargo clippy --workspace -- --deny warnings
+	direnv exec ./pkg/poseidon/packaging/linux ./pkg/poseidon/packaging/linux/scripts/build_android.sh
 
 test:
 	direnv exec . cargo test --workspace
@@ -41,9 +37,19 @@ zedy:
 	$(MAKE) test
 	$(MAKE) build
 
-QA = direnv exec . target/debug/yach qa --session "$(SESSION_DIR)"
+.PHONY: clean clean_mobile_android
+
+clean_mobile_android:
+	rm --recursive --force pkg/poseidon/packaging/linux/android/app/build
+	rm --recursive --force pkg/poseidon/packaging/linux/android/build
+	rm --recursive --force pkg/poseidon/packaging/linux/android/.gradle
+
+clean:
+	$(MAKE) clean_mobile_android
+	direnv exec . cargo clean --profile=dev
 
 .PHONY: qa-start qa-stop qa-move qa-click qa-key qa-type qa-capture
+QA = direnv exec . target/debug/yach qa --session "$(SESSION_DIR)"
 
 qa-start:
 	$(QA) start $(if $(WIDTH),--width "$(WIDTH)") $(if $(HEIGHT),--height "$(HEIGHT)") $(if $(PROFILE),--profile "$(PROFILE)")

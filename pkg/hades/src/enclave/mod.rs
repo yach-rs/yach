@@ -8,6 +8,7 @@ mod actor;
 pub mod certificates;
 mod cryptography;
 mod domain;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod fido;
 mod handle;
 mod keystore;

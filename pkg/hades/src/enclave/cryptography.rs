@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use zeroize::Zeroizing;
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::fido::FidoCredentialMetadata;
 
 const ROOT_SEED_LENGTH: usize = 32;
@@ -101,6 +102,7 @@ pub(super) struct EncryptedKeyBlob {
     /// Authenticated ciphertext.
     pub(super) ciphertext: Vec<u8>,
     /// Private keyring-only FIDO credential data, absent from legacy password wraps.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) fido: Option<FidoCredentialMetadata>,
 }
@@ -168,6 +170,7 @@ fn encrypt_key_bytes(plaintext: &[u8], unlock_secret: &[u8]) -> Result<Encrypted
         kdf,
         nonce: nonce_bytes,
         ciphertext,
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         fido: None,
     })
 }
@@ -292,6 +295,7 @@ mod tests {
             },
             nonce: [0u8; NONCE_LENGTH],
             ciphertext: vec![0u8; len],
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             fido: None,
         }
     }

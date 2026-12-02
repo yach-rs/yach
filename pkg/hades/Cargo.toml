@@ -35,7 +35,6 @@ cap-std = { workspace = true }
 chrono = { workspace = true }
 croner = { workspace = true }
 chacha20poly1305 = { workspace = true }
-ctap-hid-fido2 = { workspace = true }
 ed25519-dalek = { workspace = true }
 gif = { workspace = true }
 getrandom = { workspace = true }
@@ -69,9 +68,12 @@ rspc = { workspace = true }
 schemars = { workspace = true }
 sha2 = { workspace = true }
 specta = { workspace = true }
-tray-icon = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+ctap-hid-fido2 = { workspace = true }
+tray-icon = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { workspace = true }

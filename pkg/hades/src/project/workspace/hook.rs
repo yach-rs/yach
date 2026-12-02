@@ -62,6 +62,7 @@ pub(crate) struct YachWorkspaceHook {
 
 impl YachWorkspaceHook {
     /// Sets the boot-selected managed parent once before the runtime starts.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(crate) fn set_managed_execution_parent(&self, parent: PathBuf) -> Result<(), WorkspaceError> {
         self.managed_execution_parent
             .set(parent)

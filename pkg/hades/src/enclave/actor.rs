@@ -17,6 +17,7 @@ use crate::utils::events::YachBroadcast;
 
 use super::certificates::{Anchor, CreatorDescriptorState};
 use super::cryptography::{CryptoError, EncryptedKeyBlob, check_blob_structure, decrypt_root_seed, encrypt_root_seed};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::fido::{self, Enrollment, FidoError};
 use super::keystore::{MechanismPhase, MechanismState, ROOT_SEED_USER, ROOT_STATE_USER, RootKeyring};
 use super::messages::{
@@ -251,10 +252,12 @@ impl Actor {
                 let (status, mechanism) = self.add_password_mechanism(label, &passphrase).await?;
                 Ok(EnclaveResponse::MechanismAdded { status, mechanism })
             }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             EnclaveRequestPayload::AddFidoMechanism { label, pin } => {
                 let (status, mechanism) = self.add_fido_mechanism(label, pin.as_ref()).await?;
                 Ok(EnclaveResponse::MechanismAdded { status, mechanism })
             }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             EnclaveRequestPayload::UnlockFidoRoot { mechanism_id, pin } => {
                 let public_key = self.wrapped_public_key()?;
                 let blob = self.wrapped_blob(mechanism_id, RootMechanismKind::Fido2)?;
@@ -264,6 +267,10 @@ impl Actor {
                     .map_err(EnclaveError::from)?;
                 let status = self.unlock_fido_blob(public_key, blob, output).await?;
                 Ok(EnclaveResponse::RootUnlocked { status })
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            EnclaveRequestPayload::AddFidoMechanism { .. } | EnclaveRequestPayload::UnlockFidoRoot { .. } => {
+                Err(EnclaveError::FidoDeviceUnavailable)
             }
             EnclaveRequestPayload::SignMachineBinding { domain, binding } => {
                 let signed = self.sign_body(MACHINE_BOUND_PURPOSE, domain, binding)?;
@@ -673,6 +680,7 @@ impl Actor {
     fn validate_wrapped_blobs(&self, mechanisms: &[RootMechanism]) -> Result<(), EnclaveError> {
         for mechanism in mechanisms {
             let blob = self.keyring.read_wrapped_seed(mechanism.id)?;
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if (mechanism.kind == RootMechanismKind::Fido2) != blob.fido.is_some()
                 || blob
                     .fido
@@ -807,6 +815,7 @@ impl Actor {
             let blob = match decision.action {
                 RotationAction::Remove => continue,
                 RotationAction::UpdatePassword(secret) => encrypt_seed(root.seed(), &secret).await?,
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 RotationAction::UpdateFido { pin } => {
                     let previous = self.keyring.read_wrapped_seed(original.id)?;
                     let metadata = previous.fido.clone().ok_or_else(pending_refusal)?;
@@ -825,6 +834,8 @@ impl Actor {
                     blob.fido = Some(metadata);
                     blob
                 }
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                RotationAction::UpdateFido { .. } => return Err(EnclaveError::FidoDeviceUnavailable),
             };
             let mut replacement = original.clone();
             replacement.id = Uuid::new_v4();
@@ -995,6 +1006,7 @@ impl Actor {
     }
 
     /// Enrolls a device, or resumes the already recorded FIDO migration without making another credential.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     async fn add_fido_mechanism(
         &mut self,
         label: String,
@@ -1038,6 +1050,7 @@ impl Actor {
     }
 
     /// Persists the wrap before its index, so every durable FIDO migration has its credential metadata.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     async fn persist_fido_enrollment(
         &mut self,
         label: String,
@@ -1090,6 +1103,7 @@ impl Actor {
         Ok((RootStatus::Unlocked { public_key }, mechanism))
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     async fn unlock_fido_blob(
         &mut self,
         public_key: [u8; 32],
@@ -1565,6 +1579,7 @@ fn fido_decrypt_error(error: EnclaveError, kind: RootMechanismKind) -> EnclaveEr
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl From<FidoError> for EnclaveError {
     fn from(error: FidoError) -> Self {
         match error {

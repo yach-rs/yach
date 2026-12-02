@@ -3,12 +3,23 @@
 .config/yach.local.toml
 .DS_store
 
+# vscode
+.vscode/
+
+# JetBrains
+.idea/
+
+# localized tmp dirs
+.tmp/
+.tmp
+
 # Rust
 .cargo/local.toml
 target
 target/
 **/*.rs.bk
 *.pdb
+notes.txt
 
 # Logs
 logs
@@ -20,42 +31,21 @@ pids
 *.pid
 *.seed
 *.pid.lock
+*.hprof
 
-# Coverage
+# Test coverage
 lib-cov
 coverage
 *.lcov
 
-# virtual envirnoment
+# Python
 .venv/
 .direnv/
 
-# Compiled binary addons (https://nodejs.org/api/addons.html)
+# Generic build outputs
 build/
 build
 build*.log
-
-# Dependencies
-node_modules
-node_modules/
-jspm_packages/
-
-# various cache
-.seite-dist/
-.yarn
-*.tsbuildinfo
-
-# node-waf configuration
-.lock-wscript
-
-# Optional REPL history
-.node_repl_history
-
-# Output of 'npm pack'
-*.tgz
-
-# Yarn Integrity file
-.yarn-integrity
 
 # dotenv environment variables file
 .env.test
@@ -63,12 +53,14 @@ jspm_packages/
 .env.local
 .env.development
 
-# caches
-.cache
+# Android build outputs
+pkg/poseidon/packaging/linux/android/app/src/main/jniLibs/
+pkg/poseidon/packaging/linux/android/.gradle/
+pkg/poseidon/packaging/linux/android/local.properties
 
-# Next.js build output
-.next
+# Site build outputs
 .seite
+.seite-dist/
 
 # extraneous docs
 docs/*
@@ -81,22 +73,6 @@ docs/design/shipped/*
 !docs/product
 !docs/site
 
-# rust stuff
-notes.txt
-
-# vscode
-.vscode/
-
-# JetBrains
-.idea/
-
-# turbo
-.turbo
-out/
-
-# my stuff (whoever i may be)
-.mine/
-
 # agent stuff
 .agents/skills/*
 !.agents/skills/context-management
@@ -105,8 +81,6 @@ out/
 .opencode/
 .opencode
 opencode.jsonc
-.tmp/
-.tmp
 .claude/
 .cortexkit/
 .delta/

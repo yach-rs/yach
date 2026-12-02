@@ -86,6 +86,7 @@ pub(super) struct IdentityArea {
     certificates: PublicLoad<Vec<[u8; 32]>>,
     sonya: PublicLoad<[u8; 32]>,
     public_generation: u64,
+    show_details: bool,
     _public_watches: [Option<Subscription>; 2],
     busy: bool,
     restart_required: bool,
@@ -111,6 +112,7 @@ impl IdentityArea {
             certificates: PublicLoad::Loading,
             sonya: PublicLoad::Loading,
             public_generation: 0,
+            show_details: false,
             _public_watches: watches,
             busy: false,
             restart_required: false,
@@ -482,7 +484,6 @@ impl IdentityArea {
         if self.busy
             || !matches!(snapshot.status, RootStatus::Unlocked { .. })
             || snapshot.mechanisms.is_empty()
-            || window.has_active_dialog(cx)
         {
             return;
         }
@@ -868,10 +869,18 @@ impl Render for IdentityArea {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(24.0))
-            .child(self.public_identity(cx))
+            .gap(px(16.0))
             .child(content)
-            .child(deliveries)
+            .child(
+                Button::new("identity-key-details")
+                    .text()
+                    .label(if self.show_details { labels::HIDE_DETAILS } else { labels::SHOW_DETAILS })
+                    .on_click(cx.listener(|area, _, _, cx| {
+                        area.show_details = !area.show_details;
+                        cx.notify();
+                    })),
+            )
+            .when(self.show_details, |body| body.child(self.public_identity(cx)).child(deliveries))
     }
 }
 

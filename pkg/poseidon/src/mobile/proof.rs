@@ -28,7 +28,7 @@ pub(crate) enum ProofEvent {
     WaitingForHostConfirmation,
     WaitingForPipe,
     AdoptionRequired(MachineIssuerId),
-    Succeeded(MachineIssuerId),
+    Succeeded,
     Failed(ProofFailure),
 }
 
@@ -113,7 +113,7 @@ async fn prove_host(
                     emit(ProofEvent::WaitingForPipe);
                     match services.ping_and_receipt(&host).await {
                         Ok(()) => {
-                            emit(ProofEvent::Succeeded(host));
+                            emit(ProofEvent::Succeeded);
                             return;
                         }
                         Err(PipeError::InvalidFrame) => {
@@ -158,7 +158,7 @@ pub(super) async fn admission(backend: &YachBackend, host: &MachineIssuerId) -> 
         .bundle
         .bindings
         .iter()
-        .any(|binding| binding.body.machine_key.to_string() == host_key)
+        .any(|binding| &binding.body.machine_key.0 == host.public_key().as_bytes())
     {
         return Admission::NotBound;
     }
@@ -314,7 +314,7 @@ mod tests {
     async fn receipt_follows_bus_and_matching_pong_only() {
         let services = mock(Admission::Admitted, true, true);
         let events = run(&services, Some(host())).await;
-        assert!(matches!(events.last(), Some(ProofEvent::Succeeded(_))));
+        assert!(matches!(events.last(), Some(ProofEvent::Succeeded)));
         assert_eq!(*services.calls.lock().unwrap(), ["admission", "bus", "ping", "receipt"]);
 
         let services = mock(Admission::Admitted, true, false);

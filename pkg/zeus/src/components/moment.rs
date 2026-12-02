@@ -28,10 +28,15 @@ pub(crate) struct StepFailure {
     pub(crate) action: AnyElement,
 }
 
-/// The filling yak, the title, then the current step's line or the failure, centred; the ruled strip of
-/// steps along the bottom. The fill is the share of steps done, never a timer.
+/// Selects whether the yak shows progress or indicates an open-ended wait.
+pub(crate) enum StepSpinner {
+    Progress(Pixels),
+    Waiting { size: Pixels, reduce_motion: bool },
+}
+
+/// The filling yak, title and status centred above the ruled step strip.
 pub(crate) fn step_screen(
-    spinner: Pixels,
+    spinner: StepSpinner,
     title: SharedString,
     line: AnyElement,
     failure: Option<StepFailure>,
@@ -76,7 +81,10 @@ pub(crate) fn step_screen(
         .items_center()
         .justify_center()
         .gap(px(28.0))
-        .child(AppSpinner::new(spinner, progress))
+        .child(match spinner {
+            StepSpinner::Progress(size) => AppSpinner::new(size, progress),
+            StepSpinner::Waiting { size, reduce_motion } => AppSpinner::indeterminate(size, reduce_motion),
+        })
         .child(page_heading(title))
         .child(line);
     let strip = div()

@@ -1,6 +1,10 @@
 //! Mobile launch and backend lifecycle.
 
 mod controller;
+#[expect(
+    clippy::disallowed_macros,
+    reason = "User-facing text formatting is centralized in the label catalogs"
+)]
 mod labels;
 mod pairing;
 mod platform;
@@ -130,17 +134,6 @@ impl MobileSession {
         Ok(())
     }
 
-    /// Completes staged adoption through the platform's restart policy.
-    pub(crate) async fn depart(&self) -> Result<(), YachError> {
-        let _ = self
-            .ui
-            .upgrade_in_event_loop(|app| set_screen(&app, Screen::Restart));
-        self.stop().await?;
-        #[cfg(target_os = "android")]
-        std::process::exit(0);
-        #[cfg(target_os = "ios")]
-        self.start().await
-    }
 }
 
 fn run(context: Context) -> Result<(), PlatformError> {

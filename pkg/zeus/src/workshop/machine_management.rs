@@ -3,43 +3,55 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{Context, Entity, EventEmitter, IntoElement, ObjectFit, Render, Subscription, Task, Window, div, img, px};
+use gpui::{
+    Context, Entity, EventEmitter, IntoElement, ObjectFit, Render, Subscription, Task, WeakEntity, Window, div, img, px,
+};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _,
+    ActiveTheme as _, Disableable as _, Icon, IconName,
     button::ButtonVariants as _,
     input::{Input, InputState},
 };
+use zeroize::Zeroizing;
 use tokio::{
     runtime::Handle,
     sync::{broadcast, oneshot, watch::Receiver},
 };
 
-use aves::auth::{AuthSudoService, MachineIssuerId, PairingInvitation};
+use aves::auth::{AuthBroadcast, AuthSudoService, MachineIssuerId, PairingInvitation};
 use aves::bus::{BusSudoService, SetPeerConnectivityInput};
 use aves::machine::MachineStatus;
-use aves::messages::{CreateInvitationInput, FirstContactInput, ListPairingCandidatesInput};
+use aves::messages::{CreateInvitationInput, FirstContactInput};
 use hermes::{GlobalUnit, PeerProof};
 
 use crate::application::shell::services::DomainServices;
 use crate::application::theme::mono_text;
-use crate::components::layout::{action, hint, settings_section};
-use crate::components::{bill_art_path, machine_row::stored_machine_status, project_store::ProjectStore, qr_code};
+use crate::components::layout::{self, action, hint, settings_section};
+use crate::components::{
+    bill_art_path,
+    machine_row::{stored_machine_status, stored_root_state},
+    project_store::ProjectStore,
+    qr_code,
+};
 use crate::labels::identity as identity_labels;
-use hades::enclave::{EnclaveManagementService, ReadRootStateInput, RootStatus};
+use hades::enclave::{
+    AddFidoMechanismInput, CreateRootInput, EnclaveManagementService, ProbeSecurityKeyInput, ReadRootStateInput,
+    RootStatus, SecretString, SecurityKeyStatus,
+};
 use hades::project::{
     ConfirmConnectionInput, ConnectionIntent, ListMachineRemovalsInput, ProjectBroadcast, ProjectSudoService,
     RemovalStatus, StagePairingAdoptionInput, StartMachineRemovalInput,
 };
 use hades::user::BillScene;
 use hades::utils::events::YachBroadcast;
-use {crate::components::Button, crate::labels::machines as labels};
+use {crate::components::Button, crate::components::WindowExt as _, crate::labels::machines as labels};
+
+const MOBILE_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><path fill="currentColor" d="M176 16H80a24 24 0 0 0-24 24v176a24 24 0 0 0 24 24h96a24 24 0 0 0 24-24V40a24 24 0 0 0-24-24Zm8 200a8 8 0 0 1-8 8H80a8 8 0 0 1-8-8V40a8 8 0 0 1 8-8h96a8 8 0 0 1 8 8Zm-44-20a12 12 0 1 1-12-12 12 12 0 0 1 12 12Z"/></svg>"#;
 
 enum PairState {
     Idle,
     Busy,
     Invitation {
         invitation: PairingInvitation,
-        existing: Vec<MachineIssuerId>,
         expires: Instant,
     },
     Candidate {
@@ -85,17 +97,21 @@ pub(super) struct MachinesView {
     runtime: Handle,
     domains: DomainServices,
     status: StatusState,
-    invitation_input: Option<Entity<InputState>>,
     enclave: Arc<dyn EnclaveManagementService>,
     auth: Arc<dyn AuthSudoService>,
     bus: Arc<dyn BusSudoService>,
     project: Arc<dyn ProjectSudoService>,
     pairing: PairState,
+    removing_machine: bool,
     celebrated_peer: Option<MachineIssuerId>,
     previous_proof: Option<PeerProof>,
     peer_proof: Receiver<Option<PeerProof>>,
     removals: Vec<RemovalStatus>,
     invite_allowed: bool,
+    /// The root's state in words, from the same read that decides `invite_allowed`.
+    protection: &'static str,
+    /// Whether the last root read found no root on this machine; offers Generate identity root.
+    rootless: bool,
     invite_generation: u64,
     load_generation: u64,
     _broadcast_watch: Task<()>,
@@ -122,10 +138,24 @@ impl MachinesView {
         let watch = cx.spawn(async move |weak, app| {
             loop {
                 match broadcasts.recv().await {
+                    Ok(YachBroadcast::Auth(AuthBroadcast::PairingCandidateAdded { invitation, peer })) => {
+                        if weak.update(app, |view, cx| {
+                            if matches!(&view.pairing, PairState::Invitation { invitation: shown, .. }
+                                if shown.fingerprint() == invitation)
+                            {
+                                view.pairing = PairState::Candidate { peer, require_root: true };
+                                cx.notify();
+                            }
+                        }).is_err() {
+                            break;
+                        }
+                    }
                     Ok(YachBroadcast::Project(ProjectBroadcast::MachineRemovalCompleted { .. }))
                     | Err(broadcast::error::RecvError::Lagged(_)) => {
                         if weak
                             .update(app, |this, cx| {
+                                // Removals are held under the Machine unit, which a Project broadcast doesn't mark.
+                                this.domains.store.invalidate_global(GlobalUnit::Machine);
                                 this.load(cx);
                                 cx.notify();
                             })
@@ -166,17 +196,19 @@ impl MachinesView {
             runtime: domains.runtime.clone(),
             domains,
             status: StatusState::Loading,
-            invitation_input: None,
             enclave,
             auth,
             bus,
             project,
             pairing: PairState::Idle,
+            removing_machine: false,
             celebrated_peer: None,
             previous_proof: None,
             peer_proof,
             removals: Vec::new(),
             invite_allowed: false,
+            protection: labels::PROTECTION_UNKNOWN,
+            rootless: false,
             invite_generation: 0,
             load_generation: 0,
             _broadcast_watch: watch,
@@ -239,6 +271,7 @@ impl MachinesView {
                     cx.quit();
                 }
                 if matches!(this.pairing, PairState::RemovalStarted) {
+                    this.domains.store.invalidate_global(GlobalUnit::Machine);
                     this.load(cx);
                 }
                 cx.notify();
@@ -266,11 +299,6 @@ impl MachinesView {
                 bus.set_peer_connectivity(SetPeerConnectivityInput { enabled: true })
                     .await
                     .map_err(|e| e.to_string())?;
-                let existing = auth
-                    .list_pairing_candidates(ListPairingCandidatesInput {})
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .candidates;
                 let expires = Instant::now() + Duration::from_secs(15 * 60);
                 let invitation = auth
                     .create_invitation(CreateInvitationInput { ttl_seconds: 15 * 60 })
@@ -279,50 +307,8 @@ impl MachinesView {
                     .invitation;
                 Ok(PairState::Invitation {
                     invitation,
-                    existing,
                     expires,
                 })
-            },
-            cx,
-        );
-    }
-
-    fn check_candidates(&mut self, cx: &mut Context<Self>) {
-        let PairState::Invitation {
-            invitation,
-            existing,
-            expires,
-        } = &self.pairing
-        else {
-            return;
-        };
-        let invitation = invitation.clone();
-        let existing = existing.clone();
-        let expires = *expires;
-        let auth = Arc::clone(&self.auth);
-        self.run_pair(
-            async move {
-                let candidates = auth
-                    .list_pairing_candidates(ListPairingCandidatesInput {})
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .candidates;
-                Ok(
-                    match candidates
-                        .into_iter()
-                        .find(|candidate| !existing.contains(candidate))
-                    {
-                        Some(peer) => PairState::Candidate {
-                            peer,
-                            require_root: true,
-                        },
-                        None => PairState::Invitation {
-                            invitation,
-                            existing,
-                            expires,
-                        },
-                    },
-                )
             },
             cx,
         );
@@ -349,7 +335,7 @@ impl MachinesView {
                     .await
                     .map_err(|e| e.to_string())?;
                 let peer = auth
-                    .first_contact(FirstContactInput { invitation })
+                    .first_contact(FirstContactInput { invitation, wait_for_confirmation: false })
                     .await
                     .map_err(|e| e.to_string())?
                     .peer;
@@ -440,33 +426,78 @@ impl MachinesView {
     fn refresh_invite(&mut self, cx: &mut Context<Self>) {
         self.invite_generation = self.invite_generation.wrapping_add(1);
         let generation = self.invite_generation;
-        self.invite_allowed = false;
-        let enclave = Arc::clone(&self.enclave);
+        // The root is read through the store; the shown state stays until it answers, so nothing flashes.
+        let domains = self.domains.clone();
         let task = self.runtime.spawn(async move {
-            enclave
-                .read_root_state(ReadRootStateInput {})
-                .await
-                .ok()
-                .is_some_and(|root| matches!(root.status, RootStatus::Unlocked { .. }) && !root.mechanisms.is_empty())
+            match stored_root_state(&domains).await {
+                Ok((status, mechanisms)) => match status {
+                    RootStatus::Unlocked { .. } if !mechanisms.is_empty() => (true, labels::PROTECTED, false),
+                    RootStatus::Unlocked { .. } | RootStatus::Plaintext { .. } => {
+                        (false, labels::PLAINTEXT_ROOT_GUIDANCE, false)
+                    }
+                    RootStatus::Locked { .. } => (false, labels::ROOT_LOCKED, false),
+                    RootStatus::Rootless => (false, labels::ROOTLESS, true),
+                },
+                Err(_) => (false, labels::PROTECTION_UNKNOWN, false),
+            }
         });
         cx.spawn(async move |weak, cx| {
-            let allowed = task.await.unwrap_or(false);
+            let (allowed, protection, rootless) =
+                task.await
+                    .unwrap_or((false, labels::PROTECTION_UNKNOWN, false));
             let _ = weak.update(cx, |view, cx| {
                 if view.invite_generation == generation {
                     view.invite_allowed = allowed;
+                    view.protection = protection;
+                    view.rootless = rootless;
                     cx.notify();
                 }
             });
         })
         .detach();
-        cx.notify();
+    }
+
+    /// Opens the protected-root dialog, warning that a second identity can corrupt sharing.
+    fn open_generate_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let owner = cx.weak_entity();
+        let enclave = Arc::clone(&self.enclave);
+        let runtime = self.runtime.clone();
+        let body = cx.new(|cx| GenerateRoot {
+            owner,
+            enclave,
+            runtime,
+            fido: false,
+            key: KeyCheck::Unchecked,
+            passphrase: cx.new(|cx| InputState::new(window, cx).masked(true)),
+            confirm: cx.new(|cx| InputState::new(window, cx).masked(true)),
+            pin: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(true)
+                    .placeholder(labels::GENERATE_ROOT_PIN)
+            }),
+            busy: false,
+            error: None,
+        });
+        let weak = body.downgrade();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let weak = weak.clone();
+            dialog
+                .title(labels::GENERATE_ROOT)
+                .w(px(520.0))
+                .overlay_closable(false)
+                .on_cancel(move |_, _, cx| weak.read_with(cx, |body, _| !body.busy).unwrap_or(true))
+                .child(body.clone())
+        });
     }
 
     /// Reads the machine status on Tokio and applies it on the foreground executor.
     fn load(&mut self, cx: &mut Context<Self>) {
         self.load_generation = self.load_generation.wrapping_add(1);
         let generation = self.load_generation;
-        self.status = StatusState::Loading;
+        // The shown status stays until the store answers, so a machine change never flashes the page.
         let (tx, rx) = oneshot::channel();
         let domains = self.domains.clone();
         let project = Arc::clone(&self.project);
@@ -475,11 +506,15 @@ impl MachinesView {
                 let status = stored_machine_status(&domains)
                     .await
                     .map_err(|()| labels::LOAD_FAILED.to_owned())?;
-                let removals = project
-                    .list_machine_removals(ListMachineRemovalsInput {})
+                let removals = domains
+                    .store
+                    .query_global(GlobalUnit::Machine, "removals", |_| async move {
+                        project.list_machine_removals(ListMachineRemovalsInput {}).await
+                    })
                     .await
                     .map_err(|error| error.to_string())?
-                    .removals;
+                    .removals
+                    .clone();
                 Ok::<_, String>((status, removals))
             }
             .await;
@@ -506,6 +541,7 @@ impl MachinesView {
     }
 
     fn remove_machine(&mut self, machine: MachineIssuerId, cx: &mut Context<Self>) {
+        self.removing_machine = true;
         let project = Arc::clone(&self.project);
         self.run_pair(
             async move {
@@ -582,99 +618,101 @@ impl MachinesView {
                     list.child(identity_labels::REMOVAL_ROTATION_UNAVAILABLE)
                 });
         }
-        list.child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(16.0))
-                .child(hint(labels::REMOVAL_WARNING, cx))
-                .child(
-                    Button::new("settings-removal-refresh")
-                        .text()
-                        .label(labels::REFRESH)
-                        .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
-                ),
-        )
+        list.child(hint(labels::REMOVAL_WARNING, cx))
     }
 
-    fn render_pairing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
-        let input = self
-            .invitation_input
-            .get_or_insert_with(|| cx.new(|cx| InputState::new(window, cx)))
-            .clone();
+    fn open_pairing(&mut self, title: &'static str, incoming: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) || matches!(self.pairing, PairState::Busy) {
+            return;
+        }
+        self.removing_machine = false;
+        let owner = cx.entity();
+        let dialog = cx.new(|cx| PairingDialog {
+            owner: owner.downgrade(),
+            invitation: incoming.then(|| cx.new(|cx| InputState::new(window, cx))),
+            _watch: cx.observe(&owner, |_, _, cx| cx.notify()),
+        });
+        if incoming {
+            self.pairing = PairState::Idle;
+        } else {
+            self.invite(cx);
+        }
+        window.open_dialog(cx, move |dialog_box, window, _| {
+            dialog_box.title(title).centered()
+                .w((window.viewport_size().width - px(48.0)).min(px(460.0)))
+                .child(dialog.clone())
+        });
+    }
+
+    fn render_pairing(&self, cx: &mut Context<Self>) -> gpui::Div {
         let busy = matches!(self.pairing, PairState::Busy);
         let mut panel = div()
             .w_full()
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(hint(labels::PLAINTEXT_ROOT_GUIDANCE, cx))
-            .when(!self.invite_allowed, |panel| {
-                panel
-                    .child(hint(labels::INVITE_ROOT_REQUIRED, cx))
-                    .child(action(
-                        Button::new("workshop-pairing-keys")
-                            .text()
-                            .label(identity_labels::OPEN_KEYS)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenIdentityKeys))),
-                    ))
-            })
-            .child(action(
-                Button::new("settings-machines-pair")
-                    .outline()
-                    .label(labels::PAIR)
-                    .disabled(busy || !self.invite_allowed)
-                    .on_click(cx.listener(|this, _, _, cx| this.invite(cx))),
-            ))
-            .child(action(
-                Button::new("settings-machines-pair-mobile")
-                    .outline()
-                    .label(labels::PAIR_MOBILE)
-                    .disabled(busy || !self.invite_allowed)
-                    .on_click(cx.listener(|this, _, _, cx| this.invite(cx))),
-            ))
-            .child(hint(labels::ACCEPT_WARNING, cx).mt(px(16.0)))
             .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
+                div().flex().items_center().gap_2()
                     .child(
-                        Input::new(&input)
-                            .aria_label(labels::INVITATION)
-                            .disabled(busy)
-                            .w_full(),
+                        Button::new("settings-machines-pair")
+                            .outline()
+                            .icon(IconName::Cpu)
+                            .label(labels::PAIR)
+                            .disabled(busy || !self.invite_allowed)
+                            .on_click(cx.listener(|this, _, window, cx| this.open_pairing(labels::PAIR, false, window, cx))),
+                    )
+                    .child(
+                        Button::new("settings-machines-pair-mobile")
+                            .outline()
+                            .icon(Icon::default().data(MOBILE_ICON))
+                            .label(labels::PAIR_MOBILE)
+                            .disabled(busy || !self.invite_allowed)
+                            .on_click(cx.listener(|this, _, window, cx| this.open_pairing(labels::PAIR_MOBILE, false, window, cx))),
                     )
                     .child(
                         Button::new("settings-machines-accept")
                             .outline()
                             .label(labels::ACCEPT)
                             .disabled(busy)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let text = input.read(cx).value().to_string();
-                                input.update(cx, |state, cx| state.set_value(String::new(), window, cx));
-                                this.accept(text, cx);
-                            })),
+                            .on_click(cx.listener(|this, _, window, cx| this.open_pairing(labels::ACCEPT, true, window, cx))),
                     ),
             );
-        panel = match &self.pairing {
+        if self.removing_machine {
+            panel = match &self.pairing {
+                PairState::Busy => panel.child(layout::loading_line(labels::PAIRING_BUSY, cx)),
+                PairState::RemovalStarted => panel.child(labels::REMOVAL_STARTED),
+                PairState::Failed(error) => panel.child(div().text_color(cx.theme().danger).child(error.clone())),
+                _ => panel,
+            };
+        }
+        panel
+    }
+}
+
+struct PairingDialog {
+    owner: WeakEntity<MachinesView>,
+    invitation: Option<Entity<InputState>>,
+    _watch: Subscription,
+}
+
+impl Render for PairingDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel = div().w_full().flex().flex_col().gap_3();
+        let Some(owner) = self.owner.upgrade() else { return panel; };
+        let view = owner.read(cx);
+        let panel = match &view.pairing {
             PairState::Idle => panel,
-            PairState::Busy => panel.child(labels::PAIRING_BUSY),
-            PairState::Failed(error) => panel.child(error.clone()),
+            PairState::Busy => panel.child(layout::loading_line(labels::PAIRING_BUSY, cx)),
+            PairState::Failed(error) => panel.child(div().text_color(cx.theme().danger).child(error.clone())),
             PairState::Complete { peer } => {
-                if self.celebrated_peer.as_ref() == Some(peer) {
+                if view.celebrated_peer.as_ref() == Some(peer) {
                     panel.child(
                         div()
                             .flex()
                             .items_center()
                             .gap_4()
                             .child(
-                                img(bill_art_path(BillScene::Welcome))
+                                img(bill_art_path(BillScene::Pairing))
                                     .size(px(120.0))
                                     .object_fit(ObjectFit::Contain),
                             )
@@ -698,7 +736,9 @@ impl MachinesView {
                     Button::new("settings-machines-retry-adoption")
                         .text()
                         .label(labels::RETRY)
-                        .on_click(cx.listener(move |this, _, _, cx| this.retry_adoption(peer.clone(), cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let _ = this.owner.update(cx, |view, cx| view.retry_adoption(peer.clone(), cx));
+                        })),
                 )
             }
             PairState::ConfirmationFailed {
@@ -712,51 +752,72 @@ impl MachinesView {
                     Button::new("settings-machines-retry-confirmation")
                         .text()
                         .label(labels::RETRY)
-                        .on_click(cx.listener(move |this, _, _, cx| this.trust(peer.clone(), require_root, cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let _ = this.owner.update(cx, |view, cx| view.trust(peer.clone(), require_root, cx));
+                        })),
                 )
             }
             PairState::Invitation { invitation, .. } => {
                 let text = invitation.to_string();
-                let visual = match qr_code(&text) {
+                let visual = match qr_code(&text, px(5.0)) {
                     Ok(qr) => div().flex_shrink_0().child(qr),
                     Err(_) => div().child(labels::QR_FAILED),
                 };
                 panel
-                    .child(labels::INVITATION_SECRET_WARNING)
+                    .items_center()
+                    .child(labels::PAIRING_SCAN_WAIT)
+                    .child(visual)
+                    .child(hint(labels::INVITATION_SECRET_WARNING, cx))
                     .child(
-                        div()
-                            .flex()
-                            .gap(px(16.0))
-                            .child(visual)
-                            .child(div().min_w_0().child(text)),
-                    )
-                    .child(
-                        Button::new("settings-machines-candidates")
-                            .text()
-                            .label(labels::CHECK_CANDIDATES)
-                            .on_click(cx.listener(|this, _, _, cx| this.check_candidates(cx))),
+                        Button::new("pairing-copy-invitation").outline().label(labels::COPY_INVITATION)
+                            .on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()))),
                     )
             }
             PairState::Candidate { peer, require_root } => {
                 let peer = peer.clone();
                 let require_root = *require_root;
-                panel
-                    .child(labels::AUTHENTICATED_PEER)
-                    .child(peer.to_string())
-                    .child(
-                        Button::new("settings-machines-confirm-trust")
-                            .text()
-                            .label(labels::CONFIRM_TRUST)
-                            .on_click(cx.listener(move |this, _, _, cx| this.trust(peer.clone(), require_root, cx))),
-                    )
+                panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .pt_3()
+                        .child(
+                            div().flex_1().min_w_0().flex().flex_col().gap_1()
+                                .child(if require_root { labels::INVITATION_ACCEPTED } else { labels::AUTHENTICATED_PEER })
+                                .child(div().text_color(cx.theme().muted_foreground).child(mono_text(peer.to_string()))),
+                        )
+                        .child(div().flex_shrink_0().child(
+                            Button::new("settings-machines-confirm-trust")
+                                .primary()
+                                .label(labels::CONFIRM_TRUST)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let _ = this.owner.update(cx, |view, cx| view.trust(peer.clone(), require_root, cx));
+                                })),
+                        )),
+                )
             }
         };
+        if let Some(input) = self.invitation.clone()
+            && matches!(owner.read(cx).pairing, PairState::Idle | PairState::Failed(_))
+        {
+            return panel.child(hint(labels::ACCEPT_WARNING, cx))
+                .child(Input::new(&input).aria_label(labels::INVITATION))
+                .child(action(Button::new("pairing-accept-code").primary().label(labels::ACCEPT)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let text = input.read(cx).value().to_string();
+                        input.update(cx, |state, cx| state.set_value(String::new(), window, cx));
+                        let _ = this.owner.update(cx, |view, cx| view.accept(text, cx));
+                    }))));
+        }
         panel
     }
 }
 
 impl Render for MachinesView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match &self.status {
             StatusState::Loading => div()
                 .w_full()
@@ -779,12 +840,47 @@ impl Render for MachinesView {
                 let status = status.clone();
                 let count = labels::admitted_count(status.peers.admitted_remote_machines.len());
                 let peers = self.render_peers(&status, cx);
-                let pairing = self.render_pairing(window, cx);
+                let pairing = self.render_pairing(cx);
+                // Always shown, so the way to the identity keys stays visible once the root is protected.
+                let protection = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(hint(self.protection, cx))
+                    .when(self.rootless, |section| {
+                        section.child(action(
+                            Button::new("workshop-generate-root")
+                                .outline()
+                                .label(labels::GENERATE_ROOT)
+                                .on_click(cx.listener(|view, _, window, cx| view.open_generate_root(window, cx))),
+                        ))
+                    })
+                    .when(!self.rootless, |section| {
+                        section.child(action(
+                            Button::new("workshop-identity-keys")
+                                .outline()
+                                .label(identity_labels::OPEN_KEYS)
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenIdentityKeys))),
+                        ))
+                    });
                 return div()
                     .w_full()
                     .flex()
                     .flex_col()
-                    .child(settings_section(labels::ADMITTED_PEERS, Some(count.into()), peers, cx))
+                    .child(settings_section(
+                        labels::PROTECTION,
+                        Some(labels::PROTECTION_PURPOSE.into()),
+                        protection,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .w_full()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .child(settings_section(labels::ADMITTED_PEERS, Some(count.into()), peers, cx)),
+                    )
                     .child(
                         div()
                             .w_full()
@@ -802,5 +898,242 @@ impl Render for MachinesView {
         div()
             .w_full()
             .child(settings_section(labels::TITLE, None, body, cx))
+    }
+}
+
+/// What the connected security key needs, read before asking for anything.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyCheck {
+    Unchecked,
+    Checking,
+    Found(SecurityKeyStatus),
+    Missing,
+}
+
+/// Generates a protected identity root on a rootless machine.
+struct GenerateRoot {
+    owner: WeakEntity<MachinesView>,
+    enclave: Arc<dyn EnclaveManagementService>,
+    runtime: Handle,
+    /// A security key protects the root instead of an app password.
+    fido: bool,
+    key: KeyCheck,
+    passphrase: Entity<InputState>,
+    confirm: Entity<InputState>,
+    pin: Entity<InputState>,
+    busy: bool,
+    error: Option<&'static str>,
+}
+
+impl GenerateRoot {
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if self.fido {
+            self.submit_fido(window, cx);
+            return;
+        }
+        let mut passphrase = Zeroizing::new(self.passphrase.read(cx).value().to_string());
+        let confirm = Zeroizing::new(self.confirm.read(cx).value().to_string());
+        if passphrase.is_empty() {
+            self.error = Some(labels::GENERATE_ROOT_EMPTY);
+            cx.notify();
+            return;
+        }
+        if *passphrase != *confirm {
+            self.error = Some(labels::GENERATE_ROOT_MISMATCH);
+            cx.notify();
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        let secret = SecretString::new(std::mem::take(&mut *passphrase));
+        let enclave = Arc::clone(&self.enclave);
+        let task = self.runtime.spawn(async move {
+            enclave
+                .create_root(CreateRootInput {
+                    passphrase: Some(secret),
+                })
+                .await
+        });
+        let created = async move { matches!(task.await, Ok(Ok(_))).then_some(()).ok_or(labels::GENERATE_ROOT_FAILED) };
+        self.finish(created, window, cx);
+    }
+
+    /// Reads what the connected key needs, so the dialog asks for a PIN only when the key has one.
+    fn check_key(&mut self, cx: &mut Context<Self>) {
+        self.key = KeyCheck::Checking;
+        self.error = None;
+        let enclave = Arc::clone(&self.enclave);
+        let task = self
+            .runtime
+            .spawn(async move { enclave.probe_security_key(ProbeSecurityKeyInput {}).await });
+        cx.spawn(async move |weak, cx| {
+            let found = match task.await {
+                Ok(Ok(output)) => KeyCheck::Found(output.status),
+                _ => KeyCheck::Missing,
+            };
+            let _ = weak.update(cx, |body, cx| {
+                body.key = found;
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Creates the root, then at once moves it under the security key, which Yach's enclave supports from plaintext.
+    fn submit_fido(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pin = match self.key {
+            KeyCheck::Found(SecurityKeyStatus::Ready) => None,
+            KeyCheck::Found(SecurityKeyStatus::PinRequired) => {
+                let mut pin = Zeroizing::new(self.pin.read(cx).value().to_string());
+                if pin.is_empty() {
+                    self.error = Some(labels::GENERATE_ROOT_PIN_EMPTY);
+                    cx.notify();
+                    return;
+                }
+                Some(SecretString::new(std::mem::take(&mut *pin)))
+            }
+            _ => return,
+        };
+        let label = labels::GENERATE_ROOT_SECURITY_KEY.to_owned();
+        self.busy = true;
+        self.error = None;
+        let enclave = Arc::clone(&self.enclave);
+        let task = self.runtime.spawn(async move {
+            enclave
+                .create_root(CreateRootInput { passphrase: None })
+                .await
+                .map_err(|_| labels::GENERATE_ROOT_FAILED)?;
+            enclave
+                .add_fido_mechanism(AddFidoMechanismInput { label, pin })
+                .await
+                .map(|_| ())
+                .map_err(|_| labels::GENERATE_ROOT_KEY_FAILED)
+        });
+        let created = async move { task.await.unwrap_or(Err(labels::GENERATE_ROOT_FAILED)) };
+        self.finish(created, window, cx);
+    }
+
+    /// Closes on success and refreshes the owner; a failure stays in the dialog. The owner refreshes either way,
+    /// since a security key failure leaves a root that is created but still unprotected.
+    fn finish(
+        &mut self,
+        created: impl std::future::Future<Output = Result<(), &'static str>> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = window.window_handle();
+        cx.spawn(async move |weak, cx| {
+            let created = created.await;
+            let _ = cx.update_window(handle, |_, window, cx| {
+                let _ = weak.update(cx, |body, cx| {
+                    body.busy = false;
+                    let _ = body.owner.update(cx, |view, cx| view.refresh_invite(cx));
+                    match created {
+                        Ok(()) => window.close_dialog(cx),
+                        Err(error) => body.error = Some(error),
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+impl Render for GenerateRoot {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(div().text_color(cx.theme().warning).child(labels::GENERATE_ROOT_WARNING))
+            .child(crate::components::library::segmented(
+                "generate-root-protection",
+                [labels::GENERATE_ROOT_PASSWORD, labels::GENERATE_ROOT_SECURITY_KEY].map(gpui::SharedString::from),
+                Some(usize::from(self.fido)),
+                self.busy,
+                cx.listener(|body, chosen: &usize, _, cx| {
+                    body.fido = *chosen == 1;
+                    body.error = None;
+                    if body.fido && body.key != KeyCheck::Checking {
+                        body.check_key(cx);
+                    }
+                    cx.notify();
+                }),
+            ))
+            .when(!self.fido, |body| {
+                body.child(hint(labels::GENERATE_ROOT_PROTECTION, cx))
+                    .child(Input::new(&self.passphrase).disabled(self.busy))
+                    .child(Input::new(&self.confirm).disabled(self.busy))
+            })
+            .when(self.fido && self.busy, |body| {
+                body.child(layout::loading_line(labels::GENERATE_ROOT_TOUCH, cx))
+            })
+            .when(self.fido && !self.busy, |body| match self.key {
+                KeyCheck::Unchecked | KeyCheck::Checking => {
+                    body.child(layout::loading_line(labels::GENERATE_ROOT_CHECKING_KEY, cx))
+                }
+                KeyCheck::Found(SecurityKeyStatus::Ready) => body.child(hint(labels::GENERATE_ROOT_KEY_READY, cx)),
+                KeyCheck::Found(SecurityKeyStatus::PinRequired) => body
+                    .child(hint(labels::GENERATE_ROOT_KEY_PIN, cx))
+                    .child(Input::new(&self.pin)),
+                KeyCheck::Found(SecurityKeyStatus::PinNotSet) | KeyCheck::Missing => body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().text_color(cx.theme().danger).child(
+                            if self.key == KeyCheck::Missing {
+                                labels::GENERATE_ROOT_KEY_MISSING
+                            } else {
+                                labels::GENERATE_ROOT_KEY_NO_PIN
+                            },
+                        ))
+                        .child(
+                            Button::new("generate-root-recheck")
+                                .outline()
+                                .label(labels::GENERATE_ROOT_RECHECK)
+                                .on_click(cx.listener(|body, _, _, cx| body.check_key(cx))),
+                        ),
+                ),
+            })
+            .children(
+                self.error
+                    .map(|error| div().text_color(cx.theme().danger).child(error)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("generate-root-cancel")
+                            .outline()
+                            .label(labels::GENERATE_ROOT_CANCEL)
+                            .disabled(self.busy)
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("generate-root-confirm")
+                            .primary()
+                            .label(labels::GENERATE_ROOT)
+                            .disabled(
+                                self.busy
+                                    || (self.fido
+                                        && !matches!(
+                                            self.key,
+                                            KeyCheck::Found(
+                                                SecurityKeyStatus::Ready | SecurityKeyStatus::PinRequired
+                                            )
+                                        )),
+                            )
+                            .on_click(cx.listener(|body, _, window, cx| body.submit(window, cx))),
+                    ),
+            )
     }
 }

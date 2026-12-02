@@ -38,6 +38,29 @@ pub(super) enum PairingFailure {
     Adoption(#[source] YachError),
 }
 
+impl PairingFailure {
+    /// The text shown to the user: which step failed and the error it reported.
+    pub(super) fn message(&self) -> String {
+        let (step, error): (&str, &dyn std::fmt::Display) = match self {
+            Self::InvalidInvitation => return labels::INVALID_INVITATION.to_owned(),
+            Self::RootRequiresUnlock => return labels::ROOT_REQUIRES_UNLOCK.to_owned(),
+            Self::RootRead(error) => (labels::STEP_ROOT, error),
+            Self::Connectivity(error) => (labels::STEP_CONNECTIVITY, error),
+            Self::FirstContact(error) => (labels::STEP_FIRST_CONTACT, error),
+            Self::Confirmation(error) => (labels::STEP_CONFIRMATION, error),
+            Self::HostRecord(error) => (labels::STEP_HOST_RECORD, error),
+            Self::Adoption(error) => {
+                let mut cause: &dyn std::error::Error = error;
+                while let Some(source) = cause.source() {
+                    cause = source;
+                }
+                return labels::pairing_step_failed(labels::STEP_ADOPTION, cause);
+            }
+        };
+        labels::pairing_step_failed(step, error)
+    }
+}
+
 /// Retains the current pairing step for retry when a later step fails.
 #[derive(Debug)]
 pub(super) enum PairingState {
@@ -73,6 +96,8 @@ pub(super) trait PairingServices {
 pub(super) struct PairingFlow<S = LivePairing> {
     services: S,
     state: PairingState,
+    /// The error of a step that left the state unchanged, kept so the user sees why it stopped.
+    last_failure: Option<PairingFailure>,
 }
 
 impl PairingFlow<LivePairing> {
@@ -80,6 +105,7 @@ impl PairingFlow<LivePairing> {
         Self {
             services: LivePairing { backend, data_dir },
             state: PairingState::Idle,
+            last_failure: None,
         }
     }
 
@@ -87,6 +113,7 @@ impl PairingFlow<LivePairing> {
         Self {
             services: LivePairing { backend, data_dir },
             state: PairingState::Pinned { peer, error: None },
+            last_failure: None,
         }
     }
 }
@@ -97,11 +124,22 @@ impl<S: PairingServices> PairingFlow<S> {
         Self {
             services,
             state: PairingState::Candidate { peer },
+            last_failure: None,
         }
     }
 
     pub(super) fn state(&self) -> &PairingState {
         &self.state
+    }
+
+    /// Why the flow stopped, if a step failed; `None` when nothing failed.
+    pub(super) fn failure(&self) -> Option<&PairingFailure> {
+        match &self.state {
+            PairingState::Failed(error)
+            | PairingState::Confirmed { error: Some(error), .. }
+            | PairingState::Pinned { error: Some(error), .. } => Some(error),
+            _ => self.last_failure.as_ref(),
+        }
     }
 
     /// Authenticates the scanned host and waits indefinitely for the user's decision.
@@ -123,11 +161,14 @@ impl<S: PairingServices> PairingFlow<S> {
         let peer = match &self.state {
             PairingState::Candidate { peer } => {
                 let peer = peer.clone();
-                if self.services.check_root().await.is_err() {
+                self.last_failure = None;
+                if let Err(error) = self.services.check_root().await {
+                    self.last_failure = Some(error);
                     self.state = PairingState::Candidate { peer };
                     return;
                 }
-                if self.services.confirm(peer.clone()).await.is_err() {
+                if let Err(error) = self.services.confirm(peer.clone()).await {
+                    self.last_failure = Some(error);
                     self.state = PairingState::Candidate { peer };
                     return;
                 }
@@ -180,7 +221,8 @@ impl PairingServices for LivePairing {
         let result = self
             .backend
             .auth_sudo_service()
-            .first_contact(FirstContactInput { invitation })
+            // Exchange identities immediately. Adoption checks desktop trust on a fresh connection.
+            .first_contact(FirstContactInput { invitation, wait_for_confirmation: false })
             .await
             .map_err(|error| PairingFailure::FirstContact(error.into()))?;
         Ok(result.peer)
@@ -279,6 +321,7 @@ mod tests {
         let mut flow = PairingFlow {
             services: mock(1),
             state: PairingState::Idle,
+            last_failure: None,
         };
         flow.accept("invitation").await;
         flow.confirm_or_retry().await;
@@ -306,6 +349,7 @@ mod tests {
         let mut flow = PairingFlow {
             services,
             state: PairingState::Pinned { peer, error: None },
+            last_failure: None,
         };
         flow.confirm_or_retry().await;
         assert!(matches!(flow.state(), PairingState::AdoptionStaged));
@@ -317,6 +361,7 @@ mod tests {
         let mut flow = PairingFlow {
             services: mock(0),
             state: PairingState::Idle,
+            last_failure: None,
         };
         flow.accept("invitation").await;
         flow.confirm_or_retry().await;

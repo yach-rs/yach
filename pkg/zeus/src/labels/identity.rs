@@ -6,6 +6,8 @@ pub(crate) const LOAD_FAILED: &str = "Retry to read the current identity state."
 pub(crate) const OPERATION_INTERRUPTED: &str =
     "The identity operation did not finish. Retry to read the current state.";
 pub(crate) const KEY_TITLE: &str = "Identity key";
+pub(crate) const SHOW_DETAILS: &str = "Show identity details";
+pub(crate) const HIDE_DETAILS: &str = "Hide identity details";
 pub(crate) const ROOTLESS_BODY: &str = "This machine holds no identity root.";
 pub(crate) const PUBLIC_IDENTITY: &str = "Public identity";
 pub(crate) const PUBLIC_IDENTITY_UNAVAILABLE: &str = "Public identity is unavailable. Retry to read current facts.";
@@ -20,7 +22,7 @@ pub(crate) const STATE_PLAINTEXT: &str = "Stored unencrypted in this machine's k
 pub(crate) const STATE_LOCKED: &str = "Locked. Unlock with a security mechanism to use root actions.";
 pub(crate) const STATE_UNLOCKED: &str = "Unlocked for this session.";
 pub(crate) const ROTATE: &str = "Rotate keys";
-pub(crate) const OPEN_KEYS: &str = "Open identity keys";
+pub(crate) const OPEN_KEYS: &str = "Open identity key";
 pub(crate) const REMOVAL_ROTATION_SUGGESTION: &str = "A machine was removed. Consider rotating your keys.";
 pub(crate) const REMOVAL_ROTATION_UNAVAILABLE: &str = "Rotation needs an unlocked local root and an unlock mechanism.";
 pub(crate) const ROTATE_LOCKED: &str = "Unlock the root to rotate it. Add an unlock mechanism if none exists.";

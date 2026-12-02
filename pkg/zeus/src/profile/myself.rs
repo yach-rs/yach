@@ -24,7 +24,7 @@ use hades::enclave::{RootMechanism, RootMechanismKind, RootStatus};
 use hades::user::{Bill, SetLocalAvatarInput, UserState};
 use hermes::{GlobalUnit, UserUnit};
 use {
-    crate::components::Button, crate::components::bill_art_path,
+    crate::components::Button, crate::components::WindowExt as _, crate::components::bill_art_path,
     crate::components::machine_row::stored_certified_machines, crate::components::machine_row::stored_machine_status,
     crate::components::machine_row::stored_root_state, crate::components::machine_row::stored_sonya_key,
     crate::components::project_store::ProjectStore,
@@ -80,7 +80,6 @@ pub(crate) enum MyselfEvent {
 /// Retained personal profile with independently authoritative data sources.
 pub(crate) struct MyselfPage {
     identity_keys: Option<Entity<super::identity::IdentityArea>>,
-    keys_open: bool,
     domains: DomainServices,
     user: Load<UserState>,
     avatar: Load<Option<Arc<Image>>>,
@@ -110,6 +109,9 @@ impl MyselfPage {
     }
 
     pub(crate) fn open_identity_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
         if let Some(keys) = &self.identity_keys {
             keys.update(cx, |keys, cx| keys.reset(window, cx));
         } else if let Some(service) = self.domains.enclave.clone() {
@@ -123,13 +125,24 @@ impl MyselfPage {
                 },
             ));
         }
-        self.bills_open = false;
-        self.keys_open = self.identity_keys.is_some();
-        cx.notify();
+        if let Some(keys) = self.identity_keys.clone() {
+            window.open_dialog(cx, move |dialog, window, _| {
+                let viewport = window.viewport_size();
+                dialog
+                    .title(crate::labels::identity::KEY_TITLE)
+                    .centered()
+                    .w((viewport.width - px(48.0)).min(px(560.0)))
+                    .child(
+                        div().id("identity-key-body")
+                            .max_h(viewport.height * 0.7)
+                            .overflow_y_scroll()
+                            .child(keys.clone()),
+                    )
+            });
+        }
     }
 
     pub(crate) fn clear_identity_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.keys_open = false;
         if let Some(keys) = &self.identity_keys {
             keys.update(cx, |keys, cx| keys.clear_inputs(window, cx));
         }
@@ -153,7 +166,6 @@ impl MyselfPage {
         ];
         let mut page = Self {
             identity_keys: None,
-            keys_open: false,
             domains,
             user: Load::Loading,
             avatar: Load::Loading,
@@ -752,11 +764,9 @@ impl Render for MyselfPage {
         // Wide windows keep the Bills beside the identity; below the width where they would wrap under it, they
         // move to the bottom of the sheet.
         let inline = window.bounds().size.width.as_f32() >= BILLS_INLINE_MIN_WIDTH;
-        let keys = self.identity_keys.clone().filter(|_| self.keys_open);
-        let body = match (keys, bills) {
-            (Some(keys), _) => div().w_full().child(keys),
-            (_, Some(bills)) => div().w_full().child(bills),
-            (None, None) => {
+        let body = match bills {
+            Some(bills) => div().w_full().child(bills),
+            None => {
                 let identity = if inline {
                     div()
                         .flex()
@@ -792,7 +802,7 @@ impl Render for MyselfPage {
             .rounded(px(2.0))
             .min_h(px(32.0))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(MyselfEvent::Close)));
-        let back = (self.bills_open || self.keys_open).then(|| {
+        let back = self.bills_open.then(|| {
             Button::new("myself-back")
                 .text()
                 .label(labels::BACK_TO_MYSELF)

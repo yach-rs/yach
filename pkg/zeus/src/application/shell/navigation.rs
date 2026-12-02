@@ -1,4 +1,4 @@
-use gpui::{AppContext as _, Context, Window};
+use gpui::{AppContext as _, Context, Entity, Window};
 
 use super::app_row::WorkspaceChoice;
 use super::services::DomainServices;
@@ -566,12 +566,22 @@ impl YachUserInterface {
 
     /// Opens the retained Myself sheet over the current workspace, creating it lazily and refreshing on every opening.
     pub(crate) fn select_myself(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.first_touch != FirstTouchScreen::Finished {
-            return;
-        }
-        let Some(domains) = self.runtime_services.domains.clone() else {
+        let Some(page) = self.ensure_myself(window, cx) else {
             return;
         };
+        if self.overlays.read(cx).current() != Some(Overlay::Myself) {
+            page.update(cx, |page, cx| page.refresh(cx));
+        }
+        self.overlays.update(cx, |host, _| host.set_myself(page));
+        self.toggle_overlay(Overlay::Myself, window, cx);
+    }
+
+    /// Creates the retained Myself page without presenting it, so its dialogs can open over any workspace.
+    pub(crate) fn ensure_myself(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<MyselfPage>> {
+        if self.first_touch != FirstTouchScreen::Finished {
+            return None;
+        }
+        let domains = self.runtime_services.domains.clone()?;
         if self.myself.is_none() {
             let page = cx.new(|cx| MyselfPage::new(domains, window, cx));
             let events = cx.subscribe(&page, |shell, _, event, cx| {
@@ -584,14 +594,7 @@ impl YachUserInterface {
             self.myself = Some(page);
             self.myself_events = Some(events);
         }
-        let Some(page) = self.myself.clone() else {
-            return;
-        };
-        if self.overlays.read(cx).current() != Some(Overlay::Myself) {
-            page.update(cx, |page, cx| page.refresh(cx));
-        }
-        self.overlays.update(cx, |host, _| host.set_myself(page));
-        self.toggle_overlay(Overlay::Myself, window, cx);
+        self.myself.clone()
     }
 
     /// Opens a Project workspace with its durable identity as command context.

@@ -19,7 +19,7 @@ use crate::utils::database::open_local_db;
 use crate::utils::pair::persist_pairing_bundle;
 
 use super::actor::Actor;
-use super::messages::{ConnectionIntent, ProjectResponse, ReadPairingBundleInput};
+use super::messages::{ConnectionIntent, ProjectBroadcast, ProjectResponse, ReadPairingBundleInput};
 use super::types::ProjectError;
 
 pub(super) const READ_PAIRING_INTENT_SQL: &str = include_str!("queries/read_pairing_intent.sql");
@@ -199,6 +199,7 @@ impl Actor {
         connection
             .execute(COMPLETE_PAIRING_GRANT_SQL, (id.as_str(), value))
             .await?;
+        let _ = self.broadcasts.send(ProjectBroadcast::MachineTrustConfirmed).await;
         Ok(ProjectResponse::ConnectionConfirmed)
     }
 
@@ -302,11 +303,7 @@ impl Actor {
         encryption_key: PublicKey,
         sonya_key: PublicKey,
     ) -> Result<ProjectResponse, ProjectError> {
-        let issuer = machine_key
-            .to_string()
-            .parse::<MachineIssuerId>()
-            .map_err(|_| ProjectError::PeerIdentityMismatch)?;
-        if issuer != requester || encryption_key != machine_key {
+        if &machine_key.0 != requester.public_key().as_bytes() || encryption_key != machine_key {
             return Err(ProjectError::PeerIdentityMismatch);
         }
         let database = open_local_db(&self.config_dir).await?;
@@ -453,7 +450,7 @@ impl Actor {
                 },
             )
             .await
-            .map_err(|_| ProjectError::PairingFailed)?
+            .map_err(|error| ProjectError::PairingBundleUnavailable(Box::new(error)))?
             .bundle;
         if !bundle.bindings.iter().any(|binding| {
             binding.body.user == bundle.user_id

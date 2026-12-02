@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use hades::user::BillScene;
 
-/// Every scene an earned Bill can show; Welcome is reserved for the first Bill.
+/// Every scene an earned Bill can show; Welcome is reserved for the first Bill and Pairing for pairing.
 pub(crate) const BILL_SCENES: [BillScene; 12] = [
     BillScene::Cache,
     BillScene::Cleanup,
@@ -33,6 +33,7 @@ pub(crate) fn bill_art_path(scene: BillScene) -> PathBuf {
         BillScene::Review => "bill-review.png",
         BillScene::Standup => "bill-standup.png",
         BillScene::Tests => "bill-tests.png",
+        BillScene::Pairing => "bill-pairing.png",
     };
 
     Path::new(env!("CARGO_MANIFEST_DIR"))

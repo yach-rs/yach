@@ -653,6 +653,10 @@ pub enum ProjectError {
     /// Pairing identity exchange could not be completed.
     #[error("Pairing identity exchange failed. Check that both machines have confirmed trust and try again.")]
     PairingFailed,
+    /// The phone reached the remote identity exchange but could not read its pairing bundle.
+    #[error("Could not obtain identity certification from the desktop: {0}")]
+    #[specta(skip)]
+    PairingBundleUnavailable(#[source] Box<DelegationClientError>),
     /// The selected executor could not be reached.
     #[error("Delegation transport or authentication is unavailable")]
     RemoteUnavailable,
@@ -969,6 +973,7 @@ impl ProjectError {
             Self::PublicationRootMismatch => "publication_root_mismatch",
             Self::PublicationRootMissing => "publication_root_missing",
             Self::PairingFailed => "pairing_failed",
+            Self::PairingBundleUnavailable(_) => "pairing_bundle_unavailable",
             Self::RemoteUnavailable => "remote_unavailable",
             Self::MachineUserMissing => "machine_user_missing",
             Self::MachineUnbindingFailed

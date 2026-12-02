@@ -1,4 +1,4 @@
-use aves::auth::{AuthProjection, MachineIssuerId};
+use aves::auth::{AuthProjection};
 use aves::bus::{BusRpcContext, EventBus};
 use aves::runtime::{
     ConstructionFacade, DomainCallbacks, DomainDescriptorFactory, DomainFuture, dispatch_lifecycle_request,
@@ -157,6 +157,7 @@ aves::domain! {
     }
 
     outbound ProjectBroadcast => ProjectBroadcast {
+        MachineTrustConfirmed => MachineTrustConfirmed,
         MachineRemovalCompleted { machine } => MachineRemovalCompleted { machine },
         ProjectCreated { project_id } => ProjectCreated { project_id },
         ProjectRenamed { project_id, name } => ProjectRenamed { project_id, name },
@@ -178,11 +179,10 @@ pub(super) fn authorize_project_request(
         ..
     } = payload
     {
-        let issuer = machine_key
-            .to_string()
-            .parse::<MachineIssuerId>()
-            .map_err(|_| ProjectError::PeerIdentityMismatch)?;
-        if requester != &projection.issuer || issuer != projection.issuer || encryption_key != machine_key {
+        if requester != &projection.issuer
+            || &machine_key.0 != projection.issuer.public_key().as_bytes()
+            || encryption_key != machine_key
+        {
             return Err(ProjectError::PeerIdentityMismatch);
         }
     }

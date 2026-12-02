@@ -5,7 +5,7 @@
 
 use ctap_hid_fido2::fidokey::get_assertion::get_assertion_params::Assertion;
 use ctap_hid_fido2::fidokey::get_assertion::get_assertion_params::Extension as AssertionExtension;
-use ctap_hid_fido2::fidokey::get_info::InfoParam;
+use ctap_hid_fido2::fidokey::get_info::{InfoOption, InfoParam};
 use ctap_hid_fido2::fidokey::make_credential::make_credential_params::Extension as CredentialExtension;
 use ctap_hid_fido2::public_key::{PublicKey, PublicKeyType};
 use ctap_hid_fido2::{Cfg, FidoKeyHid, FidoKeyHidFactory, verifier};
@@ -269,6 +269,22 @@ where
     tokio::task::spawn_blocking(work)
         .await
         .map_err(FidoError::BlockingTask)?
+}
+
+/// Reads whether the key verifies the user itself, needs a PIN, or can do neither. No touch is requested.
+pub(super) async fn probe() -> Result<super::types::SecurityKeyStatus, FidoError> {
+    use super::types::SecurityKeyStatus;
+    run_blocking(|| {
+        let device = open_device()?;
+        require_hmac_secret(&device)?;
+        let option = |option| device.enable_info_option(&option).map_err(|_| FidoError::CapabilityCheck);
+        Ok(match (option(InfoOption::Uv)?, option(InfoOption::ClientPin)?) {
+            (Some(true), _) => SecurityKeyStatus::Ready,
+            (_, Some(true)) => SecurityKeyStatus::PinRequired,
+            _ => SecurityKeyStatus::PinNotSet,
+        })
+    })
+    .await
 }
 
 /// Creates a credential, verifies its attestation with the SDK, and derives the output for a fresh salt.

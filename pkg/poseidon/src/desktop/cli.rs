@@ -250,7 +250,7 @@ async fn accept(
 ) -> Result<(), YachError> {
     println!("{}", labels::ACCEPT_ADOPTION_NOTICE);
     let peer = auth
-        .first_contact(FirstContactInput { invitation })
+        .first_contact(FirstContactInput { invitation, wait_for_confirmation: false })
         .await?
         .peer;
     println!("{}", labels::authenticated_machine(peer.clone()));

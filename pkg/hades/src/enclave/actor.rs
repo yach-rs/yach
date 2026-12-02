@@ -253,6 +253,10 @@ impl Actor {
                 Ok(EnclaveResponse::MechanismAdded { status, mechanism })
             }
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            EnclaveRequestPayload::ProbeSecurityKey => Ok(EnclaveResponse::SecurityKeyProbed {
+                status: fido::probe().await.map_err(EnclaveError::from)?,
+            }),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             EnclaveRequestPayload::AddFidoMechanism { label, pin } => {
                 let (status, mechanism) = self.add_fido_mechanism(label, pin.as_ref()).await?;
                 Ok(EnclaveResponse::MechanismAdded { status, mechanism })
@@ -269,7 +273,9 @@ impl Actor {
                 Ok(EnclaveResponse::RootUnlocked { status })
             }
             #[cfg(any(target_os = "android", target_os = "ios"))]
-            EnclaveRequestPayload::AddFidoMechanism { .. } | EnclaveRequestPayload::UnlockFidoRoot { .. } => {
+            EnclaveRequestPayload::ProbeSecurityKey
+            | EnclaveRequestPayload::AddFidoMechanism { .. }
+            | EnclaveRequestPayload::UnlockFidoRoot { .. } => {
                 Err(EnclaveError::FidoDeviceUnavailable)
             }
             EnclaveRequestPayload::SignMachineBinding { domain, binding } => {

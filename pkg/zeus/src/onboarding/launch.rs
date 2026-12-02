@@ -208,7 +208,7 @@ impl YachUserInterface {
         let task = runtime.spawn(async move {
             match event {
                 PassphraseEvent::Create(passphrase) => create_root_with(&domains, passphrase).await,
-                PassphraseEvent::Unlock(passphrase) => unlock_root_with(&domains, passphrase).await,
+                PassphraseEvent::Unlock(id, passphrase) => unlock_root_with(&domains, id, passphrase).await,
                 PassphraseEvent::UnlockFido(id, pin) => unlock_fido_with(&domains, id, pin).await,
             }
         });

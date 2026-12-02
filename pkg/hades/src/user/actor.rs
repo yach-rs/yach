@@ -1146,13 +1146,21 @@ impl PersonalChainWork {
         };
         self.register_user(&*signer, domain, genesis, user).await?;
         let own = Self::sign_own_binding(&*enclave, &*signer, domain, user, key, sonya.public_key).await?;
-        let mut bindings = history.bundle.bindings;
-        if !bindings.contains(&own) {
-            bindings.push(own);
+        self.bind_machine_records(domain, vec![own.clone()]).await?;
+        // A peer may have its certificate before its chain records arrive. Reconcile on
+        // subsequent passes without taking the already-hosted personal chain offline.
+        let bindings = history
+            .bundle
+            .bindings
+            .into_iter()
+            .filter(|binding| binding != &own)
+            .collect();
+        if let Err(state) = self.bind_machine_records(domain, bindings).await {
+            tracing::debug!(?state, "Personal chain peer bindings still reconciling");
         }
-        self.bind_machine_records(domain, bindings).await?;
-        self.unbind_machine_records(domain, history.bundle.unbindings)
-            .await?;
+        if let Err(state) = self.unbind_machine_records(domain, history.bundle.unbindings).await {
+            tracing::debug!(?state, "Personal chain unbindings still reconciling");
+        }
         Ok(PersonalChainState::Hosted { domain, role })
     }
 
@@ -1423,6 +1431,7 @@ impl PersonalChainWork {
                 return Err(Self::unavailable());
             };
             if machine.record.is_none() {
+                tracing::debug!(machine = ?record.body.machine, "Personal chain binding is waiting for machine registration");
                 return Err(PersonalChainState::Initializing);
             }
             let Some(event_id) = event_id(&PersonalEvent::MachineBound(&record)) else {

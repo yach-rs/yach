@@ -42,7 +42,8 @@ impl Render for YachUserInterface {
             self.welcome_bound = Some(id);
         }
         if let Some(mode) = self.passphrase_mode.take() {
-            let screen = cx.new(|cx| PassphraseScreen::new(mode, window, cx));
+            let domains = self.runtime_services.domains.clone();
+            let screen = cx.new(|cx| PassphraseScreen::new(mode, domains, window, cx));
             let events = cx.subscribe(&screen, |shell, _, event: &PassphraseEvent, cx| {
                 shell.handle_passphrase(event.clone(), cx)
             });
@@ -230,11 +231,9 @@ impl YachUserInterface {
                 HostEvent::OpenTicket(ticket) => self.open_ticket(&ticket, window, cx),
                 HostEvent::OpenProjectFlyover(id) => self.open_project_flyover(id, window, cx),
                 HostEvent::OpenProjectRecords(id) => self.open_project_records(id, window, cx),
+                // The identity key is a modal: it opens over whatever is showing, without the Myself sheet.
                 HostEvent::OpenIdentityKeys => {
-                    if self.overlays.read(cx).current() != Some(Overlay::Myself) {
-                        self.select_myself(window, cx);
-                    }
-                    if let Some(page) = &self.myself {
+                    if let Some(page) = self.ensure_myself(window, cx) {
                         page.update(cx, |page, cx| page.open_identity_keys(window, cx));
                     }
                 }

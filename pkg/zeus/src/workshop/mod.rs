@@ -1129,7 +1129,6 @@ impl WorkshopPage {
                         self.machine_identity = Some((view, events));
                     }
                     let mut sections = self.machine_sections(cx);
-                    sections.push(rooms::terrain_section(self, window, cx));
                     sections.extend(
                         self.machine_identity
                             .as_ref()

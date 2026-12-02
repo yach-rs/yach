@@ -21,7 +21,6 @@ use super::scanner::{self, ScanOutcome};
 
 enum Action {
     Scan,
-    Confirm,
     Cancel,
     Retry,
     ResumeAdoption(MachineIssuerId, u64),
@@ -45,7 +44,7 @@ fn pairing_next(state: &PairingState, cancelled: bool, attempts: usize) -> Pairi
         PairingState::Pinned {
             error: Some(PairingFailure::Adoption(_)),
             ..
-        } if attempts < 7 => PairingNext::Wait,
+        } if attempts < 24 => PairingNext::Wait,
         PairingState::AdoptionStaged => PairingNext::Depart,
         _ => PairingNext::Fail,
     }
@@ -55,6 +54,7 @@ struct PairingSteps<S = LivePairing> {
     flow: Option<PairingFlow<S>>,
     step: Option<JoinHandle<PairingFlow<S>>>,
     attempts: usize,
+    retry_detail: Option<String>,
     cancellation: Arc<AtomicBool>,
 }
 
@@ -64,6 +64,7 @@ impl<S: PairingServices + Send + 'static> PairingSteps<S> {
             flow: None,
             step: None,
             attempts: 0,
+            retry_detail: None,
             cancellation: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -71,6 +72,7 @@ impl<S: PairingServices + Send + 'static> PairingSteps<S> {
     fn launch(&mut self, mut flow: PairingFlow<S>, delay: Duration, reset: bool) {
         if reset {
             self.attempts = 0;
+            self.retry_detail = None;
             self.cancellation.store(false, Ordering::SeqCst);
         }
         let cancellation = Arc::clone(&self.cancellation);
@@ -115,7 +117,8 @@ impl<S: PairingServices + Send + 'static> PairingSteps<S> {
             PairingNext::Continue => self.launch(flow, Duration::ZERO, false),
             PairingNext::Wait => {
                 self.attempts += 1;
-                self.launch(flow, Duration::from_secs(2), false);
+                self.retry_detail = flow.failure().map(PairingFailure::message);
+                self.launch(flow, Duration::from_secs(5), false);
             }
             PairingNext::Fail => self.flow = Some(flow),
             PairingNext::Depart => {}
@@ -132,10 +135,6 @@ pub(super) fn start(app: &MobileApp, session: MobileSession, runtime: &Handle) -
         let _ = send.send(Action::Scan);
     });
     let send = tx.clone();
-    app.on_confirm(move || {
-        let _ = send.send(Action::Confirm);
-    });
-    let send = tx.clone();
     app.on_cancel(move || {
         let _ = send.send(Action::Cancel);
     });
@@ -146,14 +145,16 @@ pub(super) fn start(app: &MobileApp, session: MobileSession, runtime: &Handle) -
     runtime.spawn(run(session, app.as_weak(), rx, tx))
 }
 
-fn scan_message(ui: &Weak<MobileApp>, message: &'static str) {
+fn scan_message(ui: &Weak<MobileApp>, message: impl Into<String> + Send + 'static) {
+    let message: String = message.into();
     let _ = ui.upgrade_in_event_loop(move |app| {
         app.set_scan_error(message.into());
         set_screen(&app, Screen::Scan);
     });
 }
 
-fn failure(ui: &Weak<MobileApp>, message: &'static str) {
+fn failure(ui: &Weak<MobileApp>, message: impl Into<String> + Send + 'static) {
+    let message: String = message.into();
     let _ = ui.upgrade_in_event_loop(move |app| {
         app.set_failure_message(message.into());
         set_screen(&app, Screen::Failure);
@@ -166,16 +167,17 @@ fn proof_event(ui: &Weak<MobileApp>, event: ProofEvent) {
             app.set_progress_message(labels::CHECKING_BUS.into());
             set_screen(&app, Screen::Proof);
         }
-        ProofEvent::WaitingForHostConfirmation => set_screen(&app, Screen::WaitingForHost),
+        ProofEvent::WaitingForHostConfirmation => {
+            app.set_fill(0.5);
+            app.set_failure_message("".into());
+            set_screen(&app, Screen::WaitingForHost);
+        }
         ProofEvent::AdoptionRequired(_) => {}
         ProofEvent::WaitingForPipe => {
             app.set_progress_message(labels::WAITING_PIPE.into());
             set_screen(&app, Screen::Proof);
         }
-        ProofEvent::Succeeded(host) => {
-            app.set_host_name(host.to_string().into());
-            set_screen(&app, Screen::Celebration);
-        }
+        ProofEvent::Succeeded => set_screen(&app, Screen::Celebration),
         ProofEvent::Failed(error) => {
             tracing::warn!(?error, "Mobile proof failed");
             app.set_failure_message(labels::PROOF_FAILED.into());
@@ -230,14 +232,25 @@ async fn boot(
     };
     let pipe = Arc::new(PipeBridge::new(&machine));
     match read_paired_host(&data_dir) {
-        Ok(Some(_)) => start_proof(
-            tasks,
-            session.clone(),
-            ui.clone(),
-            Arc::clone(&pipe),
-            tx.clone(),
-            generation,
-        ),
+        Ok(Some(_)) => {
+            // A saved host resumes after restart without scanning. Aves starts with peering off.
+            if let Err(error) = backend
+                .bus_sudo_service()
+                .set_peer_connectivity(aves::bus::SetPeerConnectivityInput { enabled: true })
+                .await
+            {
+                failure(ui, labels::pairing_step_failed(labels::STEP_CONNECTIVITY, &error));
+                return None;
+            }
+            start_proof(
+                tasks,
+                session.clone(),
+                ui.clone(),
+                Arc::clone(&pipe),
+                tx.clone(),
+                generation,
+            );
+        }
         Ok(None) => scan_message(ui, ""),
         Err(_) => failure(ui, labels::PROOF_FAILED),
     }
@@ -262,17 +275,32 @@ async fn run(
                 match pairing.settled(result) {
                     PairingNext::Cancel => { pairing.flow = None; }
                     PairingNext::Continue => {}
-                    PairingNext::Wait => proof_event(&ui, ProofEvent::WaitingForHostConfirmation),
+                    PairingNext::Wait => {
+                        let detail = pairing.retry_detail.clone().unwrap_or_default();
+                        let _ = ui.upgrade_in_event_loop(move |app| {
+                            app.set_failure_message(detail.into());
+                            set_screen(&app, Screen::WaitingForHost);
+                        });
+                    }
                     PairingNext::Depart => {
+                        let _ = ui.upgrade_in_event_loop(|app| set_screen(&app, Screen::Restart));
+                        generation.fetch_add(1, Ordering::SeqCst);
                         tasks.abort_all();
+                        while tasks.join_next().await.is_some() {}
                         pipe = None;
-                        if session.depart().await.is_ok() {
-                            pipe = boot(&session, &ui, &mut tasks, &tx, &generation).await;
-                        } else {
-                            failure(&ui, labels::PAIRING_FAILED);
+                        match session.stop().await {
+                            Ok(_) => pipe = boot(&session, &ui, &mut tasks, &tx, &generation).await,
+                            Err(error) => failure(&ui, labels::pairing_step_failed(labels::STEP_RESTART, &error)),
                         }
                     }
-                    PairingNext::Fail => failure(&ui, labels::PAIRING_FAILED),
+                    PairingNext::Fail => failure(
+                        &ui,
+                        pairing
+                            .flow
+                            .as_ref()
+                            .and_then(|flow| flow.failure())
+                            .map_or_else(|| labels::PAIRING_FAILED.to_owned(), PairingFailure::message),
+                    ),
                 }
                 continue;
             }
@@ -295,26 +323,26 @@ async fn run(
                             continue;
                         };
                         let mut flow = PairingFlow::new(backend, data_dir);
+                        let _ = ui.upgrade_in_event_loop(|app| {
+                            app.set_fill(0.0);
+                            set_screen(&app, Screen::ConfirmHost);
+                        });
                         flow.accept(&text).await;
                         match flow.state() {
-                            PairingState::Candidate { peer } => {
-                                let host = peer.to_string();
-                                let _ = ui.upgrade_in_event_loop(move |app| {
-                                    app.set_host_name(host.into());
-                                    set_screen(&app, Screen::ConfirmHost);
+                            PairingState::Candidate { .. } => {
+                                let _ = ui.upgrade_in_event_loop(|app| {
+                                    app.set_fill(0.5);
+                                    app.set_failure_message("".into());
+                                    set_screen(&app, Screen::WaitingForHost);
                                 });
                                 pairing.flow = Some(flow);
+                                pairing.start();
                             }
-                            PairingState::Failed(PairingFailure::InvalidInvitation) => {
-                                scan_message(&ui, labels::INVALID_INVITATION)
-                            }
+                            PairingState::Failed(error) => scan_message(&ui, error.message()),
                             _ => scan_message(&ui, labels::PAIRING_FAILED),
                         }
                     }
                 }
-            }
-            Action::Confirm => {
-                pairing.start();
             }
             Action::Cancel => {
                 generation.fetch_add(1, Ordering::SeqCst);
@@ -386,7 +414,8 @@ mod tests {
             error: Some(PairingFailure::Adoption(Error::other("not ready").into())),
         };
         assert_eq!(pairing_next(&state, false, 0), PairingNext::Wait);
-        assert_eq!(pairing_next(&state, false, 7), PairingNext::Fail);
+        assert_eq!(pairing_next(&state, false, 23), PairingNext::Wait);
+        assert_eq!(pairing_next(&state, false, 24), PairingNext::Fail);
     }
 
     struct HeldConfirmation {

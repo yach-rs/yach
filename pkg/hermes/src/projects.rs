@@ -875,9 +875,14 @@ impl SharedProjects {
                 self.mark_project_stale(&project_id);
                 self.refresh_tickets_where(|ticket| ticket.view.ticket.project_id.0 == project_id);
             }
-            YachBroadcast::Project(
-                ProjectBroadcast::GlobalCanvasChanged | ProjectBroadcast::MachineRemovalCompleted { .. },
-            ) => self.mark_projects_stale(),
+            YachBroadcast::Project(ProjectBroadcast::MachineTrustConfirmed) => {
+                self.invalidate_global(GlobalUnit::Machine);
+            }
+            YachBroadcast::Project(ProjectBroadcast::MachineRemovalCompleted { .. }) => {
+                self.invalidate_global(GlobalUnit::Machine);
+                self.mark_projects_stale();
+            }
+            YachBroadcast::Project(ProjectBroadcast::GlobalCanvasChanged) => self.mark_projects_stale(),
             YachBroadcast::Ticket(
                 TicketBroadcast::TicketCreated { ticket_id, .. } | TicketBroadcast::TicketChanged { ticket_id },
             ) => self.read_ticket(ticket_id, true),

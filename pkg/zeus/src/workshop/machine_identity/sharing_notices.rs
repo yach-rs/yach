@@ -53,9 +53,7 @@ impl MachineIdentity {
     pub(crate) fn refresh_sharing_notices(&mut self, cx: &mut Context<Self>) {
         self.sharing_notices.generation = self.sharing_notices.generation.wrapping_add(1);
         let generation = self.sharing_notices.generation;
-        self.sharing_notices.notices = Load::Loading;
-        self.sharing_notices.receipts = Load::Loading;
-        self.sharing_notices.stories = Load::Loading;
+        // Keep what is shown until the store answers, so a change never flashes the section back to loading.
         self.sharing_notices.busy = None;
         // Each list is held by the store until the chain, a project or the enclave changes.
         let domains = self.domains.clone();

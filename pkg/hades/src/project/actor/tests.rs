@@ -4345,7 +4345,7 @@ fn delegated_control_rejects_a_different_authenticated_controller() {
 }
 
 #[test]
-fn pairing_bundle_rejects_requester_and_machine_key_mismatches() {
+fn pairing_bundle_accepts_the_authenticated_key_and_rejects_mismatches() {
     use crate::project::domain::authorize_project_request;
     use aves::auth::{AuthProjection, MachineIssuerId};
     use aves::coordination::PublicKey;
@@ -4356,6 +4356,13 @@ fn pairing_bundle_rejects_requester_and_machine_key_mismatches() {
     let projection = AuthProjection::new(issuer.clone(), "fixture".into(), Vec::new());
     let key = PublicKey(*issuer_key.as_bytes());
     let other_public = PublicKey(*other_key.as_bytes());
+    let matching = ProjectRequestPayload::ReadPairingBundle {
+        requester: issuer.clone(),
+        machine_key: key,
+        encryption_key: key,
+        sonya_key: key,
+    };
+    assert!(authorize_project_request(&matching, &projection).is_ok());
     let mismatch = ProjectRequestPayload::ReadPairingBundle {
         requester: other,
         machine_key: key,

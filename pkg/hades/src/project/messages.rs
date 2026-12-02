@@ -954,6 +954,8 @@ pub use super::message_responses::{
 /// Project state changes for application-local observers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ProjectBroadcast {
+    /// Peer trust and its grants have been recorded locally.
+    MachineTrustConfirmed,
     /// A machine removal completed delivery to every remaining peer.
     MachineRemovalCompleted {
         machine: MachineId,

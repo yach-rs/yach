@@ -36,6 +36,7 @@ use super::messages::{
     RecordObservedDescriptorInput, SelectPersonalCreatorInput,
 };
 use super::messages::{EnclavePrivilegedSignRootRecord, SignRootRecordInput};
+use super::messages::{EnclavePrivilegedProbeSecurityKey, ProbeSecurityKeyInput, SecurityKeyProbedOutput};
 use super::types::EnclaveError;
 
 /// Marker for Yach's enclave root-custody domain.
@@ -62,6 +63,7 @@ aves::domain! {
         UnlockFidoRoot => RootUnlocked,
         LockRoot => RootLocked,
         AddPasswordMechanism => MechanismAdded,
+        ProbeSecurityKey => SecurityKeyProbed,
         AddFidoMechanism => MechanismAdded,
         RemoveMechanism => MechanismRemoved,
         RotateRoot => RootRotated,

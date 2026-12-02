@@ -113,16 +113,6 @@ impl WorkshopPage {
     }
 }
 
-/// Machines → Machines' rules block as one settings section: the map, the rules, then the selected rule.
-pub(super) fn terrain_section(
-    page: &mut WorkshopPage,
-    window: &mut Window,
-    cx: &mut Context<WorkshopPage>,
-) -> gpui::AnyElement {
-    let body = render(WorkshopRoom::Terrain, page, window, cx);
-    crate::components::layout::settings_section(room_heading(WorkshopRoom::Terrain), None, body, cx)
-}
-
 pub(super) fn revision_date(item: &hades::workshop::WorkItemRow) -> Option<i64> {
     item.revisions
         .iter()

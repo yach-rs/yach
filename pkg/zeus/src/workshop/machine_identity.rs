@@ -82,8 +82,6 @@ impl MachineIdentity {
     fn refresh_identity(&mut self, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        self.root = Load::Loading;
-        self.certified = Load::Loading;
         let domains = self.domains.clone();
         let task = domains.runtime.clone().spawn(async move {
             let root = stored_root_state(&domains)

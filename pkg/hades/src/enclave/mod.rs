@@ -20,13 +20,14 @@ pub use messages::{
     AcceptRotationInput, AddFidoMechanismInput, AddPasswordMechanismInput, CreateRootInput, EnclaveBroadcast,
     ImportMachineCertificatesInput, LoadRootInput, LockRootInput, MintPersonalDescriptorInput, PersonalBootstrap,
     ReadCertificateAnchorInput, ReadCertificateHistoryInput, ReadCertifiedMachinesInput,
-    ReadCreatorDescriptorStateInput, ReadMachineBindingInput, ReadRootStateInput, ReadRotationBundleInput,
+    ProbeSecurityKeyInput, ReadCreatorDescriptorStateInput, ReadMachineBindingInput, ReadRootStateInput, ReadRotationBundleInput,
     ReadSonyaPublicKeyInput, RemoveMechanismInput, RootRecord, RootRecordSignedOutput, RotateRootInput,
     SelectPersonalCreatorInput, SignMachineBindingInput, SignMachineUnbindingInput, SignRootRecordInput,
     UnlockFidoRootInput, UnlockRootInput,
 };
 pub use types::{
     EnclaveError, RootMechanism, RootMechanismKind, RootStatus, RotationAction, RotationDecision, SecretString,
+    SecurityKeyStatus,
 };
 
 #[cfg(any(test, feature = "test-support"))]

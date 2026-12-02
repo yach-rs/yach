@@ -326,6 +326,8 @@ pub enum BillScene {
     Review,
     Standup,
     Tests,
+    /// Reserved for the pairing celebration; never assigned to an earned Bill.
+    Pairing,
 }
 
 // Stable alphabetical filename order; the first hash byte indexes this list.

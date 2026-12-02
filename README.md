@@ -220,6 +220,32 @@ Durable data (database, logs, job records, workspaces) lives in `<OS data dir>/m
 
 Cache is kept in `<OS cache dir>/me.yach`. Configuration, data and cache are independent. A distinct `--data-dir` runs another instance with its own database, logs and job records; each data folder runs one Yach at a time, and a second launch on it activates or exits. Add `--log-file` to write daily-rotated logs to `<data dir>/logs/yach.log.<date>`. Project workspaces are not all under the data folder; their locations follow their own settings.
 
+### Android package
+
+The Android package is a local development APK. It is built by hand and is not part of `make zedy`.
+
+**Requirements (Linux):** [Nix](https://nixos.org) with flakes enabled, [direnv](https://direnv.net), and [Make](https://www.gnu.org/software/make/). The build runs `direnv exec` on `pkg/poseidon/packaging/linux/`, so allow that folder's `.envrc` once:
+
+```sh
+direnv allow pkg/poseidon/packaging/linux
+```
+
+Build from the repository root:
+
+```sh
+make build_mobile_android
+```
+
+The APK is written to:
+
+```
+pkg/poseidon/packaging/linux/android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+The build compiles an arm64-v8a release native library and packages it into a debug APK. It does not install the APK on a device or copy it anywhere else.
+
+To install by hand, transfer the APK to the phone (Bluetooth file transfer is one option), open it on the phone, and allow installing from that source.
+
 ## Quick start
 
 1. Install a supported coding agent, such as [OpenCode](https://opencode.ai), so you can run it from your terminal.

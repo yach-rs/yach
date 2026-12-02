@@ -4,21 +4,23 @@
 //! through the shell, so key derivation never touches the GPUI foreground executor.
 
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, Styled as _, Window, div,
-    px,
+    AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
+    Window, div, px,
 };
+use gpui_kit::component::{ActiveTheme as _, button::ButtonVariants as _};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 
 use crate::application::shell::services::DomainServices;
+use crate::components::moment::{StepSpinner, StepState, step_screen};
 use crate::labels::first_touch as labels;
 use hades::enclave::{
-    CreateRootInput, EnclaveError, ReadRootStateInput, RootMechanism, RootMechanismKind, RootStatus, SecretString,
-    UnlockFidoRootInput, UnlockRootInput,
+    CreateRootInput, EnclaveError, ProbeSecurityKeyInput, ReadRootStateInput, RootMechanism, RootMechanismKind,
+    RootStatus, SecretString, SecurityKeyStatus, UnlockFidoRootInput, UnlockRootInput,
 };
-use {crate::components::Button, crate::components::Input, crate::components::InputState};
+use crate::components::{Button, Input, InputEvent, InputState};
 
 /// Which action the password screen offers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,7 +36,7 @@ pub(crate) enum PassphraseMode {
 pub(crate) enum PassphraseEvent {
     /// `None` is the explicit skip that leaves an unencrypted root.
     Create(Option<SecretString>),
-    Unlock(SecretString),
+    Unlock(Uuid, SecretString),
     /// Select a security key by its stable mechanism ID.
     UnlockFido(Uuid, Option<SecretString>),
 }
@@ -52,30 +54,66 @@ pub(crate) enum PassphraseGate {
 /// Retained password entry surface; holds no secret after a successful action.
 pub(crate) struct PassphraseScreen {
     mode: PassphraseMode,
+    domains: Option<DomainServices>,
+    selected: Option<RootMechanism>,
+    key: KeyStep,
     passphrase: Entity<InputState>,
     confirm: Entity<InputState>,
+    _submit: Subscription,
     busy: bool,
     error: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyStep {
+    Idle,
+    Checking,
+    Pin,
+    Touch,
+    Retry,
 }
 
 impl EventEmitter<PassphraseEvent> for PassphraseScreen {}
 
 impl PassphraseScreen {
-    pub(crate) fn new(mode: PassphraseMode, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        mode: PassphraseMode,
+        domains: Option<DomainServices>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let passphrase = cx.new(|cx| InputState::new(window, cx).masked(true));
         let confirm = cx.new(|cx| InputState::new(window, cx).masked(true));
-        Self {
+        let submit = cx.subscribe(&passphrase, |screen: &mut Self, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) && matches!(&screen.mode, PassphraseMode::Unlock(_)) {
+                screen.submit_unlock(cx);
+            }
+        });
+        let mut screen = Self {
             mode,
+            domains,
+            selected: None,
+            key: KeyStep::Idle,
             passphrase,
             confirm,
+            _submit: submit,
             busy: false,
             error: None,
+        };
+        if let PassphraseMode::Unlock(mechanisms) = &screen.mode
+            && let [only] = mechanisms.as_slice()
+        {
+            screen.select(only.clone(), cx);
         }
+        screen
     }
 
     /// Ends a failed attempt and keeps the screen open for another try.
     pub(crate) fn fail(&mut self, message: String, cx: &mut Context<Self>) {
         self.busy = false;
+        if self.key == KeyStep::Touch {
+            self.key = KeyStep::Retry;
+        }
         self.error = Some(message);
         cx.notify();
     }
@@ -91,8 +129,8 @@ impl PassphraseScreen {
         cx.notify();
     }
 
-    fn submit(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
+    fn submit_create(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.mode != PassphraseMode::Create {
             return;
         }
         let mut passphrase = Zeroizing::new(self.passphrase.read(cx).value().to_string());
@@ -101,36 +139,86 @@ impl PassphraseScreen {
             self.reject(labels::PASSPHRASE_EMPTY, cx);
             return;
         }
-        match &self.mode {
-            PassphraseMode::Create => {
-                if *passphrase != *confirm {
-                    self.reject(labels::PASSPHRASE_MISMATCH, cx);
-                    return;
-                }
-                self.begin(cx);
-                cx.emit(PassphraseEvent::Create(Some(SecretString::new(std::mem::take(
-                    &mut *passphrase,
-                )))));
-            }
-            PassphraseMode::Unlock(_) => {
-                self.begin(cx);
-                cx.emit(PassphraseEvent::Unlock(SecretString::new(std::mem::take(
-                    &mut *passphrase,
-                ))));
-            }
+        if *passphrase != *confirm {
+            self.reject(labels::PASSPHRASE_MISMATCH, cx);
+            return;
+        }
+        self.begin(cx);
+        cx.emit(PassphraseEvent::Create(Some(SecretString::new(std::mem::take(&mut *passphrase)))));
+    }
+
+    fn select(&mut self, mechanism: RootMechanism, cx: &mut Context<Self>) {
+        let security_key = mechanism.kind == RootMechanismKind::Fido2;
+        self.selected = Some(mechanism);
+        self.error = None;
+        self.key = KeyStep::Idle;
+        if security_key {
+            self.check_key(cx);
+        } else {
+            cx.notify();
         }
     }
 
-    fn submit_fido(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        if self.busy {
+    fn check_key(&mut self, cx: &mut Context<Self>) {
+        let Some((domains, enclave)) = self.domains.as_ref().and_then(|domains| {
+            Some((domains, domains.enclave.clone()?))
+        }) else {
+            self.key = KeyStep::Retry;
+            self.reject(labels::KEY_UNAVAILABLE, cx);
+            return;
+        };
+        let task = domains.runtime.spawn(async move { enclave.probe_security_key(ProbeSecurityKeyInput {}).await });
+        self.key = KeyStep::Checking;
+        self.begin(cx);
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |screen, cx| {
+                screen.busy = false;
+                match result {
+                    Ok(Ok(output)) => match output.status {
+                        SecurityKeyStatus::Ready => screen.touch_key(None, cx),
+                        SecurityKeyStatus::PinRequired => screen.key = KeyStep::Pin,
+                        SecurityKeyStatus::PinNotSet => {
+                            screen.key = KeyStep::Retry;
+                            screen.reject(labels::KEY_PIN_NOT_SET, cx);
+                        }
+                    },
+                    Ok(Err(error)) => {
+                        screen.key = KeyStep::Retry;
+                        screen.fail(error.to_string(), cx);
+                    }
+                    Err(_) => {
+                        screen.key = KeyStep::Retry;
+                        screen.reject(labels::KEY_UNAVAILABLE, cx);
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn submit_unlock(&mut self, cx: &mut Context<Self>) {
+        let Some(mechanism) = self.selected.as_ref().filter(|mechanism| {
+            !self.busy && (mechanism.kind == RootMechanismKind::Password || self.key == KeyStep::Pin)
+        }) else { return; };
+        let (kind, id) = (mechanism.kind, mechanism.id);
+        let mut secret = Zeroizing::new(self.passphrase.read(cx).value().to_string());
+        if secret.is_empty() {
+            self.reject(if kind == RootMechanismKind::Password { labels::PASSPHRASE_EMPTY } else { labels::KEY_PIN_EMPTY }, cx);
             return;
         }
-        let mut pin = Zeroizing::new(self.passphrase.read(cx).value().to_string());
-        let pin = if pin.is_empty() {
-            None
+        let secret = SecretString::new(std::mem::take(&mut *secret));
+        if kind == RootMechanismKind::Fido2 {
+            self.touch_key(Some(secret), cx);
         } else {
-            Some(SecretString::new(std::mem::take(&mut *pin)))
-        };
+            self.begin(cx);
+            cx.emit(PassphraseEvent::Unlock(id, secret));
+        }
+    }
+
+    fn touch_key(&mut self, pin: Option<SecretString>, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.as_ref().map(|mechanism| mechanism.id) else { return; };
+        self.key = KeyStep::Touch;
         self.begin(cx);
         cx.emit(PassphraseEvent::UnlockFido(id, pin));
     }
@@ -142,10 +230,84 @@ impl PassphraseScreen {
         self.begin(cx);
         cx.emit(PassphraseEvent::Create(None));
     }
+
+    fn render_unlock(&self, mechanisms: &[RootMechanism], cx: &mut Context<Self>) -> gpui::Div {
+        let mut body = div().w(px(360.0)).max_w_full().flex().flex_col().gap_3();
+        match &self.selected {
+            None => {
+                for mechanism in mechanisms {
+                    let mechanism = mechanism.clone();
+                    body = body.child(
+                        Button::new(mechanism.id.to_string())
+                            .outline()
+                            .label(mechanism.label.clone())
+                            .on_click(cx.listener(move |screen, _, _, cx| screen.select(mechanism.clone(), cx))),
+                    );
+                }
+            }
+            Some(mechanism) => match self.key {
+                KeyStep::Checking => body = body.child(div().text_center().child(labels::KEY_CHECKING)),
+                KeyStep::Touch => body = body.child(div().text_center().child(labels::touch_key(&mechanism.label))),
+                KeyStep::Retry => {
+                    body = body.child(
+                        Button::new("unlock-recheck").outline().label(labels::KEY_RETRY).on_click(cx.listener(
+                            |screen, _, window, cx| {
+                                screen.passphrase.update(cx, |input, cx| input.set_value(String::new(), window, cx));
+                                screen.check_key(cx);
+                            },
+                        )),
+                    );
+                }
+                KeyStep::Idle if self.busy => body = body.child(labels::PASSPHRASE_WORKING),
+                KeyStep::Pin | KeyStep::Idle => {
+                    let field = if self.key == KeyStep::Pin { labels::KEY_PIN } else { labels::PASSPHRASE_FIELD };
+                    body = body.child(field).child(Input::new(&self.passphrase).aria_label(field)).child(
+                        Button::new("passphrase-unlock")
+                            .primary()
+                            .label(labels::PASSPHRASE_UNLOCK)
+                            .on_click(cx.listener(|this, _, _, cx| this.submit_unlock(cx))),
+                    );
+                }
+            },
+        }
+        if let Some(error) = &self.error {
+            body = body.child(div().text_color(cx.theme().danger).child(error.clone()));
+        }
+        if mechanisms.len() > 1 && self.selected.is_some() && !self.busy {
+            body = body.child(Button::new("unlock-change-method").text().label(labels::CHANGE_UNLOCK_METHOD).on_click(
+                cx.listener(|screen, _, window, cx| {
+                    screen.passphrase.update(cx, |input, cx| input.set_value(String::new(), window, cx));
+                    screen.selected = None;
+                    screen.key = KeyStep::Idle;
+                    screen.error = None;
+                    cx.notify();
+                }),
+            ));
+        }
+        let steps = if self.selected.as_ref().is_some_and(|item| item.kind == RootMechanismKind::Fido2) {
+            let ready = matches!(self.key, KeyStep::Pin | KeyStep::Touch);
+            vec![
+                (labels::KEY_CHECK_STEP.into(), if ready { StepState::Done } else if self.key == KeyStep::Retry { StepState::Failed } else { StepState::Current }),
+                (labels::PASSPHRASE_UNLOCK.into(), if ready { StepState::Current } else { StepState::Upcoming }),
+            ]
+        } else {
+            Vec::new()
+        };
+        let spinner = if self.busy {
+            StepSpinner::Waiting { size: px(200.0), reduce_motion: cx.reduce_motion() }
+        } else {
+            StepSpinner::Progress(px(200.0))
+        };
+        step_screen(spinner, labels::PASSPHRASE_UNLOCK_TITLE.into(), body.into_any_element(), None, &steps, cx)
+    }
 }
 
 impl Render for PassphraseScreen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let PassphraseMode::Unlock(mechanisms) = &self.mode {
+            return div().size_full().p(px(crate::components::layout::PAGE_GUTTER)).flex().flex_col()
+                .child(self.render_unlock(mechanisms, cx).flex_1().min_h_0());
+        }
         let mut content = div()
             .size_full()
             .flex()
@@ -165,7 +327,7 @@ impl Render for PassphraseScreen {
                     .child(
                         Button::new("passphrase-set")
                             .label(labels::PASSPHRASE_SET)
-                            .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.submit_create(cx))),
                     )
                     .child(
                         Button::new("passphrase-skip")
@@ -174,43 +336,7 @@ impl Render for PassphraseScreen {
                     )
                     .child(labels::PASSPHRASE_SKIP_GUIDANCE);
             }
-            PassphraseMode::Unlock(mechanisms) => {
-                content = content
-                    .child(labels::PASSPHRASE_UNLOCK_TITLE)
-                    .child(labels::PASSPHRASE_UNLOCK_EXPLAIN)
-                    .child(labels::UNLOCK_SECRET_FIELD)
-                    .child(Input::new(&self.passphrase));
-                if mechanisms.len() == 1 {
-                    content = content.child(crate::labels::identity::ONE_MECHANISM_WARNING);
-                }
-                if mechanisms
-                    .iter()
-                    .any(|mechanism| mechanism.kind == RootMechanismKind::Password)
-                {
-                    content = content.child(
-                        Button::new("passphrase-unlock")
-                            .label(labels::PASSPHRASE_UNLOCK)
-                            .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
-                    );
-                }
-                for mechanism in mechanisms
-                    .iter()
-                    .filter(|mechanism| mechanism.kind == RootMechanismKind::Fido2)
-                {
-                    let id = mechanism.id;
-                    content = content.child(
-                        Button::new(id.to_string())
-                            .label(mechanism.label.clone())
-                            .on_click(cx.listener(move |this, _, _, cx| this.submit_fido(id, cx))),
-                    );
-                }
-                if mechanisms
-                    .iter()
-                    .any(|mechanism| mechanism.kind == RootMechanismKind::Fido2)
-                {
-                    content = content.child(crate::labels::identity::FIDO_HINT);
-                }
-            }
+            PassphraseMode::Unlock(_) => unreachable!(),
         }
         if self.busy {
             content = content.child(labels::PASSPHRASE_WORKING);
@@ -294,30 +420,14 @@ pub(crate) async fn create_root_with(
         .map(|_| ())
 }
 
-/// Tries each password mechanism in order; a wrong passphrase on all of them is reported as such.
-pub(crate) async fn unlock_root_with(domains: &DomainServices, passphrase: SecretString) -> Result<(), EnclaveError> {
-    let Some(enclave) = domains.enclave.clone() else {
-        return Err(EnclaveError::ChannelSend);
-    };
-    let root = enclave.read_root_state(ReadRootStateInput {}).await?;
-    for mechanism in root
-        .mechanisms
-        .into_iter()
-        .filter(|mechanism| mechanism.kind == RootMechanismKind::Password)
-    {
-        match enclave
-            .unlock_root(UnlockRootInput {
-                mechanism_id: mechanism.id,
-                passphrase: passphrase.clone(),
-            })
-            .await
-        {
-            Ok(_) => return Ok(()),
-            Err(EnclaveError::WrongPassphrase) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Err(EnclaveError::WrongPassphrase)
+/// Unlocks with the selected password mechanism.
+pub(crate) async fn unlock_root_with(
+    domains: &DomainServices,
+    mechanism_id: Uuid,
+    passphrase: SecretString,
+) -> Result<(), EnclaveError> {
+    let enclave = domains.enclave.clone().ok_or(EnclaveError::ChannelSend)?;
+    enclave.unlock_root(UnlockRootInput { mechanism_id, passphrase }).await.map(|_| ())
 }
 
 /// Uses the selected security key; the optional PIN stays in the privileged service call.

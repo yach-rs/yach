@@ -22,7 +22,7 @@ use super::ChatPage;
 use {
     crate::application::overlays::coordinator::overlay_transition_easing, crate::components::BILL_SCENES,
     crate::components::Button, crate::components::bill_art_path, crate::components::moment::StepFailure,
-    crate::components::moment::StepState, crate::components::moment::bill_moment,
+    crate::components::moment::StepSpinner, crate::components::moment::StepState, crate::components::moment::bill_moment,
     crate::components::moment::step_screen, crate::labels::chat as labels,
 };
 
@@ -486,7 +486,7 @@ impl ChatPage {
                 .into_any_element(),
         });
         step_screen(
-            px(160.0),
+            StepSpinner::Progress(px(160.0)),
             if returning {
                 labels::MOMENT_STEP_RETURN.into()
             } else {

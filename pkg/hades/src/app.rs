@@ -453,6 +453,7 @@ impl YachBackend {
             .collect();
 
         let construction_inputs = ConstructionInputs::new()
+            .with(aves::auth::AuthBroadcastProjection(YachBroadcast::Auth))
             .with(BootDirectories {
                 config_dir: config_path.clone(),
                 data_dir: data_dir.clone(),

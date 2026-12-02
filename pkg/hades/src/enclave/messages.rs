@@ -104,6 +104,10 @@ pub enum EnclaveRequestPayload {
     #[privileged(reason = "Only an explicit user action may add an unlock passphrase")]
     #[serde(skip)]
     AddPasswordMechanism { label: String, passphrase: SecretString },
+    /// Reads whether the connected security key needs a PIN; touches nothing on the key.
+    #[privileged(reason = "Only the native interface may query the user's security key")]
+    #[serde(skip)]
+    ProbeSecurityKey,
     #[privileged(reason = "Only an explicit user action may add a security key")]
     #[serde(skip)]
     AddFidoMechanism { label: String, pin: Option<SecretString> },
@@ -175,7 +179,7 @@ pub enum EnclaveRequestPayload {
     reason = "Aves-generated protocol diagnostics use format!"
 )]
 mod responses {
-    use super::super::types::{RootMechanism, RootStatus};
+    use super::super::types::{RootMechanism, RootStatus, SecurityKeyStatus};
     use crate::enclave::certificates::{CreatorDescriptorState, PairingBundle, RotationBundle};
     use aves::coordination::{DomainId, MachineBound, MachineUnbound, PublicKey, SignedBody};
     use serde::{Deserialize, Serialize};
@@ -209,6 +213,9 @@ mod responses {
         MechanismAdded {
             status: RootStatus,
             mechanism: RootMechanism,
+        },
+        SecurityKeyProbed {
+            status: SecurityKeyStatus,
         },
         MechanismRemoved {
             status: RootStatus,
@@ -250,7 +257,7 @@ mod responses {
 pub use responses::{
     CertificateAnchorAdoptedOutput, CertificateAnchorReadOutput, CertificateHistoryReadOutput,
     CertifiedMachinesReadOutput, CreatorDescriptorStateReadOutput, EnclaveResponse, MachineBindingReadOutput,
-    MachineBindingSignedOutput, MachineCertificatesImportedOutput, MachineUnbindingSignedOutput, MechanismAddedOutput,
+    MachineBindingSignedOutput, MachineCertificatesImportedOutput, MachineUnbindingSignedOutput, MechanismAddedOutput, SecurityKeyProbedOutput,
     MechanismRemovedOutput, RootCreatedOutput, RootLoadedOutput, RootLockedOutput, RootRecordSignedOutput,
     RootRotatedOutput, RootStateReadOutput, RootUnlockedOutput, RotationAcceptedOutput, RotationBundleReadOutput,
     SonyaPublicKeyReadOutput,

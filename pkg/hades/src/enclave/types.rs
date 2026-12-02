@@ -88,6 +88,17 @@ pub enum RootMechanismKind {
     Fido2,
 }
 
+/// What the connected security key needs before it can protect a root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum SecurityKeyStatus {
+    /// The key verifies the user itself (for example a fingerprint); only a touch is needed.
+    Ready,
+    /// The key has a PIN; it must be entered before the touch.
+    PinRequired,
+    /// The key can neither take a PIN nor verify the user, so it cannot protect a root.
+    PinNotSet,
+}
+
 /// Public record of one root mechanism. Carries no credential metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub struct RootMechanism {

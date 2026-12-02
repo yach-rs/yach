@@ -11,7 +11,7 @@ use crate::app::queue_desktop_action;
 use crate::application::theme::{code_text, ticket_heading};
 use crate::components::YACH_MARK;
 use crate::components::layout::PAGE_PADDING;
-use crate::components::moment::{StepFailure, StepState, step_screen};
+use crate::components::moment::{StepFailure, StepSpinner, StepState, step_screen};
 use crate::labels::tickets_ui as labels;
 use crate::labels::{first_touch, palette};
 use crate::utils::desktop_action::DesktopAction;
@@ -256,7 +256,7 @@ pub(crate) fn launch_splash(
         .flex_col()
         .child(toolbar)
         .child(
-            step_screen(px(200.0), first_touch::LAUNCH_TITLE.into(), line, failure, &steps, cx)
+            step_screen(StepSpinner::Progress(px(200.0)), first_touch::LAUNCH_TITLE.into(), line, failure, &steps, cx)
                 .flex_1()
                 .min_h_0(),
         )

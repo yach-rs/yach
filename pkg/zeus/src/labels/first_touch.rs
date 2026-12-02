@@ -34,9 +34,18 @@ pub(crate) const PASSPHRASE_EMPTY: &str = "Enter a password.";
 pub(crate) const PASSPHRASE_MISMATCH: &str = "The passwords don't match.";
 pub(crate) const PASSPHRASE_WORKING: &str = "Checking your password…";
 pub(crate) const PASSPHRASE_UNLOCK_TITLE: &str = "Unlock Yach";
-pub(crate) const PASSPHRASE_UNLOCK_EXPLAIN: &str =
-    "Unlock with a password or select your security key. Touch the key when prompted.";
-pub(crate) const UNLOCK_SECRET_FIELD: &str = "Password or security key PIN (optional for a key)";
+pub(crate) const KEY_CHECK_STEP: &str = "Check security key";
+pub(crate) const KEY_CHECKING: &str = "Checking your security key…";
+pub(crate) const KEY_PIN: &str = "Security key PIN";
+pub(crate) const KEY_PIN_EMPTY: &str = "Enter your security key PIN.";
+pub(crate) const KEY_PIN_NOT_SET: &str = "Set a PIN on your security key, then try again.";
+pub(crate) const KEY_UNAVAILABLE: &str = "Couldn't check your security key.";
+pub(crate) const KEY_RETRY: &str = "Check again";
+pub(crate) const CHANGE_UNLOCK_METHOD: &str = "Choose another way to unlock";
+
+pub(crate) fn touch_key(name: &str) -> String {
+    format!("Touch your {name} security key.")
+}
 pub(crate) const PASSPHRASE_UNLOCK: &str = "Unlock";
 pub(crate) const PASSPHRASE_FAILED: &str = "Couldn't complete the password step. Try again.";
 pub(crate) const PASSPHRASE_STATUS_UNAVAILABLE: &str = "Couldn't read this machine's identity state. Try again.";

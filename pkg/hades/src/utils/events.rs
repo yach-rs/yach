@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use aves::auth::AuthBroadcast;
 use aves::config::ConfigBroadcast;
 use aves::coordination::CoordinationBroadcast;
 use aves::flow::FlowBroadcast;
@@ -24,6 +25,8 @@ use crate::workshop::WorkshopBroadcast;
 /// Aggregate broadcast contract for Yach consumers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum YachBroadcast {
+    /// Local pairing events.
+    Auth(AuthBroadcast),
     /// Configuration changes.
     Config(ConfigBroadcast),
     /// Discussion and provider lifecycle events.

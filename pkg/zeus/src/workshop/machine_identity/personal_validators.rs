@@ -56,9 +56,7 @@ impl PersonalValidatorsState {
 
 impl MachineIdentity {
     pub(super) fn refresh_personal_validators(&mut self, cx: &mut Context<Self>) {
-        self.personal_validators.chain = Load::Loading;
-        self.personal_validators.roster = Load::Loading;
-        self.personal_validators.creator = Load::Loading;
+        // Keep what is shown until the store answers, so a change never flashes the section back to loading.
         self.personal_validators.busy = false;
         self.personal_validators.creator_busy = false;
         self.personal_validators.generation = self.personal_validators.generation.wrapping_add(1);

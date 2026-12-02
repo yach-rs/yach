@@ -29,7 +29,7 @@ tyto = { package = "aves-tyto", version = "=0.34.0" }
 aves-utils = { git = "https://github.com/aves-rs/aves", tag = "v0.34.0" }
 
 # external
-agent-client-protocol = { version = "=5.5.1", features = ["process", "schemars", "unstable_mcp_over_acp"] }
+agent-client-protocol = { version = "=5.6.1", features = ["process", "schemars", "unstable_mcp_over_acp"] }
 android-native-keyring-store = { version = "=2.0.0" }
 ansi-to-tui = { version = "=9.0.0" }
 anyhow = { version = "=1.0.105" }
@@ -43,7 +43,7 @@ cap-fs-ext = { version = "=4.0.3" }
 cap-std = { version = "=4.0.3" }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
 chrono-humanize = "=0.2.3"
-croner = { version = "=5.0.0" }
+croner = { version = "=5.0.1" }
 chacha20poly1305 = { version = "=0.11.0" }
 clap = { version = "=4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 ctap-hid-fido2 = { version = "=3.6.1" }
@@ -93,7 +93,7 @@ semver = { version = "=1.0.28" }
 schemars = { version = "=1.2.3", features = ["uuid1"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.154" }
-sha2 = { version = "=0.11.1" }
+sha2 = { version = "=0.11.3" }
 slint = { version = "=1.19.1" }
 smallvec = { version = "=1.16.6" }
 slint-build = { version = "=1.19.1" }
@@ -107,7 +107,7 @@ tracing-subscriber = { version = "=0.3.23" }
 tracing-appender = { version = "=0.2.5" }
 tray-icon = { version = "=0.27.0", default-features = false, features = ["ksni"] }
 turso = { version = "=0.8.4", default-features = false }
-turbovault-core = { version = "=4.1.0" }
+turbovault-core = { version = "=4.2.0" }
 url = { version = "=2.5.9" }
 uuid = { version = "=1.29.3", features = ["v4", "serde"] }
 vergen-gitcl = { version = "=10.1.0" }

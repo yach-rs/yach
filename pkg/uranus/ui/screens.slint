@@ -12,22 +12,31 @@ export component Action inherits Rectangle {
 
 export component ProgressMark inherits Rectangle {
     in property <float> fill;
-    width: 96px;
+    in property <bool> indeterminate: false;
+    private property <float> shown-fill: root.indeterminate
+        ? 1 - abs(2 * mod(animation-tick(), 2s) / 2s - 1)
+        : clamp(root.fill, 0, 1);
     height: 96px;
-    Image {
-        width: parent.width; height: parent.height;
-        source: @image-url("../../content/logos/yach_mark_dark.svg");
-        colorize: #24283b;
-    }
+    horizontal-stretch: 1;
     Rectangle {
-        y: parent.height * (1 - clamp(root.fill, 0, 1));
-        width: parent.width;
-        height: parent.height * clamp(root.fill, 0, 1);
-        clip: true;
+        x: (parent.width - self.width) / 2;
+        width: 96px;
+        height: 96px;
         Image {
-            y: -parent.y; width: 96px; height: 96px;
+            width: parent.width; height: parent.height;
             source: @image-url("../../content/logos/yach_mark_dark.svg");
-            colorize: #7dcfff;
+            colorize: #24283b;
+        }
+        Rectangle {
+            y: parent.height * (1 - root.shown-fill);
+            width: parent.width;
+            height: parent.height * root.shown-fill;
+            clip: true;
+            Image {
+                y: -parent.y; width: 96px; height: 96px;
+                source: @image-url("../../content/logos/yach_mark_dark.svg");
+                colorize: #7dcfff;
+            }
         }
     }
 }

@@ -1,0 +1,43 @@
+import { UAppTheme } from "../../app-theme.slint";
+import { UMenuVariant } from "../common/enums.slint";
+import { UMenuLogic } from "index.slint";
+
+import { UMenuGroupTitle } from "menu-group-title.slint";
+import { UMenuLink } from "menu-link.slint";
+import { UMenuSubmenu } from "menu-submenu.slint";
+
+
+export component UMenu inherits Rectangle {
+    in-out property <UMenuVariant> variant: default;
+	// Used to initialize the UMenuLogic global, and also to display
+	// a page when first loading the menu.
+	// Changing this property doesn't have any effect on the navigation.
+    in property <string> default-link;
+    init => {
+        UMenuLogic.variant = variant;
+        UMenuLogic.current-link = default-link;
+    }
+    changed variant => {
+        UMenuLogic.variant = variant;
+    }
+    background: {
+        if UMenuLogic.variant == UMenuVariant.light {
+            return UAppTheme.light.bg-container;
+        } else if UMenuLogic.variant == UMenuVariant.dark {
+            return UAppTheme.dark.bg-container;
+        }
+        return UAppTheme.bg-container;
+    };
+    VerticalLayout {
+        alignment: start;
+        @children
+    }
+}
+
+
+export {
+    UMenuLink,
+    UMenuGroupTitle,
+    UMenuSubmenu,
+    UMenuLogic,
+}

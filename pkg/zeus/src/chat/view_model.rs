@@ -1160,6 +1160,10 @@ impl TranscriptProjection {
         {
             return;
         }
+        // The composer already draws this turn from the same acceptance, with its images.
+        if hermes::is_accepted_turn(event) {
+            return;
+        }
         let Some(decoded) = decode_event(event) else {
             return;
         };

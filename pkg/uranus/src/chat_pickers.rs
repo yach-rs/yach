@@ -1,22 +1,30 @@
 //! The Chat pickers: the provider options, modes, agents and commands a conversation offers,
 //! and the taps that choose among them.
 
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use corv::DiscussSessionId;
-use hermes::Store;
+use hermes::{Store, UserUnit};
 use slint::{ComponentHandle, Weak};
 
 use crate::shell::{Interaction, SCREENS, chat, host_store};
 use crate::store;
 use crate::{ChatPickerKind, MobileApp};
 
+fn mention_range(draft: &str, caret: i32) -> Option<Range<usize>> {
+    let caret = usize::try_from(caret).ok()?;
+    let before = draft.get(..caret)?;
+    let start = before.rfind(char::is_whitespace).map_or(0, |index| {
+        index + before[index..].chars().next().map_or(0, char::len_utf8)
+    });
+    before[start..].starts_with('@').then_some(start..caret)
+}
+
 /// The provider options and lists behind the pickers, as the store holds them.
 pub(crate) struct Pickers {
     pub(crate) options: Option<Arc<corv::ConfigOptionsOutput>>,
     pub(crate) modes: Option<Arc<store::SessionModes>>,
     teams: Option<Arc<store::TeamCatalog>>,
-    agents: Option<Arc<store::CustomAgents>>,
 }
 
 impl Pickers {
@@ -25,7 +33,6 @@ impl Pickers {
             options: store.and_then(|store| store::config_options(session).held(store)),
             modes: store.and_then(|store| store::session_modes(session).held(store)),
             teams: store.and_then(|store| store::team_catalog().held(store)),
-            agents: store.and_then(|store| store::custom_agents().held(store)),
         }
     }
 
@@ -48,6 +55,12 @@ impl Pickers {
             .filter(move |option| option.category != "model" && option.id != "model" && Some(&option.id) != agent)
     }
 
+    pub(crate) fn effort(&self) -> Option<&corv::DiscussConfigOption> {
+        ["thought_level", "model_config", "effort"]
+            .into_iter()
+            .find_map(|key| self.configs().find(|option| option.category == key || option.id == key))
+    }
+
     /// One picker's choices: ID, label and detail.
     pub(crate) fn choices(
         &self,
@@ -63,19 +76,19 @@ impl Pickers {
         };
         match kind {
             ChatPickerKind::Agent => {
+                let builtins = hades::utils::agents::library();
                 let mut choices = values(self.option(kind));
+                choices.retain(|(id, ..)| !builtins.agents_for().any(|agent| agent.id.as_ref() == id.as_str()));
+                if choices.is_empty() {
+                    return choices;
+                }
                 let teams = self
                     .teams
                     .iter()
                     .flat_map(|catalog| &catalog.entries)
                     .filter(|team| team.definition_kind == "custom")
                     .map(|team| (&team.leader_id, team.name.as_ref().unwrap_or(&team.leader_id)));
-                let agents = self
-                    .agents
-                    .iter()
-                    .flat_map(|agents| &agents.entries)
-                    .map(|agent| (&agent.id, &agent.name));
-                for (id, name) in teams.chain(agents) {
+                for (id, name) in teams {
                     if !choices.iter().any(|(held, ..)| held == id) {
                         choices.push((id.clone(), name.clone(), String::new()));
                     }
@@ -107,6 +120,26 @@ impl Pickers {
 
 impl Interaction {
     pub(crate) fn bind_chat_pickers(&self, app: &MobileApp) {
+        app.on_chat_mention_query(|draft, caret| {
+            mention_range(&draft, caret).map_or_else(Default::default, |range| draft.as_str()[range].into())
+        });
+        app.on_chat_mention_edit(|draft, caret, value| {
+            let Some(range) = mention_range(&draft, caret) else {
+                return crate::MentionEdit { draft, caret };
+            };
+            let end = range.start + value.len();
+            let mut draft = draft.to_string();
+            draft.replace_range(range, &value);
+            crate::MentionEdit { draft: draft.into(), caret: i32::try_from(end).unwrap_or(i32::MAX) }
+        });
+        app.on_chat_slash_query(|draft| {
+            let draft = draft.trim_start();
+            if draft.starts_with('/') && !draft.contains(char::is_whitespace) {
+                draft.into()
+            } else {
+                Default::default()
+            }
+        });
         let weak = app.as_weak();
         app.on_chat_picker_opened(move |kind| {
             if let Some(app) = weak.upgrade() {
@@ -114,12 +147,19 @@ impl Interaction {
             }
         });
         let weak = app.as_weak();
-        app.on_chat_picker_search(move |_, search| {
+        app.on_chat_picker_search(move |kind, search| {
             if let Some(app) = weak.upgrade() {
+                let search = if kind == ChatPickerKind::Command {
+                    search.trim_start_matches('/')
+                } else if kind == ChatPickerKind::Mention {
+                    search.strip_prefix('@').unwrap_or(search.as_str())
+                } else {
+                    search.as_str()
+                };
                 SCREENS.with(|screens| {
                     screens
                         .borrow_mut()
-                        .set_picker_search(&app, search.as_str())
+                        .set_picker_search(&app, search)
                 });
             }
         });
@@ -172,9 +212,15 @@ impl Interaction {
             }
         });
         let (this, weak) = (self.clone(), app.as_weak());
-        app.on_chat_picker_retry(move |_| {
+        app.on_chat_picker_retry(move |kind| {
             if let Some(app) = weak.upgrade() {
-                this.refresh_chat(app.get_current_chat_tab());
+                if kind == ChatPickerKind::Command {
+                    if let Some(store) = host_store() {
+                        store.refresh_user(UserUnit::SavedResponses);
+                    }
+                } else {
+                    this.refresh_chat(app.get_current_chat_tab());
+                }
             }
         });
     }

@@ -204,6 +204,7 @@ impl Actor {
             }
             ProjectRequestPayload::ListProjects => self.list_projects().await,
             ProjectRequestPayload::GetProject { project_id } => self.get_project(project_id).await,
+            ProjectRequestPayload::ReadLogo { project_id } => self.read_logo(&project_id).await,
             ProjectRequestPayload::GetCommitInstructions { project_id } => {
                 self.get_commit_instructions(project_id).await
             }

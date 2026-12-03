@@ -157,6 +157,18 @@ impl Actor {
         Ok(ProjectResponse::ProjectBindingChanged { project })
     }
 
+    pub(super) async fn read_logo(&self, project_id: &str) -> Result<ProjectResponse, ProjectError> {
+        let project = self
+            .load_project(project_id)
+            .await?
+            .ok_or(ProjectError::NotFound)?;
+        let png = project
+            .local_binding
+            .and_then(|binding| binding.logo)
+            .map(|logo| logo.to_vec());
+        Ok(ProjectResponse::ProjectLogoRead { png })
+    }
+
     /// Imports the explicitly selected file as a machine-local logo, stored as PNG bytes in the database.
     pub(super) async fn set_project_logo(
         &self,

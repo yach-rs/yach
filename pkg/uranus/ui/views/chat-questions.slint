@@ -1,12 +1,12 @@
-import { CheckBox, LineEdit } from "std-widgets.slint";
+import { UButton, UCheckbox, UInput, UInteractiveBase, USwitch, UText } from "../../vendor/sleek-ui/widgets.slint";
 import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
-import { BinaryToggle, MobileButton } from "../components/buttons.slint";
+import { MobileIconButton, MobileIcons } from "../components/buttons.slint";
 import { DecisionCard } from "../components/sheets.slint";
 
 export enum ChatFieldKind { text, single-choice, multi-choice, boolean, number }
 
-export struct ChatChoice { id: string, option-id: string, label: string, detail: string, primary: bool, enabled: bool }
+export struct ChatChoice { id: string, option-id: string, label: string, detail: string, primary: bool, enabled: bool, draft: string }
 export struct ChatDecision {
     id: string,
     step-index: int,
@@ -23,6 +23,12 @@ export struct ChatDecision {
     can-answer: bool,
     can-back: bool,
     can-next: bool,
+    final-step: bool,
+    can-decline: bool,
+}
+
+component QuestionIconButton inherits MobileIconButton {
+    face-inset: 7px;
 }
 
 export component RequestCard inherits DecisionCard {
@@ -43,73 +49,139 @@ export component RequestCard inherits DecisionCard {
     callback question-answer(string, ChatFieldKind, string);
     callback question-toggle(string, string, bool);
     callback back(string);
+    callback decline(string);
+    private property <bool> ready: root.request.can-answer && root.request.can-next && (root.request.field-kind == ChatFieldKind.boolean || (root.request.field-kind == ChatFieldKind.multi-choice ? root.checked-count > 0 : root.request.field-kind == ChatFieldKind.number ? root.number-valid : root.request.field-kind == ChatFieldKind.text ? root.other != "" : root.other-selected ? root.other != "" : root.selected != ""));
+    function continue-question() {
+        root.question-answer(root.request.id, root.request.field-kind, root.request.field-kind == ChatFieldKind.boolean ? (root.boolean-value ? "true" : "false") : root.request.field-kind == ChatFieldKind.multi-choice ? "" : root.request.field-kind == ChatFieldKind.single-choice && !root.other-selected ? root.selected : root.other);
+        root.clear-draft();
+    }
     title: root.request.title;
 
-    Text {
+    UText {
         text: root.request.text;
+        max-height: self.preferred-height;
         color: MobileTheme.foreground;
         font-family: MobileTheme.default-interface;
         wrap: word-wrap;
     }
 
-    for option in root.request.options: Rectangle {
-        visible: root.request.permission || root.request.field-kind == ChatFieldKind.single-choice || root.request.field-kind == ChatFieldKind.multi-choice;
-        min-height: MobileTheme.touch-target;
-        background: root.selected == option.id && !root.other-selected ? MobileTheme.floating : MobileTheme.inset;
-        border-width: 1px;
-        border-radius: 4px;
-        border-color: (root.request.permission && option.primary) || (root.selected == option.id && !root.other-selected) ? MobileTheme.blue : MobileTheme.edge;
-
-        Text {
-            x: 10px;
-            width: parent.width - 20px;
-            text: option.label;
-            color: MobileTheme.foreground;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-
-        if !root.request.permission && root.request.field-kind == ChatFieldKind.multi-choice: CheckBox {
+    for option in root.request.options: VerticalLayout {
+        if !root.request.permission && root.request.field-kind == ChatFieldKind.multi-choice: UCheckbox {
             private property <int> epoch: root.draft-epoch;
             changed epoch => { self.checked = false; }
-            x: parent.width - self.width;
+            min-height: MobileTheme.touch-target;
+            text: option.label;
             enabled: root.request.can-answer && option.enabled;
-            toggled => { if self.checked { root.checked-count += 1; } else { root.checked-count -= 1; } root.question-toggle(root.request.id, option.id, self.checked); }
+            clicked => { self.checked = !self.checked; root.checked-count += self.checked ? 1 : -1; root.question-toggle(root.request.id, option.id, self.checked); }
         }
-        TouchArea {
-            enabled: root.request.can-answer && option.enabled && (root.request.permission || root.request.field-kind == ChatFieldKind.single-choice);
-            clicked => { if root.request.permission { root.permission-answer(root.request.id, option.id); } else { root.selected = option.id; root.other-selected = false; } }
+        if root.request.permission: UButton {
+            min-height: MobileTheme.touch-target;
+            text: option.label;
+            variant: option.primary ? primary : default;
+            enabled: root.request.can-answer && option.enabled;
+            clicked => { root.permission-answer(root.request.id, option.id); }
+        }
+        if !root.request.permission && root.request.field-kind == ChatFieldKind.single-choice: choice := UInteractiveBase {
+            private property <bool> chosen: root.selected == option.id && !root.other-selected;
+            height: max(MobileTheme.touch-target, option-content.preferred-height);
+            enabled: root.request.can-answer && option.enabled;
+            accessible-role: radio-button;
+            accessible-label: option.label;
+            accessible-description: option.detail;
+            accessible-item-selectable: true;
+            accessible-item-selected: self.chosen;
+            accessible-action-default => { if self.enabled { self.clicked(); } }
+            clicked => { root.selected = option.id; root.other-selected = false; }
+            background: MobileTheme.canvas;
+            border-radius: 4px;
+            border-width: self.has-tab-focus ? 2px : 1px;
+            border-color: self.chosen || self.has-tab-focus ? MobileTheme.blue : MobileTheme.edge;
+            option-content := HorizontalLayout {
+                padding: 10px;
+                spacing: 8px;
+                cross-axis-alignment: start;
+
+                Rectangle {
+                    width: 14px;
+                    height: 14px;
+                    border-radius: 7px;
+                    border-width: 1px;
+                    border-color: choice.chosen ? MobileTheme.blue : MobileTheme.muted;
+                    if choice.chosen: Rectangle {
+                        x: 4px;
+                        y: 4px;
+                        width: 6px;
+                        height: 6px;
+                        border-radius: 3px;
+                        background: MobileTheme.blue;
+                    }
+                }
+                VerticalLayout {
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                    spacing: 3px;
+                    UText {
+                        text: option.label;
+                        color: choice.enabled ? MobileTheme.foreground : MobileTheme.muted;
+                        wrap: word-wrap;
+                    }
+                    if option.detail != "": UText {
+                        text: option.detail;
+                        color: MobileTheme.muted;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
         }
     }
-    if !root.request.permission && (root.request.field-kind == ChatFieldKind.text || root.request.field-kind == ChatFieldKind.single-choice || root.request.field-kind == ChatFieldKind.number): LineEdit {
+    if !root.request.permission && (root.request.field-kind == ChatFieldKind.text || root.request.field-kind == ChatFieldKind.single-choice || root.request.field-kind == ChatFieldKind.number): UInput {
+        min-height: MobileTheme.touch-target;
         text <=> root.other;
-        placeholder-text: root.request.field-kind == ChatFieldKind.single-choice ? MobileLabels.chat-something-else : "";
+        placeholder: root.request.field-kind == ChatFieldKind.single-choice ? MobileLabels.chat-something-else : "";
         edited => { root.other-selected = true; }
     }
-    if !root.request.permission && root.request.field-kind == ChatFieldKind.number && root.other != "" && !root.number-valid: Text {
+    if !root.request.permission && root.request.field-kind == ChatFieldKind.number && root.other != "" && !root.number-valid: UText {
         text: MobileLabels.chat-number-invalid + (root.request.has-minimum ? " ≥ " + root.request.minimum : "") + (root.request.has-maximum ? " ≤ " + root.request.maximum : "");
         color: MobileTheme.failed;
         wrap: word-wrap;
     }
-    if !root.request.permission && root.request.field-kind == ChatFieldKind.boolean: BinaryToggle {
-        checked: root.boolean-value;
+    if !root.request.permission && root.request.field-kind == ChatFieldKind.boolean: USwitch {
+        accessible-label: root.request.title;
+        checked <=> root.boolean-value;
         enabled: root.request.can-answer;
-        toggled(value) => { root.boolean-value = value; }
     }
     if !root.request.permission: HorizontalLayout {
         alignment: end;
-        spacing: 8px;
+        spacing: 0px;
 
-        MobileButton {
+        QuestionIconButton {
+            label: MobileLabels.chat-decline-answer;
+            icon: MobileIcons.close;
+            enabled: root.request.can-decline;
+            clicked => { root.decline(root.request.id); }
+        }
+
+        QuestionIconButton {
             label: MobileLabels.chat-back;
+            icon: MobileIcons.back;
             enabled: root.request.can-back;
             clicked => { root.clear-draft(); root.back(root.request.id); }
         }
 
-        MobileButton {
+        QuestionIconButton {
             label: MobileLabels.chat-next;
-            enabled: root.request.can-answer && root.request.can-next && (root.request.field-kind == ChatFieldKind.boolean || (root.request.field-kind == ChatFieldKind.multi-choice ? root.checked-count > 0 : root.request.field-kind == ChatFieldKind.number ? root.number-valid : root.request.field-kind == ChatFieldKind.text ? root.other != "" : root.other-selected ? root.other != "" : root.selected != ""));
-            clicked => { root.question-answer(root.request.id, root.request.field-kind, root.request.field-kind == ChatFieldKind.boolean ? (root.boolean-value ? "true" : "false") : root.request.field-kind == ChatFieldKind.multi-choice ? "" : root.request.field-kind == ChatFieldKind.single-choice && !root.other-selected ? root.selected : root.other); root.clear-draft(); }
+            icon: MobileIcons.command;
+            enabled: root.ready && !root.request.final-step;
+            clicked => { root.continue-question(); }
+        }
+
+        QuestionIconButton {
+            label: MobileLabels.chat-submit-answer;
+            icon: MobileIcons.send;
+            primary: true;
+            enabled: root.ready && root.request.final-step;
+            clicked => { root.continue-question(); }
         }
     }
 }

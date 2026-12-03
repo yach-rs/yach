@@ -1,10 +1,43 @@
 import { MobileTheme } from "../theme.slint";
-import { MobileRow } from "types.slint";
+import { MobileRow, StateMark } from "types.slint";
 import { MobileButton } from "buttons.slint";
 import { StateDot } from "status.slint";
+import { UDivider, UIcon, UInteractiveBase, UText } from "../../vendor/sleek-ui/widgets.slint";
+
+// Sleek assigns height at init; constrain layout measurement as well.
+export component RowDivider inherits UDivider {
+    min-height: self.thickness;
+    max-height: self.thickness;
+}
+
+export component ProjectAvatar inherits Rectangle {
+    in property <image> logo;
+    in property <string> initial;
+    width: 34px;
+    height: 34px;
+    border-radius: 4px;
+    border-width: root.logo.width == 0 ? 1px : 0px;
+    border-color: MobileTheme.edge;
+    background: root.logo.width == 0 ? MobileTheme.inset : transparent;
+
+    if root.logo.width > 0: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.logo;
+        image-fit: contain;
+    }
+    if root.logo.width == 0: UText {
+        text: root.initial;
+        color: MobileTheme.blue;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
 
 export component SharedRow inherits Rectangle {
     in property <MobileRow> item;
+    in property <bool> show-outcome-icons: false;
     in property <string> action-label;
     in property <bool> action-enabled: true;
     in property <string> action-reason;
@@ -13,53 +46,81 @@ export component SharedRow inherits Rectangle {
     min-height: 50px;
     background: transparent;
 
-    Rectangle {
-        y: parent.height - 1px;
+    RowDivider {
+        y: parent.height - self.thickness;
         width: parent.width;
-        height: 1px;
-        background: MobileTheme.edge;
     }
 
     HorizontalLayout {
         spacing: 8px;
 
         Rectangle {
-            width: 16px;
-            background: transparent;
-
-            StateDot {
-                x: 4px;
-                y: (parent.height - self.height) / 2;
-                mark: root.item.mark;
-            }
-        }
-
-        Rectangle {
             horizontal-stretch: 1;
-            background: transparent;
+            min-width: 0px;
 
-            VerticalLayout {
-                alignment: center;
-                spacing: 3px;
-
-                Text {
-                    text: root.item.title;
-                    color: MobileTheme.foreground;
-                    font-family: MobileTheme.default-interface;
-                    overflow: elide;
+            HorizontalLayout {
+                spacing: 8px;
+                mark-slot := Rectangle {
+                    width: 16px;
+                    private property <bool> show-icon: root.show-outcome-icons && (root.item.mark == StateMark.passed || root.item.mark == StateMark.failed);
+                    if !mark-slot.show-icon: StateDot {
+                        x: 4px;
+                        y: (parent.height - self.height) / 2;
+                        mark: root.item.mark;
+                    }
+                    if mark-slot.show-icon: Path {
+                        width: 14px;
+                        height: 14px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-width: 16;
+                        viewbox-height: 16;
+                        commands: root.item.mark == StateMark.passed ? "M3 8 L6.5 11.5 L13 5" : "M4 4 L12 12 M12 4 L4 12";
+                        fill: transparent;
+                        stroke: root.item.mark == StateMark.passed ? MobileTheme.passed : MobileTheme.failed;
+                        stroke-width: 2px;
+                    }
                 }
 
-                if root.item.detail != "": Text {
-                    text: root.item.detail;
-                    color: MobileTheme.muted;
-                    font-family: MobileTheme.default-interface;
-                    font-size: 12px;
-                    overflow: elide;
+                VerticalLayout {
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 3px;
+
+                    UText {
+                        text: root.item.title;
+                        font-family: MobileTheme.default-interface;
+                        overflow: elide;
+                    }
+
+                    if root.item.detail != "": UText {
+                        text: root.item.detail;
+                        color: MobileTheme.muted;
+                        font-family: MobileTheme.default-interface;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                }
+
+                if root.item.opens: VerticalLayout {
+                    width: 16px;
+                    alignment: center;
+                    UIcon {
+                        size: 16px;
+                        source: @image-url("../../vendor/sleek-ui/assets/icons/chevron-right.svg");
+                        colorize: MobileTheme.muted;
+                    }
                 }
             }
 
-            TouchArea {
-                enabled: root.item.opens;
+            if root.item.opens: UInteractiveBase {
+                accessible-role: button;
+                accessible-label: root.item.title;
+                accessible-description: root.item.detail;
+                accessible-action-default => { root.opened(); }
+                border-width: self.has-tab-focus ? 1px : 0px;
+                border-color: MobileTheme.blue;
                 clicked => { root.opened(); }
             }
         }
@@ -70,36 +131,32 @@ export component SharedRow inherits Rectangle {
             reason: root.action-reason;
             clicked => { root.action-clicked(); }
         }
-        if root.item.opens: Text {
-            text: "›";
-            color: MobileTheme.muted;
-            font-size: 22px;
-            vertical-alignment: center;
-        }
     }
 }
 
 // A section's small muted label with a rule running right.
 export component SectionHeading inherits HorizontalLayout {
     in property <string> title;
+    in property <length> label-size: 12px;
+    in property <color> ink: MobileTheme.muted;
+    height: max(20px, root.label-size + 6px);
     spacing: 8px;
 
-    Text {
+    UText {
         text: root.title;
-        color: MobileTheme.muted;
+        color: root.ink;
         font-family: MobileTheme.default-interface;
-        font-size: 12px;
+        font-size: root.label-size;
+        vertical-alignment: center;
     }
 
     Rectangle {
         horizontal-stretch: 1;
         background: transparent;
 
-        Rectangle {
-            y: parent.height / 2;
+        RowDivider {
+            y: (parent.height - self.thickness) / 2;
             width: parent.width;
-            height: 1px;
-            background: MobileTheme.edge;
         }
     }
 }
@@ -156,3 +213,4 @@ export component AccordionSection inherits VerticalLayout {
         background: MobileTheme.edge;
     }
 }
+

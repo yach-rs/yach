@@ -167,6 +167,8 @@ pub enum Scope {
     Project,
     Ticket,
     Sessions,
+    /// Saved transcript pages, invalidated by the conversation feed rather than catalog changes.
+    Transcript,
     Global,
 }
 
@@ -196,6 +198,7 @@ pub(super) struct State {
     pub(super) generation: u64,
     pub(super) contexts: Slots<ProjectCanvasContext>,
     pub(super) facts: Slots<ProjectFacts>,
+    pub(super) project_logos: Slots<Option<Vec<u8>>>,
     pub(super) landings: Slots<Landings>,
     pub(super) orders: Slots<TicketOrder>,
     pub(super) queries: HashMap<QueryKey, Query>,
@@ -297,6 +300,10 @@ pub(super) fn contexts(state: &mut State) -> &mut Slots<ProjectCanvasContext> {
 
 pub(super) fn facts(state: &mut State) -> &mut Slots<ProjectFacts> {
     &mut state.facts
+}
+
+pub(super) fn project_logos(state: &mut State) -> &mut Slots<Option<Vec<u8>>> {
+    &mut state.project_logos
 }
 
 pub(super) fn landings(state: &mut State) -> &mut Slots<Landings> {

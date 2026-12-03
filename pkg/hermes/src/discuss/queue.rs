@@ -5,8 +5,13 @@ use corv::{
     DiscussStreamEvent,
 };
 
+use uuid::Uuid;
+
 use super::{DiscussBridge, SessionSnapshot};
 use crate::BridgeError;
+
+/// How many recent submission identities a session's queue remembers.
+const SUBMISSION_LIMIT: usize = 64;
 
 #[derive(Clone)]
 pub enum QueueEvent {
@@ -117,6 +122,8 @@ pub struct PendingTurnQueue {
     steer: Option<Steer>,
     cancel_failed: bool,
     dispatch_id: u64,
+    /// Submissions already admitted, so a resend after a lost reply is not queued twice.
+    submissions: VecDeque<Uuid>,
 }
 
 struct Entry {
@@ -214,6 +221,18 @@ impl PendingTurnQueue {
                     && !steer.boundary.ended(session)
             })
     }
+    /// Admits a submission once; `false` means the queue already took it.
+    pub(super) fn admit_submission(&mut self, submission: Uuid) -> bool {
+        if self.submissions.contains(&submission) {
+            return false;
+        }
+        if self.submissions.len() == SUBMISSION_LIMIT {
+            self.submissions.pop_front();
+        }
+        self.submissions.push_back(submission);
+        true
+    }
+
     pub fn enqueue(&mut self, text: String, attachments: Vec<QueuedAttachment>) {
         self.next_id = self
             .next_id
@@ -393,6 +412,12 @@ impl Send {
         let result = bridge
             .send_admitted_turn(session, text.clone(), images.clone(), links, generation)
             .await;
+        if matches!(result, Ok(Some(()))) {
+            let image_types: Vec<_> = images.iter().map(|image| image.mime_type.clone()).collect();
+            let _ = bridge.update(|state| {
+                state.accepted_turn(session, generation, &text, &image_types);
+            });
+        }
         let outcome = bridge.with_turn_queue(session, |queue| match result {
             Ok(Some(())) => {
                 queue.finish();

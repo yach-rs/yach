@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [build-dependencies]
+serde_json = { workspace = true }
 slint-build = { workspace = true }
 
 [dependencies]
@@ -20,6 +21,7 @@ hermes = { workspace = true }
 # exernal
 agent-client-protocol = { workspace = true }
 markdown = { workspace = true }
+regex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 slint = { workspace = true, features = ["unstable-fontique-012"] }
@@ -38,6 +40,7 @@ tree-sitter-json = { workspace = true }
 tree-sitter-md = { workspace = true }
 tree-sitter-python = { workspace = true }
 tree-sitter-rust = { workspace = true }
+tree-sitter-sequel = { workspace = true }
 tree-sitter-toml-ng = { workspace = true }
 tree-sitter-typescript = { workspace = true }
 tree-sitter-yaml = { workspace = true }

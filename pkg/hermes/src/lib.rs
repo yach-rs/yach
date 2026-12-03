@@ -13,15 +13,15 @@ pub use corv::{
 };
 pub use discuss::{
     DiscussBridge, PendingTurnQueue, QueueEvent, QueueOutcome, QueuedAttachment, SessionIssue, SessionPhase,
-    SessionRevision, SessionSnapshot, SnapshotRef,
+    SessionRevision, SessionSnapshot, SnapshotRef, is_accepted_turn,
 };
 pub use errors::BridgeError;
 pub use errors::PipeError;
 pub use errors::{BusError, CallError, ReopenError};
 pub use pipe::types::{
     BlameSource, BuildOutput, Call, CallReply, CallRequest, CallResult, CallSuccess, ChatMark, ChatSubject, DecisionId,
-    FeedError, FeedMessage, FeedRefusal, FeedSelection, FeedUpdate, IdleEvidence, QueueEntry, QueueResult,
-    SignalSnapshot, SignalUpdate, TranscriptCursor, TranscriptUpdate, WireAttachment,
+    FeedError, FeedMessage, FeedRefusal, FeedSelection, FeedUpdate, IdleEvidence, NotificationSignal, QueueEntry,
+    QueueResult, SignalSnapshot, SignalUpdate, TranscriptCursor, TranscriptUpdate, WireAttachment,
 };
 pub use pipe::{
     ApplicationFrame, ChatLive, ConnectionPhase, HostSelection, PeerProof, PipeAttempt, PipeBridge, PipeClient,

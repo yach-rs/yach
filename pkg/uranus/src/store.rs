@@ -43,18 +43,6 @@ pub(crate) struct CatalogTeam {
     pub(crate) definition_kind: String,
 }
 
-/// The host's reply to `listCustomAgents`.
-#[derive(serde::Deserialize)]
-pub(crate) struct CustomAgents {
-    pub(crate) entries: Vec<CustomAgent>,
-}
-
-#[derive(serde::Deserialize)]
-pub(crate) struct CustomAgent {
-    pub(crate) id: String,
-    pub(crate) name: String,
-}
-
 fn discuss() -> Operations {
     corv::discuss_operation_descriptors_with_root_error()
 }
@@ -81,7 +69,7 @@ pub(crate) fn session_page(
         }),
     };
     Held::on_host(
-        (Scope::Sessions, session.to_string(), ["page", &detail].join(":")),
+        (Scope::Transcript, session.to_string(), detail),
         discuss,
         "loadSession",
         input,
@@ -117,15 +105,6 @@ pub(crate) fn team_catalog() -> Question<TeamCatalog> {
         (Scope::Sessions, String::new(), "teams".to_owned()),
         discuss,
         "listTeamCatalog",
-        NoInput {},
-    )
-}
-
-pub(crate) fn custom_agents() -> Question<CustomAgents> {
-    Held::on_host(
-        (Scope::Sessions, String::new(), "agents".to_owned()),
-        discuss,
-        "listCustomAgents",
         NoInput {},
     )
 }

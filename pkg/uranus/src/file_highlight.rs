@@ -114,6 +114,11 @@ fn grammar(name: &str) -> Option<(Language, &'static str, Vec<&'static str>)> {
         .to_ascii_lowercase();
     let extension = name.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
     Some(match extension {
+        "sql" => (
+            tree_sitter_sequel::LANGUAGE.into(),
+            "sql",
+            vec![tree_sitter_sequel::HIGHLIGHTS_QUERY],
+        ),
         "rs" => (
             tree_sitter_rust::LANGUAGE.into(),
             "rust",

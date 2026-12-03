@@ -1,14 +1,14 @@
 import { ScrollView } from "std-widgets.slint";
+import { UCard, UIcon, UInteractiveBase, USpinner, UText } from "../../vendor/sleek-ui/widgets.slint";
 import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
 import {
-    ButtonStyle,
     ChatMark,
     LoadStatus,
     Reason,
     StageItem,
 } from "../components/types.slint";
-import { MobileButton } from "../components/buttons.slint";
+import { ProjectAvatar, RowDivider } from "../components/rows.slint";
 import {
     ChatState,
     EmptyLine,
@@ -33,6 +33,7 @@ export struct DashboardGroup {
     id: string,
     name: string,
     logo: image,
+    logo-initial: string,
     status: LoadStatus,
     tickets: [DashboardTicket],
 }
@@ -52,72 +53,69 @@ component DashboardTicketRow inherits Rectangle {
     changed intersects => { root.visibility-changed(root.ticket.id, root.session, root.intersects); }
     changed ticket => { root.visibility-changed(root.ticket.id, root.session, root.intersects); }
 
-    min-height: 86px;
+    min-height: 56px;
     background: transparent;
 
-    HorizontalLayout {
+    row := HorizontalLayout {
         padding-left: 5px;
         padding-right: 5px;
         spacing: 8px;
 
         VerticalLayout {
             horizontal-stretch: 1;
-            spacing: 5px;
+            min-width: 0px;
+            alignment: center;
 
-            Rectangle {
+            UInteractiveBase {
                 min-height: MobileTheme.touch-target;
-                background: transparent;
-
-                Text {
-                    text: root.ticket.title;
-                    color: MobileTheme.foreground;
-                    font-family: MobileTheme.default-interface;
-                    font-size: 20px;
-                    overflow: elide;
-                    vertical-alignment: center;
+                accessible-role: button;
+                accessible-label: root.ticket.title;
+                accessible-description: state.summary;
+                accessible-action-default => { self.clicked(); }
+                border-width: self.has-tab-focus ? 1px : 0px;
+                border-color: MobileTheme.blue;
+                clicked => {
+                    if root.ticket.has-chat { root.open-chat(); }
+                    else { root.open-ticket(); }
                 }
 
-                TouchArea {
-                    accessible-role: button;
-                    accessible-label: root.ticket.title;
-                    accessible-action-default => {
-                        if root.ticket.has-chat { root.open-chat(); }
-                        else { root.open-ticket(); }
+                HorizontalLayout {
+                    spacing: 8px;
+                    state := ChatState {
+                        width: 8px;
+                        dot-only: true;
+                        mark: root.ticket.has-chat ? root.ticket.chat-mark : ChatMark.no-chat;
+                        subagent-count: root.ticket.subagent-count;
                     }
-                    clicked => {
-                        if root.ticket.has-chat { root.open-chat(); }
-                        else { root.open-ticket(); }
+
+                    UText {
+                        text: root.ticket.title;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        font-family: MobileTheme.default-interface;
+                        font-size: 20px;
+                        overflow: elide;
+                        vertical-alignment: center;
                     }
                 }
             }
 
-            HorizontalLayout {
-                spacing: 8px;
-
-                StageStrip {
-                    stages: root.ticket.stages;
-                }
-
-                ChatState {
-                    mark: root.ticket.has-chat ? root.ticket.chat-mark : ChatMark.no-chat;
-                    reason: root.ticket.chat-reason;
-                    subagent-count: root.ticket.subagent-count;
-                }
-            }
         }
 
-        MobileButton {
-            label: MobileLabels.dashboard-ticket;
-            style: ButtonStyle.outlined;
-            clicked => { root.open-ticket(); }
+        if root.ticket.stages.length > 0: VerticalLayout {
+            max-width: row.width / 2;
+            horizontal-stretch: 0;
+            alignment: center;
+            StageStrip {
+                stages: root.ticket.stages;
+                compact: true;
+            }
         }
     }
 
-    Rectangle {
-        y: parent.height - 1px;
+    RowDivider {
+        y: parent.height - self.thickness;
         width: parent.width;
-        height: 1px;
-        background: MobileTheme.edge;
     }
 }
 
@@ -125,11 +123,15 @@ export component DashboardView inherits Rectangle {
     in property <image> avatar;
     in property <LoadStatus> status: LoadStatus.loading;
     in property <[DashboardGroup]> groups;
+    in property <bool> can-refresh;
+    in property <bool> refreshing;
+    in property <bool> refresh-failed;
     callback open-me();
     callback open-project(string);
     callback open-ticket(string, string);
     callback open-chat(string, string, string);
     callback retry();
+    callback refresh-host();
     callback retry-group(string);
     callback row-visibility-changed(string, string, bool);
 
@@ -147,47 +149,82 @@ export component DashboardView inherits Rectangle {
                 padding-right: 24px;
                 spacing: 12px;
 
-                Text {
+                UText {
                     text: MobileLabels.dashboard-title;
-                    color: MobileTheme.foreground;
                     font-family: MobileTheme.default-heading;
                     font-size: 36px;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                 }
 
-                Rectangle {
+                VerticalLayout {
                     width: MobileTheme.touch-target;
-                    height: MobileTheme.touch-target;
-                    border-radius: 22px;
-                    border-width: 1px;
-                    border-color: MobileTheme.blue;
-                    background: MobileTheme.floating;
-
-                    Image {
-                        source: root.avatar;
-                        image-fit: contain;
-                    }
-
-                    TouchArea {
+                    alignment: center;
+                    UInteractiveBase {
+                        height: MobileTheme.touch-target;
+                        border-radius: self.width / 2;
+                        clip: true;
+                        border-width: self.has-tab-focus ? 2px : 1px;
+                        border-color: MobileTheme.blue;
+                        background: MobileTheme.floating;
                         accessible-role: button;
                         accessible-label: MobileLabels.me-title;
                         accessible-action-default => { root.open-me(); }
                         clicked => { root.open-me(); }
+
+                        Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: root.avatar;
+                            image-fit: contain;
+                        }
                     }
                 }
             }
 
-            Rectangle {
-                y: parent.height - 1px;
+            RowDivider {
+                y: parent.height - self.thickness;
                 width: parent.width;
-                height: 1px;
-                background: MobileTheme.edge;
             }
         }
 
+        if root.refreshing: HorizontalLayout {
+            padding: 8px;
+            spacing: 8px;
+            alignment: center;
+            Rectangle {
+                width: 16px;
+                USpinner { size: 16px; y: (parent.height - self.height) / 2; colorize: MobileTheme.active; }
+            }
+            LoadingLine { message: MobileLabels.dashboard-refreshing; }
+        }
+        if root.refresh-failed: VerticalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            ErrorLine {
+                message: MobileLabels.dashboard-refresh-failed;
+                retry => { root.refresh-host(); }
+            }
+        }
+
+        SwipeGestureHandler {
+            vertical-stretch: 1;
+            handle-swipe-down: root.can-refresh && !root.refreshing && viewport.content-y >= 0px;
+            swiped => {
+                if self.current-position.y - self.pressed-position.y >= 64px && !root.refreshing {
+                    root.refresh-host();
+                }
+            }
+
         viewport := ScrollView {
-            VerticalLayout {
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            content-width: self.visible-width;
+            content-height: body.preferred-height;
+
+            body := VerticalLayout {
+                width: viewport.visible-width;
+                height: self.preferred-height;
+                alignment: start;
                 padding: 24px;
                 spacing: 24px;
                 if root.status == LoadStatus.loading || root.status == LoadStatus.idle: LoadingLine {
@@ -206,46 +243,52 @@ export component DashboardView inherits Rectangle {
                     for group in root.groups: VerticalLayout {
                         spacing: 0px;
 
-                        Rectangle {
+                        UCard {
                             min-height: 54px;
-                            background: MobileTheme.floating;
-                            border-radius: 4px;
 
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 14px;
-                                spacing: 10px;
-
-                                Image {
-                                    source: group.logo;
-                                    width: 34px;
-                                    height: 34px;
-                                    image-fit: contain;
-                                }
-
-                                Text {
-                                    text: group.name;
-                                    color: MobileTheme.foreground;
-                                    font-family: MobileTheme.default-heading;
-                                    font-size: 24px;
-                                    vertical-alignment: center;
-                                    horizontal-stretch: 1;
-                                    overflow: elide;
-                                }
-
-                                Text {
-                                    text: "›";
-                                    color: MobileTheme.foreground;
-                                    font-size: 26px;
-                                    vertical-alignment: center;
-                                }
-                            }
-
-                            TouchArea {
+                            UInteractiveBase {
                                 accessible-role: button;
                                 accessible-label: group.name;
                                 accessible-action-default => { root.open-project(group.id); }
                                 clicked => { root.open-project(group.id); }
+                                border-width: self.has-tab-focus ? 1px : 0px;
+                                border-color: MobileTheme.blue;
+                                border-radius: parent.border-radius;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 14px;
+                                    spacing: 10px;
+
+                                    VerticalLayout {
+                                        width: 34px;
+                                        alignment: center;
+                                        ProjectAvatar {
+                                            logo: group.logo;
+                                            initial: group.logo-initial;
+                                        }
+                                    }
+
+                                    UText {
+                                        text: group.name;
+                                        font-family: MobileTheme.default-heading;
+                                        font-size: 24px;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        overflow: elide;
+                                    }
+
+                                    VerticalLayout {
+                                        width: 16px;
+                                        alignment: center;
+                                        UIcon {
+                                            size: 16px;
+                                            source: @image-url("../../vendor/sleek-ui/assets/icons/chevron-right.svg");
+                                            colorize: MobileTheme.foreground;
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -273,6 +316,7 @@ export component DashboardView inherits Rectangle {
                     }
                 }
             }
+        }
         }
     }
 }

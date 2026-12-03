@@ -8,14 +8,14 @@ use std::time::Duration;
 use aves::auth::{AuthSudoService, MachineIssuerId, PairingOwner};
 use aves::bus::BusRpcContext;
 use aves::machine::MachinePeerServices;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use uuid::Uuid;
 
 use crate::errors::{CallError, PipeError};
 
 use super::client_feeds::{ConnectionPhase, Following, HostSelection, ProvenPipe};
 use super::transport::{ApplicationFrame, PipeBridge};
-use super::types::{Call, CallReply, CallRequest, CallResult, CallSuccess, FeedMessage};
+use super::types::{Call, CallReply, CallRequest, CallResult, CallSuccess, FeedMessage, NotificationSignal};
 
 const MAX_IN_FLIGHT: usize = 64;
 const REPLY_WAIT: Duration = Duration::from_secs(30);
@@ -40,6 +40,7 @@ pub struct PipeClient {
     pending: Arc<Mutex<HashMap<Uuid, PendingCall>>>,
     pub(super) active: Arc<Mutex<ProvenPipe>>,
     pub(super) following: Arc<Mutex<Option<Following>>>,
+    pub(super) notifications: broadcast::Sender<(u64, NotificationSignal)>,
 }
 
 impl PipeClient {
@@ -62,6 +63,7 @@ impl PipeClient {
             pending: Arc::default(),
             active: Arc::default(),
             following: Arc::default(),
+            notifications: broadcast::channel(256).0,
         }
     }
 

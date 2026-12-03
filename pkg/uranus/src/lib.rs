@@ -18,7 +18,8 @@ mod store;
 mod ticket;
 
 pub use fonts::install_fonts;
-pub use shell::{Interaction, PickFailed, PickedImage, Platform};
+pub use me::{ChatViewingPreferences, restore_chat_viewing};
+pub use shell::{Interaction, NotificationControls, PickFailed, PickedImage, Platform};
 pub use slint::{ComponentHandle, PlatformError, SharedString};
 
 slint::include_modules!();

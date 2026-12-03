@@ -50,9 +50,10 @@ export enum FileHighlight {
         code-family: string,
         text-scale: float,
         line-height: float,
+        target-line: int,
     }
 
-component SourceSpan inherits Text {
+ export component SourceSpan inherits Text {
         in property <FileSpan> span;
         in property <string> family;
         in property <float> scale: 1;
@@ -260,6 +261,14 @@ export component FileViewer inherits Rectangle {
             }
             if root.model.status == LoadStatus.populated && !root.model.empty: scroll := ScrollView {
                 vertical-stretch: 1;
+                property <bool> positioned;
+                callback reveal-line(length);
+                reveal-line(offset) => {
+                    if !self.positioned && offset > 0px && self.visible-height > 0px {
+                        self.viewport-y = clamp(self.visible-height / 2 - offset, min(0px, self.visible-height - self.viewport-height), 0px);
+                        self.positioned = true;
+                    }
+                }
 
                 VerticalLayout {
                     alignment: start;
@@ -308,14 +317,18 @@ export component FileViewer inherits Rectangle {
                             }
                             if !root.model.markdown: VerticalLayout {
                                 alignment: start;
-                                for line in root.model.lines: HorizontalLayout {
+                                 for line in root.model.lines: HorizontalLayout {
+                                     property <length> offset: self.absolute-position.y - scroll.absolute-position.y - scroll.viewport-y;
+                                     changed offset => {
+                                         if line.number == root.model.target-line { scroll.reveal-line(self.offset); }
+                                     }
                                     alignment: start;
                                     spacing: 0px;
                                     min-height: 13px * root.model.text-scale * root.model.line-height;
                                     if root.line-numbers: Text {
                                         text: "\{line.number}";
-                                        width: 32px;
-                                        color: MobileTheme.muted;
+                                         width: 32px;
+                                         color: line.number == root.model.target-line ? MobileTheme.blue : MobileTheme.muted;
                                         font-family: root.model.code-family;
                                         font-size: 13px * root.model.text-scale;
                                         horizontal-alignment: right;

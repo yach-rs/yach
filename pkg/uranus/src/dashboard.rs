@@ -4,10 +4,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use hades::project::{Project, ProjectMachineKind};
-use hermes::{ChatMark, Snapshot, Store, StoredTicket, merge_ticket_order};
+use hermes::{ChatMark, ConnectionPhase, Snapshot, Store, StoredTicket, merge_ticket_order};
 use slint::{ModelRc, VecModel};
 
-use crate::common::{Nested, cached, chat_mark, image, stage_line};
+use crate::common::{Nested, avatar_image, cached, chat_mark, stage_line};
 use crate::shell::live;
 use crate::{LoadStatus, MobileApp};
 
@@ -59,6 +59,15 @@ impl Dashboard {
         marks: &HashMap<String, ChatMark>,
     ) {
         let loaded = store.and_then(groups);
+        app.set_dashboard_can_refresh(snapshot.selected_host.is_some());
+        app.set_dashboard_refreshing(snapshot.selected_host.is_some() && matches!(
+            snapshot.connection,
+            ConnectionPhase::CheckingBus | ConnectionPhase::WaitingForPipe | ConnectionPhase::WaitingForHost
+        ));
+        app.set_dashboard_refresh_failed(matches!(
+            snapshot.connection,
+            ConnectionPhase::Failed | ConnectionPhase::TransportUnavailable
+        ));
         app.set_dashboard_status(match &loaded {
             None if snapshot.selected_host.is_none() => LoadStatus::Idle,
             None => LoadStatus::Loading,
@@ -69,19 +78,26 @@ impl Dashboard {
             .and_then(Result::ok)
             .unwrap_or_default()
             .iter()
-            .map(|(project, tickets)| crate::DashboardGroup {
-                id: project.id.clone().into(),
-                name: project.name.clone().into(),
-                status: LoadStatus::Populated,
-                tickets: cached(
-                    &self.tickets,
-                    &project.id,
-                    tickets
-                        .iter()
-                        .map(|ticket| self.ticket(marks, ticket))
-                        .collect(),
-                ),
-                ..Default::default()
+            .map(|(project, tickets)| {
+                let logo = store
+                    .and_then(|store| store.project_logo(&project.id))
+                    .and_then(Result::ok)
+                    .and_then(|png| avatar_image(&png));
+                crate::DashboardGroup {
+                    id: project.id.clone().into(),
+                    name: project.name.clone().into(),
+                    logo: logo.unwrap_or_default(),
+                    logo_initial: crate::project::project_initial(&project.name).into(),
+                    status: LoadStatus::Populated,
+                    tickets: cached(
+                        &self.tickets,
+                        &project.id,
+                        tickets
+                            .iter()
+                            .map(|ticket| self.ticket(marks, ticket))
+                            .collect(),
+                    ),
+                }
             })
             .collect::<Vec<_>>();
         self.groups.set_vec(rows);
@@ -89,7 +105,7 @@ impl Dashboard {
         let avatar = store
             .and_then(Store::avatar)
             .and_then(Result::ok)
-            .and_then(|avatar| image(&avatar));
+            .and_then(|avatar| avatar_image(&avatar));
         app.set_dashboard_avatar(avatar.unwrap_or_default());
     }
 

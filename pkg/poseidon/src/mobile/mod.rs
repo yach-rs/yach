@@ -7,6 +7,8 @@ mod controller;
     reason = "User-facing text formatting is centralized in the label catalogs"
 )]
 mod labels;
+#[cfg(target_os = "android")]
+mod notifications;
 mod pairing;
 mod platform;
 mod proof;
@@ -15,6 +17,7 @@ use std::io::Error;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+use aves::config::{RegisterSectionInput, SectionRegistration};
 use aves::utils::buffers::DEFAULT_BUFFER_SIZE;
 use hades::app::{YachBackend, YachHarnessPlug, YachStartOptions};
 use hades::utils::error::YachError;
@@ -24,9 +27,11 @@ use slint::android::AndroidApp;
 use slint::{CloseRequestResponse, Weak};
 use tokio::runtime::Builder;
 use tokio::sync::{Mutex, mpsc};
-use uranus::{ComponentHandle, MobileApp, PlatformError, Screen, set_screen};
+use uranus::{ChatViewingPreferences, ComponentHandle, MobileApp, PlatformError, Screen, set_screen};
 
 use self::platform::{Context, Roots};
+
+const CHAT_VIEWING_SECTION: &str = "mobile_chat_viewing";
 
 /// Owns the backend across startup, adoption restart, and shutdown.
 #[derive(Clone)]
@@ -100,6 +105,14 @@ impl MobileSession {
             harness: YachHarnessPlug { discuss_stream_tx },
         })
         .await?;
+        let registration = SectionRegistration::new::<ChatViewingPreferences>(CHAT_VIEWING_SECTION)?;
+        if let Err(error) = app
+            .config_registration_service()
+            .register_section(RegisterSectionInput { registration })
+            .await
+        {
+            tracing::warn!(%error, "Could not register mobile Chat viewing preferences");
+        }
         if let Err(error) = app.start().await {
             if let Err(stop_error) = app.shutdown().await {
                 tracing::error!(%stop_error, "Mobile startup cleanup failed");

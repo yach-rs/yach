@@ -3,7 +3,6 @@
 //! sends. Both with their bounded encoding.
 
 use std::{
-    collections::VecDeque,
     io::{Error, Write},
     path::{Component, Path},
 };
@@ -23,6 +22,7 @@ use thiserror::Error as ThisError;
 use uuid::Uuid;
 
 use crate::discuss::QueuedAttachment;
+use crate::SessionSnapshot;
 
 /// Serializable mirrors of Corv's privileged decision inputs.
 #[derive(Serialize, Deserialize)]
@@ -71,7 +71,8 @@ wire_input!(
 );
 
 /// Maximum encoded body, matching the remote bus message limit.
-pub(super) const MAX_CALL_BODY: usize = 512 * 1024;
+// A 4 MiB image from the mobile picker expands to over 5 MiB in a base64 JSON call.
+pub(super) const MAX_CALL_BODY: usize = 6 * 1024 * 1024;
 
 /// An attachment accepted by the bridge queue.
 #[derive(Clone, Serialize, Deserialize)]
@@ -116,6 +117,13 @@ pub enum BlameSource {
 /// The complete set of privileged user-path calls.
 #[derive(Serialize, Deserialize)]
 pub enum Call {
+    ReadChatFile {
+        project_id: String,
+        ticket_id: Option<TicketId>,
+        stage: Option<u32>,
+        session: DiscussSessionId,
+        path: String,
+    },
     ApproveStage {
         ticket_id: TicketId,
         stage_number: u32,
@@ -175,6 +183,9 @@ pub enum Call {
         text: String,
         attachments: Vec<WireAttachment>,
         restored_count: Option<usize>,
+        /// The sender's identity for this draft; the host queues one submission once.
+        #[serde(default)]
+        submission: Option<Uuid>,
     },
     EditQueuedTurn {
         session: DiscussSessionId,
@@ -201,6 +212,7 @@ pub enum Call {
 /// The payload returned by a successful call.
 #[derive(Serialize, Deserialize)]
 pub enum CallSuccess {
+    ChatFile { content: String },
     Approved,
     TicketCancelled { ticket: Ticket },
     TicketArchived { ticket_id: TicketId, pending: bool },
@@ -345,6 +357,7 @@ pub enum FeedSelection {
         session: DiscussSessionId,
         cursor: Option<TranscriptCursor>,
     },
+    /// Full inputs for named sessions; an empty scope requests only notification metadata.
     Signals {
         sessions: Vec<DiscussSessionId>,
     },
@@ -400,89 +413,82 @@ pub enum TranscriptUpdate {
     },
 }
 
-/// Bounded retained transcript events for one host session epoch.
-pub(super) struct TranscriptBuffer {
-    epoch: u64,
-    next: u64,
-    bytes: usize,
-    events: VecDeque<(DiscussStreamEvent, usize)>,
-}
-
-impl TranscriptBuffer {
-    /// Begin a new epoch when the host session's event offsets reset.
-    pub(super) fn new(epoch: u64, offset: u64) -> Self {
-        Self {
-            epoch,
-            next: offset,
-            bytes: 0,
-            events: VecDeque::new(),
+impl TranscriptUpdate {
+    /// Copy one wire-sized batch from the host's retained conversation, not a subscriber cache.
+    pub(super) fn batch(snapshot: &SessionSnapshot, cursor: Option<TranscriptCursor>) -> Option<(Self, TranscriptCursor)> {
+        let epoch = snapshot.connection_generation;
+        let first = snapshot.truncated_events.max(snapshot.epoch_start_offset);
+        let end = snapshot.truncated_events + snapshot.events.len() as u64;
+        let resumed = cursor.filter(|cursor| cursor.epoch == epoch && (first..=end).contains(&cursor.offset));
+        if resumed.is_some_and(|cursor| cursor.offset == end) {
+            return None;
         }
-    }
-
-    /// Retain an event or reject it without advancing the cursor.
-    pub(super) fn push(&mut self, event: DiscussStreamEvent) -> Result<(), FeedError> {
-        let size = bounded(&event)?.len();
-        if size > MAX_FEED_BYTES / 2 {
-            return Err(FeedError::TooLarge);
+        let mut replace = resumed.is_none();
+        let mut start = resumed.unwrap_or(TranscriptCursor { epoch, offset: first });
+        let mut bytes = 0;
+        let mut events = Vec::new();
+        for event in snapshot.events.iter().skip((start.offset - snapshot.truncated_events) as usize) {
+            let size = bounded(event.as_ref()).ok().map(|encoded| encoded.len() + 1);
+            match size.filter(|size| *size <= MAX_FEED_BYTES / 2) {
+                Some(size) if bytes + size <= MAX_FEED_BYTES / 2 => {
+                    bytes += size;
+                    events.push((**event).clone());
+                }
+                // An unrepresentable event creates a gap, but must not stall later events.
+                None if events.is_empty() => {
+                    start.offset += 1;
+                    replace = true;
+                }
+                _ => break,
+            }
         }
-        let next = self.next.checked_add(1).ok_or(FeedError::Invalid)?;
-        while self.bytes.saturating_add(size) > MAX_FEED_BYTES / 2 {
-            let Some((_, removed)) = self.events.pop_front() else {
-                return Err(FeedError::TooLarge);
-            };
-            self.bytes -= removed;
-        }
-        self.events.push_back((event, size));
-        self.bytes += size;
-        self.next = next;
-        Ok(())
-    }
-
-    /// Resume only within the retained epoch and range; otherwise replace with a snapshot.
-    pub(super) fn read(&self, cursor: Option<TranscriptCursor>) -> TranscriptUpdate {
-        let first = self.next - self.events.len() as u64;
-        let resumed =
-            cursor.filter(|cursor| cursor.epoch == self.epoch && (first..=self.next).contains(&cursor.offset));
-        let start = resumed.unwrap_or(TranscriptCursor {
-            epoch: self.epoch,
-            offset: first,
-        });
-        let next = TranscriptCursor {
-            epoch: self.epoch,
-            offset: self.next,
-        };
-        let events = self
-            .events
-            .iter()
-            .skip((start.offset - first) as usize)
-            .map(|(event, _)| event.clone())
-            .collect();
-        if resumed.is_some() {
-            TranscriptUpdate::Suffix { start, next, events }
+        let next = TranscriptCursor { epoch, offset: start.offset + events.len() as u64 };
+        let update = if replace {
+            Self::Snapshot { start, next, events }
         } else {
-            TranscriptUpdate::Snapshot { start, next, events }
-        }
+            Self::Suffix { start, next, events }
+        };
+        Some((update, next))
     }
 }
 
 /// A decision identity remains stable until the host resolves the request.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum DecisionId {
     Permission(String),
     Elicitation(String),
 }
 
+/// A notification-relevant change to the host's Discuss sessions.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum NotificationSignal {
+    Pending {
+        session: DiscussSessionId,
+        request: DecisionId,
+    },
+    Resolved {
+        session: DiscussSessionId,
+        request: DecisionId,
+    },
+    SessionFailed {
+        session: DiscussSessionId,
+    },
+}
+
 /// Host state replaces the client's pending decisions and queue after reconnect.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SignalSnapshot {
+    #[serde(default)]
+    pub recipients: Vec<crate::MessageRecipient>,
     pub pending: Vec<DiscussStreamEvent>,
     pub queue: Vec<QueueEntry>,
 }
 
 /// A queue row uses the bridge's stable entry identity, not its dispatch identity.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QueueEntry {
     pub id: u64,
@@ -567,6 +573,7 @@ pub enum FeedUpdate {
     Broadcast(Box<YachBroadcast>),
     /// The feed has just started or lost broadcasts; the follower reads everything again.
     BroadcastsReset,
+    Notification(NotificationSignal),
     BuildOutput {
         run: Uuid,
         tail: BuildOutput,
@@ -672,6 +679,63 @@ fn validate_feed(message: &FeedMessage) -> Result<(), FeedError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiscussBridge;
+
+    #[test]
+    fn subscribers_resume_independently_from_the_same_retained_events() {
+        let bridge = DiscussBridge::new(None, None);
+        let session = DiscussSessionId::new();
+        let event = DiscussStreamEvent::AgentMessage {
+            discuss_session_id: session,
+            acp_session_id: "".into(),
+            turn_usage: None,
+            payload: corv::AcpAgentMessagePayload::Dispatch {
+                session_id: String::new(),
+                dispatch: corv::AcpDispatchPayload::Notification {
+                    method: "session/update".into(),
+                    params: serde_json::json!({"update":{"sessionUpdate":"agent_message_chunk"}}),
+                },
+            },
+        };
+        bridge.follow_events(session, true, (3, 8), vec![event.clone(), event]).unwrap();
+        let held = bridge.session_snapshot(session).unwrap().unwrap();
+
+        let (initial, next) = TranscriptUpdate::batch(&held, None).unwrap();
+        assert!(matches!(initial, TranscriptUpdate::Snapshot { start, events, .. } if start.offset == 8 && events.len() == 2));
+        let (resumed, resumed_next) = TranscriptUpdate::batch(&held, Some(TranscriptCursor { epoch: 3, offset: 9 })).unwrap();
+        assert!(matches!(resumed, TranscriptUpdate::Suffix { start, events, .. } if start.offset == 9 && events.len() == 1));
+        assert_eq!(next, TranscriptCursor { epoch: 3, offset: 10 });
+        assert_eq!(resumed_next, next);
+        assert!(TranscriptUpdate::batch(&held, Some(next)).is_none());
+    }
+
+    #[test]
+    fn pending_notification_round_trips_only_request_identity() {
+        let session: DiscussSessionId = Uuid::nil().to_string().parse().expect("valid session id");
+        let message = FeedMessage::Update {
+            generation: 5,
+            subscription: Uuid::nil(),
+            update: FeedUpdate::Notification(NotificationSignal::Pending {
+                session,
+                request: DecisionId::Permission("pending-42".into()),
+            }),
+        };
+        let bytes = encode_feed(&message).expect("encode notification");
+        let FeedMessage::Update {
+            generation: 5,
+            update:
+                FeedUpdate::Notification(NotificationSignal::Pending {
+                    session: received,
+                    request: DecisionId::Permission(request),
+                }),
+            ..
+        } = decode_feed(&bytes).expect("decode notification")
+        else {
+            panic!("expected a pending permission")
+        };
+        assert_eq!(received, session);
+        assert_eq!(request, "pending-42");
+    }
 
     fn transcript(start: TranscriptCursor, next: TranscriptCursor) -> FeedMessage {
         FeedMessage::Update {

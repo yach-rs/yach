@@ -1,23 +1,21 @@
-import { LineEdit } from "std-widgets.slint";
+import { UCard, UInput, UText } from "../../vendor/sleek-ui/widgets.slint";
 import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
 import { ButtonStyle } from "types.slint";
 import { MobileButton } from "buttons.slint";
 
 // A floating sheet over a view: a title, then whatever the view puts in it.
-export component Sheet inherits Rectangle {
+export component Sheet inherits UCard {
     in property <string> title;
     height: content.preferred-height;
-    background: MobileTheme.floating;
     border-color: MobileTheme.edge;
     border-width: 1px;
-    border-radius: 4px;
 
     content := VerticalLayout {
         padding: 16px;
         spacing: 12px;
 
-        Text {
+        UText {
             text: root.title;
             color: MobileTheme.foreground;
             font-family: MobileTheme.default-heading;
@@ -27,31 +25,30 @@ export component Sheet inherits Rectangle {
     }
 }
 
-export component PromptSheet inherits Rectangle {
+export component PromptSheet inherits UCard {
     in property <string> title;
     in-out property <string> value;
     in property <bool> can-submit: true;
     in property <string> disabled-reason;
     callback submit(string);
     callback cancel();
-    background: MobileTheme.floating;
     border-color: MobileTheme.edge;
     border-width: 1px;
-    border-radius: 4px;
 
     VerticalLayout {
         padding: 16px;
         spacing: 12px;
 
-        Text {
+        UText {
             text: root.title;
             color: MobileTheme.foreground;
             font-family: MobileTheme.default-heading;
         }
 
-        LineEdit {
+        UInput {
+            min-height: MobileTheme.touch-target;
             text <=> root.value;
-            placeholder-text: MobileLabels.common-name;
+            placeholder: MobileLabels.common-name;
         }
 
         HorizontalLayout {
@@ -73,23 +70,21 @@ export component PromptSheet inherits Rectangle {
     }
 }
 
-export component ConfirmationDialog inherits Rectangle {
+export component ConfirmationDialog inherits UCard {
     in property <string> message;
     in property <string> confirm-label: MobileLabels.common-confirm;
     in property <bool> enabled: true;
     in property <string> reason;
     callback confirmed();
     callback cancelled();
-    background: MobileTheme.floating;
     border-color: MobileTheme.edge;
     border-width: 1px;
-    border-radius: 4px;
 
     VerticalLayout {
         padding: 16px;
         spacing: 12px;
 
-        Text {
+        UText {
             text: root.message;
             color: MobileTheme.foreground;
             font-family: MobileTheme.default-interface;
@@ -114,22 +109,21 @@ export component ConfirmationDialog inherits Rectangle {
     }
 }
 
-export component DockedPanel inherits Rectangle {
+export component DockedPanel inherits UCard {
     in-out property <string> search-text;
     in property <string> search-placeholder: MobileLabels.common-search;
     callback search-changed(string);
-    background: MobileTheme.floating;
     border-color: MobileTheme.edge;
     border-width: 1px;
-    border-radius: 4px;
 
     VerticalLayout {
         padding: 10px;
         spacing: 8px;
 
-        LineEdit {
+        UInput {
+            min-height: MobileTheme.touch-target;
             text <=> root.search-text;
-            placeholder-text: root.search-placeholder;
+            placeholder: root.search-placeholder;
             edited => { root.search-changed(self.text); }
         }
 
@@ -137,20 +131,23 @@ export component DockedPanel inherits Rectangle {
     }
 }
 
-export component DecisionCard inherits Rectangle {
+export component DecisionCard inherits UCard {
     in property <string> title;
-    background: MobileTheme.floating;
-    border-color: MobileTheme.decision;
+    height: decision-content.preferred-height;
+    background: MobileTheme.canvas;
+    border-color: MobileTheme.edge;
     border-width: 1px;
-    border-radius: 4px;
 
-    VerticalLayout {
+    decision-content := VerticalLayout {
+        alignment: start;
         padding: 12px;
         spacing: 8px;
 
-        Text {
+        UText {
             text: root.title;
-            color: MobileTheme.decision;
+            color: MobileTheme.muted;
+            font-size: 12px;
+            wrap: word-wrap;
             font-family: MobileTheme.default-interface;
         }
 

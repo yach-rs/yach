@@ -314,6 +314,33 @@ impl Interaction {
                 this.question(&app, id.as_str(), self::back);
             }
         });
+        let (this, weak) = (self.clone(), app.as_weak());
+        app.on_chat_question_decline(move |id| {
+            let Some(input) = this.decline_question(id.as_str()) else {
+                return;
+            };
+            this.call(&weak, false, |_| Some(Call::AnswerElicitation(input.into())));
+        });
+    }
+
+    fn decline_question(&self, id: &str) -> Option<AnswerElicitationInput> {
+        let bridge = self.client()?.bridge()?;
+        let session = chat(|open| open.session)?;
+        let request_id = ElicitationRequestId(id.parse().ok()?);
+        let pending = bridge
+            .read_session(session, |held| {
+                held.pending.iter().any(|event| {
+                    matches!(event.as_ref(),
+                DiscussStreamEvent::ElicitationRequested { elicitation_request_id, .. }
+                    if *elicitation_request_id == request_id)
+                })
+            })
+            .ok()??;
+        pending.then_some(AnswerElicitationInput {
+            discuss_session_id: session,
+            elicitation_request_id: request_id,
+            answer: DiscussElicitationAnswer::Decline,
+        })
     }
 }
 
@@ -381,9 +408,16 @@ pub(crate) fn decision(
             (choices, 1)
         }
         DiscussStreamEvent::ElicitationRequested { payload, .. } => {
+            view.can_decline = connected;
             view.title = payload.message.clone().into();
             match form(event).map(|schema| (schema, schema.fields.get(step))) {
                 Some((schema, Some(field))) => {
+                    if let (Some(title), Some(description)) = (&field.title, &field.description)
+                        && !title.is_empty()
+                        && title != description
+                    {
+                        view.title = title.clone().into();
+                    }
                     view.text = field
                         .description
                         .clone()
@@ -403,6 +437,7 @@ pub(crate) fn decision(
     };
     view.can_back = view.can_answer && step > 0;
     view.can_next = view.can_answer && step < steps;
+    view.final_step = step + 1 == steps;
     view.options = cached(options, &id, choices);
     Some(view)
 }

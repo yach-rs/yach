@@ -1,0 +1,9 @@
+import { UAppTheme } from "../app-theme.slint";
+
+
+export component UIcon inherits Image {
+    in property <length> size: UAppTheme.icon-size-base;
+    colorize: UAppTheme.text;
+    width: size;
+    height: size;
+}

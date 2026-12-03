@@ -4,11 +4,62 @@
 use std::rc::Rc;
 
 use hermes::{Snapshot, Store, UserUnit};
+use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, ModelRc, VecModel, Weak};
 
-use crate::common::{HostReason, HostStatus, image, status_reason};
-use crate::shell::{Interaction, SCREENS, host_store, reshow};
-use crate::{MeDisplayChoice, MeDisplayField, MeNotificationGroup, MeTypography, MobileApp};
+use crate::common::{HostReason, HostStatus, avatar_image, status_reason};
+use crate::shell::{Interaction, NotificationControls, SCREENS, host_store, reshow};
+use crate::{MeDisplayChoice, MeDisplayField, MeTypography, MobileApp};
+
+/// The phone's saved Chat visibility choices.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ChatViewingPreferences {
+    tool_calls: Visibility,
+    subagents: Visibility,
+    thinking: Visibility,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Visibility {
+    #[default]
+    Default,
+    AlwaysShow,
+    AlwaysHide,
+}
+
+impl From<MeDisplayChoice> for Visibility {
+    fn from(choice: MeDisplayChoice) -> Self {
+        match choice {
+            MeDisplayChoice::Default => Self::Default,
+            MeDisplayChoice::AlwaysShow => Self::AlwaysShow,
+            MeDisplayChoice::AlwaysHide => Self::AlwaysHide,
+        }
+    }
+}
+
+impl From<Visibility> for MeDisplayChoice {
+    fn from(visibility: Visibility) -> Self {
+        match visibility {
+            Visibility::Default => Self::Default,
+            Visibility::AlwaysShow => Self::AlwaysShow,
+            Visibility::AlwaysHide => Self::AlwaysHide,
+        }
+    }
+}
+
+/// Restores phone-local viewing choices without consulting the paired host.
+pub fn restore_chat_viewing(app: &MobileApp, saved: ChatViewingPreferences) {
+    SCREENS.with(|screens| {
+        let mut screens = screens.borrow_mut();
+        let preferences = &mut screens.me.preferences;
+        preferences.tool_calls = saved.tool_calls.into();
+        preferences.subagents = saved.subagents.into();
+        preferences.thinking = saved.thinking.into();
+    });
+    reshow(app);
+}
 
 /// How documents are set for reading.
 #[derive(Clone, Debug, PartialEq)]
@@ -28,7 +79,7 @@ impl Default for ReadingOptions {
     }
 }
 
-/// The phone's preferences, held for this session only; they do not enable OS delivery.
+/// The phone's display preferences and its projection of device notification settings.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Preferences {
     pub(crate) tool_calls: MeDisplayChoice,
@@ -36,15 +87,22 @@ pub(crate) struct Preferences {
     pub(crate) thinking: MeDisplayChoice,
     pub(crate) reading: ReadingOptions,
     pub(crate) notifications: bool,
-    pub(crate) events: Vec<NotificationEvent>,
+    events: Vec<NotificationEvent>,
 }
 
 /// One notification the user can switch on or off.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct NotificationEvent {
-    pub(crate) id: &'static str,
-    pub(crate) group: MeNotificationGroup,
-    pub(crate) enabled: bool,
+struct NotificationEvent {
+    id: &'static str,
+    group: MeNotificationGroup,
+    enabled: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MeNotificationGroup {
+    NeedsYou,
+    Tickets,
+    Problems,
 }
 
 impl Default for Preferences {
@@ -98,8 +156,10 @@ fn notification_label(app: &MobileApp, id: &str) -> slint::SharedString {
 #[derive(Default)]
 pub(crate) struct Me {
     pub(crate) preferences: Preferences,
-    hosts: Rc<VecModel<crate::MeHost>>,
-    events: Rc<VecModel<crate::MeNotification>>,
+    notifications_available: bool,
+    hosts: Rc<VecModel<crate::UOptionData>>,
+    notification_sections: Rc<VecModel<crate::MeNotificationSection>>,
+    notification_rows: [Rc<VecModel<crate::MeNotification>>; 3],
 }
 
 impl Me {
@@ -130,7 +190,9 @@ impl Me {
             view.bill_count = user.bills.len().to_string().into();
         }
         let avatar = store.and_then(Store::avatar).and_then(Result::ok);
-        view.avatar = avatar.and_then(|avatar| image(&avatar)).unwrap_or_default();
+        view.avatar = avatar
+            .and_then(|avatar| avatar_image(&avatar))
+            .unwrap_or_default();
         view.selected_host = snapshot
             .selected_host
             .as_ref()
@@ -151,12 +213,21 @@ impl Me {
             hermes::ConnectionPhase::WaitingForHost => crate::MeHostState::Disconnected,
             _ => crate::MeHostState::Checking,
         };
+        let selected_host = snapshot
+            .selected_host
+            .as_ref()
+            .map(|host| host.id.to_string());
+        view.selected_host_index = selected_host
+            .and_then(|selected| hosts.iter().position(|host| host == &selected))
+            .and_then(|index| i32::try_from(index).ok())
+            .unwrap_or(-1);
         self.hosts.set_vec(
             hosts
                 .iter()
-                .map(|host| crate::MeHost {
-                    id: host.into(),
-                    name: Self::host_label(host).into(),
+                .map(|host| crate::UOptionData {
+                    value: host.into(),
+                    text: Self::host_label(host).into(),
+                    enabled: true,
                 })
                 .collect::<Vec<_>>(),
         );
@@ -169,25 +240,50 @@ impl Me {
         view.text_size = preferences.reading.text_scale;
         view.line_height = preferences.reading.line_height;
         view.notifications = preferences.notifications;
-        self.events.set_vec(
-            preferences
-                .events
-                .iter()
-                .map(|event| crate::MeNotification {
-                    id: event.id.into(),
-                    label: notification_label(app, event.id),
-                    group: event.group,
-                    enabled: event.enabled,
+        view.notifications_available = self.notifications_available;
+        let labels = app.global::<crate::MobileLabels>();
+        let sections = [
+            (MeNotificationGroup::NeedsYou, labels.get_me_needs_you()),
+            (MeNotificationGroup::Tickets, labels.get_me_tickets()),
+            (MeNotificationGroup::Problems, labels.get_me_problems()),
+        ];
+        self.notification_sections.set_vec(
+            sections
+                .into_iter()
+                .zip(&self.notification_rows)
+                .map(|((group, title), rows)| {
+                    rows.set_vec(
+                        preferences
+                            .events
+                            .iter()
+                            .filter(|event| event.group == group)
+                            .map(|event| crate::MeNotification {
+                                id: event.id.into(),
+                                label: notification_label(app, event.id),
+                                enabled: event.enabled,
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                    crate::MeNotificationSection {
+                        title,
+                        events: ModelRc::from(rows.clone()),
+                    }
                 })
                 .collect::<Vec<_>>(),
         );
-        view.events = ModelRc::from(self.events.clone());
+        view.notification_sections = ModelRc::from(self.notification_sections.clone());
         view
     }
 }
 
 impl Interaction {
-    pub(crate) fn bind_me(&self, app: &MobileApp, refresh_facts: Rc<dyn Fn()>) {
+    pub(crate) fn bind_me(
+        &self,
+        app: &MobileApp,
+        refresh_facts: Rc<dyn Fn()>,
+        notifications: Option<NotificationControls>,
+        save_chat_viewing: Rc<dyn Fn(ChatViewingPreferences)>,
+    ) {
         /// Changes the phone's preferences and redraws.
         fn prefer(app: &Weak<MobileApp>, change: impl FnOnce(&mut Preferences)) {
             if let Some(app) = app.upgrade() {
@@ -197,10 +293,17 @@ impl Interaction {
         }
         let weak = app.as_weak();
         app.on_me_display_changed(move |field, value| {
-            prefer(&weak, |preferences| match field {
-                MeDisplayField::ToolCalls => preferences.tool_calls = value,
-                MeDisplayField::Subagents => preferences.subagents = value,
-                MeDisplayField::Thinking => preferences.thinking = value,
+            prefer(&weak, |preferences| {
+                match field {
+                    MeDisplayField::ToolCalls => preferences.tool_calls = value,
+                    MeDisplayField::Subagents => preferences.subagents = value,
+                    MeDisplayField::Thinking => preferences.thinking = value,
+                }
+                save_chat_viewing(ChatViewingPreferences {
+                    tool_calls: preferences.tool_calls.into(),
+                    subagents: preferences.subagents.into(),
+                    thinking: preferences.thinking.into(),
+                });
             });
         });
         let weak = app.as_weak();
@@ -211,20 +314,39 @@ impl Interaction {
         app.on_me_line_height_changed(move |value| {
             prefer(&weak, |preferences| preferences.reading.line_height = value)
         });
-        let weak = app.as_weak();
-        app.on_me_notifications_changed(move |value| prefer(&weak, |preferences| preferences.notifications = value));
-        let weak = app.as_weak();
-        app.on_me_notification_changed(move |id, value| {
-            prefer(&weak, |preferences| {
-                if let Some(event) = preferences
-                    .events
-                    .iter_mut()
-                    .find(|event| event.id == id.as_str())
-                {
-                    event.enabled = value;
+        if let Some(notifications) = notifications {
+            SCREENS.with(|screens| {
+                let mut screens = screens.borrow_mut();
+                screens.me.notifications_available = true;
+                let preferences = &mut screens.me.preferences;
+                preferences.notifications = (notifications.read)("enabled", false);
+                for event in &mut preferences.events {
+                    event.enabled = (notifications.read)(event.id, event.enabled);
                 }
             });
-        });
+            let weak = app.as_weak();
+            let write = Rc::clone(&notifications.write);
+            app.on_me_notifications_changed(move |value| {
+                prefer(&weak, |preferences| {
+                    if write("enabled", value) {
+                        preferences.notifications = value;
+                    }
+                });
+            });
+            let weak = app.as_weak();
+            app.on_me_notification_changed(move |id, value| {
+                prefer(&weak, |preferences| {
+                    if let Some(event) = preferences
+                        .events
+                        .iter_mut()
+                        .find(|event| event.id == id.as_str())
+                        && (notifications.write)(event.id, value)
+                    {
+                        event.enabled = value;
+                    }
+                });
+            });
+        }
         let refresh = Rc::clone(&refresh_facts);
         app.on_open_me(move || refresh());
         app.on_me_retry_profile(move || {

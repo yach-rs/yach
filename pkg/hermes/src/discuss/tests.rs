@@ -1244,6 +1244,20 @@ fn restored_failed_draft_does_not_create_a_second_queue_entry() {
     );
 }
 
+#[test]
+fn repeated_submission_is_queued_once() {
+    let bridge = DiscussBridge::new(None, None);
+    let id = DiscussSessionId::new();
+    let submission = Some(uuid::Uuid::from_u128(7));
+    assert!(bridge.enqueue_submission(id, submission, "once".to_owned(), Vec::new(), None));
+    assert!(bridge.enqueue_submission(id, submission, "once".to_owned(), Vec::new(), None));
+    assert!(bridge.enqueue_submission(id, None, "once".to_owned(), Vec::new(), None));
+    assert_eq!(
+        bridge.read_turn_queue(id, |queue| queue.pending_rows()),
+        vec![(1, "once".to_owned(), false), (2, "once".to_owned(), false)]
+    );
+}
+
 #[tokio::test]
 async fn bridge_drains_a_busy_session_queue_after_idle_without_a_composer() {
     use super::{QueueEvent, QueueOutcome};

@@ -1,0 +1,99 @@
+import { UAppTheme } from "../app-theme.slint";
+import { UPosition } from "common/enums.slint";
+
+
+export global UTooltipLogic {
+    out property <bool> user-hovering;
+    out property <styled-text> text;
+    out property <UPosition> position;
+    out property <length> x;
+    out property <length> y;
+    out property <length> width;
+    out property <length> height;
+    public function display(text: styled-text, position: UPosition, user-hovering: bool, coords: Point, width: length, height: length) {
+        self.user-hovering = user-hovering;
+        if self.user-hovering {
+            self.text = text;
+            self.position = position;
+            self.x = coords.x;
+            self.y = coords.y;
+            self.width = width;
+            self.height = height;
+        }
+    }
+}
+
+export component UTooltip {
+    // Regular properties
+    in-out property <duration> delay: 250ms;
+    in-out property <length> tooltip-max-width: 150px;
+    in-out property <length> tooltip-max-height: 150px;
+    private property <bool> has-waited: false;
+    private property <bool> user-is-hovering: UTooltipLogic.user-hovering;
+    z: 100;
+    width: 100%;
+    height: 100%;
+    changed user-is-hovering => {
+        if !user-is-hovering && has-waited {
+            has-waited = false;
+        }
+    }
+    Rectangle {
+        z: 100;
+        x: compute-x-position();
+        y: compute-y-position();
+        VerticalLayout {
+            alignment: start;
+            cross-axis-alignment: start;
+            content := Rectangle {
+                background: UAppTheme.bg-spotlight;
+                border-radius: clamp(UAppTheme.radius-base, 0, 4px);
+                opacity: has-waited ? 1 : 0;
+                HorizontalLayout {
+                    padding: UAppTheme.padding-base;
+                    alignment: start;
+                    StyledText {
+                        opacity: has-waited ? 1 : 0;
+                        text: UTooltipLogic.text;
+                        default-color: UAppTheme.inverse-text;
+                        default-font-size: UAppTheme.font-size-small;
+                        max-width: tooltip-max-width;
+                        max-height: tooltip-max-height;
+                        animate opacity { duration: UAppTheme.animation-duration; }
+                    }
+                }
+            }
+        }
+
+        animate opacity { duration: UAppTheme.animation-duration; }
+    }
+
+    Timer {
+        running: user-is-hovering;
+        interval: delay;
+        triggered => {
+            has-waited = true;
+        }
+    }
+
+    function compute-x-position() -> length {
+        if (UTooltipLogic.position == UPosition.left) {
+            return UTooltipLogic.x - content.width - UAppTheme.spacing-base;
+        } else if (UTooltipLogic.position == UPosition.right) {
+            return UTooltipLogic.x + UTooltipLogic.width + UAppTheme.spacing-base;
+        } else if (UTooltipLogic.position == UPosition.top || UTooltipLogic.position == UPosition.bottom) {
+            return UTooltipLogic.x - (content.width - UTooltipLogic.width) / 2;
+        }
+        return UTooltipLogic.x;
+    }
+    function compute-y-position() -> length {
+        if (UTooltipLogic.position == UPosition.top) {
+            return UTooltipLogic.y - content.height - UAppTheme.spacing-base;
+        } else if (UTooltipLogic.position == UPosition.bottom) {
+            return UTooltipLogic.y + UTooltipLogic.height + UAppTheme.spacing-base;
+        } else if (UTooltipLogic.position == UPosition.left || UTooltipLogic.position == UPosition.right) {
+            return UTooltipLogic.y - (content.height - UTooltipLogic.height) / 2;
+        }
+        return UTooltipLogic.y;
+    }
+}

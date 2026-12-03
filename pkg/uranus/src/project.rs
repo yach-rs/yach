@@ -8,7 +8,7 @@ use hades::ticket::CurrentFactKind;
 use hermes::{ChatMark, Store, StoredTicket};
 use slint::{ComponentHandle, ModelRc, VecModel, Weak};
 
-use crate::common::{Eligibility, HostReason, HostStatus, chat_mark, eligibility_reason, load_status};
+use crate::common::{Eligibility, HostReason, HostStatus, avatar_image, chat_mark, eligibility_reason, load_status};
 use crate::shell::{Interaction, SCREENS, host_call, live, reshow, ticket_operations};
 use crate::{MobileApp, store};
 
@@ -125,7 +125,7 @@ impl Project {
             Some(_) => HostStatus::ErrorWithRetry(HostReason::HostError),
         });
         self.folder.set_vec(match &context {
-            Some(Ok(_)) => vec![row(&path, &branch, false)],
+            Some(Ok(_)) if !path.is_empty() => vec![row(&path, "", false)],
             _ => Vec::new(),
         });
 
@@ -170,15 +170,28 @@ impl Project {
                 .collect::<Vec<_>>(),
         );
         let populated = section(&HostStatus::Populated);
+        let manage = section(&match store {
+            Some(store) if store::scopes().held(store).is_some() && store::sessions().held(store).is_some() => {
+                HostStatus::Populated
+            }
+            Some(store) if store::scopes().failed(store) || store::sessions().failed(store) => {
+                HostStatus::ErrorWithRetry(HostReason::HostError)
+            }
+            _ => HostStatus::Loading,
+        });
+        let logo = store
+            .and_then(|store| store.project_logo(project_id))
+            .and_then(Result::ok)
+            .and_then(|png| avatar_image(&png));
         let created = match &self.created {
             (id, status) if id == project_id => *status,
             _ => HostStatus::Idle,
         };
+        let name = project.map(|project| project.name).unwrap_or_default();
         crate::ProjectViewModel {
-            name: project
-                .map(|project| project.name)
-                .unwrap_or_default()
-                .into(),
+            logo_initial: project_initial(&name).into(),
+            name: name.into(),
+            logo: logo.unwrap_or_default(),
             new_ticket_enabled: connected,
             new_ticket_reason: eligibility_reason(app, &Eligibility::Eligible, connected),
             status: populated.clone(),
@@ -192,12 +205,21 @@ impl Project {
             folder_rows: ModelRc::from(self.folder.clone()),
             routine: routine_state,
             routine_rows: ModelRc::from(self.routine.clone()),
-            manage: populated,
+            manage,
             chats: ModelRc::from(self.chats.clone()),
             create_status: load_status(&created),
             ..Default::default()
         }
     }
+}
+
+pub(crate) fn project_initial(name: &str) -> String {
+    name.trim_start()
+        .chars()
+        .next()
+        .into_iter()
+        .flat_map(char::to_uppercase)
+        .collect()
 }
 
 impl Interaction {

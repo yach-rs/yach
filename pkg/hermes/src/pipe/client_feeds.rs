@@ -17,11 +17,11 @@ use uuid::Uuid;
 use super::client_calls::PipeClient;
 use super::transport::{ApplicationFrame, PipeConnection, PipeLoss};
 use super::types::{
-    BuildOutput, ChatMark, ChatSubject, FeedMessage, FeedRefusal, FeedSelection, FeedUpdate, QueueEntry, SignalUpdate,
-    TranscriptCursor, TranscriptUpdate,
+    BuildOutput, ChatMark, ChatSubject, FeedMessage, FeedRefusal, FeedSelection, FeedUpdate, NotificationSignal,
+    QueueEntry, SignalUpdate, TranscriptCursor, TranscriptUpdate,
 };
 use crate::discuss::DiscussBridge;
-use crate::store::{RemoteHost, Store};
+use crate::store::{RemoteHost, Scope, Store};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ConnectionPhase {
@@ -145,6 +145,9 @@ struct BuildFeed {
 /// and a refusal when the host would not feed it.
 #[derive(Clone, Debug, Default)]
 pub struct ChatLive {
+    pub recipients: Vec<crate::MessageRecipient>,
+    /// Whether the host has answered the transcript subscription, even if it holds no events.
+    pub transcript_ready: bool,
     pub queue: Option<Vec<QueueEntry>>,
     pub mark: Option<ChatMark>,
     pub refused: Option<FeedRefusal>,
@@ -157,6 +160,7 @@ pub(super) struct Following {
     generation: u64,
     subscription: Uuid,
     events: broadcast::Sender<YachBroadcast>,
+    notification_subscription: Option<Uuid>,
     /// Held until the feed is live; the store then starts reading with it.
     receiver: Option<Receiver<YachBroadcast>>,
     store: Option<Store>,
@@ -429,6 +433,7 @@ impl PipeClient {
                 Some(current) => {
                     current.generation = generation;
                     current.subscription = subscription;
+                    current.notification_subscription = None;
                     messages.extend(current.chat_subscriptions());
                     messages.extend(current.mark_subscription());
                 }
@@ -439,6 +444,7 @@ impl PipeClient {
                         generation,
                         subscription,
                         events,
+                        notification_subscription: None,
                         receiver: Some(receiver),
                         store: None,
                         bridge: DiscussBridge::new(None, None),
@@ -449,6 +455,55 @@ impl PipeClient {
                 }
             }
         }
+        self.send_feeds(messages).await;
+    }
+
+    /// Listen to metadata-only notifications for the selected, proven connection.
+    pub fn subscribe_notifications(&self) -> Receiver<(u64, NotificationSignal)> {
+        self.notifications.subscribe()
+    }
+
+    /// Start the notification feed after the host store has acknowledged its broadcast feed.
+    pub async fn follow_notifications(&self) {
+        self.set_notification_feed(false).await;
+    }
+
+    /// Replaces a feed whose local receiver lagged so it receives current pending identities again.
+    pub async fn resync_notifications(&self) {
+        self.set_notification_feed(true).await;
+    }
+
+    async fn set_notification_feed(&self, replace: bool) {
+        let Some((generation, host)) = self.proven() else {
+            return;
+        };
+        let messages = {
+            let Ok(mut following) = self.following.lock() else {
+                return;
+            };
+            let Some(current) = following.as_mut().filter(|current| {
+                current.host == host
+                    && current.generation == generation
+                    && current.store.is_some()
+                    && (replace || current.notification_subscription.is_none())
+            }) else {
+                return;
+            };
+            let subscription = Uuid::new_v4();
+            let mut messages = Vec::with_capacity(2);
+            if let Some(subscription) = current.notification_subscription.replace(subscription) {
+                messages.push(FeedMessage::Unsubscribe {
+                    generation,
+                    subscription,
+                });
+            }
+            messages.push(FeedMessage::Subscribe {
+                generation,
+                subscription,
+                selection: FeedSelection::Signals { sessions: Vec::new() },
+            });
+            messages
+        };
         self.send_feeds(messages).await;
     }
 
@@ -471,6 +526,12 @@ impl PipeClient {
         else {
             return;
         };
+        if current.notification_subscription == Some(subscription) {
+            if let FeedUpdate::Notification(signal) = update {
+                let _ = self.notifications.send((generation, signal.clone()));
+            }
+            return;
+        }
         let chat = current
             .chat
             .as_mut()
@@ -492,10 +553,15 @@ impl PipeClient {
                     .ok()
                     .flatten();
                 let start = (start.epoch, start.offset);
+                let empty = held.is_none() && events.is_empty() && !chat.live.transcript_ready;
+                chat.live.transcript_ready = true;
                 // A suffix that does not continue what the bridge holds starts the session over.
                 let _ = current
                     .bridge
                     .follow_events(*session, replace || held != Some(start), start, events.clone());
+                if empty && let Some(store) = &current.store {
+                    store.invalidate(Scope::Transcript, &session.to_string());
+                }
             }
             (
                 FeedUpdate::Signals {
@@ -505,6 +571,7 @@ impl PipeClient {
                 Some(chat),
             ) if *session == chat.session => {
                 chat.live.queue = Some(snapshot.queue.clone());
+                chat.live.recipients.clone_from(&snapshot.recipients);
                 let _ = current
                     .bridge
                     .follow_pending(*session, snapshot.pending.clone());

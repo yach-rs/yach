@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 
 const SESSION_LIMIT: usize = 64;
 const HISTORY_LIMIT: usize = 256;
+const COMPLETED_TURN_LIMIT: usize = 10;
+/// Marks a user turn the host queue dispatched, as opposed to one a provider replayed.
+const ACCEPTED_TURN_META: &str = "yach.me/acceptedTurn";
 const REQUEST_LIMIT: usize = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -69,7 +72,7 @@ pub struct SessionSnapshot {
     pub ready_broadcast: bool,
     /// Corv's own record of a prompt in flight; a provider's history replay never sets it.
     pub turn_active: bool,
-    pub(super) idle_revision: u64,
+    pub(crate) idle_revision: u64,
     last_sequence: u64,
     created_sequence: u64,
 }
@@ -196,6 +199,20 @@ impl SessionSnapshot {
             self.warning = Some(SessionIssue::UtilityEvicted);
         }
         self.utilities.push(Arc::clone(event));
+    }
+
+    /// Evict whole old turns at provider stop markers; retain the original event offsets.
+    fn trim_completed_turns(&mut self) {
+        let Some((boundary, _)) = self.events.iter().enumerate().rev().filter(|(_, event)| {
+            matches!(event.as_ref(), DiscussStreamEvent::AgentMessage {
+                payload: AcpAgentMessagePayload::StopReason { .. }, ..
+            })
+        }).nth(COMPLETED_TURN_LIMIT) else {
+            return;
+        };
+        let removed = boundary + 1;
+        self.events.drain(..removed);
+        self.truncated_events += removed as u64;
     }
 
     fn background_unavailable(&mut self) {
@@ -504,12 +521,72 @@ impl State {
             _ => session.phase = SessionPhase::Ready,
         }
         session.update_utility(&event);
+        let turn_finished = matches!(event.as_ref(), DiscussStreamEvent::AgentMessage {
+            payload: AcpAgentMessagePayload::StopReason { .. }, ..
+        });
         if session.events.len() == HISTORY_LIMIT {
             session.events.pop_front();
             session.truncated_events += 1;
         }
         session.events.push_back(event);
+        if turn_finished {
+            session.trim_completed_turns();
+        }
         None
+    }
+
+    /// Records a user turn the provider accepted as ordinary retained events, so every interface
+    /// reads it from the same ordered conversation. Images are named, never copied into the cache.
+    /// Returns the offset of the turn's first event.
+    pub(super) fn accepted_turn(
+        &mut self,
+        id: DiscussSessionId,
+        generation: u64,
+        text: &str,
+        image_types: &[String],
+    ) -> Option<u64> {
+        let session = self.sessions.get(&id)?;
+        if session.connection_generation != generation || session.phase.terminal() {
+            return None;
+        }
+        let offset = session.truncated_events + session.events.len() as u64;
+        let acp_session_id = session
+            .events
+            .iter()
+            .rev()
+            .find_map(|event| match event.as_ref() {
+                DiscussStreamEvent::AgentMessage { acp_session_id, .. } => Some(acp_session_id.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| "".into());
+        let text = (!text.is_empty()).then(|| serde_json::json!({"type": "text", "text": text}));
+        let images = image_types
+            .iter()
+            .map(|mime_type| serde_json::json!({"type": "image", "data": "", "mimeType": mime_type}));
+        let contents: Vec<_> = text.into_iter().chain(images).collect();
+        if contents.is_empty() {
+            return None;
+        }
+        for content in contents {
+            let params = serde_json::json!({
+                "sessionId": acp_session_id.to_string(),
+                "update": {"sessionUpdate": "user_message_chunk", "content": content},
+                "_meta": {ACCEPTED_TURN_META: true},
+            });
+            self.stream(DiscussStreamEvent::AgentMessage {
+                discuss_session_id: id,
+                acp_session_id: acp_session_id.clone(),
+                turn_usage: None,
+                payload: AcpAgentMessagePayload::Dispatch {
+                    session_id: acp_session_id.to_string(),
+                    dispatch: AcpDispatchPayload::Notification {
+                        method: "session/update".to_owned(),
+                        params,
+                    },
+                },
+            });
+        }
+        Some(offset)
     }
 
     pub(super) fn broadcast(&mut self, event: DiscussBroadcast) {
@@ -744,6 +821,18 @@ pub(super) fn session_id(event: &DiscussStreamEvent) -> DiscussSessionId {
     }
 }
 
+/// Whether the event is a user turn the host queue recorded on acceptance. An interface that
+/// already draws its own acknowledged copy of the turn skips these.
+pub fn is_accepted_turn(event: &DiscussStreamEvent) -> bool {
+    matches!(event, DiscussStreamEvent::AgentMessage {
+        payload: AcpAgentMessagePayload::Dispatch {
+            dispatch: AcpDispatchPayload::Notification { params, .. },
+            ..
+        },
+        ..
+    } if params.get("_meta").and_then(|meta| meta.get(ACCEPTED_TURN_META)).is_some())
+}
+
 /// The ACP `sessionUpdate` kind a provider notification carries, such as `config_option_update`.
 fn session_update_kind(event: &DiscussStreamEvent) -> Option<&str> {
     let DiscussStreamEvent::AgentMessage {
@@ -766,6 +855,54 @@ fn session_update_kind(event: &DiscussStreamEvent) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_history_evicts_the_oldest_completed_turn_at_its_boundary() {
+        let mut state = State::default();
+        let id = DiscussSessionId::new();
+        for _ in 0..11 {
+            state.session(id).unwrap().phase = SessionPhase::Ready;
+            assert!(state.accepted_turn(id, 0, "hello", &[]).is_some());
+            state.stream(DiscussStreamEvent::AgentMessage {
+                discuss_session_id: id,
+                acp_session_id: "".into(),
+                turn_usage: None,
+                payload: AcpAgentMessagePayload::StopReason {
+                    session_id: String::new(),
+                    stop_reason: serde_json::from_value(serde_json::json!("end_turn")).unwrap(),
+                },
+            });
+        }
+        let retained = state.session_ref(id).unwrap();
+        assert_eq!(retained.truncated_events, 2);
+        assert_eq!(retained.events.len(), 20);
+        assert!(is_accepted_turn(&retained.events[0]));
+        assert!(!is_accepted_turn(&retained.events[1]));
+    }
+
+    #[test]
+    fn accepted_turn_is_recorded_once_in_order_without_image_bytes() {
+        let mut state = State::default();
+        let id = DiscussSessionId::new();
+        state.session(id).unwrap().phase = SessionPhase::Ready;
+        assert_eq!(state.accepted_turn(id, 0, "look", &["image/png".to_owned()]), Some(0));
+        assert_eq!(state.accepted_turn(id, 1, "stale connection", &[]), None);
+        let retained = state.session_ref(id).unwrap();
+        assert_eq!(retained.events.len(), 2);
+        let DiscussStreamEvent::AgentMessage {
+            payload:
+                AcpAgentMessagePayload::Dispatch {
+                    dispatch: AcpDispatchPayload::Notification { params, .. },
+                    ..
+                },
+            ..
+        } = retained.events[1].as_ref()
+        else {
+            panic!("expected a notification")
+        };
+        assert_eq!(params["update"]["content"]["mimeType"], "image/png");
+        assert_eq!(params["update"]["content"]["data"], "");
+    }
 
     #[test]
     fn admission_refuses_held_and_reconnected_sessions() {

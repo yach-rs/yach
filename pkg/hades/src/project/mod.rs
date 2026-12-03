@@ -141,8 +141,8 @@ pub(crate) use messages::{
 pub use messages::{CompareProjectUserCopyInput, dispatch_compare_project_user_copy};
 pub use messages::{ConfirmConnectionInput, ConnectionIntent};
 pub use messages::{
-    CreateProjectInput, GetProjectInput, ListProjectsInput, dispatch_create_project, dispatch_get_project,
-    dispatch_list_projects,
+    CreateProjectInput, GetProjectInput, ListProjectsInput, ProjectLogoReadOutput, ReadLogoInput,
+    dispatch_create_project, dispatch_get_project, dispatch_list_projects, dispatch_read_logo,
 };
 pub use messages::{
     DecideSharingMemberInput, InviteSharingMemberInput, ListSharingAcceptancesInput,

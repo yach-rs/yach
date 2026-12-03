@@ -42,64 +42,44 @@ export component StateDot inherits Rectangle {
 
 export component ChatState inherits HorizontalLayout {
     in property <ChatMark> mark: ChatMark.loading;
+    in property <bool> sending: false;
+    in property <bool> dot-only: false;
     in property <int> subagent-count: 0;
     in property <Reason> reason: Reason.transport-unavailable;
+    out property <string> summary: root.sending ? MobileLabels.chat-sending
+        : root.mark == ChatMark.no-chat ? MobileLabels.state-no-chat
+        : root.mark == ChatMark.idle ? MobileLabels.state-idle
+        : root.mark == ChatMark.working ? MobileLabels.state-working
+        : root.mark == ChatMark.build-running ? MobileLabels.state-build-running
+        : root.mark == ChatMark.subagents-working ? (root.subagent-count > 0 ? "\{root.subagent-count} " : "") + MobileLabels.state-subagents-working
+        : root.mark == ChatMark.needs-decision ? MobileLabels.state-needs-decision
+        : root.mark == ChatMark.unavailable ? MobileLabels.state-unavailable : MobileLabels.common-loading;
     spacing: 6px;
 
-    StateDot {
-        visible: root.mark != ChatMark.no-chat && root.mark != ChatMark.loading && root.mark != ChatMark.unavailable;
-        mark: root.mark == ChatMark.idle ? StateMark.waiting
-            : root.mark == ChatMark.working ? StateMark.active
-            : root.mark == ChatMark.build-running ? StateMark.approval
-            : root.mark == ChatMark.subagents-working ? StateMark.delegated : StateMark.decision;
+    if root.sending || (root.mark != ChatMark.no-chat && root.mark != ChatMark.unavailable && (root.dot-only || root.mark != ChatMark.loading)): Rectangle {
+        width: 8px;
+        StateDot {
+            y: (parent.height - self.height) / 2;
+            mark: root.sending || root.mark == ChatMark.working ? StateMark.active
+                : root.mark == ChatMark.idle || root.mark == ChatMark.loading ? StateMark.waiting
+                : root.mark == ChatMark.build-running ? StateMark.approval
+                : root.mark == ChatMark.subagents-working ? StateMark.delegated : StateMark.decision;
+        }
     }
 
-    Text {
-        text: root.mark == ChatMark.no-chat ? MobileLabels.state-no-chat
-            : root.mark == ChatMark.idle ? MobileLabels.state-idle
-            : root.mark == ChatMark.working ? MobileLabels.state-working
-            : root.mark == ChatMark.build-running ? MobileLabels.state-build-running
-            : root.mark == ChatMark.subagents-working ? (root.subagent-count > 0 ? "\{root.subagent-count} " : "") + MobileLabels.state-subagents-working
-            : root.mark == ChatMark.needs-decision ? MobileLabels.state-needs-decision
-            : root.mark == ChatMark.unavailable ? "" : MobileLabels.common-loading;
-        color: root.mark == ChatMark.working ? MobileTheme.active
+    if !root.dot-only && (root.sending || root.mark != ChatMark.unavailable): Text {
+        min-width: 0px;
+        overflow: elide;
+        text: root.summary;
+        color: root.sending || root.mark == ChatMark.working ? MobileTheme.active
             : root.mark == ChatMark.build-running ? MobileTheme.blue
             : root.mark == ChatMark.subagents-working ? MobileTheme.delegated
             : root.mark == ChatMark.needs-decision ? MobileTheme.decision : MobileTheme.muted;
         font-family: MobileTheme.default-interface;
     }
 
-    if root.mark == ChatMark.unavailable: ReasonLine {
+    if !root.dot-only && !root.sending && root.mark == ChatMark.unavailable: ReasonLine {
         reason: root.reason;
-    }
-}
-
-export component StatePill inherits Rectangle {
-    in property <string> label;
-    in property <color> ink: MobileTheme.upcoming;
-    in property <bool> filled: false;
-    in property <bool> selected: false;
-    in property <bool> publication: false;
-    in property <bool> interactive: false;
-    callback clicked();
-    min-height: 28px;
-    min-width: 40px;
-    border-width: root.selected ? 2px : 1px;
-    border-color: root.selected ? MobileTheme.blue : root.ink;
-    border-radius: root.publication ? 4px : 14px;
-    background: root.filled ? root.ink : transparent;
-
-    Text {
-        text: root.label;
-        color: root.filled ? MobileTheme.canvas : root.ink;
-        font-family: MobileTheme.default-code;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-
-    TouchArea {
-        enabled: root.interactive;
-        clicked => { root.clicked(); }
     }
 }
 

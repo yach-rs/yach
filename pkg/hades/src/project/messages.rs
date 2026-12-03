@@ -393,6 +393,9 @@ pub enum ProjectRequestPayload {
         response_variant = "ProjectFound"
     )]
     GetProject { project_id: String },
+    /// Read the host's saved project logo without including it in project listings.
+    #[operation(name = "readLogo", kind = "query", response = ProjectLogoReadOutput, response_variant = "ProjectLogoRead")]
+    ReadLogo { project_id: String },
     /// Read the project's commit-message guidance.
     #[operation(name = "getCommitInstructions", kind = "query", response = CommitInstructionsReadOutput, response_variant = "CommitInstructionsRead")]
     GetCommitInstructions { project_id: String },
@@ -927,7 +930,7 @@ pub use super::message_responses::{
     PairingBundleReadOutput, ProjectBindingChangedOutput, ProjectCanvasContextFoundOutput,
     ProjectCanvasScriptsUploadedOutput, ProjectChecksReadOutput, ProjectCreatedOutput, ProjectDirtyCountReadOutput,
     ProjectDocInspectedOutput, ProjectFoundOutput, ProjectGitHistoryReadOutput, ProjectInstructionReadOutput,
-    ProjectInstructionsListedOutput, ProjectRenamedOutput, ProjectResponse, ProjectRootValidatedOutput,
+    ProjectInstructionsListedOutput, ProjectLogoReadOutput, ProjectRenamedOutput, ProjectResponse, ProjectRootValidatedOutput,
     ProjectSharingReadOutput, ProjectSlotDefinitionUpsertedOutput, ProjectSlotDefinitionsListedOutput,
     ProjectSlotValueUpsertedOutput, ProjectSlotValuesListedOutput, ProjectTaskAttachedOutput,
     ProjectTaskHandedOffOutput, ProjectTasksListedOutput, ProjectTicketOrderListedOutput, ProjectTicketOrderSetOutput,

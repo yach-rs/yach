@@ -2,7 +2,8 @@
 //! host returned them, and live turns built up from the Discuss bridge's stream events.
 
 use agent_client_protocol::v1::schema::{
-    ContentBlock, EmbeddedResourceResource, SessionNotification, SessionUpdate, ToolCallContent, ToolCallUpdate,
+    ContentBlock, EmbeddedResourceResource, SessionNotification, SessionUpdate, ToolCallContent, ToolCallStatus,
+    ToolCallUpdate,
 };
 use corv::{
     AcpAgentMessagePayload, AcpDispatchPayload, DiscussChatTurnRecord, DiscussSessionId, DiscussStreamEvent,
@@ -18,6 +19,7 @@ use crate::common::wire;
 pub(crate) enum TurnId {
     Saved { position: i64 },
     Live { epoch: u64, offset: u64 },
+    End,
 }
 
 impl TurnId {
@@ -26,6 +28,7 @@ impl TurnId {
         match self {
             Self::Saved { position } => ["p", &position.to_string()].join(":"),
             Self::Live { epoch, offset } => ["l", &epoch.to_string(), &offset.to_string()].join(":"),
+            Self::End => String::new(),
         }
     }
 }
@@ -53,7 +56,10 @@ pub(crate) enum Part {
     Tool {
         id: String,
         title: String,
+        location: Option<String>,
         detail: Option<String>,
+        status: Option<ToolCallStatus>,
+        delegation: bool,
     },
     Resource(String),
     Image,
@@ -65,15 +71,24 @@ pub(crate) struct Turn {
     pub(crate) role: Role,
     pub(crate) status: Status,
     pub(crate) parts: Vec<Part>,
-    /// The agent's own words, unformatted; what Save keeps.
-    pub(crate) response: String,
     pub(crate) at_ms: Option<i64>,
 }
 
 impl Turn {
-    /// Whether the turn is a finished agent reply with words to save.
-    pub(crate) fn saveable(&self) -> bool {
-        self.role == Role::Assistant && self.status == Status::Complete && !self.response.trim().is_empty()
+    /// The user's message text, without attachment markers.
+    pub(crate) fn prompt_text(&self) -> Option<String> {
+        if self.role != Role::User {
+            return None;
+        }
+        let text: String = self
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                Part::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        (!text.trim().is_empty()).then_some(text)
     }
 }
 
@@ -96,11 +111,6 @@ pub(crate) fn saved_turn(record: &DiscussChatTurnRecord) -> Turn {
         },
         role,
         status,
-        response: if role == Role::Assistant {
-            text.clone()
-        } else {
-            String::new()
-        },
         parts: if text.is_empty() {
             Vec::new()
         } else {
@@ -180,24 +190,29 @@ impl LiveTurns {
                 }
             }
             DiscussStreamEvent::UtilityUpdate { utility, .. } => {
-                if let DiscussUtilityPayload::Subagent { subagent } = &utility.payload
-                    && let Some(turn) = self.turns.last_mut()
-                {
-                    let part = Part::Tool {
-                        id: subagent.capture_id.clone(),
-                        title: subagent.agent_name.clone(),
-                        detail: subagent
-                            .description
-                            .clone()
-                            .or_else(|| subagent.fallback_capability.clone()),
-                    };
-                    let held = turn
-                        .parts
-                        .iter_mut()
-                        .find(|held| matches!(held, Part::Tool { id, .. } if *id == subagent.capture_id));
-                    match held {
-                        Some(held) => *held = part,
-                        None => turn.parts.push(part),
+                if let DiscussUtilityPayload::Subagent { subagent } = &utility.payload {
+                    let delegation = self.turns.iter_mut().rev().find_map(|turn| {
+                        turn.parts.iter_mut().find_map(|part| match part {
+                            Part::Tool { id, delegation, .. } if *id == subagent.capture_id => Some(delegation),
+                            _ => None,
+                        })
+                    });
+                    if let Some(delegation) = delegation {
+                        *delegation = true;
+                    } else if let Some(turn) = self.turns.last_mut().filter(|turn| {
+                        turn.role == Role::Assistant && turn.status == Status::Streaming
+                    }) {
+                        turn.parts.push(Part::Tool {
+                            id: subagent.capture_id.clone(),
+                            title: subagent.agent_name.clone(),
+                            location: None,
+                            detail: subagent
+                                .description
+                                .clone()
+                                .or_else(|| subagent.fallback_capability.clone()),
+                            status: None,
+                            delegation: true,
+                        });
                     }
                 }
             }
@@ -273,16 +288,10 @@ impl LiveTurns {
                 role,
                 status: Status::Streaming,
                 parts: Vec::new(),
-                response: String::new(),
                 at_ms: None,
             });
         }
         let Some(turn) = self.turns.last_mut() else { return };
-        if turn.role == Role::Assistant
-            && let Part::Text(text) = &part
-        {
-            turn.response.push_str(text);
-        }
         match (turn.parts.last_mut(), &part) {
             (Some(Part::Text(previous)), Part::Text(text)) | (Some(Part::Thought(previous)), Part::Thought(text)) => {
                 previous.push_str(text)
@@ -295,23 +304,51 @@ impl LiveTurns {
     fn tool(&mut self, update: ToolCallUpdate) -> Option<Part> {
         let id = update.tool_call_id.to_string();
         let fields = update.fields;
+        let reported_location = fields.locations.as_ref().and_then(|locations| locations.first()).map(|location| {
+            let path = location.path.to_string_lossy();
+            location.line.map_or_else(|| path.to_string(), |line| [path.as_ref(), ":", &u64::from(line).to_string()].concat())
+        });
+        let input_location = || {
+            let input = fields.raw_input.as_ref()?;
+            ["filePath", "path", "workdir", "cwd"]
+                .into_iter()
+                .find_map(|key| input.get(key).and_then(Value::as_str).filter(|path| !path.is_empty()))
+                .map(str::to_owned)
+        };
         let held = self
             .turns
             .iter_mut()
             .rev()
             .flat_map(|turn| turn.parts.iter_mut())
             .find(|part| matches!(part, Part::Tool { id: held, .. } if *held == id));
-        if let Some(Part::Tool { title, detail, .. }) = held {
+        if let Some(Part::Tool {
+            title, location, detail, status, ..
+        }) = held
+        {
             if let Some(new_title) = fields.title {
                 *title = new_title;
+            }
+            if let Some(new_status) = fields.status {
+                *status = Some(new_status);
+            }
+            if let Some(reported) = reported_location.or_else(|| location.is_none().then(input_location).flatten()) {
+                *location = Some(reported);
             }
             merge_tool_detail(detail, fields.content, fields.raw_input, fields.raw_output);
             return None;
         }
         let title = fields.title?;
+        let location = reported_location.or_else(input_location);
         let mut detail = None;
         merge_tool_detail(&mut detail, fields.content, fields.raw_input, fields.raw_output);
-        Some(Part::Tool { id, title, detail })
+        Some(Part::Tool {
+            id,
+            title,
+            location,
+            detail,
+            status: fields.status,
+            delegation: false,
+        })
     }
 }
 
@@ -366,7 +403,7 @@ mod tests {
         turns.update(&json!({"sessionId": "session", "update": update}), 0);
     }
 
-    fn tool(turns: &LiveTurns) -> (&str, Value) {
+    fn tool(turns: &LiveTurns) -> (&str, Value, Option<&ToolCallStatus>) {
         let [turn] = turns.turns.as_slice() else {
             panic!("expected one turn")
         };
@@ -374,13 +411,18 @@ mod tests {
             Part::Tool {
                 title,
                 detail: Some(detail),
+                status,
                 ..
             },
         ] = turn.parts.as_slice()
         else {
             panic!("expected one tool with details")
         };
-        (title, serde_json::from_str(detail).expect("detail json"))
+        (
+            title,
+            serde_json::from_str(detail).expect("detail json"),
+            status.as_ref(),
+        )
     }
 
     #[test]
@@ -396,8 +438,9 @@ mod tests {
             json!({"sessionUpdate":"tool_call_update", "toolCallId":"tool",
             "content":[{"type":"content", "content":{"type":"text", "text":"result"}}]}),
         );
-        let (title, value) = tool(&turns);
+        let (title, value, status) = tool(&turns);
         assert_eq!(title, "Run");
+        assert_eq!(status, Some(&ToolCallStatus::InProgress));
         assert_eq!(value["content"][0]["content"]["text"], "result");
         assert_eq!(value["rawInput"]["command"], "run");
         assert!(value.get("rawOutput").is_none());
@@ -406,8 +449,9 @@ mod tests {
             json!({"sessionUpdate":"tool_call_update", "toolCallId":"tool",
             "status":"completed", "rawOutput":{"ok":true}}),
         );
-        let (title, value) = tool(&turns);
+        let (title, value, status) = tool(&turns);
         assert_eq!(title, "Run");
+        assert_eq!(status, Some(&ToolCallStatus::Completed));
         assert_eq!(value["content"][0]["content"]["text"], "result");
         assert_eq!(value["rawInput"]["command"], "run");
         assert_eq!(value["rawOutput"]["ok"], true);

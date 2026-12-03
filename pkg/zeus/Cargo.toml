@@ -50,6 +50,8 @@ smallvec = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+tree-sitter-slint = { workspace = true }
+tree-sitter-xml = { workspace = true }
 base64 = { workspace = true }
 regex = { workspace = true }
 rio-vt = { workspace = true }

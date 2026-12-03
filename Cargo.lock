@@ -19917,6 +19917,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-slint"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc338d85a21c2e4d650b742f5e2fc7ca3ef71c7a17d9cdd87cb04f7810117048"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-svelte-next"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -19951,6 +19961,16 @@ name = "tree-sitter-typescript"
 version = "0.23.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c5f76ed8d947a75cc446d5fccd8b602ebf0cde64ccf2ffa434d873d7a575eff"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-xml"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e670041f591d994f54d597ddcd8f4ebc930e282c4c76a42268743b71f0c8b6b3"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -20690,6 +20710,7 @@ dependencies = [
  "hades",
  "hermes",
  "markdown",
+ "regex",
  "serde",
  "serde_json",
  "slint",
@@ -20709,6 +20730,7 @@ dependencies = [
  "tree-sitter-md",
  "tree-sitter-python 0.25.0",
  "tree-sitter-rust",
+ "tree-sitter-sequel",
  "tree-sitter-toml-ng",
  "tree-sitter-typescript",
  "tree-sitter-yaml",
@@ -23647,6 +23669,8 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "tree-sitter-slint",
+ "tree-sitter-xml",
  "url",
  "uuid",
  "yaml_serde",

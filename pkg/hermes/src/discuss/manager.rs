@@ -659,6 +659,21 @@ impl DiscussBridge {
         enqueued
     }
 
+    /// Queues a draft a remote interface submitted. A submission the queue already admitted is
+    /// reported as queued and not queued again, so a resend after a lost reply sends once.
+    pub(crate) fn enqueue_submission(
+        &self,
+        id: DiscussSessionId,
+        submission: Option<uuid::Uuid>,
+        text: String,
+        attachments: Vec<super::QueuedAttachment>,
+        restored_count: Option<usize>,
+    ) -> bool {
+        let repeated =
+            submission.is_some_and(|submission| !self.with_turn_queue(id, |queue| queue.admit_submission(submission)));
+        repeated || self.enqueue_draft(id, text, attachments, restored_count)
+    }
+
     pub fn retry_queue(&self, id: DiscussSessionId) {
         self.with_turn_queue(id, PendingTurnQueue::retry);
         self.notify_queue_change();

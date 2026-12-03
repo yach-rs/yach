@@ -1,17 +1,91 @@
+import { MobilePalette, MobilePalettes } from "@mobile-palettes";
+import { UAppTheme, UAppThemeConfig } from "../vendor/sleek-ui/app-theme.slint";
+import { Palette } from "std-widgets.slint";
+
+export enum MeTypography { default, literata, geist, warm, technical }
+
 export global MobileTheme {
-    out property <color> canvas: #1a1b26;
-    out property <color> inset: #16161e;
-    out property <color> floating: #24283b;
-    out property <color> edge: #414868;
-    out property <color> foreground: #c0caf5;
-    out property <color> muted: #565f89;
-    out property <color> blue: #7aa2f7;
-    out property <color> yellow: #e0af68;
-    out property <color> cyan: #7dcfff;
-    out property <color> purple: #bb9af7;
-    out property <color> green: #9ece6a;
-    out property <color> red: #f7768e;
-    out property <color> orange: #ff9e64;
+    in-out property <int> palette-index;
+    in-out property <MeTypography> typography;
+    out property <[MobilePalette]> palettes: MobilePalettes.items;
+    private property <MobilePalette> palette: root.palettes[clamp(root.palette-index, 0, root.palettes.length - 1)];
+    out property <string> palette-name: root.palette.name;
+    out property <color> canvas: root.palette.canvas;
+    out property <color> inset: root.palette.inset;
+    out property <color> floating: root.palette.floating;
+    out property <color> edge: root.palette.edge;
+    out property <color> foreground: root.palette.foreground;
+    out property <color> muted: root.palette.muted;
+    out property <color> blue: root.palette.blue;
+    out property <color> yellow: root.palette.yellow;
+    out property <color> cyan: root.palette.cyan;
+    out property <color> purple: root.palette.purple;
+    out property <color> green: root.palette.green;
+    out property <color> red: root.palette.red;
+    out property <color> orange: root.palette.orange;
+    private property <UAppThemeConfig> base: root.palette.light ? UAppTheme.light : UAppTheme.dark;
+    private property <UAppThemeConfig> sleek: {
+        animation-duration: root.base.animation-duration,
+        primary: { base: root.blue, hover: root.blue.brighter(0.1), active: root.blue.darker(0.1), disabled: root.edge, selected: root.floating },
+        success: { base: root.green, hover: root.green.brighter(0.1), active: root.green.darker(0.1), disabled: root.edge, selected: root.floating },
+        warning: { base: root.orange, hover: root.orange.brighter(0.1), active: root.orange.darker(0.1), disabled: root.edge, selected: root.floating },
+        danger: { base: root.red, hover: root.red.brighter(0.1), active: root.red.darker(0.1), disabled: root.edge, selected: root.floating },
+        bg-layout: root.canvas,
+        bg-container: root.inset,
+        bg-elevated: root.floating,
+        bg-spotlight: root.floating,
+        color-fill-plus: root.edge.brighter(0.1),
+        color-fill: root.edge,
+        color-fill-secondary: root.floating,
+        color-fill-tertiary: root.inset,
+        color-fill-quaternary: root.canvas,
+        border-width-base: root.base.border-width-base,
+        border: root.edge,
+        border-secondary: root.edge,
+        separator: root.edge,
+        shadow-color: transparent,
+        shadow-blur: 0px,
+        shadow-x-offset: 0px,
+        shadow-y-offset: 0px,
+        focus-color: root.blue,
+        focus-border-width: root.base.focus-border-width,
+        primary-text: root.palette.primary-ink,
+        inverse-text: root.canvas,
+        text: root.foreground,
+        text-secondary: root.muted,
+        text-tertiary: root.muted,
+        text-quaternary: root.muted,
+        text-disabled: root.muted.with-alpha(0.65),
+        font-size-smaller: root.base.font-size-smaller,
+        font-size-small: root.base.font-size-small,
+        font-size-base: root.base.font-size-base,
+        font-size-medium: root.base.font-size-medium,
+        font-size-big: root.base.font-size-big,
+        font-size-bigger: root.base.font-size-bigger,
+        icon-size-base: root.base.icon-size-base,
+        padding-vertical: root.base.padding-vertical,
+        padding-horizontal: root.base.padding-horizontal,
+        padding-small: root.base.padding-small,
+        padding-base: root.base.padding-base,
+        padding-medium: root.base.padding-medium,
+        padding-big: root.base.padding-big,
+        padding-bigger: root.base.padding-bigger,
+        spacing-small: root.base.spacing-small,
+        spacing-base: root.base.spacing-base,
+        spacing-medium: root.base.spacing-medium,
+        spacing-big: root.base.spacing-big,
+        spacing-bigger: root.base.spacing-bigger,
+        radius-small: root.base.radius-small,
+        radius-base: root.base.radius-base,
+        radius-medium: root.base.radius-medium,
+        radius-large: root.base.radius-large,
+        radius-round: root.base.radius-round,
+        radius-circle: root.base.radius-circle,
+    };
+    public function apply() {
+        Palette.color-scheme = root.palette.light ? ColorScheme.light : ColorScheme.dark;
+        UAppTheme.theme = root.sleek;
+    }
     out property <color> approval: blue;
     out property <color> decision: yellow;
     out property <color> active: cyan;
@@ -30,13 +104,13 @@ export global MobileTheme {
     out property <length> page-spacing: 48px;
     out property <length> section-spacing: 28px;
     out property <length> field-spacing: 24px;
-    out property <length> touch-target: 44px;
+    out property <length> touch-target: 48px;
     out property <length> tab-height: 60px;
     out property <string> default-name: "Default";
-    out property <string> default-heading: "Lora";
-    out property <string> default-interface: "Nunito";
-    out property <string> default-prose: "Nunito";
-    out property <string> default-code: "Source Code Pro";
+    out property <string> default-heading: root.typography == MeTypography.literata ? root.literata-heading : root.typography == MeTypography.geist ? root.geist-heading : root.typography == MeTypography.warm ? root.warm-heading : root.typography == MeTypography.technical ? root.technical-heading : "Lora";
+    out property <string> default-interface: root.typography == MeTypography.literata ? root.literata-interface : root.typography == MeTypography.geist ? root.geist-interface : root.typography == MeTypography.warm ? root.warm-interface : root.typography == MeTypography.technical ? root.technical-interface : "Nunito";
+    out property <string> default-prose: root.typography == MeTypography.literata ? root.literata-prose : root.typography == MeTypography.geist ? root.geist-prose : root.typography == MeTypography.warm ? root.warm-prose : root.typography == MeTypography.technical ? root.technical-prose : "Nunito";
+    out property <string> default-code: root.typography == MeTypography.literata ? root.literata-code : root.typography == MeTypography.geist ? root.geist-code : root.typography == MeTypography.warm ? root.warm-code : root.typography == MeTypography.technical ? root.technical-code : "Source Code Pro";
     out property <bool> default-selected: true;
     out property <string> literata-name: "Literata";
     out property <string> literata-heading: "Literata";

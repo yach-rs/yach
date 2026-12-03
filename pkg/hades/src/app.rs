@@ -202,7 +202,7 @@ static SUBSCRIPTION_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcCo
 static PROJECT_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> = LazyLock::new(|| {
     project_operation_descriptors_with_root_error::<YachError>()
         .into_iter()
-        .filter(|operation| operation.operation != "captureDelegatedTask")
+        .filter(|operation| !matches!(operation.operation, "captureDelegatedTask" | "readLogo"))
         .collect()
 });
 pub(crate) const REMOTE_PROJECT_NAMES: &[&str] = &[
@@ -244,6 +244,7 @@ pub(crate) const REMOTE_PROJECT_NAMES: &[&str] = &[
     "renameProject",
     "listProjects",
     "getProject",
+    "readLogo",
     "listWorkbooks",
     "fetchRepositoryPack",
     "authorizeBuildRun",

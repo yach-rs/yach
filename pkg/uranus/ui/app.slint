@@ -1,5 +1,7 @@
-import { MobileTheme } from "theme.slint";
+import { MobileTheme, MeTypography } from "theme.slint";
+export { MobileTheme }
 export { MobileLabels } from "labels.slint";
+export { UOptionData } from "../vendor/sleek-ui/widgets/common/structs.slint";
 import { PairingView, PairingScreen } from "views/pairing.slint";
 import { ViewStack, MobileView } from "shell.slint";
 import { DashboardView, DashboardGroup } from "views/dashboard.slint";
@@ -19,6 +21,7 @@ import {
     ChatView,
     ChatViewModel,
     ChatPickerKind,
+    MentionEdit,
 } from "views/chat.slint";
 import { ChatFieldKind } from "views/chat-questions.slint";
 import {
@@ -34,11 +37,12 @@ import {
     MeModel,
     MeDisplayField,
     MeDisplayChoice,
-    MeTypography,
 } from "views/me.slint";
 
 // State and actions are supplied by the mobile host; no pairing logic lives here.
 export component MobileApp inherits Window {
+    default-font-family: MobileTheme.default-interface;
+    init => { MobileTheme.apply(); }
     in property <PairingScreen> screen;
     in property <float> fill: 0;
     in property <string> scan-error;
@@ -49,22 +53,30 @@ export component MobileApp inherits Window {
     callback retry();
     callback open-dashboard();
     callback back-availability-changed(bool);
-    private property <bool> can-go-back: stack.can-go-back;
+    private property <bool> can-go-back: stack.can-go-back || root.chat-file-link != "";
     changed can-go-back => { root.back-availability-changed(root.can-go-back); }
     out property <MobileView> current-view: stack.current-view;
     out property <int> stack-entry-id: stack.entry-id;
     out property <string> current-project-id: stack.current.project-id;
     out property <string> current-ticket-id: stack.current.ticket-id;
     out property <string> current-chat-id: stack.current.chat-id;
+    changed current-chat-id => { root.chat-file-link = ""; }
     out property <string> current-file-id: stack.current.file-id;
     out property <int> current-chat-tab: stack.current.chat-tab;
     in property <image> dashboard-avatar;
     in property <LoadStatus> dashboard-status;
+    in property <bool> dashboard-can-refresh;
+    in property <bool> dashboard-refreshing;
+    in property <bool> dashboard-refresh-failed;
     in property <[DashboardGroup]> dashboard-groups;
     in property <ProjectViewModel> project-model;
     in property <TicketViewModel> ticket-model;
     in property <ChatViewModel> chat-model;
+    in-out property <string> chat-draft;
     in property <FileViewerModel> file-model;
+    in-out property <string> chat-file-link;
+    in property <FileViewerModel> chat-file-model;
+    callback chat-open-link(string);
     in property <MeModel> me-model;
     in property <LoadStatus> page-status;
     in property <string> page-error;
@@ -93,6 +105,7 @@ export component MobileApp inherits Window {
     callback open-me();
     callback restore-view(MobileView, string, string, string, string, int, int);
     callback dashboard-retry();
+    callback dashboard-refresh();
     callback dashboard-retry-group(string);
     callback project-retry(ProjectSection);
     callback new-ticket(string, string);
@@ -128,6 +141,9 @@ export component MobileApp inherits Window {
     callback chat-queue-delete(string);
     callback chat-picker-opened(ChatPickerKind);
     callback chat-picker-search(ChatPickerKind, string);
+    pure callback chat-slash-query(string) -> string;
+    pure callback chat-mention-query(string, int) -> string;
+    pure callback chat-mention-edit(string, int, string) -> MentionEdit;
     callback chat-picker-selected(ChatPickerKind, string);
     callback chat-config-selected(string, string);
     callback chat-picker-retry(ChatPickerKind);
@@ -135,6 +151,7 @@ export component MobileApp inherits Window {
     callback chat-question-answer(string, ChatFieldKind, string);
     callback chat-question-toggle(string, string, bool);
     callback chat-question-back(string);
+    callback chat-question-decline(string);
     callback page-open-task(string);
     callback page-open-review(string);
     callback page-new-review(string);
@@ -175,6 +192,10 @@ export component MobileApp inherits Window {
         });
     }
     public function go-back() {
+        if root.chat-file-link != "" {
+            root.chat-file-link = "";
+            return;
+        }
         if root.can-go-back {
             stack.go-back();
             root.restore-view(stack.current-view, stack.current.project-id, stack.current.ticket-id, stack.current.chat-id, stack.current.file-id, stack.current.chat-tab, stack.entry-id);
@@ -225,12 +246,16 @@ export component MobileApp inherits Window {
             if stack.current-view == MobileView.dashboard: DashboardView {
                 avatar: root.dashboard-avatar;
                 status: root.dashboard-status;
+                can-refresh: root.dashboard-can-refresh;
+                refreshing: root.dashboard-refreshing;
+                refresh-failed: root.dashboard-refresh-failed;
                 groups: root.dashboard-groups;
                 open-me => { stack.push({ view: MobileView.me }); }
                 open-project(id) => { stack.push({ view: MobileView.project, project-id: id }); }
                 open-ticket(project, ticket) => { stack.push({ view: MobileView.ticket, project-id: project, ticket-id: ticket }); }
                 open-chat(project, ticket, chat) => { stack.push({ view: MobileView.chat, project-id: project, ticket-id: ticket, chat-id: chat }); }
                 retry => { root.dashboard-retry(); }
+                refresh-host => { root.dashboard-refresh(); }
                 retry-group(id) => { root.dashboard-retry-group(id); }
                 row-visibility-changed(ticket, session, visible) => { if stack.current-view == MobileView.dashboard { root.row-visibility-changed(ticket, session, visible); } }
             }
@@ -261,6 +286,7 @@ export component MobileApp inherits Window {
                 cancel-setup => { root.ticket-cancel-setup(); }
             }
             if stack.current-view == MobileView.chat: ChatView {
+                draft <=> root.chat-draft;
                 model: root.chat-model;
                 current-tab: stack.current.chat-tab;
                 tab-changed(tab) => { stack.current.chat-tab = tab; root.chat-tab-changed(tab); }
@@ -276,6 +302,7 @@ export component MobileApp inherits Window {
                 retry-action => { root.chat-retry-action(); }
                 save-response(id, name) => { root.chat-save-response(id, name); }
                 copy-message(id) => { root.chat-copy-message(id); }
+                open-link(link) => { root.chat-open-link(link); }
                 message-details(id) => { root.chat-message-details(id); }
                 send(text) => { root.chat-send(text); }
                 cancel-turn => { root.chat-cancel-turn(); }
@@ -287,6 +314,9 @@ export component MobileApp inherits Window {
                 retry-queue => { root.chat-queue-retry(); }
                 picker-opened(kind) => { root.chat-picker-opened(kind); }
                 picker-search(kind, text) => { root.chat-picker-search(kind, text); }
+                slash-query(text) => { return root.chat-slash-query(text); }
+                mention-query(text, caret) => { return root.chat-mention-query(text, caret); }
+                mention-edit(text, caret, value) => { return root.chat-mention-edit(text, caret, value); }
                 picker-selected(kind, id) => { root.chat-picker-selected(kind, id); }
                 config-selected(option, value) => { root.chat-config-selected(option, value); }
                 picker-retry(kind) => { root.chat-picker-retry(kind); }
@@ -294,6 +324,7 @@ export component MobileApp inherits Window {
                 question-answer(id, kind, value) => { root.chat-question-answer(id, kind, value); }
                 question-toggle(id, option, checked) => { root.chat-question-toggle(id, option, checked); }
                 question-back(id) => { root.chat-question-back(id); }
+                question-decline(id) => { root.chat-question-decline(id); }
 
                 ChatPages {
                     page: stack.current.chat-tab;
@@ -334,6 +365,11 @@ export component MobileApp inherits Window {
                 retry => { root.file-retry(); }
                 request-blame => { root.file-request-blame(); }
                 retry-blame => { root.file-retry-blame(); }
+            }
+            if stack.current-view == MobileView.chat && root.chat-file-link != "": FileViewer {
+                model: root.chat-file-model;
+                back => { root.go-back(); }
+                retry => { root.chat-open-link(root.chat-file-link); }
             }
             if stack.current-view == MobileView.me: MeView {
                 model: root.me-model;

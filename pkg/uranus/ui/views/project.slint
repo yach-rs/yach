@@ -1,4 +1,5 @@
-import { LineEdit, ScrollView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
+import { UIcon, UInput, UInteractiveBase, UText } from "../../vendor/sleek-ui/widgets.slint";
 import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
 import {
@@ -8,11 +9,10 @@ import {
     MobileRow,
     Reason,
 } from "../components/types.slint";
-import { MobileButton } from "../components/buttons.slint";
-import { SectionHeading, SharedRow } from "../components/rows.slint";
+import { MobileBackButton, MobileButton, MobileIconButton, MobileIcons } from "../components/buttons.slint";
+import { ProjectAvatar, RowDivider, SectionHeading, SharedRow } from "../components/rows.slint";
 import {
     ChatState,
-    EmptyLine,
     ErrorLine,
     LoadingLine,
     OutcomeUnknownLine,
@@ -28,6 +28,7 @@ export struct ProjectViewModel {
     status: ProjectSectionState,
     name: string,
     logo: image,
+    logo-initial: string,
     path: string,
     branch: string,
     needs-you: ProjectSectionState,
@@ -48,8 +49,6 @@ export struct ProjectViewModel {
 
 component SectionStatus inherits VerticalLayout {
     in property <ProjectSectionState> state;
-    in property <bool> empty;
-    in property <string> empty-message;
     in property <string> error-message;
     callback retry();
     if root.state.status == LoadStatus.idle || root.state.status == LoadStatus.loading: LoadingLine { }
@@ -58,9 +57,10 @@ component SectionStatus inherits VerticalLayout {
         retry => { root.retry(); }
     }
     if root.state.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
-    if root.state.status == LoadStatus.populated && root.empty: EmptyLine {
-        message: root.empty-message;
-    }
+}
+
+component ProjectSectionHeading inherits SectionHeading {
+    label-size: 18px;
 }
 
 export component ProjectView inherits Rectangle {
@@ -83,24 +83,25 @@ export component ProjectView inherits Rectangle {
             padding: 16px;
             spacing: 8px;
 
-            MobileButton {
-                label: MobileLabels.common-back;
-                style: ButtonStyle.quiet;
+            MobileBackButton {
                 clicked => { root.back(); }
             }
 
-            Image {
-                source: root.model.logo;
-                width: 36px;
-                height: 36px;
-                image-fit: contain;
+            if root.model.name != "": VerticalLayout {
+                width: 34px;
+                alignment: center;
+                ProjectAvatar {
+                    logo: root.model.logo;
+                    initial: root.model.logo-initial;
+                }
             }
 
             VerticalLayout {
                 horizontal-stretch: 1;
+                min-width: 0px;
                 alignment: center;
 
-                Text {
+                UText {
                     text: root.model.name;
                     color: MobileTheme.foreground;
                     font-family: MobileTheme.default-heading;
@@ -108,8 +109,8 @@ export component ProjectView inherits Rectangle {
                     overflow: elide;
                 }
 
-                Text {
-                    text: root.model.path + (root.model.branch == "" ? "" : " · " + root.model.branch);
+                if root.model.branch != "": UText {
+                    text: root.model.branch;
                     color: MobileTheme.muted;
                     font-family: MobileTheme.default-code;
                     font-size: 11px;
@@ -117,24 +118,31 @@ export component ProjectView inherits Rectangle {
                 }
             }
 
-            MobileButton {
-                label: MobileLabels.project-new-ticket;
-                style: ButtonStyle.filled;
-                enabled: root.model.new-ticket-enabled;
-                reason: root.model.new-ticket-reason;
-                clicked => { root.prompt-open = true; }
+            VerticalLayout {
+                alignment: center;
+                MobileIconButton {
+                    label: MobileLabels.project-new-ticket;
+                    icon: MobileIcons.add;
+                    primary: true;
+                    enabled: root.model.new-ticket-enabled;
+                    accessible-description: root.model.new-ticket-reason;
+                    clicked => { root.prompt-open = true; }
+                }
             }
         }
 
-        Rectangle {
-            height: 1px;
-            background: MobileTheme.edge;
-        }
+        RowDivider { }
 
         project-scroll := ScrollView {
             vertical-stretch: 1;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            content-width: self.visible-width;
+            content-height: project-body.preferred-height;
 
-            VerticalLayout {
+            project-body := VerticalLayout {
+                width: project-scroll.visible-width;
+                height: self.preferred-height;
+                alignment: start;
                 padding: 16px;
                 spacing: 16px;
                 if root.model.status.status != LoadStatus.populated: SectionStatus {
@@ -143,13 +151,13 @@ export component ProjectView inherits Rectangle {
                     retry => { root.retry(ProjectSection.project); }
                 }
                 if root.model.create-status == LoadStatus.loading: LoadingLine { }
-                if root.model.create-status == LoadStatus.populated && root.model.create-message != "": Text {
+                if root.model.create-status == LoadStatus.populated && root.model.create-message != "": UText {
                     text: root.model.create-message;
                     color: MobileTheme.foreground;
                     font-family: MobileTheme.default-interface;
                     wrap: word-wrap;
                 }
-                if root.model.create-status == LoadStatus.error-with-retry || root.model.create-status == LoadStatus.unavailable: Text {
+                if root.model.create-status == LoadStatus.error-with-retry || root.model.create-status == LoadStatus.unavailable: UText {
                     text: root.model.create-message == "" ? MobileLabels.project-create-error : root.model.create-message;
                     color: MobileTheme.failed;
                     font-family: MobileTheme.default-interface;
@@ -157,90 +165,79 @@ export component ProjectView inherits Rectangle {
                 }
                 if root.model.create-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
 
-                SectionHeading {
+                if root.model.needs-you.status != LoadStatus.populated || root.model.needs-you-rows.length > 0: ProjectSectionHeading {
                     title: MobileLabels.project-needs-you;
+                    ink: MobileTheme.decision;
                 }
 
-                SectionStatus {
+                if root.model.needs-you.status != LoadStatus.populated: SectionStatus {
                     state: root.model.needs-you;
-                    empty: root.model.needs-you-rows.length == 0;
-                    empty-message: MobileLabels.project-empty;
                     error-message: MobileLabels.project-needs-you-error;
                     retry => { root.retry(ProjectSection.needs-you); }
                 }
 
-                if root.model.needs-you.status == LoadStatus.populated: VerticalLayout {
+                if root.model.needs-you.status == LoadStatus.populated && root.model.needs-you-rows.length > 0: VerticalLayout {
                     for item in root.model.needs-you-rows: SharedRow {
                         item: item.row;
                         opened => { root.open-ticket(item.id); }
                     }
                 }
-                SectionHeading {
+                if root.model.in-flight.status == LoadStatus.populated && root.model.in-flight-rows.length > 0: ProjectSectionHeading {
                     title: MobileLabels.project-in-flight;
+                    ink: MobileTheme.active;
                 }
 
-                SectionStatus {
-                    state: root.model.in-flight;
-                    empty: root.model.in-flight-rows.length == 0;
-                    empty-message: MobileLabels.project-empty;
-                    error-message: MobileLabels.project-in-flight-error;
-                    retry => { root.retry(ProjectSection.in-flight); }
-                }
-
-                if root.model.in-flight.status == LoadStatus.populated: VerticalLayout {
+                if root.model.in-flight.status == LoadStatus.populated && root.model.in-flight-rows.length > 0: VerticalLayout {
                     for item in root.model.in-flight-rows: SharedRow {
                         item: item.row;
                         opened => { root.open-ticket(item.id); }
                     }
                 }
-                SectionHeading {
+                if root.model.folder.status != LoadStatus.populated || root.model.folder-rows.length > 0: ProjectSectionHeading {
                     title: MobileLabels.project-this-folder;
+                    ink: MobileTheme.place-chat;
                 }
 
-                SectionStatus {
+                if root.model.folder.status != LoadStatus.populated: SectionStatus {
                     state: root.model.folder;
-                    empty: root.model.folder-rows.length == 0;
-                    empty-message: MobileLabels.project-empty;
                     error-message: MobileLabels.project-folder-error;
                     retry => { root.retry(ProjectSection.folder); }
                 }
 
-                if root.model.folder.status == LoadStatus.populated: VerticalLayout {
+                if root.model.folder.status == LoadStatus.populated && root.model.folder-rows.length > 0: VerticalLayout {
                     for item in root.model.folder-rows: SharedRow {
                         item: item;
                     }
                 }
-                SectionHeading {
+                if root.model.routine.status != LoadStatus.populated || root.model.routine-rows.length > 0: ProjectSectionHeading {
                     title: MobileLabels.project-next-routine;
+                    ink: MobileTheme.place-workbooks;
                 }
 
-                SectionStatus {
+                if root.model.routine.status != LoadStatus.populated: SectionStatus {
                     state: root.model.routine;
-                    empty: root.model.routine-rows.length == 0;
-                    empty-message: MobileLabels.project-no-routine;
                     error-message: MobileLabels.project-routine-error;
                     retry => { root.retry(ProjectSection.routine); }
                 }
 
-                if root.model.routine.status == LoadStatus.populated: VerticalLayout {
+                if root.model.routine.status == LoadStatus.populated && root.model.routine-rows.length > 0: VerticalLayout {
                     for item in root.model.routine-rows: SharedRow {
                         item: item;
                     }
                 }
-                SectionHeading {
+                if root.model.manage.status != LoadStatus.populated || root.model.chats.length > 0: ProjectSectionHeading {
                     title: MobileLabels.project-manage;
+                    ink: MobileTheme.place-reviews;
                 }
 
-                SectionStatus {
+                if root.model.manage.status != LoadStatus.populated: SectionStatus {
                     state: root.model.manage;
-                    empty: root.model.chats.length == 0;
-                    empty-message: MobileLabels.project-no-chats;
                     error-message: MobileLabels.project-manage-error;
                     retry => { root.retry(ProjectSection.manage); }
                 }
 
-                if root.model.manage.status == LoadStatus.populated: VerticalLayout {
-                    for chat in root.model.chats: Rectangle {
+                if root.model.manage.status == LoadStatus.populated && root.model.chats.length > 0: VerticalLayout {
+                    for chat in root.model.chats: UInteractiveBase {
                         property <string> session-id: chat.session-id;
                         property <bool> intersects: self.height > 0px && project-scroll.visible-height > 0px
                             && self.absolute-position.y < project-scroll.absolute-position.y + project-scroll.visible-height
@@ -249,13 +246,17 @@ export component ProjectView inherits Rectangle {
                         changed intersects => { root.row-visibility-changed("", self.session-id, self.intersects); }
                         changed session-id => { root.row-visibility-changed("", self.session-id, self.intersects); }
                         min-height: 56px;
-                        background: transparent;
+                        accessible-role: button;
+                        accessible-label: chat.name;
+                        accessible-description: state.summary;
+                        accessible-action-default => { self.clicked(); }
+                        border-width: self.has-tab-focus ? 1px : 0px;
+                        border-color: MobileTheme.blue;
+                        clicked => { root.open-chat(chat.session-id); }
 
-                        Rectangle {
-                            y: parent.height - 1px;
+                        RowDivider {
+                            y: parent.height - self.thickness;
                             width: parent.width;
-                            height: 1px;
-                            background: MobileTheme.edge;
                         }
 
                         HorizontalLayout {
@@ -266,30 +267,29 @@ export component ProjectView inherits Rectangle {
                                 alignment: center;
                                 spacing: 3px;
 
-                                Text {
+                                UText {
                                     text: chat.name;
                                     color: MobileTheme.foreground;
                                     font-family: MobileTheme.default-interface;
                                     overflow: elide;
                                 }
 
-                                ChatState {
+                                state := ChatState {
                                     mark: chat.mark;
                                     subagent-count: chat.subagent-count;
                                     reason: chat.reason;
                                 }
                             }
 
-                            Text {
-                                text: "›";
-                                color: MobileTheme.muted;
-                                font-size: 22px;
-                                vertical-alignment: center;
+                            VerticalLayout {
+                                width: 16px;
+                                alignment: center;
+                                UIcon {
+                                    size: 16px;
+                                    source: @image-url("../../vendor/sleek-ui/assets/icons/chevron-right.svg");
+                                    colorize: MobileTheme.muted;
+                                }
                             }
-                        }
-
-                        TouchArea {
-                            clicked => { root.open-chat(chat.session-id); }
                         }
                     }
                 }
@@ -303,23 +303,27 @@ export component ProjectView inherits Rectangle {
         width: parent.width - 32px;
         title: MobileLabels.project-new-ticket-prompt;
 
-        Text {
+        UText {
             text: MobileLabels.project-ticket-title;
             color: MobileTheme.foreground;
             font-family: MobileTheme.default-interface;
         }
 
-        LineEdit {
+        UInput {
+            min-height: MobileTheme.touch-target;
+            accessible-label: MobileLabels.project-ticket-title;
             text <=> root.title-value;
         }
 
-        Text {
+        UText {
             text: MobileLabels.project-work-instruction;
             color: MobileTheme.foreground;
             font-family: MobileTheme.default-interface;
         }
 
-        LineEdit {
+        UInput {
+            min-height: MobileTheme.touch-target;
+            accessible-label: MobileLabels.project-work-instruction;
             text <=> root.instruction-value;
         }
 

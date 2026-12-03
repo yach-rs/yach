@@ -12,7 +12,7 @@ use tokio::sync::watch;
 use super::{Store, StoreChange};
 
 /// Stable destination inserted into a message, not a session identity.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MessageRecipientAddress {
     /// The project's Sonya conversation.
     ProjectSonya,
@@ -21,7 +21,7 @@ pub enum MessageRecipientAddress {
 }
 
 /// One currently messageable destination.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MessageRecipient {
     pub address: MessageRecipientAddress,
     pub label: String,

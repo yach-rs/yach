@@ -78,6 +78,7 @@ pub(crate) fn with_ticket<R>(app: &MobileApp, edit: impl FnOnce(&mut OpenTicket)
 pub struct PickedImage {
     pub name: String,
     pub image: corv::DiscussImageAttachment,
+    pub thumbnail: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
 }
 
 /// The platform picker could not return an image.
@@ -85,11 +86,25 @@ pub struct PickFailed;
 
 /// What only the platform shell can do for the views.
 pub struct Platform {
+    /// Re-proves the selected host without leaving the dashboard.
+    pub reconnect_host: Rc<dyn Fn()>,
     /// Lists again the machines this phone may select as its host.
     pub refresh_facts: Rc<dyn Fn()>,
     /// Blocks on the platform image picker; `Ok(None)` is a cancelled pick.
     pub pick_image: Arc<dyn Fn() -> Result<Option<PickedImage>, PickFailed> + Send + Sync>,
+    /// Device notification settings, when supported by the platform.
+    pub notifications: Option<NotificationControls>,
+    /// Saves the phone's Chat visibility settings.
+    pub save_chat_viewing: Rc<dyn Fn(crate::ChatViewingPreferences)>,
 }
+
+/// Reads and writes device notification settings from the Me view.
+pub struct NotificationControls {
+    pub read: NotificationPreference,
+    pub write: NotificationPreference,
+}
+
+type NotificationPreference = Rc<dyn Fn(&str, bool) -> bool>;
 
 /// Reads the open conversation.
 pub(crate) fn chat<R>(read: impl FnOnce(&OpenChat) -> R) -> Option<R> {
@@ -189,6 +204,47 @@ impl Interaction {
         &self.state
     }
 
+    /// Opens a notification target only in the matching host's connected workspace.
+    pub fn open_host_notification(&self, app: &MobileApp, host: &str, target: &str) {
+        let snapshot = self.state.snapshot();
+        if snapshot.connection != hermes::ConnectionPhase::ConnectedProof
+            || !snapshot
+                .selected_host
+                .is_some_and(|selected| selected.id.to_string() == host)
+        {
+            return;
+        }
+        if let Some(id) = target.strip_prefix("chat:") {
+            if id.parse::<DiscussSessionId>().is_ok() {
+                app.invoke_enter_workspace();
+                app.invoke_navigate_chat("".into(), "".into(), id.into());
+            }
+        } else if let Some(id) = target.strip_prefix("ticket:") {
+            let id = TicketId(id.to_owned());
+            let weak = app.as_weak();
+            let state = self.state.clone();
+            let generation = snapshot.generation;
+            self.run(move |client| async move {
+                let Some(store) = client.store() else { return };
+                let project = match store.ticket(&id) {
+                    Some(ticket) => ticket.view.ticket.project_id.0,
+                    None => match store.ticket_detail(&id).await {
+                        Ok(detail) => detail.view.ticket.project_id.0.clone(),
+                        Err(_) => return,
+                    },
+                };
+                let _ = weak.upgrade_in_event_loop(move |app| {
+                    let current = state.snapshot();
+                    if current.generation == generation && current.connection == hermes::ConnectionPhase::ConnectedProof
+                    {
+                        app.invoke_enter_workspace();
+                        app.invoke_navigate_ticket(project.into(), id.0.into());
+                    }
+                });
+            });
+        }
+    }
+
     /// Replaces the client the views call; `None` while no backend is running.
     pub fn set_client(&self, client: Option<PipeClient>) {
         if let Ok(mut slot) = self.client.lock() {
@@ -207,7 +263,8 @@ impl Interaction {
     /// Installs every view callback and keeps the views following the state.
     pub fn bind(&self, app: &MobileApp, platform: Platform) {
         self.follow_state(app);
-        self.bind_me(app, platform.refresh_facts);
+        app.on_dashboard_refresh(move || (platform.reconnect_host)());
+        self.bind_me(app, platform.refresh_facts, platform.notifications, platform.save_chat_viewing);
         self.bind_navigation(app);
         self.bind_project(app);
         self.bind_ticket(app);

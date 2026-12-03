@@ -10,16 +10,22 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use aves::auth::MachineIssuerId;
+use aves::config::{
+    ConfigError, GetConfigSectionInput, SaveConfigSectionInput, dispatch_get_config_section, dispatch_save_config_section,
+};
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use hades::utils::pair::{read_paired_host, write_paired_host};
 use hermes::PipeBridge;
-use slint::Weak;
+use slint::{Rgba8Pixel, SharedPixelBuffer, Weak};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinHandle, JoinSet};
-use uranus::{ComponentHandle, Interaction, MobileApp, PickFailed, PickedImage, Platform, Screen, set_screen};
+use uranus::{
+    ChatViewingPreferences, ComponentHandle, Interaction, MobileApp, PickFailed, PickedImage, Platform, Screen,
+    restore_chat_viewing, set_screen,
+};
 
-use super::MobileSession;
+use super::{CHAT_VIEWING_SECTION, MobileSession};
 use super::bridges::{self, ScanOutcome};
 use super::labels;
 use super::pairing::{LivePairing, PairingFailure, PairingFlow, PairingServices, PairingState};
@@ -31,6 +37,7 @@ enum Action {
     Retry,
     SwitchHost(String),
     RefreshFacts,
+    SaveChatViewing(ChatViewingPreferences),
     /// The proven pipe dropped; prove the host again behind the open views.
     Reconnect,
     ResumeAdoption(MachineIssuerId, u64),
@@ -143,15 +150,21 @@ pub(super) fn start(app: &MobileApp, session: MobileSession, runtime: &Handle) -
     let interaction = Interaction::new(runtime.clone());
     let (tx, rx) = mpsc::unbounded_channel();
     let send = tx.clone();
+    let reconnect = tx.clone();
+    let preferences = tx.clone();
     let context = session.context.clone();
     interaction.bind(
         app,
         Platform {
+            reconnect_host: Rc::new(move || {
+                let _ = reconnect.send(Action::Reconnect);
+            }),
             refresh_facts: Rc::new(move || {
                 let _ = send.send(Action::RefreshFacts);
             }),
             pick_image: Arc::new(move || match bridges::pick_image(context.clone()) {
                 Ok(picked) => Ok(picked.map(|picked| PickedImage {
+                    thumbnail: attachment_thumbnail(&picked.bytes),
                     name: picked.name,
                     image: corv::DiscussImageAttachment {
                         mime_type: picked.mime,
@@ -160,8 +173,17 @@ pub(super) fn start(app: &MobileApp, session: MobileSession, runtime: &Handle) -
                 })),
                 Err(_) => Err(PickFailed),
             }),
+            #[cfg(target_os = "android")]
+            notifications: Some(super::notifications::controls(session.context.clone())),
+            #[cfg(target_os = "ios")]
+            notifications: None,
+            save_chat_viewing: Rc::new(move |settings| {
+                let _ = preferences.send(Action::SaveChatViewing(settings));
+            }),
         },
     );
+    #[cfg(target_os = "android")]
+    super::notifications::bind_open(app, interaction.clone());
     let send = tx.clone();
     app.on_scan(move || {
         let _ = send.send(Action::Scan);
@@ -183,6 +205,23 @@ pub(super) fn start(app: &MobileApp, session: MobileSession, runtime: &Handle) -
         let _ = send.send(Action::SwitchHost(host.to_string()));
     });
     runtime.spawn(run(session, app.as_weak(), rx, tx, interaction))
+}
+
+fn attachment_thumbnail(bytes: &[u8]) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().ok()?.thumbnail(96, 96).into_rgba8();
+    Some(SharedPixelBuffer::clone_from_slice(
+        image.as_raw(),
+        image.width(),
+        image.height(),
+    ))
 }
 
 fn scan_message(ui: &Weak<MobileApp>, message: impl Into<String> + Send + 'static) {
@@ -267,9 +306,18 @@ fn start_proof(
     let selection = snapshot
         .selected_host
         .map(|host| (snapshot.generation, host.id));
+    if quiet && let Some((selected, host)) = &selection {
+        state.set_connection(*selected, host, hermes::ConnectionPhase::CheckingBus);
+    }
     tasks.spawn(async move {
         let (Some(backend), Some(data_dir)) = (session.backend().await, session.data_dir().await) else {
-            failure(&ui, labels::PROOF_FAILED);
+            if quiet {
+                if let Some((selected, host)) = &selection {
+                    state.set_connection(*selected, host, hermes::ConnectionPhase::Failed);
+                }
+            } else {
+                failure(&ui, labels::PROOF_FAILED);
+            }
             return;
         };
         let mut proved = false;
@@ -298,9 +346,11 @@ fn start_proof(
                             return;
                         }
                     }
-                    // A reconnect behind open views shows nothing unless it fails.
-                    if !quiet || matches!(event, ProofEvent::Failed(_)) {
+                    // An automatic reconnect must not replace the open workspace.
+                    if !quiet {
                         proof_event(&ui, event, Arc::clone(&generation), current)
+                    } else if let ProofEvent::Failed(error) = event {
+                        tracing::warn!(?error, "Mobile reconnect proof failed");
                     }
                 }
             }
@@ -317,7 +367,14 @@ fn start_proof(
             if let Some((selected, host)) = &selection {
                 state.set_connection(*selected, host, hermes::ConnectionPhase::TransportUnavailable);
             }
-            proof_event(&ui, ProofEvent::Failed(proof::ProofFailure::Unavailable), generation, current);
+            if !quiet {
+                proof_event(
+                    &ui,
+                    ProofEvent::Failed(proof::ProofFailure::Unavailable),
+                    generation,
+                    current,
+                );
+            }
             return;
         }
         if !quiet && generation.load(Ordering::SeqCst) == current {
@@ -351,6 +408,17 @@ async fn boot(
         failure(ui, labels::PROOF_FAILED);
         return None;
     };
+    let requests = backend.harness_connection().bus_requests;
+    let input = GetConfigSectionInput { section: CHAT_VIEWING_SECTION.into() };
+    match dispatch_get_config_section(&requests, input).await {
+        Ok(output) => match serde_json::from_value::<ChatViewingPreferences>(output.value) {
+            Ok(saved) => {
+                let _ = ui.upgrade_in_event_loop(move |app| restore_chat_viewing(&app, saved));
+            }
+            Err(error) => tracing::warn!(%error, "Invalid mobile Chat viewing preferences"),
+        },
+        Err(error) => tracing::warn!(%error, "Could not load mobile Chat viewing preferences"),
+    }
     let Some(machine) = backend.machine_peer_services() else {
         failure(ui, labels::PROOF_FAILED);
         return None;
@@ -370,6 +438,12 @@ async fn boot(
         })
         .filter(|client| client.install_consumer().is_ok());
     if let Some(client) = client.clone() {
+        #[cfg(target_os = "android")]
+        tasks.spawn(super::notifications::run(
+            session.context.clone(),
+            state.clone(),
+            client.clone(),
+        ));
         let (tx, mut losses) = (tx.clone(), client.subscribe_losses());
         tokio::spawn(async move {
             while client.next_loss(&mut losses).await {
@@ -533,6 +607,19 @@ async fn run(
             Action::RefreshFacts => {
                 if let Some(backend) = session.backend().await {
                     list_hosts(&backend, &interaction).await;
+                }
+            }
+            Action::SaveChatViewing(settings) => {
+                if let Some(backend) = session.backend().await {
+                    let result = async {
+                        let value = serde_json::to_value(settings)?;
+                        let input = SaveConfigSectionInput { section: CHAT_VIEWING_SECTION.into(), value };
+                        dispatch_save_config_section(&backend.harness_connection().bus_requests, input).await?;
+                        Ok::<(), ConfigError>(())
+                    }.await;
+                    if let Err(error) = result {
+                        tracing::warn!(%error, "Could not save mobile Chat viewing preferences");
+                    }
                 }
             }
             Action::Cancel => {

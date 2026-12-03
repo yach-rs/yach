@@ -191,7 +191,7 @@ impl Store {
                 ticket_id: TicketId(id.to_owned()),
                 project_id: None,
             },
-            Scope::Sessions => StoreChange::Sessions,
+            Scope::Sessions | Scope::Transcript => StoreChange::Sessions,
             Scope::Global => match GlobalUnit::of_key(id) {
                 Some(unit) => StoreChange::Global(unit),
                 None => StoreChange::All,

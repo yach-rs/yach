@@ -35,7 +35,14 @@ fn run_row(app: &MobileApp, run: &BuildRun) -> ChatPageRow {
     } else {
         [state.as_str(), time.as_str()].join(" · ")
     };
-    row(&run.run_id.to_string(), &run.build_name, &detail)
+    ChatPageRow {
+        mark: match run.state {
+            BuildRunState::Running => crate::StateMark::Active,
+            BuildRunState::Succeeded => crate::StateMark::Passed,
+            BuildRunState::Failed => crate::StateMark::Failed,
+        },
+        ..row(&run.run_id.to_string(), &run.build_name, &detail)
+    }
 }
 
 /// Whether the store holds an answer, the read failed, or it is still being read.
@@ -427,8 +434,13 @@ impl Interaction {
         let state = self.state.clone();
         self.runtime.spawn(async move {
             let Some(store) = client.store() else { return };
-            // Saved turns are read once: the live turns continue from them.
-            if store::session_page(session, None).held(&store).is_none() {
+            // A cold conversation may never deliver live history. Do not wait for the feed before
+            // asking for its saved page; a retained live conversation already has what it needs.
+            let has_live_history = client.bridge().is_some_and(|bridge| {
+                bridge.read_session(session, |held| held.is_ready() || !held.events.is_empty())
+                    .is_ok_and(|live| live == Some(true))
+            });
+            if !has_live_history {
                 let _ = store::session_page(session, None).ask(&store).await;
                 state.touch();
             }
@@ -436,7 +448,6 @@ impl Interaction {
                 store::config_options(session).ask(&store),
                 store::session_modes(session).ask(&store),
                 store::team_catalog().ask(&store),
-                store::custom_agents().ask(&store),
             );
             state.touch();
             let Some(ticket) = ticket else { return };

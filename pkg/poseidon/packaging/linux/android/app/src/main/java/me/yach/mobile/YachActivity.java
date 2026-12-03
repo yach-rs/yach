@@ -5,21 +5,24 @@ import android.app.NativeActivity;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
-import android.content.Context;
+import android.app.PendingIntent;
+import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
 public final class YachActivity extends NativeActivity {
-    private static final int NOTIFICATION_PERMISSION = 1701;
-
     static {
         System.loadLibrary("poseidon");
     }
 
-    private static native void notificationPermissionResult(boolean enabled);
     private static native void navigateBack();
+    private static native boolean openNotification(String host, String target);
+    private static final String NOTIFICATION_CHANNEL = "connected-host";
+    private static final String NOTIFICATION_TARGET = "me.yach.mobile.NOTIFICATION_TARGET";
+    private static final String NOTIFICATION_HOST = "me.yach.mobile.NOTIFICATION_HOST";
 
     private boolean canNavigateBack;
     private OnBackInvokedCallback backCallback;
@@ -48,53 +51,78 @@ public final class YachActivity extends NativeActivity {
         else super.onBackPressed();
     }
 
-    public void requestNotificationPermission() {
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        openPendingNotification();
+    }
+
+    public void openPendingNotification() {
         runOnUiThread(() -> {
-            if (Build.VERSION.SDK_INT >= 33
-                    && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                            != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, NOTIFICATION_PERMISSION);
-            } else {
-                notificationPermissionResult(notificationsEnabled());
+            Intent intent = getIntent();
+            String host = intent.getStringExtra(NOTIFICATION_HOST);
+            String target = intent.getStringExtra(NOTIFICATION_TARGET);
+            if (host != null && target != null && openNotification(host, target)) {
+                intent.removeExtra(NOTIFICATION_TARGET);
+                intent.removeExtra(NOTIFICATION_HOST);
             }
         });
     }
 
-    @Override
-    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == NOTIFICATION_PERMISSION) {
-            notificationPermissionResult(notificationsEnabled());
+    private SharedPreferences notificationPreferences() {
+        return getSharedPreferences("notifications", MODE_PRIVATE);
+    }
+
+    public boolean notificationPreference(String key, boolean fallback) {
+        return notificationPreferences().getBoolean(key, fallback);
+    }
+
+    public boolean setNotificationPreference(String key, boolean enabled) {
+        if (!notificationPreferences().edit().putBoolean(key, enabled).commit()) return false;
+        if (key.equals("enabled")) {
+            if (!enabled) getSystemService(NotificationManager.class).cancelAll();
+            if (enabled && Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                runOnUiThread(() -> requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, 1701));
+            }
         }
+        return true;
     }
 
-    private NotificationManager notifications() {
-        return (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+    public void clearHostNotifications() {
+        getSystemService(NotificationManager.class).cancelAll();
     }
 
-    private boolean notificationsEnabled() {
-        return Build.VERSION.SDK_INT < 24 || notifications().areNotificationsEnabled();
+    public void cancelHostNotification(String tag) {
+        getSystemService(NotificationManager.class).cancel(tag, 1);
     }
 
-    public boolean postNotification(String channel, String channelName, int id, String title, String body) {
-        if (!notificationsEnabled()) return false;
-        NotificationManager manager = notifications();
+    @SuppressWarnings("deprecation")
+    public void postHostNotification(String event, boolean fallback, String host, String target, String tag, String title) {
+        if (!notificationPreference("enabled", false) || !notificationPreference(event, fallback)) return;
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return;
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (Build.VERSION.SDK_INT >= 24 && !manager.areNotificationsEnabled()) return;
         Notification.Builder builder;
         if (Build.VERSION.SDK_INT >= 26) {
             manager.createNotificationChannel(new NotificationChannel(
-                    channel, channelName, NotificationManager.IMPORTANCE_HIGH));
-            if (manager.getNotificationChannel(channel).getImportance() == NotificationManager.IMPORTANCE_NONE) {
-                return false;
-            }
-            builder = new Notification.Builder(this, channel);
+                    NOTIFICATION_CHANNEL, getApplicationInfo().loadLabel(getPackageManager()), NotificationManager.IMPORTANCE_DEFAULT));
+            builder = new Notification.Builder(this, NOTIFICATION_CHANNEL);
         } else {
-            builder = new Notification.Builder(this).setPriority(Notification.PRIORITY_HIGH);
+            builder = new Notification.Builder(this);
         }
-        manager.notify(id, builder
-                .setSmallIcon(R.drawable.yach_notification)
-                .setContentTitle(title)
-                .setContentText(body)
-                .build());
-        return true;
+        Intent intent = new Intent(this, YachActivity.class)
+                .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .setData(new android.net.Uri.Builder().scheme("yach-notification").authority(host).appendPath(tag).build())
+                .putExtra(NOTIFICATION_HOST, host)
+                .putExtra(NOTIFICATION_TARGET, target);
+        PendingIntent open = PendingIntent.getActivity(this, 0, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        manager.notify(tag, 1, builder.setSmallIcon(R.drawable.yach_notification)
+                .setContentTitle(title).setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setAutoCancel(true).setContentIntent(open).build());
     }
+
 }

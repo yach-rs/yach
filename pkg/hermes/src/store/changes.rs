@@ -213,6 +213,9 @@ impl Store {
         if let Some(slot) = state.facts.get_mut(project_id) {
             slot.stale = true;
         }
+        if let Some(slot) = state.project_logos.get_mut(project_id) {
+            slot.stale = true;
+        }
         if let Some(slot) = state.landings.get_mut(project_id) {
             slot.stale = true;
         }

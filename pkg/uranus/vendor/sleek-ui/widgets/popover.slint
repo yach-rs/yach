@@ -1,0 +1,11 @@
+import { UCard } from "card.slint";
+
+
+export component UPopover inherits PopupWindow {
+    min-height: 10px;
+    VerticalLayout {
+        UCard {
+            @children
+        }
+    }
+}

@@ -5,10 +5,11 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
-use hades::ticket::{SequenceDefinition, TicketReadView};
+use hades::gate::{DecisionKind, GateEvaluation, GatePolicySelection};
+use hades::ticket::{EntryStatus, FinishedStage, GateReadView, SequenceDefinition, TicketReadView};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
-use crate::{LoadStatus, MobileApp, Reason};
+use crate::{LoadStatus, MobileApp, Reason, StateMark};
 
 /// Why a read or an action on the host did not succeed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,8 +110,10 @@ pub(crate) fn stage_line(view: &TicketReadView, selected: u32) -> Vec<crate::Sta
     ticket
         .entries
         .iter()
-        .map(|entry| {
+        .enumerate()
+        .map(|(index, entry)| {
             let current = entry.stage_number == ticket.current_stage;
+            let gate = view.gates.get(index).and_then(Option::as_ref);
             crate::StageItem {
                 number: i32::try_from(entry.stage_number).unwrap_or(i32::MAX),
                 name: entry.definition.step_name(entry.stage_number).into(),
@@ -122,10 +125,44 @@ pub(crate) fn stage_line(view: &TicketReadView, selected: u32) -> Vec<crate::Sta
                 } else {
                     Default::default()
                 },
-                ..Default::default()
+                mark: flow_mark(&entry.status, gate),
+                gate_mark: gate_mark(gate),
+                reached: !matches!(entry.status, EntryStatus::Upcoming),
             }
         })
         .collect()
+}
+
+fn flow_mark(status: &EntryStatus, gate: Option<&GateReadView>) -> StateMark {
+    match status {
+        EntryStatus::Upcoming => StateMark::Upcoming,
+        EntryStatus::Running if gate.is_some_and(|gate| gate.flow_failed) => StateMark::Failed,
+        EntryStatus::Running if gate.is_some_and(|gate| gate.flow_completed) => StateMark::Passed,
+        EntryStatus::Running => StateMark::Active,
+        EntryStatus::Finished { outcome: FinishedStage::Completed } if gate.is_some_and(|gate| gate.flow_failed) => {
+            StateMark::Failed
+        }
+        EntryStatus::Finished { outcome: FinishedStage::Completed | FinishedStage::OverrideSettled } => StateMark::Passed,
+        EntryStatus::Finished { .. } | EntryStatus::LaunchFailed => StateMark::Failed,
+        EntryStatus::NeverStartedDeclined | EntryStatus::NeverStartedCancelled => StateMark::Waiting,
+    }
+}
+
+fn gate_mark(gate: Option<&GateReadView>) -> StateMark {
+    match gate.and_then(|gate| gate.history.last()).map(|decision| decision.kind) {
+        Some(DecisionKind::Override) => return StateMark::Passed,
+        Some(DecisionKind::Decline) => return StateMark::Failed,
+        _ => {}
+    }
+    match gate.and_then(|gate| gate.state) {
+        Some(GateEvaluation::WaitingForWork) => StateMark::Waiting,
+        Some(GateEvaluation::WaitingForApproval)
+            if gate.is_some_and(|gate| matches!(gate.rule, GatePolicySelection::Quorum { .. })) => StateMark::Waiting,
+        Some(GateEvaluation::WaitingForApproval) => StateMark::Approval,
+        Some(GateEvaluation::Blocked) => StateMark::Decision,
+        Some(GateEvaluation::Open) => StateMark::Passed,
+        None => StateMark::Upcoming,
+    }
 }
 
 /// A chat mark the host reported as the view's mark, its reason and its subagent count.
@@ -145,10 +182,11 @@ pub(crate) fn chat_mark(mark: &hermes::ChatMark) -> (crate::ChatMark, Reason, i3
     (mark, Reason::TransportUnavailable, count)
 }
 
-pub(crate) fn image(bytes: &Option<Vec<u8>>) -> Option<slint::Image> {
+/// Decodes the normalized PNG returned by the host's avatar read.
+pub(crate) fn avatar_image(bytes: &Option<Vec<u8>>) -> Option<slint::Image> {
     bytes
         .as_deref()
-        .and_then(|data| slint::Image::load_from_svg_data(data).ok())
+        .and_then(|data| slint::Image::load_from_data(data, Some("png")).ok())
 }
 
 pub(crate) fn relative_time(app: &MobileApp, timestamp_ms: i64) -> slint::SharedString {
@@ -241,5 +279,17 @@ impl<K: Eq, T: Clone + PartialEq + 'static> Rows<K, T> {
     pub(crate) fn set(&mut self, next: Vec<(K, T)>) -> ModelRc<T> {
         reconcile(&self.model, &mut self.rows, next);
         ModelRc::from(self.model.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::avatar_image;
+
+    #[test]
+    fn host_png_decodes_to_a_displayable_avatar() {
+        let png = include_bytes!("../../content/logos/yach_tray.png").to_vec();
+        let size = avatar_image(&Some(png)).expect("decode the PNG").size();
+        assert!(size.width > 0 && size.height > 0);
     }
 }

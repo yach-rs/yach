@@ -1,4 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
+import { UCard, URadioButton, UText } from "../../vendor/sleek-ui/widgets.slint";
 import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
 import {
@@ -89,11 +90,19 @@ export component ChatPages inherits Rectangle {
     private property <string> expanded-workbook;
     background: MobileTheme.canvas;
 
-    ScrollView {
+    viewport := ScrollView {
         width: parent.width;
         height: parent.height;
+        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+        content-width: self.visible-width;
+        content-height: body.preferred-height;
 
-        VerticalLayout {
+        body := VerticalLayout {
+            x: 0px;
+            y: 0px;
+            width: viewport.visible-width;
+            height: self.preferred-height;
+            alignment: start;
             padding: 16px;
             spacing: 12px;
             if root.mutation-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
@@ -144,29 +153,26 @@ export component ChatPages inherits Rectangle {
                             reason: root.cancel-run-reason;
                             clicked => { root.cancel-run(root.detail.id); }
                         }
-                        HorizontalLayout {
-                            MobileButton {
-                                label: MobileLabels.builds-stdout;
-                                style: root.show-stderr ? ButtonStyle.outlined : ButtonStyle.filled;
-                                clicked => { root.show-stderr = false; }
-                            }
-
-                            MobileButton {
-                                label: MobileLabels.builds-stderr;
-                                style: root.show-stderr ? ButtonStyle.filled : ButtonStyle.outlined;
-                                clicked => { root.show-stderr = true; }
-                            }
+                        URadioButton {
+                            height: MobileTheme.touch-target;
+                            accessible-label: MobileLabels.builds-output;
+                            variant: primary;
+                            options: [
+                                { text: MobileLabels.builds-stdout, value: "stdout", enabled: true },
+                                { text: MobileLabels.builds-stderr, value: "stderr", enabled: true },
+                            ];
+                            selected-value: root.show-stderr ? "stderr" : "stdout";
+                            selected(value) => { root.show-stderr = value == "stderr"; }
                         }
 
-                        Rectangle {
+                        UCard {
                             background: MobileTheme.inset;
                             border-color: MobileTheme.edge;
                             border-width: 1px;
-                            border-radius: 4px;
 
                             VerticalLayout {
                                 padding: 10px;
-                                for line in root.show-stderr ? root.stderr-lines : root.stdout-lines: Text {
+                                 for line in root.show-stderr ? root.stderr-lines : root.stdout-lines: UText {
                                     text: line.text;
                                     color: MobileTheme.foreground;
                                     font-family: MobileTheme.default-code;
@@ -239,18 +245,16 @@ export component ChatPages inherits Rectangle {
             if root.status == LoadStatus.populated && root.detail.id == "" && root.page == 2: VerticalLayout {
                 spacing: 8px;
 
-                HorizontalLayout {
-                    MobileButton {
-                        label: MobileLabels.tasks-by-dependency;
-                        style: root.by-title ? ButtonStyle.outlined : ButtonStyle.filled;
-                        clicked => { root.by-title = false; }
-                    }
-
-                    MobileButton {
-                        label: MobileLabels.tasks-by-title;
-                        style: root.by-title ? ButtonStyle.filled : ButtonStyle.outlined;
-                        clicked => { root.by-title = true; }
-                    }
+                URadioButton {
+                    height: MobileTheme.touch-target;
+                    accessible-label: MobileLabels.tasks-sort;
+                    variant: primary;
+                    options: [
+                        { text: MobileLabels.tasks-by-dependency, value: "dependency", enabled: true },
+                        { text: MobileLabels.tasks-by-title, value: "title", enabled: true },
+                    ];
+                    selected-value: root.by-title ? "title" : "dependency";
+                    selected(value) => { root.by-title = value == "title"; }
                 }
 
                 SectionHeading {
@@ -322,6 +326,7 @@ export component ChatPages inherits Rectangle {
 
                 for run in root.runs: PageRow {
                     data: run;
+                    show-outcome-icons: true;
                     opens: true;
                     opened => { root.select-run(run.id); }
                 }

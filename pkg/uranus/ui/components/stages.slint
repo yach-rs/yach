@@ -1,58 +1,156 @@
+import { ScrollView } from "std-widgets.slint";
+import { UInteractiveBase, UText } from "../../vendor/sleek-ui/widgets.slint";
 import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
 import { StageItem, StateMark } from "types.slint";
-import { StatePill } from "status.slint";
 
-export component StageStrip inherits HorizontalLayout {
+global StageInk {
+    public pure function color-for(mark: StateMark) -> color {
+        return mark == StateMark.active ? MobileTheme.active
+            : mark == StateMark.passed ? MobileTheme.passed
+            : mark == StateMark.failed ? MobileTheme.failed
+            : mark == StateMark.decision ? MobileTheme.decision
+            : mark == StateMark.approval ? MobileTheme.approval
+            : mark == StateMark.upcoming ? MobileTheme.upcoming : MobileTheme.muted;
+    }
+}
+
+component StageJoin inherits Rectangle {
+    in property <bool> reached;
+    in property <bool> stretch: false;
+    in property <length> gap: 6px;
+    min-width: root.gap;
+    preferred-width: root.gap;
+    horizontal-stretch: root.stretch ? 1 : 0;
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        width: parent.width;
+        height: 1px;
+        background: root.reached ? MobileTheme.muted : MobileTheme.edge;
+    }
+}
+
+component GateDiamond inherits Rectangle {
+    in property <StateMark> mark;
+    private property <color> ink: StageInk.color-for(root.mark);
+    width: 16px;
+    height: 16px;
+    border-width: root.mark == StateMark.approval ? 1px : 0px;
+    border-color: root.ink;
+    border-radius: 8px;
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 10px;
+        height: 10px;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        commands: "M6 1 L11 6 L6 11 L1 6 Z";
+        stroke: root.ink;
+        stroke-width: 1.2px;
+        fill: root.mark == StateMark.passed || root.mark == StateMark.failed ? root.ink : transparent;
+    }
+}
+
+export component StageStrip inherits ScrollView {
     in property <[StageItem]> stages;
     in property <bool> navigator: false;
-    in property <bool> more-before: false;
-    in property <bool> more-after: false;
-    callback selected(int);
-    alignment: center;
-    spacing: 4px;
-    if root.more-before: Text {
-        text: "····";
-        color: MobileTheme.muted;
-        vertical-alignment: center;
-    }
-    for stage in root.stages: VerticalLayout {
-        alignment: center;
-        spacing: 3px;
+    in property <bool> compact: false;
+    in property <bool> spread: false;
+    in property <int> selected-index: -1;
+    callback selected(int, int);
+    min-width: 0px;
+    preferred-width: root.compact && !root.spread ? track.preferred-width : 0px;
+    height: root.navigator ? 62px : root.compact ? 26px : 30px;
+    content-width: track.width;
+    content-height: self.visible-height;
+    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+    vertical-scrollbar-policy: ScrollBarPolicy.always-off;
 
-        HorizontalLayout {
-            spacing: 4px;
-
-            StatePill {
-                label: stage.name;
-                filled: stage.current;
-                selected: root.navigator && stage.selected && !stage.current;
-                publication: stage.publication;
-                ink: stage.current ? MobileTheme.active : stage.mark == StateMark.passed ? MobileTheme.passed
-                    : stage.mark == StateMark.failed ? MobileTheme.failed : stage.mark == StateMark.decision ? MobileTheme.decision
-                    : stage.mark == StateMark.approval ? MobileTheme.approval : stage.mark == StateMark.waiting ? MobileTheme.waiting : MobileTheme.upcoming;
-                interactive: root.navigator;
-                clicked => { root.selected(stage.number); }
-            }
-
-            if !stage.publication: Text {
-                text: stage.mark == StateMark.passed ? "◆" : "◇";
-                color: stage.mark == StateMark.passed ? MobileTheme.passed : MobileTheme.upcoming;
-                vertical-alignment: center;
-            }
-        }
-
-        if root.navigator && stage.current: Text {
-            text: MobileLabels.ticket-you-are-here;
-            color: MobileTheme.active;
-            font-family: MobileTheme.default-interface;
-            font-size: 11px;
-            horizontal-alignment: center;
+    function reveal(left: length, span: length) {
+        if left < -root.content-x {
+            root.content-x = -left;
+        } else if left + span > root.visible-width - root.content-x {
+            root.content-x = -max(0px, left + span - root.visible-width);
         }
     }
-    if root.more-after: Text {
-        text: "····";
-        color: MobileTheme.muted;
-        vertical-alignment: center;
+
+    track := HorizontalLayout {
+        x: 0px;
+        y: 0px;
+        width: root.spread && root.stages.length > 1 ? max(self.preferred-width, root.visible-width) : self.preferred-width;
+        height: root.navigator ? MobileTheme.touch-target : root.height;
+        for stage[index] in root.stages: unit := HorizontalLayout {
+            horizontal-stretch: root.spread && index > 0 ? 1 : 0;
+            if index > 0: StageJoin {
+                reached: root.stages[index - 1].reached;
+                stretch: root.spread;
+                gap: root.spread ? 4px : 6px;
+            }
+            flow := Rectangle {
+                private property <color> ink: StageInk.color-for(stage.mark);
+                private property <bool> active: stage.mark == StateMark.active;
+                private property <bool> end-mark: stage.publication && root.compact;
+                private property <length> label-inset: root.spread ? 4px : 6px;
+                private property <length> current-offset: stage.current ? unit.x + self.x : -1px;
+                changed current-offset => {
+                    if self.current-offset >= 0px && root.visible-width > 0px {
+                        root.reveal(self.current-offset, self.width);
+                    }
+                }
+                min-width: self.end-mark ? 12px : root.compact ? clamp(caption.preferred-width + 2 * self.label-inset, 36px, 112px)
+                    : max(root.navigator ? 48px : 36px, caption.preferred-width + 2 * self.label-inset);
+                horizontal-stretch: 0;
+
+                Rectangle {
+                    height: flow.end-mark ? 10px : root.compact ? 21px : 24px;
+                    border-radius: stage.publication && !flow.end-mark ? 4px : self.height / 2;
+                    y: (parent.height - self.height) / 2;
+                    border-width: root.selected-index == index ? 2px : 1px;
+                    border-color: root.selected-index == index ? MobileTheme.blue : flow.ink;
+                    background: flow.active ? flow.ink : transparent;
+                    caption := UText {
+                        x: flow.label-inset;
+                        width: max(0px, parent.width - 2 * flow.label-inset);
+                        text: flow.end-mark ? "" : stage.name;
+                        overflow: elide;
+                        font-family: MobileTheme.default-code;
+                        font-size: root.compact ? 11px : 12px;
+                        color: flow.active ? MobileTheme.canvas : flow.ink;
+                        accessible-description: stage.fact;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                if root.navigator: UInteractiveBase {
+                    accessible-role: button;
+                    accessible-label: stage.name;
+                    accessible-description: stage.fact;
+                    accessible-action-default => { self.clicked(); }
+                    border-width: self.has-tab-focus ? 1px : 0px;
+                    border-color: MobileTheme.blue;
+                    border-radius: 4px;
+                    focus-gained => { root.reveal(unit.x + flow.x, flow.width); }
+                    clicked => { root.selected(index, stage.number); }
+                }
+                if root.navigator && stage.current: UText {
+                    y: parent.height - 2px;
+                    width: parent.width;
+                    text: MobileLabels.ticket-you-are-here;
+                    color: MobileTheme.muted;
+                    font-size: 10px;
+                    horizontal-alignment: center;
+                }
+            }
+            if !stage.publication: StageJoin {
+                reached: stage.reached;
+                gap: root.spread ? 4px : 6px;
+            }
+            if !stage.publication: VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                GateDiamond { mark: stage.gate-mark; }
+            }
+        }
     }
 }

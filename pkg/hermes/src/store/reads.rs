@@ -13,9 +13,9 @@ use hades::project::canvas::ProjectCanvasContext;
 use hades::project::{
     CompareProjectUserCopyInput, GetProjectCanvasContextInput, GetProjectInput, ListExecutionRecordsInput,
     ListProjectTasksInput, ListProjectTicketOrderInput, ListProjectsInput, Project, ProjectError,
-    ReadProjectChecksInput, dispatch_compare_project_user_copy, dispatch_get_project,
+    ReadLogoInput, ReadProjectChecksInput, dispatch_compare_project_user_copy, dispatch_get_project,
     dispatch_get_project_canvas_context, dispatch_list_execution_records, dispatch_list_project_routines,
-    dispatch_list_project_ticket_order, dispatch_list_projects, dispatch_read_project_checks,
+    dispatch_list_project_ticket_order, dispatch_list_projects, dispatch_read_logo, dispatch_read_project_checks,
 };
 use hades::ticket::{
     GetTicketDetailInput, ListTicketViewsInput, TicketDetail, TicketError, TicketId, TicketSudoService,
@@ -28,7 +28,7 @@ use super::host::{Reads, RemoteHost};
 use super::recipients::Recipients;
 use super::types::{
     CHANGE_CAPACITY, CanvasContext, Inner, Landings, ProjectFacts, ProjectList, Scope, Slots, State, Store,
-    StoreChange, Stored, StoredTicket, TicketOrder, contexts, facts, landings, orders,
+    StoreChange, Stored, StoredTicket, TicketOrder, contexts, facts, landings, orders, project_logos,
 };
 
 async fn read_context(reads: Reads, project_id: String) -> Result<ProjectCanvasContext, ()> {
@@ -66,6 +66,16 @@ async fn read_facts(reads: Reads, project_id: String) -> Result<ProjectFacts, ()
         routines: routines.ok().map(|output| output.tasks),
         comparison: comparison.ok().map(|output| output.comparison),
     })
+}
+
+async fn read_project_logo(reads: Reads, project_id: String) -> Result<Option<Vec<u8>>, ()> {
+    reads
+        .project("readLogo", ReadLogoInput { project_id }, |requests, input| async move {
+            dispatch_read_logo(&requests, input).await
+        })
+        .await
+        .map(|output| output.png)
+        .map_err(|_| ())
 }
 
 async fn read_landings(reads: Reads, project_id: String) -> Result<Landings, ()> {
@@ -239,6 +249,11 @@ impl Store {
     /// One project's masthead facts, asked for like its canvas context.
     pub fn facts(&self, project_id: &str) -> Option<Stored<ProjectFacts>> {
         self.ask(project_id, facts, read_facts)
+    }
+
+    /// The project's saved PNG, fetched separately from the project list and held until it changes.
+    pub fn project_logo(&self, project_id: &str) -> Option<Stored<Option<Vec<u8>>>> {
+        self.ask(project_id, project_logos, read_project_logo)
     }
 
     /// One project's landing records, asked for like its canvas context.

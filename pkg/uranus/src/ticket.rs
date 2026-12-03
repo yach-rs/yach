@@ -154,6 +154,7 @@ fn ranked_actions(app: &MobileApp, actions: &[TicketAction], connected: bool) ->
 pub(crate) struct Ticket {
     pub(crate) open: Option<OpenTicket>,
     stages: Rc<VecModel<crate::TicketStage>>,
+    stage_track: Rc<VecModel<crate::StageItem>>,
     menu: Rc<VecModel<crate::TicketAction>>,
     actions: Nested<crate::TicketAction>,
     rows: Nested<crate::TicketRow>,
@@ -176,10 +177,12 @@ impl Ticket {
             mutation_reason,
             menu_actions: ModelRc::from(self.menu.clone()),
             stages: ModelRc::from(self.stages.clone()),
+            stage_track: ModelRc::from(self.stage_track.clone()),
             ..Default::default()
         };
         let Some(detail) = store.and_then(|store| held(store, &open.ticket)) else {
             self.stages.set_vec(Vec::new());
+            self.stage_track.set_vec(Vec::new());
             self.menu.set_vec(Vec::new());
             if open.failed
                 || store
@@ -251,6 +254,7 @@ impl Ticket {
             .position(|item| item.selected)
             .and_then(|index| i32::try_from(index).ok())
             .unwrap_or_default();
+        self.stage_track.set_vec(items);
         model
     }
 

@@ -184,6 +184,9 @@ pub enum ProjectResponse {
     ProjectFound {
         project: Project,
     },
+    ProjectLogoRead {
+        png: Option<Vec<u8>>,
+    },
     CommitInstructionsRead {
         instructions: CommitInstructions,
     },

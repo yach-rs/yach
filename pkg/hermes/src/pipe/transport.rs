@@ -145,7 +145,10 @@ async fn read_frame(recv: &mut PeerPipeRecv) -> Result<IncomingFrame, PipeError>
     let mut length = [0; 2];
     recv.read_exact(&mut length)
         .await
-        .map_err(|_| PipeError::NotReady)?;
+        .map_err(|error| {
+            tracing::debug!(%error, "Peer pipe frame header read failed");
+            PipeError::NotReady
+        })?;
     let length = u16::from_be_bytes(length);
     if length == APPLICATION_MARKER {
         let mut length = [0; 4];
@@ -594,7 +597,14 @@ async fn run_pipe(
                     if guard.is_some_and(|guard| *guard.cancelled.borrow()) {
                         continue;
                     }
-                    if send.write_all(&bytes).await.is_err() { break; }
+                    if let Err(error) = send.write_all(&bytes).await {
+                        tracing::debug!(?peer, %error, "Peer pipe outbound frame write failed");
+                        break;
+                    }
+                },
+                Some(OutgoingFrame::Frame { bytes: Err(error), .. }) => {
+                    tracing::debug!(?peer, %error, "Peer pipe could not encode an outbound frame");
+                    break;
                 },
                 _ => break,
             },
@@ -687,7 +697,21 @@ async fn run_pipe(
                         Ok(consumer) => consumer.clone(),
                         Err(_) => None,
                     };
-                    if consumer.is_none_or(|consumer| consumer.try_send((peer.clone(), frame)).is_err()) { break; }
+                    let Some(consumer) = consumer else {
+                        tracing::debug!(?peer, "Closing peer pipe without an installed consumer");
+                        break;
+                    };
+                    // Backpressure the pipe instead of disconnecting when a burst fills the inbox.
+                    tokio::select! {
+                        biased;
+                        _ = cancelled.changed() => break,
+                        delivered = consumer.send((peer.clone(), frame)) => {
+                            if delivered.is_err() {
+                                tracing::debug!(?peer, "Peer pipe consumer closed");
+                                break;
+                            }
+                        }
+                    }
                 }
                 Some(Err(error)) => { tracing::debug!(?peer, %error, "Peer pipe ended"); break; }
                 None => break,

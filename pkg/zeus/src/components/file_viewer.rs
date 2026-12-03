@@ -4,6 +4,7 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Once;
 
 use gpui::{
     App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
@@ -15,6 +16,7 @@ use gpui_kit::base::input::{RangeDecoration, RangeDecorationStyle};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::ButtonVariants as _,
+    highlighter::{GrammarConfig, LanguageRegistry},
     input::{Editor, EditorState},
 };
 use hades::documents::DocumentId;
@@ -157,7 +159,7 @@ impl FileSource {
 
 /// The syntax language associated with a file's extension.
 pub(crate) fn language(path: &str) -> &'static str {
-    match Path::new(path)
+    let language = match Path::new(path)
         .extension()
         .and_then(|ext| ext.to_str())
         .unwrap_or_default()
@@ -173,8 +175,58 @@ pub(crate) fn language(path: &str) -> &'static str {
         "toml" => "toml",
         "json" => "json",
         "sql" => "sql",
+        "java" => "java",
+        "go" => "go",
+        "c" | "h" => "c",
+        "C" | "H" | "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" => "cpp",
+        "html" | "htm" => "html",
+        "css" => "css",
+        "xml" => "xml",
+        "slint" => "slint",
         _ => "text",
+    };
+    if matches!(language, "xml" | "slint") {
+        register_file_grammars();
     }
+    language
+}
+
+/// GPUI Kit does not bundle these two grammars.
+fn register_file_grammars() {
+    static REGISTER: Once = Once::new();
+    REGISTER.call_once(|| {
+        let registry = LanguageRegistry::singleton();
+        let xml = GrammarConfig::new(
+            "xml",
+            tree_sitter_xml::LANGUAGE_XML.into(),
+            Vec::new(),
+            tree_sitter_xml::XML_HIGHLIGHT_QUERY,
+            "",
+            "",
+        );
+        // The Slint grammar ships without a highlight query.
+        let slint = GrammarConfig::new(
+            "slint",
+            tree_sitter_slint::LANGUAGE.into(),
+            Vec::new(),
+            r#"
+            (comment) @comment
+            (string_value) @string
+            (escape_sequence) @string.escape
+            (color_value) @constant
+            (bool_value) @boolean
+            [(int_value) (float_value) (length_value) (duration_value)] @number
+            [(builtin_type_identifier) (user_type_identifier)] @type
+            (property_visibility) @keyword.modifier
+            ["import" "export" "component" "inherits" "property" "callback" "global"
+             "struct" "enum" "function" "if" "else" "for" "in" "animate" "states"] @keyword
+            "#,
+            "",
+            "",
+        );
+        registry.register("xml", &xml);
+        registry.register("slint", &slint);
+    });
 }
 
 /// Inclusive, one-based source lines in a file reference.

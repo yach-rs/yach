@@ -8,12 +8,13 @@ use std::{
 
 use aves::bus::BusRpcContext;
 use aves::config::{GetConfigSectionInput, dispatch_get_config_section};
+use corv::DiscussSessionId;
 use hades::app::ProfileRoots;
-use hades::project::{ApproveWorkspaceSetupCommandInput, ProjectError, ProjectSudoService};
+use hades::project::{ApproveWorkspaceSetupCommandInput, ProjectError, ProjectSudoService, ReadLandedFileInput, ReadWorkLocationInput, read_repository_text};
 use hades::reviews::{CreateReviewAsUserInput, ReviewSudoService};
 use hades::ticket::{
     ApproveStageInput, ArchiveTicketInput, CancelBuildRunInput, CancelTicketInput, ListBuildRunsInput,
-    ReadBuildRunInput, RunBuildAsUserInput, TicketSudoService,
+    ReadBuildRunInput, RunBuildAsUserInput, TicketId, TicketSudoService,
 };
 
 use super::types::{BlameSource, Call, CallReply, CallRequest, CallResult, CallSuccess};
@@ -42,6 +43,58 @@ impl<E: std::error::Error> From<E> for Failed {
 }
 
 impl PipeHost {
+    async fn chat_file(
+        &self,
+        project_id: &str,
+        ticket_id: Option<TicketId>,
+        stage: Option<u32>,
+        session: DiscussSessionId,
+        path: String,
+    ) -> Result<String, Failed> {
+        if let Some(ticket_id) = ticket_id {
+            let detail = self.store.ticket_detail(&ticket_id).await.map_err(|_| Failed)?;
+            let ticket = &detail.view.ticket;
+            if ticket.project_id.0 != project_id {
+                return Err(Failed);
+            }
+            let entry = ticket.entries.iter().find(|entry| match stage {
+                Some(stage) => entry.stage_number == stage,
+                None => entry.session_id == Some(session),
+            });
+            if stage.is_some() && entry.is_none() {
+                return Err(Failed);
+            }
+            if let Some(entry) = entry.filter(|entry| !entry.definition.user_workspace()) {
+                let location = self.project.read_work_location(ReadWorkLocationInput {
+                    project_id: project_id.to_owned(),
+                    flow_id: entry.child_flow_id.ok_or(Failed)?,
+                    execution_id: entry.execution_id.ok_or(Failed)?,
+                }).await?;
+                if let Some(root) = location.workspace_path {
+                    let root = PathBuf::from(root);
+                    match tokio::fs::metadata(&root).await {
+                        Ok(_) => return Self::chat_file_text(root, path).await,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                return Ok(self.project.read_landed_file(ReadLandedFileInput {
+                    ticket_id,
+                    stage_number: entry.stage_number,
+                    path: PathBuf::from(path),
+                }).await?.content);
+            }
+        }
+        let root = self.store.project(project_id).await.map_err(|_| Failed)?
+            .local_binding.and_then(|binding| binding.root).ok_or(Failed)?;
+        Self::chat_file_text(root, path).await
+    }
+
+    async fn chat_file_text(root: PathBuf, path: String) -> Result<String, Failed> {
+        let bytes = tokio::task::spawn_blocking(move || read_repository_text(&root, Path::new(&path))).await??;
+        Ok(String::from_utf8(bytes)?)
+    }
+
     /// Runs one call for a peer the pipe has already authorized.
     pub(crate) async fn handle(&self, request: CallRequest) -> CallReply {
         let (correlation_id, generation) = (request.correlation_id, request.generation);
@@ -92,6 +145,9 @@ impl PipeHost {
     async fn call(&self, call: Call) -> Result<CallSuccess, Failed> {
         let (ticket, bridge) = (&self.ticket, &self.bridge);
         Ok(match call {
+            Call::ReadChatFile { project_id, ticket_id, stage, session, path } => CallSuccess::ChatFile {
+                content: self.chat_file(&project_id, ticket_id, stage, session, path).await?,
+            },
             Call::ApproveStage {
                 ticket_id,
                 stage_number,
@@ -204,10 +260,11 @@ impl PipeHost {
                 text,
                 attachments,
                 restored_count,
+                submission,
             } => {
                 let attachments = attachments.into_iter().map(Into::into).collect();
                 CallSuccess::Enqueued {
-                    enqueued: bridge.enqueue_draft(session, text, attachments, restored_count),
+                    enqueued: bridge.enqueue_submission(session, submission, text, attachments, restored_count),
                 }
             }
             Call::EditQueuedTurn { session, id, text } => CallSuccess::QueuedTurnEdited {

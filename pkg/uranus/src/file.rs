@@ -302,7 +302,7 @@ fn block_text(block: &Block) -> String {
     }
 }
 
-fn highlight_class(class: HighlightClass) -> FileHighlight {
+pub(crate) fn highlight_class(class: HighlightClass) -> FileHighlight {
     match class {
         HighlightClass::Plain => FileHighlight::Plain,
         HighlightClass::Comment => FileHighlight::Comment,
@@ -379,6 +379,19 @@ fn inline_text(nodes: &[Node]) -> String {
     nodes.iter().map(text).collect()
 }
 
+/// Readable chat prose without presenting Markdown delimiters as message text.
+pub(crate) fn chat_prose(source: &str) -> String {
+    if !source.contains(['*', '_', '`', '[', '#', '~', '>']) {
+        return source.to_owned();
+    }
+    let Ok(root) = to_mdast(source, &ParseOptions::gfm()) else {
+        return source.to_owned();
+    };
+    root.children()
+        .map(|nodes| nodes.iter().map(text).collect::<Vec<_>>().join("\n\n"))
+        .unwrap_or_else(|| source.to_owned())
+}
+
 fn text(node: &Node) -> String {
     match node {
         Node::Break(_) => "\n".into(),
@@ -395,6 +408,14 @@ fn text(node: &Node) -> String {
 mod tests {
     use super::*;
     use slint::Model;
+
+    #[test]
+    fn chat_prose_removes_markdown_delimiters_and_keeps_paragraphs() {
+        assert_eq!(
+            chat_prose("**Ready** to check `chat.png`.\n\n[Open report](https://example.com)."),
+            "Ready to check chat.png.\n\nOpen report."
+        );
+    }
 
     fn file(content: FileContent) -> FileViewerRequest {
         FileViewerRequest {

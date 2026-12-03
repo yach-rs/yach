@@ -1,7 +1,8 @@
 //! The host's end of the pipe's feeds: produces the updates a client follows from the
 //! host's Discuss bridge and store.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use corv::DiscussStreamEvent;
 use hades::ticket::{ReadBuildRunInput, TicketError, TicketId};
@@ -12,8 +13,8 @@ use uuid::Uuid;
 
 use super::host_calls::PipeHost;
 use super::types::{
-    BuildOutput, ChatMark, ChatSubject, FeedError, FeedSelection, FeedUpdate, IdleEvidence, QueueEntry, SignalSnapshot,
-    SignalUpdate, TranscriptBuffer, TranscriptUpdate,
+    BuildOutput, ChatMark, ChatSubject, DecisionId, FeedError, FeedSelection, FeedUpdate, IdleEvidence,
+    NotificationSignal, QueueEntry, SignalSnapshot, SignalUpdate, TranscriptCursor, TranscriptUpdate,
 };
 use crate::BuildRunFeed;
 
@@ -41,10 +42,72 @@ impl PipeHost {
             match &selection {
                 FeedSelection::BuildOutput { ticket, run } => host.build_output(ticket, *run, sender).await,
                 FeedSelection::Broadcasts => host.broadcasts(sender).await,
+                FeedSelection::Signals { sessions } if sessions.is_empty() => host.notifications(sender).await,
                 _ => host.feed(selection, sender).await,
             }
         });
         Ok(receiver)
+    }
+
+    /// Reconciles pending identities without copying payloads or background transcripts.
+    async fn notifications(&self, sender: mpsc::Sender<FeedUpdate>) {
+        let mut notices = self.bridge.subscribe_notices();
+        let mut changes = self.bridge.subscribe_changes();
+        let mut previous = HashSet::new();
+        loop {
+            let Ok(current) = self.bridge.read_snapshot(|snapshot| {
+                snapshot
+                    .sessions
+                    .into_iter()
+                    .flat_map(|session| {
+                        session.pending.iter().filter_map(move |event| {
+                            let request = match &**event {
+                                DiscussStreamEvent::PermissionRequested {
+                                    permission_request_id, ..
+                                } => DecisionId::Permission(permission_request_id.to_string()),
+                                DiscussStreamEvent::ElicitationRequested {
+                                    elicitation_request_id, ..
+                                } => DecisionId::Elicitation(elicitation_request_id.to_string()),
+                                _ => return None,
+                            };
+                            Some((session.id, request))
+                        })
+                    })
+                    .collect::<HashSet<_>>()
+            }) else {
+                return;
+            };
+            for (session, request) in previous.difference(&current) {
+                let update = NotificationSignal::Resolved {
+                    session: *session,
+                    request: request.clone(),
+                };
+                if sender.send(FeedUpdate::Notification(update)).await.is_err() {
+                    return;
+                }
+            }
+            for (session, request) in current.difference(&previous) {
+                let update = NotificationSignal::Pending {
+                    session: *session,
+                    request: request.clone(),
+                };
+                if sender.send(FeedUpdate::Notification(update)).await.is_err() {
+                    return;
+                }
+            }
+            previous = current;
+            tokio::select! {
+                _ = sender.closed() => return,
+                change = changes.changed() => if change.is_err() { return; },
+                notice = notices.recv() => match notice {
+                    Ok(event) => if let DiscussStreamEvent::SessionFailed { discuss_session_id, .. } = &*event
+                        && sender.send(FeedUpdate::Notification(NotificationSignal::SessionFailed { session: *discuss_session_id })).await.is_err()
+                    { return; },
+                    Err(RecvError::Closed) => return,
+                    Err(RecvError::Lagged(_)) => {},
+                },
+            }
+        }
     }
 
     /// Forwards the broadcasts of the domains a following store reads, until the subscriber leaves.
@@ -151,61 +214,35 @@ impl PipeHost {
             FeedSelection::Transcript { cursor, .. } => *cursor,
             _ => None,
         };
-        let mut previous_epoch = None;
-        let mut transcript = None;
         let mut decisions = HashMap::new();
+        let mut signals = HashMap::new();
+        let mut marks = HashMap::new();
         let mut revision = 0_u64;
         loop {
             revision = revision.wrapping_add(1);
             match &selection {
                 FeedSelection::Transcript { session, .. } => {
-                    if let Ok(Some(snapshot)) = self.bridge.session_snapshot(*session) {
-                        let epoch = snapshot.connection_generation;
-                        let first = snapshot.truncated_events.max(snapshot.epoch_start_offset);
-                        if previous_epoch != Some(epoch) {
-                            transcript = Some(TranscriptBuffer::new(epoch, first));
-                            previous_epoch = Some(epoch);
-                        }
-                        if let Some(buffer) = transcript.as_mut() {
-                            let current = match buffer.read(None) {
-                                TranscriptUpdate::Snapshot { next, .. } | TranscriptUpdate::Suffix { next, .. } => {
-                                    next.offset
-                                }
-                            };
-                            if current < first {
-                                *buffer = TranscriptBuffer::new(epoch, first);
-                            }
-                            let current = match buffer.read(None) {
-                                TranscriptUpdate::Snapshot { next, .. } | TranscriptUpdate::Suffix { next, .. } => {
-                                    next.offset
-                                }
-                            };
-                            for event in snapshot
-                                .events
-                                .iter()
-                                .skip(current.saturating_sub(snapshot.truncated_events) as usize)
-                            {
-                                if buffer.push((**event).clone()).is_err() {
-                                    return;
-                                }
-                            }
-                            let update = buffer.read(cursor);
-                            cursor = Some(match &update {
-                                TranscriptUpdate::Snapshot { next, .. } | TranscriptUpdate::Suffix { next, .. } => {
-                                    *next
-                                }
-                            });
-                            if sender
-                                .send(FeedUpdate::Transcript {
-                                    session: *session,
-                                    update,
-                                })
-                                .await
-                                .is_err()
-                            {
+                    let Ok(snapshot) = self.bridge.session_snapshot(*session) else {
+                        return;
+                    };
+                    if let Some(snapshot) = snapshot {
+                        while let Some((update, next)) = TranscriptUpdate::batch(&snapshot, cursor) {
+                            if sender.send(FeedUpdate::Transcript { session: *session, update }).await.is_err() {
                                 return;
                             }
+                            cursor = Some(next);
                         }
+                    } else if cursor.is_none() {
+                        let empty = TranscriptCursor { epoch: 0, offset: 0 };
+                        let update = TranscriptUpdate::Snapshot {
+                            start: empty,
+                            next: empty,
+                            events: Vec::new(),
+                        };
+                        if sender.send(FeedUpdate::Transcript { session: *session, update }).await.is_err() {
+                            return;
+                        }
+                        cursor = Some(empty);
                     }
                 }
                 FeedSelection::Signals { sessions } => {
@@ -214,11 +251,10 @@ impl PipeHost {
                             let pending: Vec<_> = snapshot
                                 .into_iter()
                                 .flat_map(|snapshot| snapshot.pending)
-                                .map(|event| (*event).clone())
                                 .collect();
                             let current: Vec<_> = pending
                                 .iter()
-                                .filter_map(|event| match event {
+                                .filter_map(|event| match event.as_ref() {
                                     DiscussStreamEvent::PermissionRequested {
                                         permission_request_id, ..
                                     } => Some(crate::DecisionId::Permission(permission_request_id.to_string())),
@@ -242,17 +278,28 @@ impl PipeHost {
                                     }
                                 }
                             }
-                            let queue = self.bridge.read_turn_queue(*session, |queue| {
+                            let queue: Vec<_> = self.bridge.read_turn_queue(*session, |queue| {
                                 queue
                                     .pending_rows()
                                     .into_iter()
                                     .map(|(id, text, claimed)| QueueEntry { id, text, claimed })
                                     .collect()
                             });
+                            let recipients = self.store.messageable_recipients(*session);
+                            if signals.get(session).is_some_and(|(events, rows, held): &(Vec<_>, Vec<_>, Vec<_>)| {
+                                rows == &queue
+                                    && held == &recipients
+                                    && events.len() == pending.len()
+                                    && events.iter().zip(&pending).all(|(left, right)| Arc::ptr_eq(left, right))
+                            }) {
+                                continue;
+                            }
+                            signals.insert(*session, (pending.clone(), queue.clone(), recipients.clone()));
+                            let pending = pending.into_iter().map(|event| (*event).clone()).collect();
                             if sender
                                 .send(FeedUpdate::Signals {
                                     session: *session,
-                                    update: SignalUpdate::Snapshot(SignalSnapshot { pending, queue }),
+                                    update: SignalUpdate::Snapshot(SignalSnapshot { pending, queue, recipients }),
                                 })
                                 .await
                                 .is_err()
@@ -263,7 +310,7 @@ impl PipeHost {
                     }
                 }
                 FeedSelection::ChatStates { subjects } => {
-                    for subject in subjects {
+                    for (index, subject) in subjects.iter().enumerate() {
                         let session = match subject {
                             ChatSubject::Session(session) => Some(*session),
                             ChatSubject::Ticket(ticket) => match self.store.ticket_detail(ticket).await {
@@ -290,12 +337,16 @@ impl PipeHost {
                                 },
                                 Ok(Some(snapshot)) if snapshot.ready_broadcast && snapshot.is_ready() => {
                                     ChatMark::Idle {
-                                        evidence: IdleEvidence::HostIdleRevision(revision),
+                                        evidence: IdleEvidence::HostIdleRevision(snapshot.idle_revision),
                                     }
                                 }
                                 _ => ChatMark::Unknown,
                             },
                         };
+                        // Token chunks also wake the bridge. Don't resend every visible row for each chunk.
+                        if marks.insert(index, (session, mark)) == Some((session, mark)) {
+                            continue;
+                        }
                         if sender
                             .send(FeedUpdate::ChatState {
                                 subject: subject.clone(),
@@ -335,7 +386,7 @@ impl PipeHost {
                 notice = notices.recv(), if matches!(selection, FeedSelection::Signals { .. }) => {
                     if notice.is_err() && matches!(notice, Err(RecvError::Closed)) { return; }
                 },
-                changed = store_changes.recv(), if matches!(selection, FeedSelection::ChatStates { .. }) => {
+                changed = store_changes.recv(), if matches!(selection, FeedSelection::ChatStates { .. } | FeedSelection::Signals { .. }) => {
                     if matches!(changed, Err(RecvError::Closed)) { return; }
                 },
             }

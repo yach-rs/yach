@@ -48,6 +48,9 @@ export component MobileApp inherits Window {
     callback cancel();
     callback retry();
     callback open-dashboard();
+    callback back-availability-changed(bool);
+    private property <bool> can-go-back: stack.can-go-back;
+    changed can-go-back => { root.back-availability-changed(root.can-go-back); }
     out property <MobileView> current-view: stack.current-view;
     out property <int> stack-entry-id: stack.entry-id;
     out property <string> current-project-id: stack.current.project-id;
@@ -172,12 +175,29 @@ export component MobileApp inherits Window {
         });
     }
     public function go-back() {
-        stack.go-back();
-        root.restore-view(stack.current-view, stack.current.project-id, stack.current.ticket-id, stack.current.chat-id, stack.current.file-id, stack.current.chat-tab, stack.entry-id);
+        if root.can-go-back {
+            stack.go-back();
+            root.restore-view(stack.current-view, stack.current.project-id, stack.current.ticket-id, stack.current.chat-id, stack.current.file-id, stack.current.chat-tab, stack.entry-id);
+        }
+    }
+    public function enter-workspace() {
+        if !stack.entered {
+            stack.enter();
+            back-scope.focus();
+        }
     }
     background: MobileTheme.canvas;
+    private property <length> content-width: max(0px, root.width - root.safe-area-insets.left - root.safe-area-insets.right);
+    private property <length> content-bottom: root.virtual-keyboard-size.height > 0px && root.virtual-keyboard-position.y > 0px
+        ? min(root.height - root.safe-area-insets.bottom, root.virtual-keyboard-position.y)
+        : root.height - root.safe-area-insets.bottom;
+    private property <length> content-height: max(0px, root.content-bottom - root.safe-area-insets.top);
 
     if !stack.entered: PairingView {
+        x: root.safe-area-insets.left;
+        y: root.safe-area-insets.top;
+        width: root.content-width;
+        height: root.content-height;
         screen: root.screen;
         fill: root.fill;
         scan-error: root.scan-error;
@@ -185,9 +205,13 @@ export component MobileApp inherits Window {
         progress-message: root.progress-message;
         scan => { root.scan(); }
         retry => { root.retry(); }
-        get-started => { stack.enter(); back-scope.focus(); }
+        get-started => { root.enter-workspace(); }
     }
     stack := ViewStack {
+        x: root.safe-area-insets.left;
+        y: root.safe-area-insets.top;
+        width: root.content-width;
+        height: root.content-height;
         visible: self.entered;
         open-dashboard => { root.open-dashboard(); }
         open-project(id) => { root.open-project(id); }
@@ -197,7 +221,7 @@ export component MobileApp inherits Window {
         open-me => { root.open-me(); }
 
         back-scope := FocusScope {
-            key-pressed(event) => { if event.text == Key.Back && stack.entered { root.go-back(); accept } else { reject } }
+            key-pressed(event) => { if event.text == Key.Back && root.can-go-back { root.go-back(); accept } else { reject } }
             if stack.current-view == MobileView.dashboard: DashboardView {
                 avatar: root.dashboard-avatar;
                 status: root.dashboard-status;

@@ -8,6 +8,8 @@ import android.app.NotificationManager;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 public final class YachActivity extends NativeActivity {
     private static final int NOTIFICATION_PERMISSION = 1701;
@@ -17,6 +19,34 @@ public final class YachActivity extends NativeActivity {
     }
 
     private static native void notificationPermissionResult(boolean enabled);
+    private static native void navigateBack();
+
+    private boolean canNavigateBack;
+    private OnBackInvokedCallback backCallback;
+
+    public void setCanNavigateBack(boolean enabled) {
+        runOnUiThread(() -> {
+            if (canNavigateBack == enabled || isDestroyed()) return;
+            canNavigateBack = enabled;
+            if (Build.VERSION.SDK_INT >= 33) {
+                OnBackInvokedDispatcher dispatcher = getOnBackInvokedDispatcher();
+                if (enabled) {
+                    backCallback = YachActivity::navigateBack;
+                    dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
+                } else {
+                    dispatcher.unregisterOnBackInvokedCallback(backCallback);
+                    backCallback = null;
+                }
+            }
+        });
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (canNavigateBack) navigateBack();
+        else super.onBackPressed();
+    }
 
     public void requestNotificationPermission() {
         runOnUiThread(() -> {

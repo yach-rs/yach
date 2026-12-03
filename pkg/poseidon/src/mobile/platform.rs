@@ -5,24 +5,61 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use hades::utils::error::YachError;
-use keyring_core::api::CredentialStore;
 #[cfg(target_os = "android")]
 use jni::{
-    Env, EnvUnowned, JValue, errors::Result as JniResult, jni_sig, jni_str,
+    Env, EnvUnowned, JValue,
+    errors::Result as JniResult,
+    jni_sig, jni_str,
     objects::{JClass, JObject, JString},
-    sys::{JNI_TRUE, jboolean},
+    sys::{JNI_FALSE, JNI_TRUE, jboolean},
     vm::JavaVM,
 };
+use keyring_core::api::CredentialStore;
 #[cfg(target_os = "android")]
 use slint::android::AndroidApp;
 #[cfg(target_os = "android")]
 use {std::sync::Mutex, tokio::sync::oneshot};
+#[cfg(target_os = "android")]
+use uranus::{ComponentHandle, MobileApp};
 
 #[cfg(target_os = "android")]
 pub(crate) type Context = AndroidApp;
 
 #[cfg(target_os = "android")]
 static NOTIFICATION_PERMISSION: Mutex<Option<oneshot::Sender<bool>>> = Mutex::new(None);
+
+#[cfg(target_os = "android")]
+static BACK_VIEW: Mutex<Option<slint::Weak<MobileApp>>> = Mutex::new(None);
+
+#[cfg(target_os = "android")]
+pub(super) fn bind_back_navigation(context: &Context, app: &MobileApp) {
+    if let Ok(mut view) = BACK_VIEW.lock() {
+        *view = Some(app.as_weak());
+    }
+    let context = context.clone();
+    app.on_back_availability_changed(move |enabled| {
+        if let Err(error) = with_activity(&context, |env, activity| {
+            env.call_method(
+                activity,
+                jni_str!("setCanNavigateBack"),
+                jni_sig!("(Z)V"),
+                &[JValue::Bool(if enabled { JNI_TRUE } else { JNI_FALSE })],
+            )?;
+            Ok(())
+        }) {
+            tracing::warn!(%error, "Could not update Android Back handling");
+        }
+    });
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+extern "system" fn Java_me_yach_mobile_YachActivity_navigateBack(_: EnvUnowned<'_>, _: JClass<'_>) {
+    let view = BACK_VIEW.lock().ok().and_then(|view| view.clone());
+    if let Some(view) = view {
+        let _ = view.upgrade_in_event_loop(|app| app.invoke_go_back());
+    }
+}
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
@@ -49,9 +86,16 @@ pub(super) fn request_notification_permission(app: &Context) -> Option<oneshot::
         *pending = Some(reply);
     }
     if with_activity(app, |env, activity| {
-        env.call_method(activity, jni_str!("requestNotificationPermission"), jni_sig!("()V"), &[])?;
+        env.call_method(
+            activity,
+            jni_str!("requestNotificationPermission"),
+            jni_sig!("()V"),
+            &[],
+        )?;
         Ok(())
-    }).is_err() {
+    })
+    .is_err()
+    {
         let _ = NOTIFICATION_PERMISSION.lock().ok()?.take();
         return None;
     }
@@ -60,7 +104,12 @@ pub(super) fn request_notification_permission(app: &Context) -> Option<oneshot::
 
 #[cfg(target_os = "android")]
 pub(super) fn post_notification(
-    app: &Context, channel: &str, channel_name: &str, id: i32, title: &str, body: &str,
+    app: &Context,
+    channel: &str,
+    channel_name: &str,
+    id: i32,
+    title: &str,
+    body: &str,
 ) -> JniResult<bool> {
     with_activity(app, |env, activity| {
         let channel = JString::from_str(env, channel)?;
@@ -71,9 +120,15 @@ pub(super) fn post_notification(
             activity,
             jni_str!("postNotification"),
             jni_sig!("(Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;)Z"),
-            &[JValue::Object(channel.as_ref()), JValue::Object(channel_name.as_ref()), JValue::Int(id),
-              JValue::Object(title.as_ref()), JValue::Object(body.as_ref())],
-        )?.z()
+            &[
+                JValue::Object(channel.as_ref()),
+                JValue::Object(channel_name.as_ref()),
+                JValue::Int(id),
+                JValue::Object(title.as_ref()),
+                JValue::Object(body.as_ref()),
+            ],
+        )?
+        .z()
     })
 }
 

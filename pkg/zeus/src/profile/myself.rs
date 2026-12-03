@@ -893,9 +893,18 @@ fn machine_card(
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(div().min_w_0().truncate().child(section_heading(name.to_owned())))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(section_heading(name.to_owned())),
+                        )
                         .when(local, |head| {
-                            head.child(div().text_color(cx.theme().muted_foreground).child(labels::THIS_MACHINE))
+                            head.child(
+                                div()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(labels::THIS_MACHINE),
+                            )
                         }),
                 ),
         );
@@ -1003,27 +1012,24 @@ fn keys_box(
         );
     } else {
         rows = rows.child(
-            div()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .border_t_1()
-                        .border_color(cx.theme().border)
-                        .py(px(4.0))
-                        .child(key_authority(labels::YOU))
-                        .child(key_wrapping(labels::UNAVAILABLE))
-                        .child(key_actions(
-                            Button::new("myself-rotate-remote-wrapping")
-                                .text()
-                                .label(labels::ROTATE)
-                                .tooltip(labels::WRAPPING_ROTATION_UNAVAILABLE)
-                                .disabled(true),
-                        )),
-                ),
+            div().flex().flex_col().child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .py(px(4.0))
+                    .child(key_authority(labels::YOU))
+                    .child(key_wrapping(labels::UNAVAILABLE))
+                    .child(key_actions(
+                        Button::new("myself-rotate-remote-wrapping")
+                            .text()
+                            .label(labels::ROTATE)
+                            .tooltip(labels::WRAPPING_ROTATION_UNAVAILABLE)
+                            .disabled(true),
+                    )),
+            ),
         );
         if binding.is_some() {
             rows = rows.child(agent_row(labels::CERTIFIED_BY_YOU, cx));
@@ -1045,78 +1051,72 @@ fn key_actions(content: impl IntoElement) -> Div {
 }
 
 fn key_row(index: usize, authority: &'static str, wrapping: String, unlocked: bool, cx: &Context<MyselfPage>) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .border_t_1()
-                .border_color(cx.theme().border)
-                .py(px(4.0))
-                .child(key_authority(
-                    div()
-                        .flex()
-                        .gap(px(4.0))
-                        .child(
-                            Icon::default()
-                                .data(if unlocked { LOCK_OPEN_ICON } else { LOCK_ICON })
-                                .text_color(if unlocked {
-                                    cx.theme().primary
-                                } else {
-                                    cx.theme().muted_foreground
-                                }),
-                        )
-                        .child(div().min_w_0().truncate().child(authority)),
-                ))
-                .child(key_wrapping(wrapping))
-                .child(key_actions(
-                    Button::new(("myself-rotate-wrapping", index))
-                        .text()
-                        .label(labels::ROTATE)
-                        .tooltip(labels::WRAPPING_ROTATION_UNAVAILABLE)
-                        .disabled(true),
-                )),
-        )
+    div().flex().flex_col().child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .py(px(4.0))
+            .child(key_authority(
+                div()
+                    .flex()
+                    .gap(px(4.0))
+                    .child(
+                        Icon::default()
+                            .data(if unlocked { LOCK_OPEN_ICON } else { LOCK_ICON })
+                            .text_color(if unlocked {
+                                cx.theme().primary
+                            } else {
+                                cx.theme().muted_foreground
+                            }),
+                    )
+                    .child(div().min_w_0().truncate().child(authority)),
+            ))
+            .child(key_wrapping(wrapping))
+            .child(key_actions(
+                Button::new(("myself-rotate-wrapping", index))
+                    .text()
+                    .label(labels::ROTATE)
+                    .tooltip(labels::WRAPPING_ROTATION_UNAVAILABLE)
+                    .disabled(true),
+            )),
+    )
 }
 
 fn agent_row(wrapping: &'static str, cx: &Context<MyselfPage>) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .border_t_1()
-                .border_color(cx.theme().border)
-                .py(px(4.0))
-                .child(key_authority(labels::SONYA))
-                .child(key_wrapping(wrapping))
-                .child(key_actions(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(8.0))
-                        .child(
-                            Button::new("myself-revoke-sonya")
-                                .text()
-                                .label(labels::REVOKE)
-                                .tooltip(labels::AGENT_KEY_ACTIONS_UNAVAILABLE)
-                                .disabled(true),
-                        )
-                        .child(
-                            Button::new("myself-rotate-sonya")
-                                .text()
-                                .label(labels::ROTATE)
-                                .tooltip(labels::AGENT_KEY_ACTIONS_UNAVAILABLE)
-                                .disabled(true),
-                        ),
-                )),
-        )
+    div().flex().flex_col().child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .py(px(4.0))
+            .child(key_authority(labels::SONYA))
+            .child(key_wrapping(wrapping))
+            .child(key_actions(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .child(
+                        Button::new("myself-revoke-sonya")
+                            .text()
+                            .label(labels::REVOKE)
+                            .tooltip(labels::AGENT_KEY_ACTIONS_UNAVAILABLE)
+                            .disabled(true),
+                    )
+                    .child(
+                        Button::new("myself-rotate-sonya")
+                            .text()
+                            .label(labels::ROTATE)
+                            .tooltip(labels::AGENT_KEY_ACTIONS_UNAVAILABLE)
+                            .disabled(true),
+                    ),
+            )),
+    )
 }
 
 fn rotation_footer(page: &mut MyselfPage, cx: &mut Context<MyselfPage>) -> Div {

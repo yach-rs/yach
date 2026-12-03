@@ -1,6 +1,9 @@
 //! Starts the phone: boot, pairing, connectivity proof and host selection around Uranus's views.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use std::fs::OpenOptions;
+use std::io::ErrorKind;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -213,12 +216,11 @@ fn proof_event(ui: &Weak<MobileApp>, event: ProofEvent, generation: Arc<AtomicU6
                 app.set_failure_message("".into());
                 set_screen(&app, Screen::WaitingForHost);
             }
-            ProofEvent::AdoptionRequired(_) => {}
+            ProofEvent::AdoptionRequired(_) | ProofEvent::Succeeded => {}
             ProofEvent::WaitingForPipe => {
                 app.set_progress_message(labels::WAITING_PIPE.into());
                 set_screen(&app, Screen::Proof);
             }
-            ProofEvent::Succeeded => set_screen(&app, Screen::Celebration),
             ProofEvent::Failed(error) => {
                 tracing::warn!(?error, "Mobile proof failed");
                 app.set_failure_message(labels::PROOF_FAILED.into());
@@ -226,6 +228,22 @@ fn proof_event(ui: &Weak<MobileApp>, event: ProofEvent, generation: Arc<AtomicU6
             }
         }
     });
+}
+
+/// Claims the phone's one-time celebration independently of the selected host.
+fn claim_celebration(data_dir: &Path) -> bool {
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(data_dir.join("pairing-celebration-shown"))
+    {
+        Ok(_) => true,
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => false,
+        Err(error) => {
+            tracing::warn!(%error, "Could not record mobile pairing celebration");
+            false
+        }
+    }
 }
 
 fn start_proof(
@@ -254,6 +272,7 @@ fn start_proof(
             failure(&ui, labels::PROOF_FAILED);
             return;
         };
+        let mut proved = false;
         proof::prove(&backend, &data_dir, &pipe, |event| {
             if generation.load(Ordering::SeqCst) != current {
                 return;
@@ -262,24 +281,18 @@ fn start_proof(
                 ProofEvent::AdoptionRequired(host) => {
                     let _ = tx.send(Action::ResumeAdoption(host, current));
                 }
+                ProofEvent::Succeeded => proved = true,
                 event => {
-                    if let (ProofEvent::Succeeded, Some(client), Some((selected, host))) = (&event, &client, &selection)
-                    {
-                        let (client, selected, host) = (client.clone(), *selected, host.clone());
-                        tokio::spawn(async move {
-                            client.confirm_proof(selected, &host).await;
-                        });
-                    } else if let Some((selected_generation, host)) = &selection {
+                    if let Some((selected_generation, host)) = &selection {
                         let phase = match &event {
                             ProofEvent::CheckingBus => hermes::ConnectionPhase::CheckingBus,
                             ProofEvent::WaitingForHostConfirmation => hermes::ConnectionPhase::WaitingForHost,
                             ProofEvent::WaitingForPipe => hermes::ConnectionPhase::WaitingForPipe,
-                            ProofEvent::Succeeded => hermes::ConnectionPhase::TransportUnavailable,
                             ProofEvent::Failed(proof::ProofFailure::Unavailable) => {
                                 hermes::ConnectionPhase::TransportUnavailable
                             }
                             ProofEvent::Failed(_) => hermes::ConnectionPhase::Failed,
-                            ProofEvent::AdoptionRequired(_) => unreachable!(),
+                            ProofEvent::AdoptionRequired(_) | ProofEvent::Succeeded => unreachable!(),
                         };
                         if !state.set_connection(*selected_generation, host, phase) {
                             return;
@@ -293,6 +306,32 @@ fn start_proof(
             }
         })
         .await;
+        if !proved || generation.load(Ordering::SeqCst) != current {
+            return;
+        }
+        let connected = match (&client, &selection) {
+            (Some(client), Some((selected, host))) => client.confirm_proof(*selected, host).await,
+            _ => false,
+        };
+        if !connected {
+            if let Some((selected, host)) = &selection {
+                state.set_connection(*selected, host, hermes::ConnectionPhase::TransportUnavailable);
+            }
+            proof_event(&ui, ProofEvent::Failed(proof::ProofFailure::Unavailable), generation, current);
+            return;
+        }
+        if !quiet && generation.load(Ordering::SeqCst) == current {
+            let celebrate = claim_celebration(&data_dir);
+            let _ = ui.upgrade_in_event_loop(move |app| {
+                if generation.load(Ordering::SeqCst) == current {
+                    if celebrate {
+                        set_screen(&app, Screen::Celebration);
+                    } else {
+                        app.invoke_enter_workspace();
+                    }
+                }
+            });
+        }
     });
 }
 

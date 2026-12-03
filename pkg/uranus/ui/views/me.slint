@@ -17,8 +17,7 @@ export enum MeDisplayField { tool-calls, subagents, thinking }
 export enum MeTypography { default, literata, geist, warm, technical }
 export enum MeNotificationGroup { needs-you, tickets, problems }
 
-export struct MeHost { id: string, name: string, fact: string }
-export struct MeBill { image: image, description: string }
+export struct MeHost { id: string, name: string }
 export struct MeNotification { id: string, label: string, group: MeNotificationGroup, enabled: bool }
 export struct MeModel {
     status: LoadStatus,
@@ -28,7 +27,6 @@ export struct MeModel {
     selected-host: string,
     host-state: MeHostState,
     hosts: [MeHost],
-    bills: [MeBill],
     bill-count: string,
     tool-calls: MeDisplayChoice,
     subagents: MeDisplayChoice,
@@ -40,6 +38,15 @@ export struct MeModel {
     events: [MeNotification],
 }
 
+// Phosphor regular icons, rendered as paths so they don't depend on the text font.
+component MeGlyph inherits Path {
+    width: 18px;
+    height: 18px;
+    viewbox-width: 256;
+    viewbox-height: 256;
+    fill: MobileTheme.foreground;
+}
+
 component MeHeading inherits Rectangle {
     in property <string> title;
     in property <string> summary;
@@ -47,16 +54,17 @@ component MeHeading inherits Rectangle {
     in property <color> ink;
     in property <bool> open;
     callback clicked();
-    min-height: MobileTheme.touch-target;
+    height: max(48px, MobileTheme.touch-target);
     background: transparent;
+    accessible-role: button;
+    accessible-label: root.title;
 
     HorizontalLayout {
         spacing: 8px;
 
-        Text {
-            text: root.icon;
-            color: root.ink;
-            vertical-alignment: center;
+        MeGlyph {
+            commands: root.icon;
+            fill: root.ink;
         }
 
         Text {
@@ -64,20 +72,27 @@ component MeHeading inherits Rectangle {
             color: MobileTheme.foreground;
             font-family: MobileTheme.default-heading;
             vertical-alignment: center;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            overflow: elide;
         }
 
-        Text {
-            text: root.open ? "" : root.summary;
-            color: MobileTheme.muted;
+        if !root.open && root.summary != "": Text {
+            text: root.summary;
+            color: MobileTheme.foreground;
+            opacity: 0.78;
+            font-size: 12px;
             font-family: MobileTheme.default-interface;
             horizontal-alignment: right;
             vertical-alignment: center;
+            min-width: 0px;
+            max-width: parent.width * 0.38;
+            overflow: elide;
         }
 
-        Text {
-            text: root.open ? "⌃" : "⌄";
-            color: MobileTheme.muted;
-            vertical-alignment: center;
+        MeGlyph {
+            commands: "M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z";
+            rotation-angle: root.open ? 180deg : 0deg;
         }
     }
 
@@ -99,6 +114,7 @@ component MeDisplayControl inherits VerticalLayout {
     }
 
     HorizontalLayout {
+        spacing: 4px;
         MobileButton {
             label: MobileLabels.me-default;
             style: root.value == MeDisplayChoice.default ? ButtonStyle.filled : ButtonStyle.outlined;
@@ -156,34 +172,53 @@ export component MeView inherits Rectangle {
     private property <bool> notifications-open: false;
     private property <bool> hosts-open: false;
     private property <bool> typography-open: false;
+    private property <string> host-status: root.model.host-state == MeHostState.connected ? MobileLabels.me-connected : root.model.host-state == MeHostState.checking ? MobileLabels.me-checking : root.model.host-state == MeHostState.unreachable ? MobileLabels.me-unreachable : MobileLabels.me-disconnected;
     background: MobileTheme.canvas;
 
     VerticalLayout {
         spacing: 0px;
 
         HorizontalLayout {
-            padding: 12px;
-            spacing: 8px;
+            height: 56px;
+            padding-right: 16px;
+            spacing: 0px;
 
-            MobileButton {
-                label: "‹";
-                style: ButtonStyle.quiet;
-                clicked => { root.back(); }
+            Rectangle {
+                width: 48px;
+                accessible-role: button;
+                accessible-label: MobileLabels.common-back;
+                MeGlyph {
+                    width: 26px;
+                    height: 26px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    commands: "M165.66,202.34a8,8,0,0,1-11.32,11.32l-80-80a8,8,0,0,1,0-11.32l80-80a8,8,0,0,1,11.32,11.32L91.31,128Z";
+                }
+                TouchArea { clicked => { root.back(); } }
             }
 
             Text {
                 text: MobileLabels.me-title;
                 color: MobileTheme.foreground;
                 font-family: MobileTheme.default-heading;
+                font-size: 18px;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
         }
+        Rectangle { height: 1px; background: MobileTheme.edge; }
 
-        ScrollView {
-            VerticalLayout {
-                padding: 16px;
-                spacing: 8px;
+        scroll := ScrollView {
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            content-width: self.visible-width;
+            content-height: body.preferred-height;
+            body := VerticalLayout {
+                width: scroll.visible-width;
+                height: self.preferred-height;
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-bottom: 16px;
+                spacing: 0px;
                 if root.model.status == LoadStatus.loading || root.model.status == LoadStatus.idle: LoadingLine {
                     message: MobileLabels.me-loading;
                 }
@@ -195,14 +230,15 @@ export component MeView inherits Rectangle {
                 MeHeading {
                     title: MobileLabels.me-you;
                     summary: root.model.name;
-                    icon: "♙";
+                    icon: "M230.92,212c-15.23-26.33-38.7-45.21-66.09-54.16a72,72,0,1,0-73.66,0C63.78,166.78,40.31,185.66,25.08,212a8,8,0,1,0,13.85,8c18.84-32.56,52.14-52,89.07-52s70.23,19.44,89.07,52a8,8,0,1,0,13.85-8ZM72,96a56,56,0,1,1,56,56A56.06,56.06,0,0,1,72,96Z";
                     ink: MobileTheme.blue;
                     open: root.you-open;
                     clicked => { root.you-open = !root.you-open; }
                 }
 
                 if root.you-open && root.model.status == LoadStatus.populated: VerticalLayout {
-                    spacing: 8px;
+                    padding-bottom: 12px;
+                    spacing: 10px;
 
                     HorizontalLayout {
                         spacing: 12px;
@@ -210,6 +246,7 @@ export component MeView inherits Rectangle {
                         Rectangle {
                             width: 56px;
                             height: 56px;
+                            clip: true;
                             background: MobileTheme.floating;
                             border-color: MobileTheme.blue;
                             border-width: 1px;
@@ -223,57 +260,47 @@ export component MeView inherits Rectangle {
                             }
 
                             Image {
+                                width: parent.width;
+                                height: parent.height;
                                 source: root.model.avatar;
                                 image-fit: contain;
                             }
                         }
 
                         VerticalLayout {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
                             Text {
                                 text: root.model.name;
                                 color: MobileTheme.foreground;
                                 font-family: MobileTheme.default-heading;
+                                overflow: elide;
                             }
 
                             Text {
                                 text: MobileLabels.me-host + ": " + root.model.selected-host;
-                                color: MobileTheme.muted;
+                                color: MobileTheme.foreground;
+                                opacity: 0.78;
+                                font-size: 12px;
                                 font-family: MobileTheme.default-interface;
+                                overflow: elide;
                             }
 
                             Text {
-                                text: MobileLabels.me-harness + ": " + MobileLabels.me-harness-unavailable;
-                                color: MobileTheme.muted;
+                                text: MobileLabels.me-harness-unavailable;
+                                color: MobileTheme.foreground;
+                                opacity: 0.78;
+                                font-size: 12px;
                                 font-family: MobileTheme.default-interface;
+                                wrap: word-wrap;
                             }
                         }
                     }
 
                     Text {
-                        text: MobileLabels.me-bills;
-                        color: MobileTheme.muted;
+                        text: MobileLabels.me-bills + " · " + root.model.bill-count;
+                        color: MobileTheme.foreground;
                         font-family: MobileTheme.default-interface;
-                    }
-
-                    HorizontalLayout {
-                        spacing: 6px;
-                        for bill in root.model.bills: Image {
-                            source: bill.image;
-                            width: 60px;
-                            height: 75px;
-                            image-fit: contain;
-                            accessible-label: bill.description;
-                        }
-                        Text {
-                            text: root.model.bill-count;
-                            color: MobileTheme.foreground;
-                            font-family: MobileTheme.default-interface;
-                            vertical-alignment: center;
-                        }
-                    }
-
-                    if root.model.bills.length == 0: EmptyLine {
-                        message: MobileLabels.me-no-bills;
                     }
                 }
                 Rectangle {
@@ -283,8 +310,8 @@ export component MeView inherits Rectangle {
 
                 MeHeading {
                     title: MobileLabels.me-machines;
-                    summary: root.model.selected-host + " · " + (root.model.host-state == MeHostState.connected ? MobileLabels.me-connected : root.model.host-state == MeHostState.checking ? MobileLabels.me-checking : root.model.host-state == MeHostState.unreachable ? MobileLabels.me-unreachable : MobileLabels.me-disconnected);
-                    icon: "▣";
+                    summary: root.host-status;
+                    icon: "M208,40H48A24,24,0,0,0,24,64V176a24,24,0,0,0,24,24H208a24,24,0,0,0,24-24V64A24,24,0,0,0,208,40Zm8,136a8,8,0,0,1-8,8H48a8,8,0,0,1-8-8V64a8,8,0,0,1,8-8H208a8,8,0,0,1,8,8Zm-48,48a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,224Z";
                     ink: MobileTheme.cyan;
                     open: root.machines-open;
                     clicked => { root.machines-open = !root.machines-open; }
@@ -292,6 +319,7 @@ export component MeView inherits Rectangle {
 
                 if root.machines-open: VerticalLayout {
                     spacing: 6px;
+                    padding-bottom: 12px;
 
                     HorizontalLayout {
                         spacing: 6px;
@@ -313,7 +341,7 @@ export component MeView inherits Rectangle {
 
                     if root.hosts-open: VerticalLayout {
                         for host in root.model.hosts: MobileButton {
-                            label: host.name + " · " + host.fact;
+                            label: host.name;
                             clicked => { root.hosts-open = false; root.switch-host(host.id); }
                         }
                         if root.model.hosts.length == 0: EmptyLine {
@@ -342,7 +370,7 @@ export component MeView inherits Rectangle {
                 MeHeading {
                     title: MobileLabels.me-chat-view;
                     summary: root.model.tool-calls == MeDisplayChoice.default ? MobileLabels.me-default : root.model.tool-calls == MeDisplayChoice.always-show ? MobileLabels.me-always-show : MobileLabels.me-always-hide;
-                    icon: "▱";
+                    icon: "M216,48H40A16,16,0,0,0,24,64V224a15.84,15.84,0,0,0,9.25,14.5A16.05,16.05,0,0,0,40,240a15.89,15.89,0,0,0,10.25-3.78l.09-.07L83,208H216a16,16,0,0,0,16-16V64A16,16,0,0,0,216,48ZM216,192H80a8,8,0,0,0-5.23,1.95L40,224V64H216Z";
                     ink: MobileTheme.blue;
                     open: root.chat-open;
                     clicked => { root.chat-open = !root.chat-open; }
@@ -350,6 +378,7 @@ export component MeView inherits Rectangle {
 
                 if root.chat-open: VerticalLayout {
                     spacing: 10px;
+                    padding-bottom: 12px;
 
                     MeDisplayControl {
                         title: MobileLabels.me-tool-calls;
@@ -381,7 +410,7 @@ export component MeView inherits Rectangle {
                 MeHeading {
                     title: MobileLabels.me-reading;
                     summary: root.model.typography == MeTypography.default ? MobileTheme.default-name : root.model.typography == MeTypography.literata ? MobileTheme.literata-name : root.model.typography == MeTypography.geist ? MobileTheme.geist-name : root.model.typography == MeTypography.warm ? MobileTheme.warm-name : MobileTheme.technical-name;
-                    icon: "▥";
+                    icon: "M232,48H160a40,40,0,0,0-32,16A40,40,0,0,0,96,48H24a8,8,0,0,0-8,8V200a8,8,0,0,0,8,8H96a24,24,0,0,1,24,24,8,8,0,0,0,16,0,24,24,0,0,1,24-24h72a8,8,0,0,0,8-8V56A8,8,0,0,0,232,48ZM96,192H32V64H96a24,24,0,0,1,24,24V200A39.81,39.81,0,0,0,96,192Zm128,0H160a39.81,39.81,0,0,0-24,8V88a24,24,0,0,1,24-24h64Z";
                     ink: MobileTheme.yellow;
                     open: root.reading-open;
                     clicked => { root.reading-open = !root.reading-open; }
@@ -389,6 +418,7 @@ export component MeView inherits Rectangle {
 
                 if root.reading-open: VerticalLayout {
                     spacing: 8px;
+                    padding-bottom: 12px;
 
                     Text {
                         text: MobileLabels.me-typography;
@@ -465,7 +495,7 @@ export component MeView inherits Rectangle {
                 MeHeading {
                     title: MobileLabels.me-notifications;
                     summary: root.model.notifications ? MobileLabels.me-on : MobileLabels.me-off;
-                    icon: "♧";
+                    icon: "M221.8,175.94C216.25,166.38,208,139.33,208,104a80,80,0,1,0-160,0c0,35.34-8.26,62.38-13.81,71.94A16,16,0,0,0,48,200H88.81a40,40,0,0,0,78.38,0H208a16,16,0,0,0,13.8-24.06ZM128,216a24,24,0,0,1-22.62-16h45.24A24,24,0,0,1,128,216ZM48,184c7.7-13.24,16-43.92,16-80a64,64,0,1,1,128,0c0,36.05,8.28,66.73,16,80Z";
                     ink: MobileTheme.orange;
                     open: root.notifications-open;
                     clicked => { root.notifications-open = !root.notifications-open; }
@@ -473,6 +503,7 @@ export component MeView inherits Rectangle {
 
                 if root.notifications-open: VerticalLayout {
                     spacing: 6px;
+                    padding-bottom: 12px;
 
                     MeEventRow {
                         label: MobileLabels.me-notifications;

@@ -141,6 +141,8 @@ fn run(context: Context) -> Result<(), PlatformError> {
         .build()
         .map_err(|error| PlatformError::Other(error.to_string()))?;
     let app = MobileApp::new()?;
+    #[cfg(target_os = "android")]
+    platform::bind_back_navigation(&context, &app);
     set_screen(&app, Screen::Startup);
     let session = MobileSession::new(context, app.as_weak());
     let shutdown_session = session.clone();

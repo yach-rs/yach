@@ -9,6 +9,7 @@
         <activity
             android:name=".YachActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
+            android:enableOnBackInvokedCallback="true"
             android:exported="true">
             <meta-data
                 android:name="android.app.lib_name"

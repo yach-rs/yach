@@ -50,6 +50,7 @@ export component PairingView inherits Rectangle {
 
             if root.screen == PairingScreen.startup || root.screen == PairingScreen.proof: YakMark {
                 fill: root.fill;
+                indeterminate: root.screen == PairingScreen.proof;
             }
             if root.screen == PairingScreen.startup || root.screen == PairingScreen.proof: PairingLine {
                 text: root.progress-message;

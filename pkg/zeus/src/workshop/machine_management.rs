@@ -9,7 +9,7 @@ use gpui::{
     div, img, px,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName,
+    ActiveTheme as _, Disableable as _, IconName,
     button::ButtonVariants as _,
     input::{Input, InputState},
 };
@@ -47,8 +47,6 @@ use hades::project::{
 use hades::user::BillScene;
 use hades::utils::events::YachBroadcast;
 use {crate::components::Button, crate::components::WindowExt as _, crate::labels::machines as labels};
-
-const MOBILE_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><path fill="currentColor" d="M176 16H80a24 24 0 0 0-24 24v176a24 24 0 0 0 24 24h96a24 24 0 0 0 24-24V40a24 24 0 0 0-24-24Zm8 200a8 8 0 0 1-8 8H80a8 8 0 0 1-8-8V40a8 8 0 0 1 8-8h96a8 8 0 0 1 8 8Zm-44-20a12 12 0 1 1-12-12 12 12 0 0 1 12 12Z"/></svg>"#;
 
 enum PairState {
     Idle,
@@ -751,16 +749,6 @@ impl MachinesView {
                         .on_click(
                             cx.listener(|this, _, window, cx| this.open_pairing(labels::PAIR, false, window, cx)),
                         ),
-                )
-                .child(
-                    Button::new("settings-machines-pair-mobile")
-                        .outline()
-                        .icon(Icon::default().data(MOBILE_ICON))
-                        .label(labels::PAIR_MOBILE)
-                        .disabled(busy || !self.invite_allowed)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_pairing(labels::PAIR_MOBILE, false, window, cx)
-                        })),
                 )
                 .child(
                     Button::new("settings-machines-accept")

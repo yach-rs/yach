@@ -13,6 +13,7 @@ export struct ViewOrigin {
 
 export component ViewStack inherits Rectangle {
     out property <bool> entered: false;
+    out property <bool> can-go-back: root.entered && root.origins.length > 0;
     out property <MobileView> current-view: root.current.view;
     out property <int> entry-id: 0;
     in-out property <ViewOrigin> current;
@@ -27,7 +28,7 @@ export component ViewStack inherits Rectangle {
     callback open-file(string, string);
     callback open-me();
 
-    // Called only by the celebration's Get Started action.
+    // Enter after successful connection or from the first pairing celebration.
     public function enter() {
         root.origins = [];
         root.origin-ids = [];
@@ -65,7 +66,7 @@ export component ViewStack inherits Rectangle {
     // Both the header arrow and system back call this function. Returning
     // restores the held view without issuing a new open request.
     public function go-back() {
-        if (root.entered && root.origins.length > 0) {
+        if root.can-go-back {
             root.current = root.origins[root.origins.length - 1];
             root.entry-id = root.origin-ids[root.origin-ids.length - 1];
             root.origins.remove(root.origins.length - 1);

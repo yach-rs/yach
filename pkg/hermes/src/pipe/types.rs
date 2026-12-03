@@ -19,7 +19,7 @@ use hades::reviews::{Review, ReviewSchemaId};
 use hades::ticket::{BuildRun, Ticket, TicketId};
 use hades::utils::events::YachBroadcast;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use thiserror::{Error as ThisError};
+use thiserror::Error as ThisError;
 use uuid::Uuid;
 
 use crate::discuss::QueuedAttachment;

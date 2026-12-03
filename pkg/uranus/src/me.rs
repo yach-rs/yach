@@ -99,11 +99,14 @@ fn notification_label(app: &MobileApp, id: &str) -> slint::SharedString {
 pub(crate) struct Me {
     pub(crate) preferences: Preferences,
     hosts: Rc<VecModel<crate::MeHost>>,
-    bills: Rc<VecModel<crate::MeBill>>,
     events: Rc<VecModel<crate::MeNotification>>,
 }
 
 impl Me {
+    fn host_label(id: &str) -> &str {
+        id.get(..12).unwrap_or(id)
+    }
+
     /// `hosts` are the machines this phone may select; the user shown is the selected host's.
     pub(crate) fn model(
         &self,
@@ -128,20 +131,16 @@ impl Me {
         }
         let avatar = store.and_then(Store::avatar).and_then(Result::ok);
         view.avatar = avatar.and_then(|avatar| image(&avatar)).unwrap_or_default();
-        self.bills.set_vec(
-            user.iter()
-                .flat_map(|user| &user.bills)
-                .map(|bill| crate::MeBill {
-                    description: bill.reason.clone().into(),
-                    ..Default::default()
-                })
-                .collect::<Vec<_>>(),
-        );
-        view.bills = ModelRc::from(self.bills.clone());
         view.selected_host = snapshot
             .selected_host
             .as_ref()
-            .map(|host| host.id.to_string())
+            .map(|host| {
+                if host.display_name == host.id.to_string() {
+                    Self::host_label(&host.display_name).to_owned()
+                } else {
+                    host.display_name.clone()
+                }
+            })
             .unwrap_or_default()
             .into();
         view.host_state = match snapshot.connection {
@@ -157,8 +156,7 @@ impl Me {
                 .iter()
                 .map(|host| crate::MeHost {
                     id: host.into(),
-                    name: host.into(),
-                    ..Default::default()
+                    name: Self::host_label(host).into(),
                 })
                 .collect::<Vec<_>>(),
         );

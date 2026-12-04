@@ -264,7 +264,12 @@ impl Interaction {
     pub fn bind(&self, app: &MobileApp, platform: Platform) {
         self.follow_state(app);
         app.on_dashboard_refresh(move || (platform.reconnect_host)());
-        self.bind_me(app, platform.refresh_facts, platform.notifications, platform.save_chat_viewing);
+        self.bind_me(
+            app,
+            platform.refresh_facts,
+            platform.notifications,
+            platform.save_chat_viewing,
+        );
         self.bind_navigation(app);
         self.bind_project(app);
         self.bind_ticket(app);
@@ -386,6 +391,7 @@ impl Interaction {
                         screens.hosts = hosts;
                         screens.show(&app, snapshot, client);
                     });
+                    Self::advance_chat_approval(&app);
                 });
                 if shown.is_err() || updates.changed().await.is_err() {
                     break;

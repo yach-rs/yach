@@ -173,7 +173,7 @@ pub(crate) fn language(path: &str) -> &'static str {
         "sh" => "bash",
         "yml" | "yaml" => "yaml",
         "toml" => "toml",
-        "json" => "json",
+        "json" | "jsonc" => "json",
         "sql" => "sql",
         "java" => "java",
         "go" => "go",
@@ -218,7 +218,8 @@ fn register_file_grammars() {
             [(int_value) (float_value) (length_value) (duration_value)] @number
             [(builtin_type_identifier) (user_type_identifier)] @type
             (property_visibility) @keyword.modifier
-            ["import" "export" "component" "inherits" "property" "callback" "global"
+            (export) @keyword
+            ["import" "component" "inherits" "property" "callback" "global"
              "struct" "enum" "function" "if" "else" "for" "in" "animate" "states"] @keyword
             "#,
             "",

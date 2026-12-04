@@ -13,7 +13,7 @@ pub use corv::{
 };
 pub use discuss::{
     DiscussBridge, PendingTurnQueue, QueueEvent, QueueOutcome, QueuedAttachment, SessionIssue, SessionPhase,
-    SessionRevision, SessionSnapshot, SnapshotRef, is_accepted_turn,
+    SessionRevision, SessionSnapshot, SnapshotRef, is_accepted_turn, split_session_message,
 };
 pub use errors::BridgeError;
 pub use errors::PipeError;

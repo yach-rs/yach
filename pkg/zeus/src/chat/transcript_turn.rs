@@ -9,6 +9,7 @@ use gpui::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _};
+use hermes::split_session_message;
 
 use {
     crate::application::theme::code_text,
@@ -55,20 +56,6 @@ fn session_message(turn: &Turn) -> Option<(&str, Option<&str>, &str)> {
         return None;
     };
     split_session_message(text)
-}
-
-fn split_session_message(text: &str) -> Option<(&str, Option<&str>, &str)> {
-    let (header, body) = text.strip_prefix("[Message from ")?.split_once('\n')?;
-    let (agent, source) = header.strip_suffix(']')?.split_once(" · ")?;
-    if agent.trim().is_empty() {
-        return None;
-    }
-    let ticket = if source == "project Sonya" {
-        None
-    } else {
-        Some(source.strip_prefix("ticket \"")?.strip_suffix('"')?)
-    };
-    Some((agent, ticket, body))
 }
 
 impl TranscriptView<'_> {

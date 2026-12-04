@@ -6,7 +6,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use hades::documents::TicketBundleRetrievedOutput;
-use hades::ticket::{SequenceDefinition, TicketDetail, TicketId};
+use hades::gate::{DecisionKind, VoteDecision};
+use hades::ticket::{SequenceDefinition, TicketDetail, TicketId, TicketState};
 use hermes::{Call, PipeClient, Scope, Store, TicketAction};
 use slint::{ComponentHandle, ModelRc, VecModel, Weak};
 
@@ -149,6 +150,65 @@ fn ranked_actions(app: &MobileApp, actions: &[TicketAction], connected: bool) ->
         .collect()
 }
 
+fn stage_actions(app: &MobileApp, detail: &TicketDetail, number: u32, connected: bool) -> Vec<crate::TicketAction> {
+    let mut actions = ranked_actions(app, &actions(detail, number), connected);
+    let ticket = &detail.view.ticket;
+    let Some(entry) = ticket
+        .entries
+        .iter()
+        .find(|entry| entry.stage_number == number)
+    else {
+        return actions;
+    };
+    if detail.archived
+        || ticket.state != TicketState::Active
+        || number != ticket.current_stage
+        || !matches!(entry.definition, SequenceDefinition::Stage { .. })
+    {
+        return actions;
+    }
+    let labels = app.global::<crate::MobileLabels>();
+    if hermes::approvable(detail)
+        && !actions
+            .iter()
+            .any(|action| action.kind == TicketActionKind::Approve)
+    {
+        let at = actions
+            .iter()
+            .take_while(|action| action.kind == TicketActionKind::ApproveSetup)
+            .count();
+        actions.insert(
+            at,
+            crate::TicketAction {
+                kind: TicketActionKind::Approve,
+                label: labels.get_ticket_approve(),
+                enabled: connected,
+                reason: eligibility_reason(app, &Eligibility::Eligible, connected),
+                filled: connected && at == 0,
+            },
+        );
+    }
+    for (kind, label, offered) in [
+        (
+            TicketActionKind::VoteNo,
+            labels.get_ticket_gate_vote_no(),
+            entry.execution_id.is_some(),
+        ),
+        (TicketActionKind::OverrideGate, labels.get_ticket_gate_override(), true),
+    ] {
+        if offered {
+            actions.push(crate::TicketAction {
+                kind,
+                label,
+                enabled: connected,
+                reason: eligibility_reason(app, &Eligibility::Eligible, connected),
+                filled: false,
+            });
+        }
+    }
+    actions
+}
+
 /// The Ticket screen's open ticket and retained row models.
 #[derive(Default)]
 pub(crate) struct Ticket {
@@ -224,7 +284,11 @@ impl Ticket {
         self.menu.set_vec(if listed {
             Vec::new()
         } else {
-            ranked_actions(app, &hermes::ticket_actions(&detail.view), connected)
+            if selected == ticket.current_stage {
+                stage_actions(app, &detail, selected, connected)
+            } else {
+                ranked_actions(app, &hermes::ticket_actions(&detail.view), connected)
+            }
         });
         model.status = crate::LoadStatus::Populated;
         if let Some(store) = store {
@@ -273,8 +337,38 @@ impl Ticket {
         stage.actions = cached(
             &self.actions,
             &key("actions"),
-            ranked_actions(app, &actions(detail, number), connected),
+            stage_actions(app, detail, number, connected),
         );
+        let labels = app.global::<crate::MobileLabels>();
+        let decisions = detail
+            .view
+            .ticket
+            .entries
+            .iter()
+            .position(|entry| entry.stage_number == number)
+            .and_then(|index| detail.view.gates.get(index))
+            .and_then(Option::as_ref);
+        stage.gate_decisions = ModelRc::new(VecModel::from(
+            decisions
+                .into_iter()
+                .flat_map(|gate| {
+                    let decisions = gate.history.iter().map(|decision| match decision.kind {
+                        DecisionKind::Approval => labels.get_ticket_gate_approved(),
+                        DecisionKind::Decline => labels.get_ticket_gate_refused(),
+                        DecisionKind::Override => labels.get_ticket_gate_overridden(),
+                    });
+                    let votes = gate
+                        .progress
+                        .iter()
+                        .flat_map(|progress| &progress.votes)
+                        .map(|vote| match vote.decision {
+                            VoteDecision::Yes => labels.get_ticket_gate_approved(),
+                            VoteDecision::No => labels.get_ticket_gate_refused(),
+                        });
+                    decisions.chain(votes)
+                })
+                .collect::<Vec<_>>(),
+        ));
         let tasks = store::stage_tasks(id, number);
         let held = tasks.held(store);
         stage.tasks_status = load_status(&read_status(&held, tasks.failed(store)));
@@ -549,7 +643,7 @@ impl Interaction {
                     );
                 }
             }
-            TicketActionKind::Approve if offered.contains(&TicketAction::Approve) => {
+            TicketActionKind::Approve => {
                 if let Some(target) = hermes::approval(&detail) {
                     self.ticket_act(app, |client, _| async move {
                         let call = Call::ApproveStage {
@@ -559,6 +653,31 @@ impl Interaction {
                             destination_override: None,
                             prepared_message_edit: None,
                         };
+                        call_status(client.request(call).await.map(|_| ()))
+                    });
+                }
+            }
+            TicketActionKind::VoteNo | TicketActionKind::OverrideGate if stage == detail.view.ticket.current_stage => {
+                let call = match kind {
+                    TicketActionKind::VoteNo => detail
+                        .view
+                        .ticket
+                        .entries
+                        .iter()
+                        .find(|entry| entry.stage_number == stage)
+                        .and_then(|entry| entry.execution_id)
+                        .map(|execution_id| Call::VoteNo {
+                            ticket_id: detail.view.ticket.id.clone(),
+                            stage_number: stage,
+                            execution_id,
+                        }),
+                    _ => Some(Call::OverrideGate {
+                        ticket_id: detail.view.ticket.id.clone(),
+                        stage_number: stage,
+                    }),
+                };
+                if let Some(call) = call {
+                    self.ticket_act(app, |client, _| async move {
                         call_status(client.request(call).await.map(|_| ()))
                     });
                 }

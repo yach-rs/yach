@@ -21,7 +21,7 @@ use crate::chat_questions::{decision, request_id};
 use crate::chat_transcript::{LiveTurns, Part, Role, Status, Turn, TurnId, saved_turn};
 use crate::common::{
     Eligibility, HostStatus, Nested, Rows, cached, chat_mark, eligibility_reason, eligible, load_status, relative_time,
-    stage_line,
+    stage_line, status_reason,
 };
 use crate::me::Preferences;
 use crate::store;
@@ -47,6 +47,8 @@ pub(crate) struct OpenChat {
     pub(crate) earlier_cursor: Option<Option<DiscussTranscriptCursor>>,
     pub(crate) staged: Vec<StagedImage>,
     pub(crate) sending: bool,
+    pub(crate) approving: bool,
+    pub(crate) approved: Option<hermes::Approval>,
     /// The draft last submitted and not yet accepted: its text, staged images and identity.
     pub(crate) submission: Option<(String, Vec<String>, Uuid)>,
     /// How the last action on the conversation, and on its tabs, went.
@@ -81,6 +83,8 @@ impl OpenChat {
             earlier_cursor: None,
             staged: Vec::new(),
             sending: false,
+            approving: false,
+            approved: None,
             submission: None,
             outcome: HostStatus::Idle,
             page_outcome: HostStatus::Idle,
@@ -150,29 +154,43 @@ fn turn_row(app: &MobileApp, turn: &Turn, connected: bool, agent: &str, cache: &
         })
         .collect::<Vec<_>>()
         .join("\n");
-    static MARKER: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\A§\d+§[ \t]+").expect("valid chat marker pattern"));
+    static MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A§\d+§[ \t]+").expect("valid chat marker pattern"));
+    let relay = match (turn.role, turn.parts.first()) {
+        (Role::User, Some(Part::Text(first))) if hermes::split_session_message(first).is_some() => {
+            hermes::split_session_message(&text)
+        }
+        _ => None,
+    };
     let text = if turn.role == Role::Assistant {
         MARKER.replace(&text, "")
     } else {
-        text.as_str().into()
+        relay.map_or(text.as_str(), |(_, _, body)| body).into()
     };
     let theme = app.global::<crate::MobileTheme>();
     let colors = [theme.get_warning(), theme.get_highlight_string()];
     let entry = cache.entry(turn.id.clone()).or_default();
     if entry.0.as_str() != text.as_ref() || entry.1 != colors {
-        *entry = (text.to_string(), colors, ModelRc::new(VecModel::from(chat_markdown(&text, colors[0], colors[1]))));
+        *entry = (
+            text.to_string(),
+            colors,
+            ModelRc::new(VecModel::from(chat_markdown(&text, colors[0], colors[1]))),
+        );
     }
     let markdown = entry.2.clone();
     crate::ChatTurn {
         id: turn.id.key().into(),
         kind: match turn.role {
+            Role::User if relay.is_some() => crate::ChatTurnKind::Peer,
             Role::User => crate::ChatTurnKind::User,
             Role::Assistant => crate::ChatTurnKind::Agent,
             Role::Other => crate::ChatTurnKind::Thinking,
         },
         author: match turn.role {
-            Role::User => labels.get_chat_you(),
+            Role::User => match relay {
+                Some((sender, Some(ticket), _)) => [sender, " · ", ticket].concat().into(),
+                Some((_, None, _)) => labels.get_chat_project_sonya_sender(),
+                None => labels.get_chat_you(),
+            },
             Role::Assistant if !agent.is_empty() => agent.into(),
             _ => labels.get_chat_agent(),
         },
@@ -187,7 +205,7 @@ fn turn_row(app: &MobileApp, turn: &Turn, connected: bool, agent: &str, cache: &
         },
         markdown,
         copy_text: text.as_ref().into(),
-        can_save: connected && turn.prompt_text().is_some(),
+        can_save: connected && relay.is_none() && turn.prompt_text().is_some(),
         active: turn.status == Status::Streaming,
         status: match &turn.status {
             Status::Stopped(message) | Status::Failed(message) => message.clone().into(),
@@ -199,18 +217,29 @@ fn turn_row(app: &MobileApp, turn: &Turn, connected: bool, agent: &str, cache: &
 
 /// Preserve Markdown blocks so the transcript can space prose and highlight fenced code separately.
 fn chat_markdown(source: &str, strong: slint::Color, code: slint::Color) -> Vec<crate::ChatMarkdownBlock> {
-    let Ok(Node::Root(root)) = to_mdast(source, &ParseOptions::default()) else {
+    let Ok(Node::Root(root)) = to_mdast(source, &ParseOptions::gfm()) else {
         return Vec::new();
     };
     let slice = |node: &Node| {
         let position = node.position()?;
         source.get(position.start.offset..position.end.offset)
     };
-    let definitions = root.children.iter().filter(|node| matches!(node, Node::Definition(_)))
-        .filter_map(slice).collect::<Vec<_>>().join("\n");
+    let definitions = root
+        .children
+        .iter()
+        .filter(|node| matches!(node, Node::Definition(_)))
+        .filter_map(slice)
+        .collect::<Vec<_>>()
+        .join("\n");
     let palette = [strong, code].map(|color| {
         let mut tag = String::new();
-        let _ = write!(tag, "<font color='#{:02x}{:02x}{:02x}'>", color.red(), color.green(), color.blue());
+        let _ = write!(
+            tag,
+            "<font color='#{:02x}{:02x}{:02x}'>",
+            color.red(),
+            color.green(),
+            color.blue()
+        );
         tag
     });
     let styled = |node: &Node| {
@@ -228,15 +257,56 @@ fn chat_markdown(source: &str, strong: slint::Color, code: slint::Color) -> Vec<
         let markdown = [part, "\n\n", &definitions].concat();
         StyledText::from_markdown(&markdown).unwrap_or_else(|_| StyledText::from_plain_text(part))
     };
-    let children_text = |nodes: &[Node]| nodes.iter().filter_map(styled).collect::<Vec<_>>().join("\n\n");
+    let children_text = |nodes: &[Node]| {
+        nodes
+            .iter()
+            .filter_map(styled)
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    };
     let mut blocks = Vec::new();
     for node in &root.children {
         match node {
             Node::Definition(_) => {}
             Node::Code(code) => blocks.push(chat_code(code)),
+            Node::Table(table) => {
+                let rows: Vec<_> = table
+                    .children
+                    .iter()
+                    .filter_map(|node| {
+                        let Node::TableRow(row) = node else { return None };
+                        let cells: Vec<_> = (0..table.align.len())
+                            .map(|index| {
+                                let text = match row.children.get(index) {
+                                    Some(Node::TableCell(cell)) => {
+                                        cell.children.iter().filter_map(styled).collect::<String>()
+                                    }
+                                    _ => String::new(),
+                                };
+                                prose(&text)
+                            })
+                            .collect();
+                        Some(crate::ChatTableRow {
+                            cells: ModelRc::new(VecModel::from(cells)),
+                        })
+                    })
+                    .collect();
+                blocks.push(crate::ChatMarkdownBlock {
+                    table: ModelRc::new(VecModel::from(rows)),
+                    ..Default::default()
+                });
+            }
             Node::Heading(heading) => {
-                let part = heading.children.iter().filter_map(styled).collect::<String>();
-                blocks.push(crate::ChatMarkdownBlock { heading: i32::from(heading.depth), prose: prose(&part), ..Default::default() });
+                let part = heading
+                    .children
+                    .iter()
+                    .filter_map(styled)
+                    .collect::<String>();
+                blocks.push(crate::ChatMarkdownBlock {
+                    heading: i32::from(heading.depth),
+                    prose: prose(&part),
+                    ..Default::default()
+                });
             }
             Node::Blockquote(quote) => blocks.push(crate::ChatMarkdownBlock {
                 quote: true,
@@ -247,15 +317,26 @@ fn chat_markdown(source: &str, strong: slint::Color, code: slint::Color) -> Vec<
                 for (index, item) in list.children.iter().enumerate() {
                     let Node::ListItem(item) = item else { continue };
                     blocks.push(crate::ChatMarkdownBlock {
-                        marker: if list.ordered { [ (list.start.unwrap_or(1) as usize + index).to_string(), ".".to_owned() ].concat().into() } else { "•".into() },
+                        marker: if list.ordered {
+                            [(list.start.unwrap_or(1) as usize + index).to_string(), ".".to_owned()]
+                                .concat()
+                                .into()
+                        } else {
+                            "•".into()
+                        },
                         prose: prose(&children_text(&item.children)),
                         ..Default::default()
                     });
                 }
             }
-            _ => if let Some(part) = styled(node) {
-                blocks.push(crate::ChatMarkdownBlock { prose: prose(&part), ..Default::default() });
-            },
+            _ => {
+                if let Some(part) = styled(node) {
+                    blocks.push(crate::ChatMarkdownBlock {
+                        prose: prose(&part),
+                        ..Default::default()
+                    });
+                }
+            }
         }
     }
     blocks
@@ -290,17 +371,34 @@ fn chat_code(code: &markdown::mdast::Code) -> crate::ChatMarkdownBlock {
     };
     let name = ["snippet.", extension].concat();
     let lines = match crate::file_highlight::highlight(&name, &code.value) {
-        Ok(lines) => lines.into_iter().map(|line| {
-            let spans: Vec<_> = line.spans.iter().map(|span| crate::FileSpan {
-                text: line.text[span.start..span.end].into(),
-                highlight: crate::file::highlight_class(span.class),
-            }).collect();
-            crate::FileLine { spans: ModelRc::new(VecModel::from(spans)), ..Default::default() }
-        }).collect::<Vec<_>>(),
-        Err(_) => code.value.split('\n').map(|line| crate::FileLine {
-            spans: ModelRc::new(VecModel::from(vec![crate::FileSpan { text: line.into(), ..Default::default() }])),
-            ..Default::default()
-        }).collect(),
+        Ok(lines) => lines
+            .into_iter()
+            .map(|line| {
+                let spans: Vec<_> = line
+                    .spans
+                    .iter()
+                    .map(|span| crate::FileSpan {
+                        text: line.text[span.start..span.end].into(),
+                        highlight: crate::file::highlight_class(span.class),
+                    })
+                    .collect();
+                crate::FileLine {
+                    spans: ModelRc::new(VecModel::from(spans)),
+                    ..Default::default()
+                }
+            })
+            .collect::<Vec<_>>(),
+        Err(_) => code
+            .value
+            .split('\n')
+            .map(|line| crate::FileLine {
+                spans: ModelRc::new(VecModel::from(vec![crate::FileSpan {
+                    text: line.into(),
+                    ..Default::default()
+                }])),
+                ..Default::default()
+            })
+            .collect(),
     };
     crate::ChatMarkdownBlock {
         code: true,
@@ -365,23 +463,29 @@ fn tool_details(detail: Option<&str>) -> crate::ChatToolLine {
         Some(text) => text.to_owned(),
         None => serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string()),
     };
-    let content = fields.get("content").and_then(serde_json::Value::as_array).map(|items| {
-        items
-            .iter()
-            .map(|item| match serde_json::from_value::<ToolCallContent>(item.clone()) {
-                Ok(ToolCallContent::Content(block)) => match block.content {
-                    ContentBlock::Text(content) => content.text,
+    let content = fields
+        .get("content")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| match serde_json::from_value::<ToolCallContent>(item.clone()) {
+                    Ok(ToolCallContent::Content(block)) => match block.content {
+                        ContentBlock::Text(content) => content.text,
+                        _ => text(item),
+                    },
                     _ => text(item),
-                },
-                _ => text(item),
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n")
-    });
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        });
     crate::ChatToolLine {
         input: fields.get("rawInput").map(text).unwrap_or_default().into(),
         output: fields.get("rawOutput").map(text).unwrap_or_default().into(),
-        content: content.or_else(|| fields.get("content").map(text)).unwrap_or_default().into(),
+        content: content
+            .or_else(|| fields.get("content").map(text))
+            .unwrap_or_default()
+            .into(),
         ..Default::default()
     }
 }
@@ -517,15 +621,25 @@ impl Chat {
             model: pickers
                 .option(ChatPickerKind::Model)
                 .map(|option| {
-                    option.options.iter().find(|choice| choice.value == option.value)
+                    option
+                        .options
+                        .iter()
+                        .find(|choice| choice.value == option.value)
                         .map_or(option.value.as_str(), |choice| choice.label.as_str())
                 })
                 .unwrap_or_default()
                 .into(),
-            effort: pickers.effort().map(|option| {
-                option.options.iter().find(|choice| choice.value == option.value)
-                    .map_or(option.value.as_str(), |choice| choice.label.as_str())
-            }).unwrap_or_default().into(),
+            effort: pickers
+                .effort()
+                .map(|option| {
+                    option
+                        .options
+                        .iter()
+                        .find(|choice| choice.value == option.value)
+                        .map_or(option.value.as_str(), |choice| choice.label.as_str())
+                })
+                .unwrap_or_default()
+                .into(),
             picker_status: match &pickers.options {
                 Some(_) => crate::LoadStatus::Populated,
                 None if store.is_some_and(|store| store::config_options(session).failed(store)) => {
@@ -557,12 +671,17 @@ impl Chat {
             agent_enabled: enabled,
             model_enabled: enabled && pickers.option(ChatPickerKind::Model).is_some(),
             command_enabled: enabled,
-            effort_enabled: enabled && pickers.effort().is_some_and(|option| !option.options.is_empty()),
+            effort_enabled: enabled
+                && pickers
+                    .effort()
+                    .is_some_and(|option| !option.options.is_empty()),
             cancel_enabled: connected && running,
             rename_enabled: connected,
             reset_enabled: connected,
             remove_enabled: connected,
             action_status: load_status(&open.outcome),
+            action_error: app.global::<crate::MobileLabels>().get_common_error(),
+            action_reason: status_reason(&open.outcome).1,
             ..Default::default()
         };
         if let Some((ticket, stage)) = store.and_then(|store| open.ticket_stage(store))
@@ -580,7 +699,10 @@ impl Chat {
                 stage_line(&held.view, stage),
             );
             view.approve_visible = true;
-            view.approve_enabled = eligible(&approve, connected);
+            view.approve_enabled = eligible(&approve, connected)
+                && !open.approving
+                && open.approved.is_none()
+                && !matches!(open.outcome, HostStatus::OutcomeUnknown);
             view.approve_reason = eligibility_reason(app, &approve, connected);
         }
         let steps = &open.steps;
@@ -683,20 +805,22 @@ impl Chat {
                 })
                 .collect::<Vec<_>>()
         };
-        if self.picker_kind == ChatPickerKind::Command && let Some(Ok(responses)) = responses {
+        if self.picker_kind == ChatPickerKind::Command
+            && let Some(Ok(responses)) = responses
+        {
             choices.extend(responses.iter().filter_map(|response| {
                 let detail = response.description.as_deref().unwrap_or_default();
                 (response.name.to_lowercase().contains(search)
                     || detail.to_lowercase().contains(search)
                     || response.message.to_lowercase().contains(search))
-                    .then(|| crate::ChatChoice {
-                        id: response.id.to_string().into(),
-                        label: response.name.as_str().into(),
-                        detail: detail.into(),
-                        draft: response.message.as_str().into(),
-                        enabled: connected,
-                        ..Default::default()
-                    })
+                .then(|| crate::ChatChoice {
+                    id: response.id.to_string().into(),
+                    label: response.name.as_str().into(),
+                    detail: detail.into(),
+                    draft: response.message.as_str().into(),
+                    enabled: connected,
+                    ..Default::default()
+                })
             }));
         }
         self.picker_items.set_vec(choices);
@@ -706,33 +830,48 @@ impl Chat {
 }
 
 fn mention_choices(recipients: &[hermes::MessageRecipient], query: &str, enabled: bool) -> Vec<crate::ChatChoice> {
-    let mut matches: Vec<_> = recipients.iter().filter_map(|recipient| {
-        let rank = [&recipient.label, &recipient.identifier].into_iter().filter_map(|key| {
-            let key = key.to_lowercase();
-            if key == query { Some(0) }
-            else if key.starts_with(query) { Some(1) }
-            else if key.contains(query) { Some(2) }
-            else {
-                let mut chars = key.chars();
-                query.chars().all(|wanted| chars.by_ref().any(|ch| ch == wanted)).then_some(3)
-            }
-        }).min()?;
-        Some((rank, recipient))
-    }).collect();
+    let mut matches: Vec<_> = recipients
+        .iter()
+        .filter_map(|recipient| {
+            let rank = [&recipient.label, &recipient.identifier]
+                .into_iter()
+                .filter_map(|key| {
+                    let key = key.to_lowercase();
+                    if key == query {
+                        Some(0)
+                    } else if key.starts_with(query) {
+                        Some(1)
+                    } else if key.contains(query) {
+                        Some(2)
+                    } else {
+                        let mut chars = key.chars();
+                        query
+                            .chars()
+                            .all(|wanted| chars.by_ref().any(|ch| ch == wanted))
+                            .then_some(3)
+                    }
+                })
+                .min()?;
+            Some((rank, recipient))
+        })
+        .collect();
     matches.sort_by_key(|(rank, _)| *rank);
-    matches.into_iter().map(|(_, recipient)| {
-        let draft = match &recipient.address {
-            hermes::MessageRecipientAddress::ProjectSonya => "@Sonya [destination=ProjectSonya]".to_owned(),
-            hermes::MessageRecipientAddress::Ticket { ticket_id } => {
-                ["@", recipient.label.as_str(), " [ticketId=", ticket_id.as_str(), "]"].concat()
+    matches
+        .into_iter()
+        .map(|(_, recipient)| {
+            let draft = match &recipient.address {
+                hermes::MessageRecipientAddress::ProjectSonya => "@Sonya [destination=ProjectSonya]".to_owned(),
+                hermes::MessageRecipientAddress::Ticket { ticket_id } => {
+                    ["@", recipient.label.as_str(), " [ticketId=", ticket_id.as_str(), "]"].concat()
+                }
+            };
+            crate::ChatChoice {
+                id: recipient.identifier.as_str().into(),
+                label: recipient.label.as_str().into(),
+                draft: draft.into(),
+                enabled,
+                ..Default::default()
             }
-        };
-        crate::ChatChoice {
-            id: recipient.identifier.as_str().into(),
-            label: recipient.label.as_str().into(),
-            draft: draft.into(),
-            enabled,
-            ..Default::default()
-        }
-    }).collect()
+        })
+        .collect()
 }

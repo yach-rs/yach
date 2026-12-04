@@ -1,4 +1,11 @@
-import { UButton, UCheckbox, UInput, UInteractiveBase, USwitch, UText } from "../../vendor/sleek-ui/widgets.slint";
+import {
+    UButton,
+    UCheckbox,
+    UInput,
+    UInteractiveBase,
+    USwitch,
+    UText,
+} from "../../vendor/sleek-ui/widgets.slint";
 import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
 import { MobileIconButton, MobileIcons } from "../components/buttons.slint";
@@ -6,7 +13,15 @@ import { DecisionCard } from "../components/sheets.slint";
 
 export enum ChatFieldKind { text, single-choice, multi-choice, boolean, number }
 
-export struct ChatChoice { id: string, option-id: string, label: string, detail: string, primary: bool, enabled: bool, draft: string }
+export struct ChatChoice {
+    id: string,
+    option-id: string,
+    label: string,
+    detail: string,
+    primary: bool,
+    enabled: bool,
+    draft: string
+}
 export struct ChatDecision {
     id: string,
     step-index: int,
@@ -96,6 +111,7 @@ export component RequestCard inherits DecisionCard {
             border-radius: 4px;
             border-width: self.has-tab-focus ? 2px : 1px;
             border-color: self.chosen || self.has-tab-focus ? MobileTheme.blue : MobileTheme.edge;
+
             option-content := HorizontalLayout {
                 padding: 10px;
                 spacing: 8px;
@@ -116,15 +132,18 @@ export component RequestCard inherits DecisionCard {
                         background: MobileTheme.blue;
                     }
                 }
+
                 VerticalLayout {
                     min-width: 0px;
                     horizontal-stretch: 1;
                     spacing: 3px;
+
                     UText {
                         text: option.label;
                         color: choice.enabled ? MobileTheme.foreground : MobileTheme.muted;
                         wrap: word-wrap;
                     }
+
                     if option.detail != "": UText {
                         text: option.detail;
                         color: MobileTheme.muted;

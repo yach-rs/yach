@@ -1,12 +1,25 @@
 import { ScrollView } from "std-widgets.slint";
 import { MobileTheme, MeTypography } from "../theme.slint";
-import { UInteractiveBase, URadioButton, USelect, USlider, USwitch, UText } from "../../vendor/sleek-ui/widgets.slint";
+import {
+    UInteractiveBase,
+    URadioButton,
+    USelect,
+    USlider,
+    USwitch,
+    UText,
+} from "../../vendor/sleek-ui/widgets.slint";
 import { RowDivider as MeDivider } from "../components/rows.slint";
-import { UOptionData } from "../../vendor/sleek-ui/widgets/common/structs.slint";
+import {
+    UOptionData,
+} from "../../vendor/sleek-ui/widgets/common/structs.slint";
 import { MobilePalettes } from "@mobile-palettes";
 import { MobileLabels } from "../labels.slint";
 import { LoadStatus, Reason } from "../components/types.slint";
-import { MobileBackButton, MobileGlyph, MobileIcons } from "../components/buttons.slint";
+import {
+    MobileBackButton,
+    MobileGlyph,
+    MobileIcons,
+} from "../components/buttons.slint";
 import {
     EmptyLine,
     ErrorLine,
@@ -68,6 +81,7 @@ component MeHeading inherits UInteractiveBase {
 
         Rectangle {
             width: 18px;
+
             MobileGlyph {
                 y: (parent.height - self.height) / 2;
                 commands: root.icon;
@@ -99,15 +113,15 @@ component MeHeading inherits UInteractiveBase {
 
         Rectangle {
             width: 18px;
+
             MobileGlyph {
                 y: (parent.height - self.height) / 2;
                 commands: root.open
-                ? "M213.66,154.34l-80-80a8,8,0,0,0-11.32,0l-80,80A8,8,0,0,0,53.66,165.66L128,91.31l74.34,74.35a8,8,0,0,0,11.32-11.32Z"
-                : "M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z";
+                    ? "M213.66,154.34l-80-80a8,8,0,0,0-11.32,0l-80,80A8,8,0,0,0,53.66,165.66L128,91.31l74.34,74.35a8,8,0,0,0,11.32-11.32Z"
+                    : "M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z";
             }
         }
     }
-
 }
 
 component MeDisplayControl inherits VerticalLayout {
@@ -142,9 +156,16 @@ component MeSlider inherits VerticalLayout {
     callback selected(float);
 
     HorizontalLayout {
-        MeLabel { text: root.title; }
-        UText { text: Math.round(root.value * 100) + "%"; horizontal-alignment: right; }
+        MeLabel {
+            text: root.title;
+        }
+
+        UText {
+            text: Math.round(root.value * 100) + "%";
+            horizontal-alignment: right;
+        }
     }
+
     USlider {
         width: 100%;
         height: MobileTheme.touch-target;
@@ -166,8 +187,10 @@ component MeEventRow inherits Rectangle {
 
     HorizontalLayout {
         spacing: 8px;
+
         Rectangle {
             horizontal-stretch: 1;
+
             MeLabel {
                 width: parent.width;
                 height: parent.height;
@@ -177,11 +200,21 @@ component MeEventRow inherits Rectangle {
                 vertical-alignment: center;
                 wrap: word-wrap;
             }
-            TouchArea { enabled: root.enabled; clicked => { root.selected(!root.checked); } }
+
+            TouchArea {
+                enabled: root.enabled;
+                clicked => { root.selected(!root.checked); }
+            }
         }
+
         Rectangle {
             width: MobileTheme.touch-target;
-            TouchArea { enabled: root.enabled; clicked => { root.selected(!root.checked); } }
+
+            TouchArea {
+                enabled: root.enabled;
+                clicked => { root.selected(!root.checked); }
+            }
+
             USwitch {
                 x: parent.width - self.width;
                 y: (parent.height - self.height) / 2;
@@ -192,7 +225,11 @@ component MeEventRow inherits Rectangle {
             }
         }
     }
-    MeDivider { y: parent.height - self.height; opacity: 0.55; }
+
+    MeDivider {
+        y: parent.height - self.height;
+        opacity: 0.55;
+    }
 }
 
 export component MeView inherits Rectangle {
@@ -213,7 +250,13 @@ export component MeView inherits Rectangle {
     private property <bool> reading-open: false;
     private property <bool> appearance-open: false;
     private property <bool> notifications-open: false;
-    private property <[MeTypography]> typography-choices: [MeTypography.default, MeTypography.literata, MeTypography.geist, MeTypography.warm, MeTypography.technical];
+    private property <[MeTypography]> typography-choices: [
+        MeTypography.default,
+        MeTypography.literata,
+        MeTypography.geist,
+        MeTypography.warm,
+        MeTypography.technical
+    ];
     private property <int> typography-index: root.model.typography == MeTypography.literata ? 1 : root.model.typography == MeTypography.geist ? 2 : root.model.typography == MeTypography.warm ? 3 : root.model.typography == MeTypography.technical ? 4 : 0;
     private property <string> host-status: root.model.host-state == MeHostState.connected ? MobileLabels.me-connected : root.model.host-state == MeHostState.checking ? MobileLabels.me-checking : root.model.host-state == MeHostState.unreachable ? MobileLabels.me-unreachable : MobileLabels.me-disconnected;
     background: MobileTheme.canvas;
@@ -239,12 +282,14 @@ export component MeView inherits Rectangle {
                 horizontal-stretch: 1;
             }
         }
+
         MeDivider { }
 
         scroll := ScrollView {
             horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
             content-width: self.visible-width;
             content-height: body.preferred-height;
+
             body := VerticalLayout {
                 width: scroll.visible-width;
                 height: self.preferred-height;
@@ -304,6 +349,7 @@ export component MeView inherits Rectangle {
                         VerticalLayout {
                             horizontal-stretch: 1;
                             min-width: 0px;
+
                             UText {
                                 text: root.model.name;
                                 font-family: MobileTheme.default-heading;
@@ -335,6 +381,7 @@ export component MeView inherits Rectangle {
                     }
                 }
                 MeDivider { }
+
                 MeHeading {
                     title: MobileLabels.me-machines;
                     summary: root.host-status;
@@ -396,7 +443,10 @@ export component MeView inherits Rectangle {
                     spacing: 8px;
                     padding-bottom: 12px;
 
-                    MeLabel { text: MobileLabels.me-theme; }
+                    MeLabel {
+                        text: MobileLabels.me-theme;
+                    }
+
                     USelect {
                         min-height: MobileTheme.touch-target;
                         accessible-label: MobileLabels.me-theme;
@@ -404,7 +454,11 @@ export component MeView inherits Rectangle {
                         current-index: MobileTheme.palette-index;
                         selected-changed(index) => { MobileTheme.palette-index = index; MobileTheme.apply(); }
                     }
-                    MeLabel { text: MobileLabels.me-typography; }
+
+                    MeLabel {
+                        text: MobileLabels.me-typography;
+                    }
+
                     USelect {
                         min-height: MobileTheme.touch-target;
                         accessible-label: MobileLabels.me-typography;
@@ -420,6 +474,7 @@ export component MeView inherits Rectangle {
                     }
                 }
                 MeDivider { }
+
                 MeHeading {
                     title: MobileLabels.me-chat-view;
                     summary: root.model.tool-calls == MeDisplayChoice.default ? MobileLabels.me-default : root.model.tool-calls == MeDisplayChoice.always-show ? MobileLabels.me-always-show : MobileLabels.me-always-hide;
@@ -452,6 +507,7 @@ export component MeView inherits Rectangle {
                     }
                 }
                 MeDivider { }
+
                 MeHeading {
                     title: MobileLabels.me-reading;
                     icon: "M232,48H160a40,40,0,0,0-32,16A40,40,0,0,0,96,48H24a8,8,0,0,0-8,8V200a8,8,0,0,0,8,8H96a24,24,0,0,1,24,24,8,8,0,0,0,16,0,24,24,0,0,1,24-24h72a8,8,0,0,0,8-8V56A8,8,0,0,0,232,48ZM96,192H32V64H96a24,24,0,0,1,24,24V200A39.81,39.81,0,0,0,96,192Zm128,0H160a39.81,39.81,0,0,0-24,8V88a24,24,0,0,1,24-24h64Z";
@@ -459,9 +515,11 @@ export component MeView inherits Rectangle {
                     open: root.reading-open;
                     clicked => { root.reading-open = !root.reading-open; }
                 }
+
                 if root.reading-open: VerticalLayout {
                     spacing: 8px;
                     padding-bottom: 12px;
+
                     MeSlider {
                         title: MobileLabels.me-text-size;
                         minimum: 0.5;
@@ -469,6 +527,7 @@ export component MeView inherits Rectangle {
                         value: root.model.text-size;
                         selected(value) => { root.text-size-changed(value); }
                     }
+
                     MeSlider {
                         title: MobileLabels.me-line-height;
                         minimum: 1.0;
@@ -513,6 +572,7 @@ export component MeView inherits Rectangle {
                             horizontal-alignment: left;
                             vertical-alignment: bottom;
                         }
+
                         for event in section.events: MeEventRow {
                             label: event.label;
                             checked: event.enabled;

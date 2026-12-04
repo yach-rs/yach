@@ -1,4 +1,5 @@
-import { ScrollView, Slider } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
+import { USlider, USwitch } from "../../vendor/sleek-ui/widgets.slint";
 import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
 import { ButtonStyle, LoadStatus, Reason } from "../components/types.slint";
@@ -149,63 +150,48 @@ export component FileViewer inherits Rectangle {
                     if !root.model.markdown: VerticalLayout {
                         spacing: 6px;
 
-                        Text {
-                            text: MobileLabels.file-display;
-                            color: MobileTheme.muted;
-                            font-family: MobileTheme.default-interface;
-                        }
-
                         HorizontalLayout {
                             Text {
                                 text: MobileLabels.file-line-numbers;
                                 color: MobileTheme.foreground;
                                 font-family: MobileTheme.default-interface;
                                 vertical-alignment: center;
+                                horizontal-stretch: 1;
                             }
 
-                            MobileButton {
-                                label: MobileLabels.file-show;
-                                style: root.line-numbers ? ButtonStyle.filled : ButtonStyle.outlined;
-                                clicked => { root.line-numbers = true; }
-                            }
+                            VerticalLayout {
+                                alignment: center;
+                                height: MobileTheme.touch-target;
 
-                            MobileButton {
-                                label: MobileLabels.file-hide;
-                                style: !root.line-numbers ? ButtonStyle.filled : ButtonStyle.outlined;
-                                clicked => { root.line-numbers = false; }
+                                USwitch {
+                                    accessible-label: MobileLabels.file-line-numbers;
+                                    checked <=> root.line-numbers;
+                                }
                             }
                         }
 
-                        HorizontalLayout {
+                        if root.model.has-git-provenance: HorizontalLayout {
                             Text {
                                 text: MobileLabels.file-blame;
                                 color: MobileTheme.foreground;
                                 font-family: MobileTheme.default-interface;
                                 vertical-alignment: center;
+                                horizontal-stretch: 1;
                             }
 
-                            MobileButton {
-                                label: MobileLabels.file-show;
-                                enabled: root.model.has-git-provenance;
-                                style: root.show-blame ? ButtonStyle.filled : ButtonStyle.outlined;
-                                clicked => { if !root.show-blame { root.show-blame = true; if root.model.blame-status == LoadStatus.idle { root.request-blame(); } } }
-                            }
+                            VerticalLayout {
+                                alignment: center;
+                                height: MobileTheme.touch-target;
 
-                            MobileButton {
-                                label: MobileLabels.file-hide;
-                                style: !root.show-blame ? ButtonStyle.filled : ButtonStyle.outlined;
-                                clicked => { root.show-blame = false; }
+                                USwitch {
+                                    accessible-label: MobileLabels.file-blame;
+                                    checked <=> root.show-blame;
+                                    changed checked => {
+                                        if self.checked && root.model.blame-status == LoadStatus.idle { root.request-blame(); }
+                                    }
+                                }
                             }
                         }
-
-                        if !root.model.has-git-provenance: ReasonLine {
-                            reason: Reason.blame-unavailable;
-                        }
-                    }
-                    Text {
-                        text: MobileLabels.file-layout;
-                        color: MobileTheme.muted;
-                        font-family: MobileTheme.default-interface;
                     }
 
                     HorizontalLayout {
@@ -218,9 +204,13 @@ export component FileViewer inherits Rectangle {
                             vertical-alignment: center;
                         }
 
-                        Slider {
-                            minimum: 5;
-                            maximum: 100;
+                        USlider {
+                            accessible-label: MobileLabels.file-content-width;
+                            height: MobileTheme.touch-target;
+                            horizontal-stretch: 1;
+                            min-value: 5;
+                            max-value: 100;
+                            step: 5;
                             value <=> root.content-width;
                         }
 
@@ -229,10 +219,6 @@ export component FileViewer inherits Rectangle {
                             color: MobileTheme.muted;
                             vertical-alignment: center;
                         }
-                    }
-
-                    ReasonLine {
-                        reason: Reason.preferences-not-persisted;
                     }
                 }
             }
@@ -259,47 +245,56 @@ export component FileViewer inherits Rectangle {
             if root.model.status == LoadStatus.populated && root.model.empty: EmptyLine {
                 message: root.model.empty-message;
             }
-            if root.model.status == LoadStatus.populated && !root.model.empty: scroll := ScrollView {
+            if root.model.status == LoadStatus.populated && !root.model.empty: file-area := VerticalLayout {
                 vertical-stretch: 1;
-                property <bool> positioned;
-                callback reveal-line(length);
-                reveal-line(offset) => {
-                    if !self.positioned && offset > 0px && self.visible-height > 0px {
-                        self.viewport-y = clamp(self.visible-height / 2 - offset, min(0px, self.visible-height - self.viewport-height), 0px);
-                        self.positioned = true;
+                min-width: 0px;
+                spacing: 8px;
+                if !root.model.markdown && root.show-blame && root.model.has-git-provenance && root.model.blame-status == LoadStatus.loading: LoadingLine { }
+                if !root.model.markdown && root.show-blame && root.model.has-git-provenance && root.model.blame-status == LoadStatus.error-with-retry: VerticalLayout {
+                    ErrorLine {
+                        message: MobileLabels.file-blame;
+                        retry => { root.retry-blame(); }
                     }
-                }
 
-                VerticalLayout {
-                    alignment: start;
-                    spacing: 8px;
-                    if !root.model.markdown && !root.model.has-grammar: ReasonLine {
-                        reason: Reason.highlight-language-unknown;
-                    }
-                    if !root.model.markdown && root.show-blame && root.model.has-git-provenance && root.model.blame-status == LoadStatus.loading: LoadingLine { }
-                    if !root.model.markdown && root.show-blame && root.model.has-git-provenance && root.model.blame-status == LoadStatus.error-with-retry: VerticalLayout {
-                        ErrorLine {
-                            message: MobileLabels.file-blame;
-                            retry => { root.retry-blame(); }
-                        }
-
-                        ReasonLine {
-                            reason: root.model.blame-reason;
-                        }
-                    }
-                    if !root.model.markdown && root.show-blame && root.model.has-git-provenance && root.model.blame-status == LoadStatus.unavailable: ReasonLine {
+                    ReasonLine {
                         reason: root.model.blame-reason;
                     }
-                    if !root.model.markdown && root.show-blame && root.model.has-git-provenance && root.model.blame-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
-                    Rectangle {
-                        width: scroll.visible-width * root.content-width / 100;
-                        horizontal-stretch: 0;
-                        background: MobileTheme.inset;
-                        border-color: MobileTheme.edge;
-                        border-width: 1px;
-                        border-radius: 4px;
+                }
+                if !root.model.markdown && root.show-blame && root.model.has-git-provenance && root.model.blame-status == LoadStatus.unavailable: ReasonLine {
+                    reason: root.model.blame-reason;
+                }
+                if !root.model.markdown && root.show-blame && root.model.has-git-provenance && root.model.blame-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+                Rectangle {
+                    width: file-area.width * root.content-width / 100;
+                    min-height: 0px;
+                    vertical-stretch: 1;
+                    background: MobileTheme.inset;
+                    border-color: MobileTheme.edge;
+                    border-width: 1px;
+                    border-radius: 4px;
 
-                        VerticalLayout {
+                    clip: true;
+
+                    scroll := ScrollView {
+                        x: 1px;
+                        y: 1px;
+                        width: parent.width - 2px;
+                        height: parent.height - 2px;
+                        horizontal-scrollbar-policy: root.model.markdown ? ScrollBarPolicy.always-off : ScrollBarPolicy.as-needed;
+                        content-width: root.model.markdown ? self.visible-width : max(self.visible-width, body.preferred-width);
+                        content-height: body.preferred-height;
+                        property <bool> positioned;
+                        callback reveal-line(length);
+                        reveal-line(offset) => {
+                            if !self.positioned && offset > 0px && self.visible-height > 0px {
+                                self.content-y = clamp(self.visible-height / 2 - offset, min(0px, self.visible-height - self.content-height), 0px);
+                                self.positioned = true;
+                            }
+                        }
+
+                        body := VerticalLayout {
+                            width: scroll.content-width;
+                            height: self.preferred-height;
                             padding: 12px;
                             alignment: start;
                             spacing: 8px;
@@ -317,21 +312,24 @@ export component FileViewer inherits Rectangle {
                             }
                             if !root.model.markdown: VerticalLayout {
                                 alignment: start;
-                                 for line in root.model.lines: HorizontalLayout {
-                                     property <length> offset: self.absolute-position.y - scroll.absolute-position.y - scroll.viewport-y;
-                                     changed offset => {
-                                         if line.number == root.model.target-line { scroll.reveal-line(self.offset); }
-                                     }
+                                for line in root.model.lines: HorizontalLayout {
+                                    property <length> offset: self.absolute-position.y - scroll.absolute-position.y - scroll.content-y;
+                                    changed offset => {
+                                        if line.number == root.model.target-line { scroll.reveal-line(self.offset); }
+                                    }
                                     alignment: start;
                                     spacing: 0px;
                                     min-height: 13px * root.model.text-scale * root.model.line-height;
                                     if root.line-numbers: Text {
                                         text: "\{line.number}";
-                                         width: 32px;
-                                         color: line.number == root.model.target-line ? MobileTheme.blue : MobileTheme.muted;
+                                        width: 32px;
+                                        color: line.number == root.model.target-line ? MobileTheme.blue : MobileTheme.muted;
                                         font-family: root.model.code-family;
                                         font-size: 13px * root.model.text-scale;
                                         horizontal-alignment: right;
+                                    }
+                                    if root.line-numbers: Rectangle {
+                                        width: 8px;
                                     }
                                     if root.show-blame && root.model.has-git-provenance && root.model.blame-status == LoadStatus.populated: Text {
                                         text: line.blame.commit + " " + line.blame.author + " " + line.blame.detail;

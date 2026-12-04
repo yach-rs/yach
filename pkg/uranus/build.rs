@@ -1,4 +1,4 @@
-use std::{env, fs, path::PathBuf};
+use std::{env, fmt::Write, fs, path::PathBuf};
 
 use serde_json::Value;
 use slint_build::CompilerConfiguration;
@@ -30,27 +30,27 @@ fn main() {
         "import { UOptionData } from \"@sleek-options\";\nexport struct MobilePalette { name: string, light: bool,",
     );
     for (role, _) in ROLES {
-        slint.push_str(&format!("{role}: color,"));
+        write!(slint, "{role}: color,").expect("write Slint palette field");
     }
     slint.push_str("}\nexport global MobilePalettes { out property <[MobilePalette]> items: [\n");
     for theme in themes {
         let name = theme["name"].as_str().expect("theme name");
         let light = theme["mode"] == "light";
-        slint.push_str(&format!("{{ name: {name:?}, light: {light},"));
+        write!(slint, "{{ name: {name:?}, light: {light},").expect("write Slint palette name");
         for (role, key) in ROLES {
             let color = theme["colors"][key].as_str().expect(key);
             assert!(
                 color.len() == 7 && color.starts_with('#') && color[1..].bytes().all(|byte| byte.is_ascii_hexdigit()),
                 "invalid color for {name}: {key}"
             );
-            slint.push_str(&format!("{role}: {color},"));
+            write!(slint, "{role}: {color},").expect("write Slint palette color");
         }
         slint.push_str("},\n");
     }
     slint.push_str("]; out property <[UOptionData]> options: [\n");
     for theme in themes {
         let name = theme["name"].as_str().expect("theme name");
-        slint.push_str(&format!("{{ text: {name:?}, value: {name:?}, enabled: true }},\n"));
+        writeln!(slint, "{{ text: {name:?}, value: {name:?}, enabled: true }},").expect("write Slint palette option");
     }
     slint.push_str("]; }\n");
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory")).join("mobile-palettes.slint");

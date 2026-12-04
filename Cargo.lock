@@ -20706,6 +20706,7 @@ name = "uranus"
 version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
+ "aves",
  "aves-corv",
  "hades",
  "hermes",

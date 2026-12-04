@@ -119,6 +119,7 @@ impl Services {
         let pipe = app.machine_peer_services().as_ref().map(PipeBridge::new);
         if let Some(pipe) = &pipe
             && let Err(error) = pipe.install_user_host(PipeHostServices {
+                gate: app.gate_sudo_service(),
                 auth: app.auth_sudo_service(),
                 project: app.project_sudo_service(),
                 ticket: app.ticket_sudo_service(),

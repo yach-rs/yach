@@ -28,7 +28,7 @@ export enum Reason {
 
 export enum ButtonStyle { filled, outlined, quiet }
 
-export enum StateMark { none, waiting, active, approval, decision, passed, failed, warning, upcoming, delegated }
+export enum StateMark { none, waiting, active, approval, decision, passed, failed, warning, upcoming, delegated, cancelled }
 
 export struct StageItem {
     number: int,
@@ -46,6 +46,7 @@ export struct MobileRow { mark: StateMark, title: string, detail: string, opens:
 
 // A row of a Chat tab or of a drill-in, and a drill-in as a titled list of rows.
 export struct ChatPageRow {
+    point-only: bool,
     id: string,
     title: string,
     detail: string,
@@ -54,6 +55,7 @@ export struct ChatPageRow {
 }
 
 export struct PageDetail {
+    review: bool,
     id: string,
     title: string,
     status: LoadStatus,

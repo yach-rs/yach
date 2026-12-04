@@ -1,5 +1,10 @@
 import { ScrollView } from "std-widgets.slint";
-import { UIcon, UInput, UInteractiveBase, UText } from "../../vendor/sleek-ui/widgets.slint";
+import {
+    UIcon,
+    UInput,
+    UInteractiveBase,
+    UText,
+} from "../../vendor/sleek-ui/widgets.slint";
 import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
 import {
@@ -9,8 +14,18 @@ import {
     MobileRow,
     Reason,
 } from "../components/types.slint";
-import { MobileBackButton, MobileButton, MobileIconButton, MobileIcons } from "../components/buttons.slint";
-import { ProjectAvatar, RowDivider, SectionHeading, SharedRow } from "../components/rows.slint";
+import {
+    MobileBackButton,
+    MobileButton,
+    MobileIconButton,
+    MobileIcons,
+} from "../components/buttons.slint";
+import {
+    ProjectAvatar,
+    RowDivider,
+    SectionHeading,
+    SharedRow,
+} from "../components/rows.slint";
 import {
     ChatState,
     ErrorLine,
@@ -90,6 +105,7 @@ export component ProjectView inherits Rectangle {
             if root.model.name != "": VerticalLayout {
                 width: 34px;
                 alignment: center;
+
                 ProjectAvatar {
                     logo: root.model.logo;
                     initial: root.model.logo-initial;
@@ -120,6 +136,7 @@ export component ProjectView inherits Rectangle {
 
             VerticalLayout {
                 alignment: center;
+
                 MobileIconButton {
                     label: MobileLabels.project-new-ticket;
                     icon: MobileIcons.add;
@@ -245,7 +262,7 @@ export component ProjectView inherits Rectangle {
                         init => { root.row-visibility-changed("", self.session-id, self.intersects); }
                         changed intersects => { root.row-visibility-changed("", self.session-id, self.intersects); }
                         changed session-id => { root.row-visibility-changed("", self.session-id, self.intersects); }
-                        min-height: 56px;
+                        min-height: 50px;
                         accessible-role: button;
                         accessible-label: chat.name;
                         accessible-description: state.summary;
@@ -262,7 +279,21 @@ export component ProjectView inherits Rectangle {
                         HorizontalLayout {
                             spacing: 8px;
 
+                            Rectangle {
+                                width: 16px;
+                                ChatState {
+                                    x: 4px;
+                                    y: (parent.height - self.height) / 2;
+                                    width: 8px;
+                                    height: 8px;
+                                    dot-only: true;
+                                    mark: chat.mark;
+                                    accessible-role: none;
+                                }
+                            }
+
                             VerticalLayout {
+                                min-width: 0px;
                                 horizontal-stretch: 1;
                                 alignment: center;
                                 spacing: 3px;
@@ -278,12 +309,15 @@ export component ProjectView inherits Rectangle {
                                     mark: chat.mark;
                                     subagent-count: chat.subagent-count;
                                     reason: chat.reason;
+                                    show-dot: false;
+                                    label-size: 12px;
                                 }
                             }
 
                             VerticalLayout {
                                 width: 16px;
                                 alignment: center;
+
                                 UIcon {
                                     size: 16px;
                                     source: @image-url("../../vendor/sleek-ui/assets/icons/chevron-right.svg");

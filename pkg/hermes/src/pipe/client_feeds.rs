@@ -204,14 +204,6 @@ impl Following {
                 subjects: vec![ChatSubject::Session(session)],
             },
         ];
-        let build = self.build.as_ref().map(|build| FeedMessage::Subscribe {
-            generation: self.generation,
-            subscription: build.subscription,
-            selection: FeedSelection::BuildOutput {
-                ticket: build.ticket.clone(),
-                run: build.run,
-            },
-        });
         chat.subscriptions
             .into_iter()
             .zip(selections)
@@ -220,8 +212,18 @@ impl Following {
                 subscription,
                 selection,
             })
-            .chain(build)
             .collect()
+    }
+
+    fn build_subscription(&self) -> Option<FeedMessage> {
+        self.build.as_ref().map(|build| FeedMessage::Subscribe {
+            generation: self.generation,
+            subscription: build.subscription,
+            selection: FeedSelection::BuildOutput {
+                ticket: build.ticket.clone(),
+                run: build.run,
+            },
+        })
     }
 
     fn unsubscribe(&self, subscription: Uuid) -> FeedMessage {
@@ -418,7 +420,7 @@ impl PipeClient {
     /// Subscribes to the proven host's broadcasts and renews the open conversation's feeds.
     /// A new host gets a new store and bridge; the same host keeps them, and the store reads
     /// everything again once the broadcast feed is live.
-    async fn follow(&self, generation: u64, host: &MachineIssuerId) {
+    async fn follow(&self, generation: u64, host: &MachineIssuerId) -> bool {
         let subscription = Uuid::new_v4();
         let mut messages = vec![FeedMessage::Subscribe {
             generation,
@@ -427,7 +429,7 @@ impl PipeClient {
         }];
         {
             let Ok(mut following) = self.following.lock() else {
-                return;
+                return false;
             };
             match following.as_mut().filter(|current| &current.host == host) {
                 Some(current) => {
@@ -435,6 +437,7 @@ impl PipeClient {
                     current.subscription = subscription;
                     current.notification_subscription = None;
                     messages.extend(current.chat_subscriptions());
+                    messages.extend(current.build_subscription());
                     messages.extend(current.mark_subscription());
                 }
                 None => {
@@ -455,7 +458,17 @@ impl PipeClient {
                 }
             }
         }
-        self.send_feeds(messages).await;
+        for message in messages {
+            if self
+                .pipe
+                .send_application(host, ApplicationFrame::Feed(message))
+                .await
+                .is_err()
+            {
+                return false;
+            }
+        }
+        true
     }
 
     /// Listen to metadata-only notifications for the selected, proven connection.
@@ -714,10 +727,20 @@ impl PipeClient {
         let Some(connection) = self.pipe.connection(host) else {
             return false;
         };
+        if !self.follow(generation, host).await {
+            return false;
+        }
         {
             let Ok(mut active) = self.active.lock() else {
                 return false;
             };
+            if !self
+                .pipe
+                .connection(host)
+                .is_some_and(|current| current.same_connection(&connection))
+            {
+                return false;
+            }
             if !self
                 .state
                 .set_connection(generation, host, ConnectionPhase::ConnectedProof)
@@ -727,7 +750,6 @@ impl PipeClient {
             self.keep_calls_of(generation, host);
             *active = Some((generation, host.clone(), connection));
         }
-        self.follow(generation, host).await;
         true
     }
 }

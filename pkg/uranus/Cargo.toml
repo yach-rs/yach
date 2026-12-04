@@ -14,6 +14,7 @@ slint-build = { workspace = true }
 
 [dependencies]
 # internal
+aves = { workspace = true }
 corv = { workspace = true }
 hades = { workspace = true }
 hermes = { workspace = true }

@@ -1,5 +1,11 @@
 import { ScrollView } from "std-widgets.slint";
-import { UCard, UIcon, UInteractiveBase, USpinner, UText } from "../../vendor/sleek-ui/widgets.slint";
+import {
+    UCard,
+    UIcon,
+    UInteractiveBase,
+    USpinner,
+    UText,
+} from "../../vendor/sleek-ui/widgets.slint";
 import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
 import {
@@ -24,6 +30,8 @@ export struct DashboardTicket {
     has-chat: bool,
     session-id: string,
     stages: [StageItem],
+    stages-before: bool,
+    stages-after: bool,
     chat-mark: ChatMark,
     chat-reason: Reason,
     subagent-count: int,
@@ -81,6 +89,7 @@ component DashboardTicketRow inherits Rectangle {
 
                 HorizontalLayout {
                     spacing: 8px;
+
                     state := ChatState {
                         width: 8px;
                         dot-only: true;
@@ -99,16 +108,19 @@ component DashboardTicketRow inherits Rectangle {
                     }
                 }
             }
-
         }
 
         if root.ticket.stages.length > 0: VerticalLayout {
-            max-width: row.width / 2;
+            max-width: min(row.width, max(140px, row.width / 2));
             horizontal-stretch: 0;
             alignment: center;
+
             StageStrip {
                 stages: root.ticket.stages;
                 compact: true;
+                summary: true;
+                omitted-before: root.ticket.stages-before;
+                omitted-after: root.ticket.stages-after;
             }
         }
     }
@@ -160,6 +172,7 @@ export component DashboardView inherits Rectangle {
                 VerticalLayout {
                     width: MobileTheme.touch-target;
                     alignment: center;
+
                     UInteractiveBase {
                         height: MobileTheme.touch-target;
                         border-radius: self.width / 2;
@@ -192,15 +205,25 @@ export component DashboardView inherits Rectangle {
             padding: 8px;
             spacing: 8px;
             alignment: center;
+
             Rectangle {
                 width: 16px;
-                USpinner { size: 16px; y: (parent.height - self.height) / 2; colorize: MobileTheme.active; }
+
+                USpinner {
+                    size: 16px;
+                    y: (parent.height - self.height) / 2;
+                    colorize: MobileTheme.active;
+                }
             }
-            LoadingLine { message: MobileLabels.dashboard-refreshing; }
+
+            LoadingLine {
+                message: MobileLabels.dashboard-refreshing;
+            }
         }
         if root.refresh-failed: VerticalLayout {
             padding-left: 24px;
             padding-right: 24px;
+
             ErrorLine {
                 message: MobileLabels.dashboard-refresh-failed;
                 retry => { root.refresh-host(); }
@@ -216,107 +239,109 @@ export component DashboardView inherits Rectangle {
                 }
             }
 
-        viewport := ScrollView {
-            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-            content-width: self.visible-width;
-            content-height: body.preferred-height;
+            viewport := ScrollView {
+                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                content-width: self.visible-width;
+                content-height: body.preferred-height;
 
-            body := VerticalLayout {
-                width: viewport.visible-width;
-                height: self.preferred-height;
-                alignment: start;
-                padding: 24px;
-                spacing: 24px;
-                if root.status == LoadStatus.loading || root.status == LoadStatus.idle: LoadingLine {
-                    message: MobileLabels.dashboard-loading;
-                }
-                if root.status == LoadStatus.error-with-retry || root.status == LoadStatus.unavailable: ErrorLine {
-                    message: MobileLabels.dashboard-error;
-                    retry => { root.retry(); }
-                }
-                if root.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
-                if root.status == LoadStatus.populated && root.groups.length == 0: EmptyLine {
-                    message: MobileLabels.dashboard-empty;
-                }
-                if root.status == LoadStatus.populated: VerticalLayout {
+                body := VerticalLayout {
+                    width: viewport.visible-width;
+                    height: self.preferred-height;
+                    alignment: start;
+                    padding: 24px;
                     spacing: 24px;
-                    for group in root.groups: VerticalLayout {
-                        spacing: 0px;
+                    if root.status == LoadStatus.loading || root.status == LoadStatus.idle: LoadingLine {
+                        message: MobileLabels.dashboard-loading;
+                    }
+                    if root.status == LoadStatus.error-with-retry || root.status == LoadStatus.unavailable: ErrorLine {
+                        message: MobileLabels.dashboard-error;
+                        retry => { root.retry(); }
+                    }
+                    if root.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+                    if root.status == LoadStatus.populated && root.groups.length == 0: EmptyLine {
+                        message: MobileLabels.dashboard-empty;
+                    }
+                    if root.status == LoadStatus.populated: VerticalLayout {
+                        spacing: 24px;
+                        for group in root.groups: VerticalLayout {
+                            spacing: 0px;
 
-                        UCard {
-                            min-height: 54px;
+                            UCard {
+                                min-height: 54px;
 
-                            UInteractiveBase {
-                                accessible-role: button;
-                                accessible-label: group.name;
-                                accessible-action-default => { root.open-project(group.id); }
-                                clicked => { root.open-project(group.id); }
-                                border-width: self.has-tab-focus ? 1px : 0px;
-                                border-color: MobileTheme.blue;
-                                border-radius: parent.border-radius;
+                                UInteractiveBase {
+                                    accessible-role: button;
+                                    accessible-label: group.name;
+                                    accessible-action-default => { root.open-project(group.id); }
+                                    clicked => { root.open-project(group.id); }
+                                    border-width: self.has-tab-focus ? 1px : 0px;
+                                    border-color: MobileTheme.blue;
+                                    border-radius: parent.border-radius;
 
-                                HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 14px;
-                                    spacing: 10px;
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 14px;
+                                        spacing: 10px;
 
-                                    VerticalLayout {
-                                        width: 34px;
-                                        alignment: center;
-                                        ProjectAvatar {
-                                            logo: group.logo;
-                                            initial: group.logo-initial;
+                                        VerticalLayout {
+                                            width: 34px;
+                                            alignment: center;
+
+                                            ProjectAvatar {
+                                                logo: group.logo;
+                                                initial: group.logo-initial;
+                                            }
                                         }
-                                    }
 
-                                    UText {
-                                        text: group.name;
-                                        font-family: MobileTheme.default-heading;
-                                        font-size: 24px;
-                                        vertical-alignment: center;
-                                        horizontal-stretch: 1;
-                                        min-width: 0px;
-                                        overflow: elide;
-                                    }
+                                        UText {
+                                            text: group.name;
+                                            font-family: MobileTheme.default-heading;
+                                            font-size: 24px;
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            overflow: elide;
+                                        }
 
-                                    VerticalLayout {
-                                        width: 16px;
-                                        alignment: center;
-                                        UIcon {
-                                            size: 16px;
-                                            source: @image-url("../../vendor/sleek-ui/assets/icons/chevron-right.svg");
-                                            colorize: MobileTheme.foreground;
+                                        VerticalLayout {
+                                            width: 16px;
+                                            alignment: center;
+
+                                            UIcon {
+                                                size: 16px;
+                                                source: @image-url("../../vendor/sleek-ui/assets/icons/chevron-right.svg");
+                                                colorize: MobileTheme.foreground;
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
 
-                        if group.status == LoadStatus.loading || group.status == LoadStatus.idle: LoadingLine {
-                            message: MobileLabels.dashboard-loading;
-                        }
-                        if group.status == LoadStatus.error-with-retry || group.status == LoadStatus.unavailable: ErrorLine {
-                            message: MobileLabels.dashboard-error;
-                            retry => { root.retry-group(group.id); }
-                        }
-                        if group.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
-                        if group.status == LoadStatus.populated && group.tickets.length == 0: EmptyLine {
-                            message: MobileLabels.dashboard-empty;
-                        }
-                        if group.status == LoadStatus.populated: VerticalLayout {
-                            for ticket in group.tickets: DashboardTicketRow {
-                                ticket: ticket;
-                                viewport-top: viewport.absolute-position.y;
-                                viewport-height: viewport.visible-height;
-                                visibility-changed(id, session, visible) => { root.row-visibility-changed(id, session, visible); }
-                                open-ticket => { root.open-ticket(group.id, ticket.id); }
-                                open-chat => { root.open-chat(group.id, ticket.id, ticket.session-id); }
+                            if group.status == LoadStatus.loading || group.status == LoadStatus.idle: LoadingLine {
+                                message: MobileLabels.dashboard-loading;
+                            }
+                            if group.status == LoadStatus.error-with-retry || group.status == LoadStatus.unavailable: ErrorLine {
+                                message: MobileLabels.dashboard-error;
+                                retry => { root.retry-group(group.id); }
+                            }
+                            if group.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+                            if group.status == LoadStatus.populated && group.tickets.length == 0: EmptyLine {
+                                message: MobileLabels.dashboard-empty;
+                            }
+                            if group.status == LoadStatus.populated: VerticalLayout {
+                                for ticket in group.tickets: DashboardTicketRow {
+                                    ticket: ticket;
+                                    viewport-top: viewport.absolute-position.y;
+                                    viewport-height: viewport.visible-height;
+                                    visibility-changed(id, session, visible) => { root.row-visibility-changed(id, session, visible); }
+                                    open-ticket => { root.open-ticket(group.id, ticket.id); }
+                                    open-chat => { root.open-chat(group.id, ticket.id, ticket.session-id); }
+                                }
                             }
                         }
                     }
                 }
             }
-        }
         }
     }
 }

@@ -143,12 +143,10 @@ impl Frame {
 
 async fn read_frame(recv: &mut PeerPipeRecv) -> Result<IncomingFrame, PipeError> {
     let mut length = [0; 2];
-    recv.read_exact(&mut length)
-        .await
-        .map_err(|error| {
-            tracing::debug!(%error, "Peer pipe frame header read failed");
-            PipeError::NotReady
-        })?;
+    recv.read_exact(&mut length).await.map_err(|error| {
+        tracing::debug!(%error, "Peer pipe frame header read failed");
+        PipeError::NotReady
+    })?;
     let length = u16::from_be_bytes(length);
     if length == APPLICATION_MARKER {
         let mut length = [0; 4];
@@ -294,6 +292,7 @@ pub struct PipeBridge {
 
 /// The running services the host side of the pipe calls into.
 pub struct PipeHostServices {
+    pub gate: Arc<dyn hades::gate::GateSudoService>,
     pub auth: Arc<dyn AuthSudoService>,
     pub project: Arc<dyn ProjectSudoService>,
     pub ticket: Arc<dyn TicketSudoService>,
@@ -344,6 +343,7 @@ impl PipeBridge {
     /// Installs the host side over the already-running services and bridge.
     pub fn install_user_host(&self, services: PipeHostServices) -> Result<(), PipeError> {
         let PipeHostServices {
+            gate,
             auth,
             project,
             ticket,
@@ -355,6 +355,7 @@ impl PipeBridge {
             roots,
         } = services;
         let pipe = Arc::new(PipeHost {
+            gate,
             project,
             ticket,
             reviews,
@@ -399,17 +400,19 @@ impl PipeBridge {
         result.await.map_err(|_| PipeError::NotReady)?
     }
 
-    /// Waits for the selected peer without polling, for at most `bound`.
-    pub async fn wait_ready(&self, peer: &MachineIssuerId, bound: Duration) -> Result<(), PipeError> {
+    /// Waits for an installed pipe other than the failed connection, without polling.
+    pub async fn wait_ready(
+        &self,
+        peer: &MachineIssuerId,
+        previous: Option<&PipeConnection>,
+        bound: Duration,
+    ) -> Result<(), PipeError> {
         let mut changed = self.state.changed.subscribe();
         timeout(bound, async {
             loop {
                 if self
-                    .state
-                    .peers
-                    .lock()
-                    .map_err(|_| PipeError::NotReady)?
-                    .contains_key(peer)
+                    .connection(peer)
+                    .is_some_and(|current| previous.is_none_or(|old| !old.same_connection(&current)))
                 {
                     return Ok(());
                 }

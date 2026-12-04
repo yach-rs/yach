@@ -24,6 +24,7 @@ export component ReasonLine inherits Text {
 
 export component StateDot inherits Rectangle {
     in property <StateMark> mark: StateMark.none;
+    in property <bool> hollow: false;
     private property <color> ink: root.mark == StateMark.active ? MobileTheme.active
         : root.mark == StateMark.approval ? MobileTheme.approval
         : root.mark == StateMark.decision ? MobileTheme.decision
@@ -35,8 +36,8 @@ export component StateDot inherits Rectangle {
     width: 8px;
     height: 8px;
     border-radius: 4px;
-    background: root.mark == StateMark.none || root.mark == StateMark.waiting ? transparent : root.ink;
-    border-width: root.mark == StateMark.waiting ? 1px : 0px;
+    background: root.mark == StateMark.none || root.mark == StateMark.waiting || root.hollow ? transparent : root.ink;
+    border-width: root.mark == StateMark.waiting || root.hollow ? 1px : 0px;
     border-color: root.ink;
 }
 
@@ -44,6 +45,8 @@ export component ChatState inherits HorizontalLayout {
     in property <ChatMark> mark: ChatMark.loading;
     in property <bool> sending: false;
     in property <bool> dot-only: false;
+    in property <bool> show-dot: true;
+    in property <length> label-size: 0px;
     in property <int> subagent-count: 0;
     in property <Reason> reason: Reason.transport-unavailable;
     out property <string> summary: root.sending ? MobileLabels.chat-sending
@@ -56,8 +59,9 @@ export component ChatState inherits HorizontalLayout {
         : root.mark == ChatMark.unavailable ? MobileLabels.state-unavailable : MobileLabels.common-loading;
     spacing: 6px;
 
-    if root.sending || (root.mark != ChatMark.no-chat && root.mark != ChatMark.unavailable && (root.dot-only || root.mark != ChatMark.loading)): Rectangle {
+    if root.show-dot && (root.sending || (root.mark != ChatMark.no-chat && root.mark != ChatMark.unavailable && (root.dot-only || root.mark != ChatMark.loading))): Rectangle {
         width: 8px;
+
         StateDot {
             y: (parent.height - self.height) / 2;
             mark: root.sending || root.mark == ChatMark.working ? StateMark.active
@@ -76,6 +80,7 @@ export component ChatState inherits HorizontalLayout {
             : root.mark == ChatMark.subagents-working ? MobileTheme.delegated
             : root.mark == ChatMark.needs-decision ? MobileTheme.decision : MobileTheme.muted;
         font-family: MobileTheme.default-interface;
+        font-size: root.label-size;
     }
 
     if !root.dot-only && !root.sending && root.mark == ChatMark.unavailable: ReasonLine {

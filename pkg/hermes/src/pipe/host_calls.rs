@@ -10,7 +10,11 @@ use aves::bus::BusRpcContext;
 use aves::config::{GetConfigSectionInput, dispatch_get_config_section};
 use corv::DiscussSessionId;
 use hades::app::ProfileRoots;
-use hades::project::{ApproveWorkspaceSetupCommandInput, ProjectError, ProjectSudoService, ReadLandedFileInput, ReadWorkLocationInput, read_repository_text};
+use hades::gate::{CastUserVoteInput, GateSudoService, OverrideGateInput, VoteDecision};
+use hades::project::{
+    ApproveWorkspaceSetupCommandInput, ProjectError, ProjectSudoService, ReadLandedFileInput, ReadWorkLocationInput,
+    read_repository_text,
+};
 use hades::reviews::{CreateReviewAsUserInput, ReviewSudoService};
 use hades::ticket::{
     ApproveStageInput, ArchiveTicketInput, CancelBuildRunInput, CancelTicketInput, ListBuildRunsInput,
@@ -23,6 +27,7 @@ use crate::{DiscussBridge, Store};
 /// The host's end of the pipe: the running services its calls and feeds use.
 #[derive(Clone)]
 pub(crate) struct PipeHost {
+    pub(crate) gate: Arc<dyn GateSudoService>,
     pub(crate) project: Arc<dyn ProjectSudoService>,
     pub(crate) ticket: Arc<dyn TicketSudoService>,
     pub(crate) reviews: Arc<dyn ReviewSudoService>,
@@ -52,7 +57,11 @@ impl PipeHost {
         path: String,
     ) -> Result<String, Failed> {
         if let Some(ticket_id) = ticket_id {
-            let detail = self.store.ticket_detail(&ticket_id).await.map_err(|_| Failed)?;
+            let detail = self
+                .store
+                .ticket_detail(&ticket_id)
+                .await
+                .map_err(|_| Failed)?;
             let ticket = &detail.view.ticket;
             if ticket.project_id.0 != project_id {
                 return Err(Failed);
@@ -65,11 +74,14 @@ impl PipeHost {
                 return Err(Failed);
             }
             if let Some(entry) = entry.filter(|entry| !entry.definition.user_workspace()) {
-                let location = self.project.read_work_location(ReadWorkLocationInput {
-                    project_id: project_id.to_owned(),
-                    flow_id: entry.child_flow_id.ok_or(Failed)?,
-                    execution_id: entry.execution_id.ok_or(Failed)?,
-                }).await?;
+                let location = self
+                    .project
+                    .read_work_location(ReadWorkLocationInput {
+                        project_id: project_id.to_owned(),
+                        flow_id: entry.child_flow_id.ok_or(Failed)?,
+                        execution_id: entry.execution_id.ok_or(Failed)?,
+                    })
+                    .await?;
                 if let Some(root) = location.workspace_path {
                     let root = PathBuf::from(root);
                     match tokio::fs::metadata(&root).await {
@@ -78,15 +90,25 @@ impl PipeHost {
                         Err(error) => return Err(error.into()),
                     }
                 }
-                return Ok(self.project.read_landed_file(ReadLandedFileInput {
-                    ticket_id,
-                    stage_number: entry.stage_number,
-                    path: PathBuf::from(path),
-                }).await?.content);
+                return Ok(self
+                    .project
+                    .read_landed_file(ReadLandedFileInput {
+                        ticket_id,
+                        stage_number: entry.stage_number,
+                        path: PathBuf::from(path),
+                    })
+                    .await?
+                    .content);
             }
         }
-        let root = self.store.project(project_id).await.map_err(|_| Failed)?
-            .local_binding.and_then(|binding| binding.root).ok_or(Failed)?;
+        let root = self
+            .store
+            .project(project_id)
+            .await
+            .map_err(|_| Failed)?
+            .local_binding
+            .and_then(|binding| binding.root)
+            .ok_or(Failed)?;
         Self::chat_file_text(root, path).await
     }
 
@@ -145,9 +167,45 @@ impl PipeHost {
     async fn call(&self, call: Call) -> Result<CallSuccess, Failed> {
         let (ticket, bridge) = (&self.ticket, &self.bridge);
         Ok(match call {
-            Call::ReadChatFile { project_id, ticket_id, stage, session, path } => CallSuccess::ChatFile {
-                content: self.chat_file(&project_id, ticket_id, stage, session, path).await?,
+            Call::ReadChatFile {
+                project_id,
+                ticket_id,
+                stage,
+                session,
+                path,
+            } => CallSuccess::ChatFile {
+                content: self
+                    .chat_file(&project_id, ticket_id, stage, session, path)
+                    .await?,
             },
+            Call::VoteNo {
+                ticket_id,
+                stage_number,
+                execution_id,
+            } => {
+                self.gate
+                    .cast_user_vote(CastUserVoteInput {
+                        ticket_id: ticket_id.0,
+                        stage_number,
+                        execution_id,
+                        decision: VoteDecision::No,
+                        reason: None,
+                    })
+                    .await?;
+                CallSuccess::GateDecisionRecorded
+            }
+            Call::OverrideGate {
+                ticket_id,
+                stage_number,
+            } => {
+                self.gate
+                    .override_gate(OverrideGateInput {
+                        ticket_id: ticket_id.0,
+                        stage_number,
+                    })
+                    .await?;
+                CallSuccess::GateDecisionRecorded
+            }
             Call::ApproveStage {
                 ticket_id,
                 stage_number,

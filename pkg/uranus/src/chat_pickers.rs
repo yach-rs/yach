@@ -58,7 +58,10 @@ impl Pickers {
     pub(crate) fn effort(&self) -> Option<&corv::DiscussConfigOption> {
         ["thought_level", "model_config", "effort"]
             .into_iter()
-            .find_map(|key| self.configs().find(|option| option.category == key || option.id == key))
+            .find_map(|key| {
+                self.configs()
+                    .find(|option| option.category == key || option.id == key)
+            })
     }
 
     /// One picker's choices: ID, label and detail.
@@ -78,7 +81,11 @@ impl Pickers {
             ChatPickerKind::Agent => {
                 let builtins = hades::utils::agents::library();
                 let mut choices = values(self.option(kind));
-                choices.retain(|(id, ..)| !builtins.agents_for().any(|agent| agent.id.as_ref() == id.as_str()));
+                choices.retain(|(id, ..)| {
+                    !builtins
+                        .agents_for()
+                        .any(|agent| agent.id.as_ref() == id.as_str())
+                });
                 if choices.is_empty() {
                     return choices;
                 }
@@ -130,7 +137,10 @@ impl Interaction {
             let end = range.start + value.len();
             let mut draft = draft.to_string();
             draft.replace_range(range, &value);
-            crate::MentionEdit { draft: draft.into(), caret: i32::try_from(end).unwrap_or(i32::MAX) }
+            crate::MentionEdit {
+                draft: draft.into(),
+                caret: i32::try_from(end).unwrap_or(i32::MAX),
+            }
         });
         app.on_chat_slash_query(|draft| {
             let draft = draft.trim_start();
@@ -156,11 +166,7 @@ impl Interaction {
                 } else {
                     search.as_str()
                 };
-                SCREENS.with(|screens| {
-                    screens
-                        .borrow_mut()
-                        .set_picker_search(&app, search)
-                });
+                SCREENS.with(|screens| screens.borrow_mut().set_picker_search(&app, search));
             }
         });
         let (this, weak) = (self.clone(), app.as_weak());

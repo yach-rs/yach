@@ -1,5 +1,9 @@
 import { ScrollView } from "std-widgets.slint";
-import { UInteractiveBase, UPopover, UText } from "../../vendor/sleek-ui/widgets.slint";
+import {
+    UInteractiveBase,
+    UPopover,
+    UText,
+} from "../../vendor/sleek-ui/widgets.slint";
 import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
 import {
@@ -10,7 +14,12 @@ import {
     Reason,
     StageItem,
 } from "../components/types.slint";
-import { MobileBackButton, MobileButton, MobileIconButton, MobileIcons } from "../components/buttons.slint";
+import {
+    MobileBackButton,
+    MobileButton,
+    MobileIconButton,
+    MobileIcons,
+} from "../components/buttons.slint";
 import { StageStrip } from "../components/stages.slint";
 import { SectionHeading, SharedRow } from "../components/rows.slint";
 import {
@@ -28,7 +37,9 @@ import {
 
 export enum TicketActionKind {
     approve-setup,
-    approve,
+     approve,
+     vote-no,
+     override-gate,
     give-direction,
     start,
     open-ticket,
@@ -56,7 +67,8 @@ export struct TicketRow {
 export struct TicketStage {
         stage: StageItem,
         started: bool,
-        actions: [TicketAction],
+         actions: [TicketAction],
+         gate-decisions: [string],
         tasks: [TicketRow],
         reviews: [TicketRow],
         workbook: [TicketRow],
@@ -109,14 +121,19 @@ component TicketSection inherits VerticalLayout {
             title: root.title;
         }
 
-        if root.status == LoadStatus.loading || root.status == LoadStatus.idle: LoadingLine { }
-        if root.status == LoadStatus.error-with-retry || root.status == LoadStatus.unavailable: ErrorLine {
-            message: root.error;
-            retry => { root.retry(); }
-        }
-        if root.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
-        if root.status == LoadStatus.populated && root.rows.length == 0: EmptyLine {
-            message: root.empty;
+        if root.status != LoadStatus.populated || root.rows.length == 0: VerticalLayout {
+            // Align section messages with SharedRow's title, after its mark column.
+            padding-left: 24px;
+            if root.status == LoadStatus.loading || root.status == LoadStatus.idle: LoadingLine { }
+            if root.status == LoadStatus.error-with-retry || root.status == LoadStatus.unavailable: ErrorLine {
+                message: root.error;
+                retry => { root.retry(); }
+            }
+            if root.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+            if root.status == LoadStatus.populated: EmptyLine {
+                message: root.empty;
+                font-size: 12px;
+            }
         }
         for item in root.rows: VerticalLayout {
             if root.status == LoadStatus.populated: SharedRow {
@@ -221,6 +238,7 @@ export component TicketView inherits Rectangle {
 
                 VerticalLayout {
                     alignment: center;
+
                     MobileIconButton {
                         label: MobileLabels.ticket-actions;
                         icon: MobileIcons.more;
@@ -293,6 +311,9 @@ export component TicketView inherits Rectangle {
                     for item in root.model.detail.rows: VerticalLayout {
                         if root.model.detail.status == LoadStatus.populated: SharedRow {
                             item: { mark: item.mark, title: item.title, detail: item.detail, opens: false };
+                            wrap-text: root.model.detail.review;
+                            show-outcome-icons: root.model.detail.review;
+                            ring-failure: root.model.detail.review;
                         }
                     }
                 }
@@ -336,8 +357,13 @@ export component TicketView inherits Rectangle {
                                 }
                             }
 
-                            TicketSection {
-                                title: MobileLabels.ticket-tasks;
+                             if item.gate-decisions.length > 0: VerticalLayout {
+                                 SectionHeading { title: MobileLabels.ticket-gate-decisions; }
+                                 for decision in item.gate-decisions: EmptyLine { message: decision; }
+                             }
+
+                             TicketSection {
+                                 title: MobileLabels.ticket-tasks;
                                 empty: MobileLabels.ticket-empty-tasks;
                                 status: item.tasks-status;
                                 error: item.tasks-error;
@@ -392,41 +418,46 @@ export component TicketView inherits Rectangle {
                 content-width: self.visible-width;
                 content-height: menu.preferred-height;
 
-              menu := VerticalLayout {
-                width: menu-scroll.visible-width;
-                height: self.preferred-height;
-                alignment: start;
-                padding: 8px;
-                spacing: 3px;
+                menu := VerticalLayout {
+                    width: menu-scroll.visible-width;
+                    height: self.preferred-height;
+                    alignment: start;
+                    padding: 8px;
+                    spacing: 3px;
 
-                TicketMenuAction {
-                    entry: { label: MobileLabels.ticket-rename, enabled: root.model.rename-enabled, reason: root.model.rename-reason };
-                    clicked => { ticket-menu.close(); root.rename-value = root.model.title; root.rename-open = true; }
-                }
+                    TicketMenuAction {
+                        entry: {
+                            label: MobileLabels.ticket-rename,
+                            enabled: root.model.rename-enabled,
+                            reason: root.model.rename-reason
+                        };
+                        clicked => { ticket-menu.close(); root.rename-value = root.model.title; root.rename-open = true; }
+                    }
 
-                for stage[index] in root.model.stages: VerticalLayout {
-                    for entry[action-index] in stage.actions: VerticalLayout {
-                        if index == root.shown-index && stage.started && action-index >= 2: TicketMenuAction {
-                            entry: entry;
-                            clicked => {
-                                ticket-menu.close();
-                                if entry.kind == TicketActionKind.archive || entry.kind == TicketActionKind.cancel { root.confirm-kind = entry.kind; root.confirm-open = true; }
-                                else { root.action(entry.kind, stage.stage.number); }
+                    for stage[index] in root.model.stages: VerticalLayout {
+                        for entry[action-index] in stage.actions: VerticalLayout {
+                            if index == root.shown-index && stage.started && action-index >= 2: TicketMenuAction {
+                                entry: entry;
+                                clicked => {
+                                    ticket-menu.close();
+                                    if entry.kind == TicketActionKind.archive || entry.kind == TicketActionKind.cancel { root.confirm-kind = entry.kind; root.confirm-open = true; }
+                                    else { root.action(entry.kind, stage.stage.number); }
+                                }
                             }
                         }
                     }
-                }
-                for entry in root.model.menu-actions: TicketMenuAction {
-                    entry: entry;
-                    clicked => {
-                        ticket-menu.close();
-                        if entry.kind == TicketActionKind.archive || entry.kind == TicketActionKind.cancel { root.confirm-kind = entry.kind; root.confirm-open = true; }
-                        else { root.action(entry.kind, root.shown-index >= 0 && root.shown-index < root.model.stages.length ? root.model.stages[root.shown-index].stage.number : 0); }
+                    for entry in root.model.menu-actions: TicketMenuAction {
+                        entry: entry;
+                        clicked => {
+                            ticket-menu.close();
+                            if entry.kind == TicketActionKind.archive || entry.kind == TicketActionKind.cancel { root.confirm-kind = entry.kind; root.confirm-open = true; }
+                            else { root.action(entry.kind, root.shown-index >= 0 && root.shown-index < root.model.stages.length ? root.model.stages[root.shown-index].stage.number : 0); }
+                        }
                     }
                 }
-              }
             }
         }
+
         if root.rename-open: PromptSheet {
             x: 16px;
             y: (parent.height - self.height) / 2;

@@ -8,7 +8,7 @@ import { SectionHeading } from "../components/rows.slint";
 import { FileLine, SourceSpan } from "file.slint";
 import { ScrollView } from "std-widgets.slint";
 
-export enum ChatTurnKind { user, agent, tool, subagent, thinking }
+export enum ChatTurnKind { user, agent, peer, tool, subagent, thinking }
 export enum ChatDisplayPreference { default, always-show, always-hide }
 
 export struct ChatToolLine {
@@ -21,7 +21,10 @@ export struct ChatToolLine {
     mark: StateMark,
 }
 
+export struct ChatTableRow { cells: [styled-text] }
+
 export struct ChatMarkdownBlock {
+    table: [ChatTableRow],
     prose: styled-text,
     heading: int,
     quote: bool,
@@ -115,7 +118,7 @@ export component TranscriptRow inherits Rectangle {
         width: 9px;
         height: 9px;
         border-radius: 5px;
-        background: root.turn.kind == ChatTurnKind.user ? MobileTheme.blue : root.turn.kind == ChatTurnKind.agent ? MobileTheme.cyan : MobileTheme.muted;
+        background: root.turn.kind == ChatTurnKind.user ? MobileTheme.blue : root.turn.kind == ChatTurnKind.agent || root.turn.kind == ChatTurnKind.peer ? MobileTheme.cyan : MobileTheme.muted;
     }
 
     VerticalLayout {
@@ -149,7 +152,10 @@ export component TranscriptRow inherits Rectangle {
                 vertical-alignment: center;
             }
 
-            Rectangle { horizontal-stretch: 1; }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+
             if root.turn.can-save: MessageAction {
                 width: 36px;
                 label: MobileLabels.chat-save-response;
@@ -189,6 +195,7 @@ export component TranscriptRow inherits Rectangle {
             background: root.turn.kind == ChatTurnKind.user ? MobileTheme.floating : transparent;
             border-width: root.turn.kind == ChatTurnKind.user ? 1px : 0px;
             border-color: MobileTheme.edge;
+
             VerticalLayout {
                 padding: root.turn.kind == ChatTurnKind.user ? 8px : 0px;
                 spacing: 8px;
@@ -201,10 +208,13 @@ export component TranscriptRow inherits Rectangle {
                 }
                 for block[index] in root.turn.markdown: VerticalLayout {
                     min-width: 0px;
-                    if !block.code: HorizontalLayout {
+                    if !block.code && block.table.length == 0: HorizontalLayout {
                         padding-top: block.heading > 0 && index > 0 ? 10px : 0px;
                         spacing: 8px;
-                        if block.quote: Rectangle { width: 1px; background: MobileTheme.edge; }
+                        if block.quote: Rectangle {
+                            width: 1px;
+                            background: MobileTheme.edge;
+                        }
                         if block.marker != "": UText {
                             text: block.marker;
                             color: MobileTheme.highlight-number;
@@ -220,18 +230,72 @@ export component TranscriptRow inherits Rectangle {
                             link-clicked(link) => { root.open-link(link); }
                         }
                     }
+                    if block.table.length > 0: UCard {
+                        min-width: 0px;
+                        height: table-body.preferred-height + 2px;
+                        background: MobileTheme.inset;
+                        border-width: 1px;
+                        border-color: MobileTheme.edge;
+                        clip: true;
+
+                        table-scroll := ScrollView {
+                            x: 1px;
+                            y: 1px;
+                            width: parent.width - 2px;
+                            height: parent.height - 2px;
+                            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                            content-width: max(self.visible-width, block.table[0].cells.length * 120px);
+                            content-height: table-body.preferred-height;
+
+                            table-body := VerticalLayout {
+                                width: table-scroll.content-width;
+                                height: self.preferred-height;
+
+                                for row[row-index] in block.table: Rectangle {
+                                    min-height: cells.preferred-height;
+                                    background: row-index == 0 ? MobileTheme.floating : transparent;
+
+                                    cells := HorizontalLayout {
+                                        for cell[column] in row.cells: Rectangle {
+                                            min-width: 120px;
+                                            preferred-width: 120px;
+                                            horizontal-stretch: 1;
+                                            min-height: cell-body.preferred-height;
+
+                                            if column > 0: Rectangle { width: 1px; background: MobileTheme.edge; }
+                                            cell-body := VerticalLayout {
+                                                padding: 8px;
+                                                StyledText {
+                                                    text: cell;
+                                                    default-color: row-index == 0 ? MobileTheme.blue : MobileTheme.foreground;
+                                                    default-font-family: MobileTheme.default-prose;
+                                                    default-font-size: 14px;
+                                                    link-color: MobileTheme.active;
+                                                    link-clicked(link) => { root.open-link(link); }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if row-index > 0: Rectangle { height: 1px; background: MobileTheme.edge; }
+                                }
+                            }
+                        }
+                    }
                     if block.code: UCard {
                         min-width: 0px;
                         height: code-lines.preferred-height + 44px;
                         background: MobileTheme.inset;
                         border-width: 1px;
                         border-color: MobileTheme.edge;
+
                         HorizontalLayout {
                             y: 0px;
                             width: parent.width;
                             height: 32px;
                             padding-left: 8px;
                             padding-right: 4px;
+
                             UText {
                                 text: block.language;
                                 font-size: 12px;
@@ -239,19 +303,26 @@ export component TranscriptRow inherits Rectangle {
                                 vertical-alignment: center;
                                 horizontal-stretch: 1;
                             }
+
                             MessageAction {
                                 label: MobileLabels.chat-copy;
                                 icon: MobileIcons.copy;
                                 clicked => { code-copy.select-all(); code-copy.copy(); code-copy.clear-selection(); }
                             }
                         }
-                        code-copy := TextInput { visible: false; text: block.code-text; }
+
+                        code-copy := TextInput {
+                            visible: false;
+                            text: block.code-text;
+                        }
+
                         code-scroll := ScrollView {
                             y: 32px;
                             height: parent.height - self.y;
                             vertical-scrollbar-policy: ScrollBarPolicy.always-off;
                             content-width: max(self.visible-width, code-lines.preferred-width);
                             content-height: code-lines.preferred-height;
+
                             code-lines := VerticalLayout {
                                 width: code-scroll.content-width;
                                 height: self.preferred-height;
@@ -274,13 +345,16 @@ export component TranscriptRow inherits Rectangle {
         if root.show-thinking && root.turn.activity != "": UCard {
             border-width: 1px;
             border-color: MobileTheme.edge;
+
             VerticalLayout {
                 padding-left: 8px;
                 padding-right: 4px;
                 padding-bottom: root.thinking-details-open ? 6px : 0px;
+
                 HorizontalLayout {
                     height: 36px;
                     spacing: 6px;
+
                     UText {
                         text: MobileLabels.chat-thinking;
                         font-family: MobileTheme.default-code;
@@ -288,10 +362,12 @@ export component TranscriptRow inherits Rectangle {
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                     }
+
                     ActivityDetails {
                         clicked => { root.thinking-details-open = !root.thinking-details-open; }
                     }
                 }
+
                 if root.thinking-details-open: UText {
                     text: root.turn.activity;
                     wrap: word-wrap;
@@ -306,13 +382,16 @@ export component TranscriptRow inherits Rectangle {
             for tool in (subagent ? (root.show-subagents ? root.turn.subagents : []) : (root.show-tools ? root.turn.tools : [])): UCard {
                 border-width: 1px;
                 border-color: MobileTheme.edge;
+
                 VerticalLayout {
                     padding-left: 8px;
                     padding-right: 4px;
                     padding-bottom: root.open-tool == tool.id ? 6px : 0px;
+
                     HorizontalLayout {
                         height: 36px;
                         spacing: 6px;
+
                         UText {
                             text: tool.title;
                             font-family: MobileTheme.default-code;
@@ -322,6 +401,7 @@ export component TranscriptRow inherits Rectangle {
                             min-width: 0px;
                             max-width: 72px;
                         }
+
                         UText {
                             text: tool.location;
                             color: MobileTheme.muted;
@@ -332,9 +412,14 @@ export component TranscriptRow inherits Rectangle {
                             horizontal-stretch: 1;
                             min-width: 0px;
                         }
+
                         if tool.mark != StateMark.none: Rectangle {
                             width: 8px;
-                            StateDot { mark: tool.mark; y: (parent.height - self.height) / 2; }
+
+                            StateDot {
+                                mark: tool.mark;
+                                y: (parent.height - self.height) / 2;
+                            }
                         }
                         if tool.mark != StateMark.none: UText {
                             text: tool.mark == StateMark.active ? MobileLabels.chat-tool-running
@@ -349,6 +434,7 @@ export component TranscriptRow inherits Rectangle {
                             clicked => { root.open-tool = root.open-tool == tool.id ? "" : tool.id; }
                         }
                     }
+
                     if root.open-tool == tool.id: VerticalLayout {
                         padding-top: 4px;
                         padding-right: 4px;
@@ -360,13 +446,17 @@ export component TranscriptRow inherits Rectangle {
                             { title: MobileLabels.chat-tool-content, body: tool.content },
                         ]: VerticalLayout {
                             spacing: 4px;
-                            if section.body != "": SectionHeading { title: section.title; }
+                            if section.body != "": SectionHeading {
+                                title: section.title;
+                            }
                             if section.body != "": UCard {
                                 background: MobileTheme.inset;
                                 border-width: 1px;
                                 border-color: MobileTheme.edge;
+
                                 VerticalLayout {
                                     padding: 8px;
+
                                     UText {
                                         text: section.body;
                                         color: MobileTheme.foreground;

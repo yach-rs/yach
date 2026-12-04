@@ -69,7 +69,34 @@ impl ProofServices for LiveProof<'_> {
     }
 
     async fn ping_and_receipt(&self, host: &MachineIssuerId) -> Result<(), PipeError> {
-        self.pipe.wait_ready(host, CHECK_BOUND).await?;
+        let previous = self.pipe.connection(host);
+        if previous.is_some() {
+            match self.prove_pipe(host).await {
+                Ok(()) => return Ok(()),
+                Err(PipeError::InvalidFrame) => return Err(PipeError::InvalidFrame),
+                Err(PipeError::NotReady | PipeError::Timeout) => {}
+            }
+        }
+        let machine = self
+            .backend
+            .machine_peer_services()
+            .ok_or(PipeError::NotReady)?;
+        timeout(CHECK_BOUND, machine.redial(host))
+            .await
+            .map_err(|_| PipeError::Timeout)?
+            .map_err(|error| {
+                tracing::warn!(%host, %error, "Could not redial paired machine");
+                PipeError::NotReady
+            })?;
+        self.pipe
+            .wait_ready(host, previous.as_ref(), CHECK_BOUND)
+            .await?;
+        self.prove_pipe(host).await
+    }
+}
+
+impl LiveProof<'_> {
+    async fn prove_pipe(&self, host: &MachineIssuerId) -> Result<(), PipeError> {
         let attempt = self.pipe.ping(host, CHECK_BOUND).await?;
         match timeout(CHECK_BOUND, attempt.confirm()).await {
             Ok(result) => result,

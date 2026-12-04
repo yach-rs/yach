@@ -22,6 +22,7 @@ component StageJoin inherits Rectangle {
     min-width: root.gap;
     preferred-width: root.gap;
     horizontal-stretch: root.stretch ? 1 : 0;
+
     Rectangle {
         y: (parent.height - self.height) / 2;
         width: parent.width;
@@ -38,6 +39,7 @@ component GateDiamond inherits Rectangle {
     border-width: root.mark == StateMark.approval ? 1px : 0px;
     border-color: root.ink;
     border-radius: 8px;
+
     Path {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
@@ -52,11 +54,23 @@ component GateDiamond inherits Rectangle {
     }
 }
 
+component StageEllipsis inherits UText {
+    text: "…";
+    width: 14px;
+    color: MobileTheme.muted;
+    font-size: 12px;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+}
+
 export component StageStrip inherits ScrollView {
     in property <[StageItem]> stages;
     in property <bool> navigator: false;
     in property <bool> compact: false;
     in property <bool> spread: false;
+    in property <bool> summary: false;
+    in property <bool> omitted-before: false;
+    in property <bool> omitted-after: false;
     in property <int> selected-index: -1;
     callback selected(int, int);
     min-width: 0px;
@@ -80,6 +94,7 @@ export component StageStrip inherits ScrollView {
         y: 0px;
         width: root.spread && root.stages.length > 1 ? max(self.preferred-width, root.visible-width) : self.preferred-width;
         height: root.navigator ? MobileTheme.touch-target : root.height;
+        if root.omitted-before: StageEllipsis { }
         for stage[index] in root.stages: unit := HorizontalLayout {
             horizontal-stretch: root.spread && index > 0 ? 1 : 0;
             if index > 0: StageJoin {
@@ -98,7 +113,7 @@ export component StageStrip inherits ScrollView {
                         root.reveal(self.current-offset, self.width);
                     }
                 }
-                min-width: self.end-mark ? 12px : root.compact ? clamp(caption.preferred-width + 2 * self.label-inset, 36px, 112px)
+                min-width: self.end-mark ? 12px : root.compact ? clamp(caption.preferred-width + 2 * self.label-inset, 36px, root.summary ? 88px : 112px)
                     : max(root.navigator ? 48px : 36px, caption.preferred-width + 2 * self.label-inset);
                 horizontal-stretch: 0;
 
@@ -109,6 +124,7 @@ export component StageStrip inherits ScrollView {
                     border-width: root.selected-index == index ? 2px : 1px;
                     border-color: root.selected-index == index ? MobileTheme.blue : flow.ink;
                     background: flow.active ? flow.ink : transparent;
+
                     caption := UText {
                         x: flow.label-inset;
                         width: max(0px, parent.width - 2 * flow.label-inset);
@@ -122,6 +138,7 @@ export component StageStrip inherits ScrollView {
                         vertical-alignment: center;
                     }
                 }
+
                 if root.navigator: UInteractiveBase {
                     accessible-role: button;
                     accessible-label: stage.name;
@@ -142,6 +159,7 @@ export component StageStrip inherits ScrollView {
                     horizontal-alignment: center;
                 }
             }
+
             if !stage.publication: StageJoin {
                 reached: stage.reached;
                 gap: root.spread ? 4px : 6px;
@@ -149,8 +167,12 @@ export component StageStrip inherits ScrollView {
             if !stage.publication: VerticalLayout {
                 horizontal-stretch: 0;
                 alignment: center;
-                GateDiamond { mark: stage.gate-mark; }
+
+                GateDiamond {
+                    mark: stage.gate-mark;
+                }
             }
         }
+        if root.omitted-after: StageEllipsis { }
     }
 }

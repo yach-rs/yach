@@ -21,8 +21,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error as ThisError;
 use uuid::Uuid;
 
-use crate::discuss::QueuedAttachment;
 use crate::SessionSnapshot;
+use crate::discuss::QueuedAttachment;
 
 /// Serializable mirrors of Corv's privileged decision inputs.
 #[derive(Serialize, Deserialize)]
@@ -124,6 +124,15 @@ pub enum Call {
         session: DiscussSessionId,
         path: String,
     },
+    VoteNo {
+        ticket_id: TicketId,
+        stage_number: u32,
+        execution_id: aves::flow::FlowExecutionId,
+    },
+    OverrideGate {
+        ticket_id: TicketId,
+        stage_number: u32,
+    },
     ApproveStage {
         ticket_id: TicketId,
         stage_number: u32,
@@ -212,6 +221,7 @@ pub enum Call {
 /// The payload returned by a successful call.
 #[derive(Serialize, Deserialize)]
 pub enum CallSuccess {
+    GateDecisionRecorded,
     ChatFile { content: String },
     Approved,
     TicketCancelled { ticket: Ticket },
@@ -294,10 +304,14 @@ pub(super) enum CodecError {
 
 /// Encode without retaining an unbounded serialized body.
 pub(super) fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, CodecError> {
-    struct Limited(Vec<u8>);
+    encode_limited(value, MAX_CALL_BODY)
+}
+
+fn encode_limited<T: Serialize>(value: &T, limit: usize) -> Result<Vec<u8>, CodecError> {
+    struct Limited(Vec<u8>, usize);
     impl Write for Limited {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            if bytes.len() > MAX_CALL_BODY.saturating_sub(self.0.len()) {
+            if bytes.len() > self.1.saturating_sub(self.0.len()) {
                 return Err(Error::other("body exceeds limit"));
             }
             self.0.extend_from_slice(bytes);
@@ -307,7 +321,7 @@ pub(super) fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, CodecError> {
             Ok(())
         }
     }
-    let mut output = Limited(Vec::new());
+    let mut output = Limited(Vec::new(), limit);
     serde_json::to_writer(&mut output, value).map_err(|error| {
         if error.is_io() {
             CodecError::Oversized
@@ -415,7 +429,10 @@ pub enum TranscriptUpdate {
 
 impl TranscriptUpdate {
     /// Copy one wire-sized batch from the host's retained conversation, not a subscriber cache.
-    pub(super) fn batch(snapshot: &SessionSnapshot, cursor: Option<TranscriptCursor>) -> Option<(Self, TranscriptCursor)> {
+    pub(super) fn batch(
+        snapshot: &SessionSnapshot,
+        cursor: Option<TranscriptCursor>,
+    ) -> Option<(Self, TranscriptCursor)> {
         let epoch = snapshot.connection_generation;
         let first = snapshot.truncated_events.max(snapshot.epoch_start_offset);
         let end = snapshot.truncated_events + snapshot.events.len() as u64;
@@ -427,8 +444,14 @@ impl TranscriptUpdate {
         let mut start = resumed.unwrap_or(TranscriptCursor { epoch, offset: first });
         let mut bytes = 0;
         let mut events = Vec::new();
-        for event in snapshot.events.iter().skip((start.offset - snapshot.truncated_events) as usize) {
-            let size = bounded(event.as_ref()).ok().map(|encoded| encoded.len() + 1);
+        for event in snapshot
+            .events
+            .iter()
+            .skip((start.offset - snapshot.truncated_events) as usize)
+        {
+            let size = bounded(event.as_ref())
+                .ok()
+                .map(|encoded| encoded.len() + 1);
             match size.filter(|size| *size <= MAX_FEED_BYTES / 2) {
                 Some(size) if bytes + size <= MAX_FEED_BYTES / 2 => {
                     bytes += size;
@@ -442,7 +465,10 @@ impl TranscriptUpdate {
                 _ => break,
             }
         }
-        let next = TranscriptCursor { epoch, offset: start.offset + events.len() as u64 };
+        let next = TranscriptCursor {
+            epoch,
+            offset: start.offset + events.len() as u64,
+        };
         let update = if replace {
             Self::Snapshot { start, next, events }
         } else {
@@ -624,7 +650,7 @@ pub fn encode_feed(message: &FeedMessage) -> Result<Vec<u8>, FeedError> {
 }
 
 fn bounded<T: Serialize>(value: &T) -> Result<Vec<u8>, FeedError> {
-    encode(value).map_err(|error| match error {
+    encode_limited(value, MAX_FEED_BYTES).map_err(|error| match error {
         CodecError::Oversized => FeedError::TooLarge,
         _ => FeedError::Invalid,
     })
@@ -697,13 +723,20 @@ mod tests {
                 },
             },
         };
-        bridge.follow_events(session, true, (3, 8), vec![event.clone(), event]).unwrap();
+        bridge
+            .follow_events(session, true, (3, 8), vec![event.clone(), event])
+            .unwrap();
         let held = bridge.session_snapshot(session).unwrap().unwrap();
 
         let (initial, next) = TranscriptUpdate::batch(&held, None).unwrap();
-        assert!(matches!(initial, TranscriptUpdate::Snapshot { start, events, .. } if start.offset == 8 && events.len() == 2));
-        let (resumed, resumed_next) = TranscriptUpdate::batch(&held, Some(TranscriptCursor { epoch: 3, offset: 9 })).unwrap();
-        assert!(matches!(resumed, TranscriptUpdate::Suffix { start, events, .. } if start.offset == 9 && events.len() == 1));
+        assert!(
+            matches!(initial, TranscriptUpdate::Snapshot { start, events, .. } if start.offset == 8 && events.len() == 2)
+        );
+        let (resumed, resumed_next) =
+            TranscriptUpdate::batch(&held, Some(TranscriptCursor { epoch: 3, offset: 9 })).unwrap();
+        assert!(
+            matches!(resumed, TranscriptUpdate::Suffix { start, events, .. } if start.offset == 9 && events.len() == 1)
+        );
         assert_eq!(next, TranscriptCursor { epoch: 3, offset: 10 });
         assert_eq!(resumed_next, next);
         assert!(TranscriptUpdate::batch(&held, Some(next)).is_none());

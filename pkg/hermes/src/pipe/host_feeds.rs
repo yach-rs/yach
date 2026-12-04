@@ -227,7 +227,14 @@ impl PipeHost {
                     };
                     if let Some(snapshot) = snapshot {
                         while let Some((update, next)) = TranscriptUpdate::batch(&snapshot, cursor) {
-                            if sender.send(FeedUpdate::Transcript { session: *session, update }).await.is_err() {
+                            if sender
+                                .send(FeedUpdate::Transcript {
+                                    session: *session,
+                                    update,
+                                })
+                                .await
+                                .is_err()
+                            {
                                 return;
                             }
                             cursor = Some(next);
@@ -239,7 +246,14 @@ impl PipeHost {
                             next: empty,
                             events: Vec::new(),
                         };
-                        if sender.send(FeedUpdate::Transcript { session: *session, update }).await.is_err() {
+                        if sender
+                            .send(FeedUpdate::Transcript {
+                                session: *session,
+                                update,
+                            })
+                            .await
+                            .is_err()
+                        {
                             return;
                         }
                         cursor = Some(empty);
@@ -286,12 +300,18 @@ impl PipeHost {
                                     .collect()
                             });
                             let recipients = self.store.messageable_recipients(*session);
-                            if signals.get(session).is_some_and(|(events, rows, held): &(Vec<_>, Vec<_>, Vec<_>)| {
-                                rows == &queue
-                                    && held == &recipients
-                                    && events.len() == pending.len()
-                                    && events.iter().zip(&pending).all(|(left, right)| Arc::ptr_eq(left, right))
-                            }) {
+                            if signals
+                                .get(session)
+                                .is_some_and(|(events, rows, held): &(Vec<_>, Vec<_>, Vec<_>)| {
+                                    rows == &queue
+                                        && held == &recipients
+                                        && events.len() == pending.len()
+                                        && events
+                                            .iter()
+                                            .zip(&pending)
+                                            .all(|(left, right)| Arc::ptr_eq(left, right))
+                                })
+                            {
                                 continue;
                             }
                             signals.insert(*session, (pending.clone(), queue.clone(), recipients.clone()));
@@ -299,7 +319,11 @@ impl PipeHost {
                             if sender
                                 .send(FeedUpdate::Signals {
                                     session: *session,
-                                    update: SignalUpdate::Snapshot(SignalSnapshot { pending, queue, recipients }),
+                                    update: SignalUpdate::Snapshot(SignalSnapshot {
+                                        pending,
+                                        queue,
+                                        recipients,
+                                    }),
                                 })
                                 .await
                                 .is_err()

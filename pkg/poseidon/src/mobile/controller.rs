@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use aves::auth::MachineIssuerId;
 use aves::config::{
-    ConfigError, GetConfigSectionInput, SaveConfigSectionInput, dispatch_get_config_section, dispatch_save_config_section,
+    ConfigError, GetConfigSectionInput, SaveConfigSectionInput, dispatch_get_config_section,
+    dispatch_save_config_section,
 };
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use hades::utils::pair::{read_paired_host, write_paired_host};
@@ -25,11 +26,11 @@ use uranus::{
     restore_chat_viewing, set_screen,
 };
 
-use super::{CHAT_VIEWING_SECTION, MobileSession};
 use super::bridges::{self, ScanOutcome};
 use super::labels;
 use super::pairing::{LivePairing, PairingFailure, PairingFlow, PairingServices, PairingState};
 use super::proof::{self, ProofEvent};
+use super::{CHAT_VIEWING_SECTION, MobileSession};
 
 enum Action {
     Scan,
@@ -320,74 +321,75 @@ fn start_proof(
             }
             return;
         };
-        let mut proved = false;
-        proof::prove(&backend, &data_dir, &pipe, |event| {
-            if generation.load(Ordering::SeqCst) != current {
-                return;
-            }
-            match event {
-                ProofEvent::AdoptionRequired(host) => {
-                    let _ = tx.send(Action::ResumeAdoption(host, current));
+        let mut delay = Duration::from_secs(2);
+        loop {
+            let mut unavailable = false;
+            let mut proved = false;
+            proof::prove(&backend, &data_dir, &pipe, |event| {
+                if generation.load(Ordering::SeqCst) != current {
+                    return;
                 }
-                ProofEvent::Succeeded => proved = true,
-                event => {
-                    if let Some((selected_generation, host)) = &selection {
-                        let phase = match &event {
-                            ProofEvent::CheckingBus => hermes::ConnectionPhase::CheckingBus,
-                            ProofEvent::WaitingForHostConfirmation => hermes::ConnectionPhase::WaitingForHost,
-                            ProofEvent::WaitingForPipe => hermes::ConnectionPhase::WaitingForPipe,
-                            ProofEvent::Failed(proof::ProofFailure::Unavailable) => {
-                                hermes::ConnectionPhase::TransportUnavailable
+                match event {
+                    ProofEvent::AdoptionRequired(host) => {
+                        let _ = tx.send(Action::ResumeAdoption(host, current));
+                    }
+                    ProofEvent::Succeeded => proved = true,
+                    event => {
+                        unavailable = matches!(&event, ProofEvent::Failed(proof::ProofFailure::Unavailable));
+                        if let Some((selected_generation, host)) = &selection {
+                            let phase = match &event {
+                                ProofEvent::CheckingBus => hermes::ConnectionPhase::CheckingBus,
+                                ProofEvent::WaitingForHostConfirmation => hermes::ConnectionPhase::WaitingForHost,
+                                ProofEvent::WaitingForPipe => hermes::ConnectionPhase::WaitingForPipe,
+                                ProofEvent::Failed(proof::ProofFailure::Unavailable) => {
+                                    hermes::ConnectionPhase::TransportUnavailable
+                                }
+                                ProofEvent::Failed(_) => hermes::ConnectionPhase::Failed,
+                                ProofEvent::AdoptionRequired(_) | ProofEvent::Succeeded => unreachable!(),
+                            };
+                            if !state.set_connection(*selected_generation, host, phase) {
+                                return;
                             }
-                            ProofEvent::Failed(_) => hermes::ConnectionPhase::Failed,
-                            ProofEvent::AdoptionRequired(_) | ProofEvent::Succeeded => unreachable!(),
-                        };
-                        if !state.set_connection(*selected_generation, host, phase) {
-                            return;
+                        }
+                        // An automatic reconnect must not replace the open workspace.
+                        if !quiet {
+                            proof_event(&ui, event, Arc::clone(&generation), current)
+                        } else if let ProofEvent::Failed(error) = event {
+                            tracing::warn!(?error, "Mobile reconnect proof failed");
                         }
                     }
-                    // An automatic reconnect must not replace the open workspace.
-                    if !quiet {
-                        proof_event(&ui, event, Arc::clone(&generation), current)
-                    } else if let ProofEvent::Failed(error) = event {
-                        tracing::warn!(?error, "Mobile reconnect proof failed");
-                    }
                 }
+            })
+            .await;
+            if generation.load(Ordering::SeqCst) != current || (!proved && !unavailable) {
+                return;
             }
-        })
-        .await;
-        if !proved || generation.load(Ordering::SeqCst) != current {
-            return;
-        }
-        let connected = match (&client, &selection) {
-            (Some(client), Some((selected, host))) => client.confirm_proof(*selected, host).await,
-            _ => false,
-        };
-        if !connected {
-            if let Some((selected, host)) = &selection {
-                state.set_connection(*selected, host, hermes::ConnectionPhase::TransportUnavailable);
-            }
-            if !quiet {
-                proof_event(
-                    &ui,
-                    ProofEvent::Failed(proof::ProofFailure::Unavailable),
-                    generation,
-                    current,
-                );
-            }
-            return;
-        }
-        if !quiet && generation.load(Ordering::SeqCst) == current {
-            let celebrate = claim_celebration(&data_dir);
-            let _ = ui.upgrade_in_event_loop(move |app| {
-                if generation.load(Ordering::SeqCst) == current {
-                    if celebrate {
-                        set_screen(&app, Screen::Celebration);
-                    } else {
-                        app.invoke_enter_workspace();
-                    }
+            let connected = proved
+                && match (&client, &selection) {
+                    (Some(client), Some((selected, host))) => client.confirm_proof(*selected, host).await,
+                    _ => false,
+                };
+            if !connected {
+                if let Some((selected, host)) = &selection {
+                    state.set_connection(*selected, host, hermes::ConnectionPhase::TransportUnavailable);
                 }
-            });
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(30));
+                continue;
+            }
+            if !quiet && generation.load(Ordering::SeqCst) == current {
+                let celebrate = claim_celebration(&data_dir);
+                let _ = ui.upgrade_in_event_loop(move |app| {
+                    if generation.load(Ordering::SeqCst) == current {
+                        if celebrate {
+                            set_screen(&app, Screen::Celebration);
+                        } else {
+                            app.invoke_enter_workspace();
+                        }
+                    }
+                });
+            }
+            break;
         }
     });
 }
@@ -396,11 +398,13 @@ async fn boot(
     session: &MobileSession,
     ui: &Weak<MobileApp>,
     tasks: &mut JoinSet<()>,
+    listeners: &mut JoinSet<()>,
     tx: &mpsc::UnboundedSender<Action>,
     generation: &Arc<AtomicU64>,
     interaction: &Interaction,
 ) -> Option<(Arc<PipeBridge>, Option<hermes::PipeClient>)> {
     let state = interaction.state();
+    listeners.shutdown().await;
     if session.start().await.is_err() {
         return None;
     }
@@ -409,7 +413,9 @@ async fn boot(
         return None;
     };
     let requests = backend.harness_connection().bus_requests;
-    let input = GetConfigSectionInput { section: CHAT_VIEWING_SECTION.into() };
+    let input = GetConfigSectionInput {
+        section: CHAT_VIEWING_SECTION.into(),
+    };
     match dispatch_get_config_section(&requests, input).await {
         Ok(output) => match serde_json::from_value::<ChatViewingPreferences>(output.value) {
             Ok(saved) => {
@@ -439,13 +445,13 @@ async fn boot(
         .filter(|client| client.install_consumer().is_ok());
     if let Some(client) = client.clone() {
         #[cfg(target_os = "android")]
-        tasks.spawn(super::notifications::run(
+        listeners.spawn(super::notifications::run(
             session.context.clone(),
             state.clone(),
             client.clone(),
         ));
         let (tx, mut losses) = (tx.clone(), client.subscribe_losses());
-        tokio::spawn(async move {
+        listeners.spawn(async move {
             while client.next_loss(&mut losses).await {
                 let _ = tx.send(Action::Reconnect);
             }
@@ -516,9 +522,19 @@ async fn run(
 ) {
     let state = interaction.state().clone();
     let mut tasks = JoinSet::new();
+    let mut listeners = JoinSet::new();
     let generation = Arc::new(AtomicU64::new(0));
     let mut pairing = PairingSteps::new();
-    let mut pipe = boot(&session, &ui, &mut tasks, &tx, &generation, &interaction).await;
+    let mut pipe = boot(
+        &session,
+        &ui,
+        &mut tasks,
+        &mut listeners,
+        &tx,
+        &generation,
+        &interaction,
+    )
+    .await;
     interaction.set_client(pipe.as_ref().and_then(|(_, client)| client.clone()));
     loop {
         let action = tokio::select! {
@@ -544,7 +560,7 @@ async fn run(
                         interaction.set_client(None);
                         match session.stop().await {
                             Ok(_) => {
-                                pipe = boot(&session, &ui, &mut tasks, &tx, &generation, &interaction).await;
+                                pipe = boot(&session, &ui, &mut tasks, &mut listeners, &tx, &generation, &interaction).await;
                                 interaction.set_client(pipe.as_ref().and_then(|(_, client)| client.clone()));
                             }
                             Err(error) => failure(&ui, labels::pairing_step_failed(labels::STEP_RESTART, &error)),
@@ -613,10 +629,14 @@ async fn run(
                 if let Some(backend) = session.backend().await {
                     let result = async {
                         let value = serde_json::to_value(settings)?;
-                        let input = SaveConfigSectionInput { section: CHAT_VIEWING_SECTION.into(), value };
+                        let input = SaveConfigSectionInput {
+                            section: CHAT_VIEWING_SECTION.into(),
+                            value,
+                        };
                         dispatch_save_config_section(&backend.harness_connection().bus_requests, input).await?;
                         Ok::<(), ConfigError>(())
-                    }.await;
+                    }
+                    .await;
                     if let Err(error) = result {
                         tracing::warn!(%error, "Could not save mobile Chat viewing preferences");
                     }
@@ -646,7 +666,16 @@ async fn run(
                         false,
                     );
                 } else {
-                    pipe = boot(&session, &ui, &mut tasks, &tx, &generation, &interaction).await;
+                    pipe = boot(
+                        &session,
+                        &ui,
+                        &mut tasks,
+                        &mut listeners,
+                        &tx,
+                        &generation,
+                        &interaction,
+                    )
+                    .await;
                     interaction.set_client(pipe.as_ref().and_then(|(_, client)| client.clone()));
                 }
             }

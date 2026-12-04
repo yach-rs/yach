@@ -60,10 +60,13 @@ impl Dashboard {
     ) {
         let loaded = store.and_then(groups);
         app.set_dashboard_can_refresh(snapshot.selected_host.is_some());
-        app.set_dashboard_refreshing(snapshot.selected_host.is_some() && matches!(
-            snapshot.connection,
-            ConnectionPhase::CheckingBus | ConnectionPhase::WaitingForPipe | ConnectionPhase::WaitingForHost
-        ));
+        app.set_dashboard_refreshing(
+            snapshot.selected_host.is_some()
+                && matches!(
+                    snapshot.connection,
+                    ConnectionPhase::CheckingBus | ConnectionPhase::WaitingForPipe | ConnectionPhase::WaitingForHost
+                ),
+        );
         app.set_dashboard_refresh_failed(matches!(
             snapshot.connection,
             ConnectionPhase::Failed | ConnectionPhase::TransportUnavailable
@@ -117,6 +120,11 @@ impl Dashboard {
             None => ChatMark::NoChat,
         };
         let (chat_mark, chat_reason, subagent_count) = chat_mark(marks.get(&ticket.id.0).unwrap_or(&fallback));
+        let mut stages = stage_line(&stored.view, ticket.current_stage);
+        let current = stages.iter().position(|stage| stage.current);
+        let stages_before = current.is_some_and(|index| index > 0);
+        let stages_after = current.is_some_and(|index| index + 1 < stages.len());
+        let stage = current.map(|index| stages.swap_remove(index));
         crate::DashboardTicket {
             id: ticket.id.0.clone().into(),
             title: ticket.title.clone().into(),
@@ -128,8 +136,10 @@ impl Dashboard {
             stages: cached(
                 &self.stages,
                 &["dashboard", &ticket.project_id.0, &ticket.id.0].join(":"),
-                stage_line(&stored.view, ticket.current_stage),
+                stage.into_iter().collect(),
             ),
+            stages_before,
+            stages_after,
             chat_mark,
             chat_reason,
             subagent_count,

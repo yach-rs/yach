@@ -1,5 +1,9 @@
 import { ScrollView } from "std-widgets.slint";
-import { UCard, URadioButton, UText } from "../../vendor/sleek-ui/widgets.slint";
+import {
+    UCard,
+    URadioButton,
+    UText,
+} from "../../vendor/sleek-ui/widgets.slint";
 import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
 import {
@@ -42,6 +46,7 @@ export struct OutputLine {
 component PageRow inherits SharedRow {
     in property <ChatPageRow> data;
     in property <bool> opens: false;
+    show-outcome-icons: !root.data.point-only;
     item: {
         mark: root.data.mark,
         title: root.data.title,
@@ -144,6 +149,8 @@ export component ChatPages inherits Rectangle {
                     spacing: 8px;
                     for item in root.detail.rows: PageRow {
                         data: item;
+                        ring-failure: root.page == 3;
+                        wrap-text: root.detail.review;
                     }
                     if root.page == 4: VerticalLayout {
                         spacing: 8px;
@@ -172,7 +179,7 @@ export component ChatPages inherits Rectangle {
 
                             VerticalLayout {
                                 padding: 10px;
-                                 for line in root.show-stderr ? root.stderr-lines : root.stdout-lines: UText {
+                                for line in root.show-stderr ? root.stderr-lines : root.stdout-lines: UText {
                                     text: line.text;
                                     color: MobileTheme.foreground;
                                     font-family: MobileTheme.default-code;
@@ -273,6 +280,7 @@ export component ChatPages inherits Rectangle {
                     PageRow {
                         data: item;
                         opens: true;
+                        outline-upcoming: true;
                         opened => { root.open-task(item.id); }
                     }
                 }
@@ -300,6 +308,7 @@ export component ChatPages inherits Rectangle {
                 for item in root.reviews: PageRow {
                     data: item;
                     opens: true;
+                    ring-failure: true;
                     opened => { root.open-review(item.id); }
                 }
             }
@@ -316,6 +325,7 @@ export component ChatPages inherits Rectangle {
                 for build in root.builds: PageRow {
                     data: build.row;
                     action-label: MobileLabels.builds-run;
+                    action-height: 36px;
                     action-enabled: build.can-run;
                     action-reason: build.reason;
                     action-clicked => { root.run-build(build.row.id); }

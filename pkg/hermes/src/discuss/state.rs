@@ -203,11 +203,22 @@ impl SessionSnapshot {
 
     /// Evict whole old turns at provider stop markers; retain the original event offsets.
     fn trim_completed_turns(&mut self) {
-        let Some((boundary, _)) = self.events.iter().enumerate().rev().filter(|(_, event)| {
-            matches!(event.as_ref(), DiscussStreamEvent::AgentMessage {
-                payload: AcpAgentMessagePayload::StopReason { .. }, ..
+        let Some((boundary, _)) = self
+            .events
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, event)| {
+                matches!(
+                    event.as_ref(),
+                    DiscussStreamEvent::AgentMessage {
+                        payload: AcpAgentMessagePayload::StopReason { .. },
+                        ..
+                    }
+                )
             })
-        }).nth(COMPLETED_TURN_LIMIT) else {
+            .nth(COMPLETED_TURN_LIMIT)
+        else {
             return;
         };
         let removed = boundary + 1;
@@ -521,9 +532,13 @@ impl State {
             _ => session.phase = SessionPhase::Ready,
         }
         session.update_utility(&event);
-        let turn_finished = matches!(event.as_ref(), DiscussStreamEvent::AgentMessage {
-            payload: AcpAgentMessagePayload::StopReason { .. }, ..
-        });
+        let turn_finished = matches!(
+            event.as_ref(),
+            DiscussStreamEvent::AgentMessage {
+                payload: AcpAgentMessagePayload::StopReason { .. },
+                ..
+            }
+        );
         if session.events.len() == HISTORY_LIMIT {
             session.events.pop_front();
             session.truncated_events += 1;

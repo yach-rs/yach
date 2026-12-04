@@ -3,9 +3,15 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
+use aves::flow::GraphNode;
 use corv::DiscussSessionId;
-use hades::ticket::TicketId;
+use hades::gate::{GateEvaluation, GatePolicySelection};
+use hades::ticket::{
+    ChildSource, CurrentFactText, EntryStatus, InteractiveSessionState, MergeBackState, SequenceDefinition, TicketId,
+    TicketState,
+};
 use hermes::{Call, CallSuccess, PipeClient, Scope};
 use slint::{ComponentHandle, Weak};
 
@@ -22,6 +28,17 @@ use crate::store;
 /// The most images one draft stages.
 const MAX_STAGED: usize = 8;
 
+fn has_interactive_node(node: &GraphNode) -> bool {
+    match node {
+        GraphNode::Leaf { node } => node.node_kind.as_str() == "YachInteractiveSession",
+        GraphNode::AlwaysSucceed { child } => has_interactive_node(child),
+        GraphNode::Sequence { children }
+        | GraphNode::Selector { children }
+        | GraphNode::Fallback { children }
+        | GraphNode::Parallel { children, .. } => children.iter().any(has_interactive_node),
+    }
+}
+
 fn show_chat_file(app: &MobileApp, file: &FileViewerRequest, line: i32) {
     let mut model = SCREENS.with(|screens| File::default().model(file, &screens.borrow().me.preferences.reading));
     model.target_line = line;
@@ -30,9 +47,18 @@ fn show_chat_file(app: &MobileApp, file: &FileViewerRequest, line: i32) {
 
 impl Interaction {
     fn open_chat_link(&self, app: &MobileApp, link: String) {
-        let (path, line) = link.split_once("#L").map_or((link.as_str(), 0), |(path, range)| {
-            (path, range.split('-').next().and_then(|line| line.parse::<i32>().ok()).unwrap_or_default())
-        });
+        let (path, line) = link
+            .split_once("#L")
+            .map_or((link.as_str(), 0), |(path, range)| {
+                (
+                    path,
+                    range
+                        .split('-')
+                        .next()
+                        .and_then(|line| line.parse::<i32>().ok())
+                        .unwrap_or_default(),
+                )
+            });
         if path.is_empty() || path.contains([':', '\\', '?', '#']) || path.starts_with('/') {
             return;
         }
@@ -60,17 +86,29 @@ impl Interaction {
         let weak = app.as_weak();
         let path = path.to_owned();
         self.runtime.spawn(async move {
-            let result = client.request(Call::ReadChatFile { project_id, ticket_id, stage, session, path }).await;
+            let result = client
+                .request(Call::ReadChatFile {
+                    project_id,
+                    ticket_id,
+                    stage,
+                    session,
+                    path,
+                })
+                .await;
             file.status = match result {
                 Ok(CallSuccess::ChatFile { content }) => {
                     file.content = Some(if file.title.ends_with(".md") {
                         FileContent::Markdown(content)
                     } else {
                         FileContent::Source {
-                            lines: content.lines().zip(1..).map(|(text, number)| SourceLine {
-                                text: text.to_owned(),
-                                number,
-                            }).collect(),
+                            lines: content
+                                .lines()
+                                .zip(1..)
+                                .map(|(text, number)| SourceLine {
+                                    text: text.to_owned(),
+                                    number,
+                                })
+                                .collect(),
                         }
                     });
                     HostStatus::Populated
@@ -120,6 +158,200 @@ impl Interaction {
         if open.is_some() {
             self.run(|client| async move { client.unfollow_chat().await });
         }
+    }
+
+    fn approve_chat(&self, app: &MobileApp) {
+        let target = host_store().and_then(|store| chat(|open| open.approval(&store)).flatten());
+        let client = self.client();
+        let Some(Some(session)) = with_chat(app, |open| {
+            if open.approving || open.approved.is_some() || matches!(open.outcome, HostStatus::OutcomeUnknown) {
+                return None;
+            }
+            open.outcome = HostStatus::Loading;
+            open.approving = true;
+            Some(open.session)
+        }) else {
+            return;
+        };
+        let weak = app.as_weak();
+        let entry = app.get_stack_entry_id();
+        self.runtime.spawn(async move {
+            let result = match (client, target) {
+                (Some(client), Some(target)) => Self::send_approval(&client, session, target).await,
+                (None, _) => Err(HostStatus::ErrorWithRetry(HostReason::TransportUnavailable)),
+                (_, None) => Err(HostStatus::ErrorWithRetry(HostReason::StaleGeneration)),
+            };
+            let _ = weak.upgrade_in_event_loop(move |app| {
+                if app.get_stack_entry_id() != entry {
+                    return;
+                }
+                let accepted = with_chat(&app, |open| {
+                    if open.session != session || !open.approving {
+                        return false;
+                    }
+                    open.approving = false;
+                    match result {
+                        Ok(approval) => {
+                            open.outcome = HostStatus::Populated;
+                            open.approved = Some(approval);
+                            true
+                        }
+                        Err(status) => {
+                            open.outcome = status;
+                            false
+                        }
+                    }
+                });
+                if accepted == Some(true) {
+                    app.set_chat_approval_waiting(true);
+                    let weak = app.as_weak();
+                    slint::Timer::single_shot(Duration::from_millis(200), move || {
+                        if let Some(app) = weak.upgrade()
+                            && chat(|open| open.session == session && open.approved.is_some()) == Some(true)
+                        {
+                            app.set_chat_approval_lowered(true);
+                            Self::advance_chat_approval(&app);
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    async fn send_approval(
+        client: &PipeClient,
+        session: DiscussSessionId,
+        target: hermes::Approval,
+    ) -> Result<hermes::Approval, HostStatus> {
+        let store = client
+            .store()
+            .ok_or(HostStatus::ErrorWithRetry(HostReason::TransportUnavailable))?;
+        let detail = store
+            .fresh_ticket_detail(&target.ticket_id)
+            .await
+            .map_err(|_| HostStatus::ErrorWithRetry(HostReason::HostError))?;
+        if detail.view.ticket.current_interactive_session() != Some(session)
+            || hermes::approval(&detail).as_ref() != Some(&target)
+        {
+            return Err(HostStatus::ErrorWithRetry(HostReason::StaleGeneration));
+        }
+        let result = client
+            .request(Call::ApproveStage {
+                ticket_id: target.ticket_id.clone(),
+                stage_number: target.stage_number,
+                run: target.run,
+                destination_override: None,
+                prepared_message_edit: None,
+            })
+            .await;
+        if let Err(error) = result {
+            return Err(call_status(Err(error)));
+        }
+        let _ = store.fresh_ticket_detail(&target.ticket_id).await;
+        Ok(target)
+    }
+
+    pub(crate) fn advance_chat_approval(app: &MobileApp) {
+        if !app.get_chat_approval_lowered() || app.get_current_view() != crate::MobileView::Chat {
+            return;
+        }
+        let Some(Some((project, approval))) = chat(|open| Some((open.project.clone(), open.approved.clone()?))) else {
+            return;
+        };
+        let Some(held) = host_store().and_then(|store| store.ticket(&approval.ticket_id)) else {
+            return;
+        };
+        let ticket = &held.view.ticket;
+        let labels = app.global::<crate::MobileLabels>();
+        if let Some(facts) = held
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.stages.as_ref())
+            .and_then(|stages| {
+                stages
+                    .iter()
+                    .find(|facts| facts.stage_number == approval.stage_number && facts.merge_back_fenced)
+            })
+        {
+            if facts.merge_back_state == Some(MergeBackState::FailedPreserved) {
+                app.set_chat_approval_result(
+                    facts
+                        .merge_back_refusal_reason
+                        .clone()
+                        .map(Into::into)
+                        .unwrap_or_else(|| labels.get_notification_ticket_phase_failed()),
+                );
+            } else if facts.merge_back_state == Some(MergeBackState::Running)
+                && let Some(session) = facts.merge_back_session_id
+            {
+                Self::open_approved_chat(app, project, approval.ticket_id, approval.stage_number, session);
+            }
+            return;
+        }
+        if matches!(ticket.state, TicketState::Closed { .. }) {
+            app.set_chat_approval_result(labels.get_notification_ticket_closed());
+            return;
+        }
+        if matches!(
+            held.view.current_fact.text,
+            CurrentFactText::LandingLost | CurrentFactText::LaunchFailed | CurrentFactText::SessionDisconnected
+        ) {
+            app.set_chat_approval_result(labels.get_notification_ticket_phase_failed());
+            return;
+        }
+        if ticket.current_stage == approval.stage_number
+            && ticket
+                .entries
+                .iter()
+                .position(|entry| entry.stage_number == approval.stage_number)
+                .and_then(|index| held.view.gates.get(index))
+                .and_then(Option::as_ref)
+                .is_some_and(|gate| {
+                    matches!(gate.rule, GatePolicySelection::Quorum { .. })
+                        && matches!(
+                            gate.state,
+                            Some(GateEvaluation::WaitingForApproval | GateEvaluation::Blocked)
+                        )
+                })
+        {
+            app.set_chat_approval_result(labels.get_chat_approval_recorded());
+            return;
+        }
+        let Some(next) = ticket
+            .entries
+            .iter()
+            .find(|entry| entry.stage_number > approval.stage_number)
+        else {
+            return;
+        };
+        if next.status == EntryStatus::LaunchFailed {
+            app.set_chat_approval_result(labels.get_notification_ticket_phase_failed());
+        } else if let Some(session) = next.session_id {
+            if matches!(next.session_state, Some(InteractiveSessionState::Ready)) {
+                Self::open_approved_chat(app, project, approval.ticket_id, next.stage_number, session);
+            }
+        } else if ticket.current_stage == next.stage_number && next.status != EntryStatus::Upcoming {
+            let child = match &next.definition {
+                SequenceDefinition::Stage { stage } => &stage.child,
+                SequenceDefinition::Publication { child, .. } => child.as_ref(),
+            };
+            let interactive = match child {
+                ChildSource::Interactive { .. } => true,
+                ChildSource::Pinned { definition, .. } => has_interactive_node(&definition.graph.root),
+                ChildSource::Referenced { .. } | ChildSource::Agent { .. } => false,
+            };
+            if !interactive {
+                app.set_chat_approval_result(labels.get_state_working());
+            }
+        }
+    }
+
+    fn open_approved_chat(app: &MobileApp, project: String, ticket: TicketId, stage: u32, session: DiscussSessionId) {
+        with_chat(app, |open| open.approved = None);
+        PENDING_STAGE_CHAT.with(|pending| *pending.borrow_mut() = Some((ticket.clone(), session, stage)));
+        app.invoke_replace_chat(project.into(), ticket.0.into(), session.to_string().into());
+        app.set_chat_approval_waiting(false);
+        app.set_chat_approval_lowered(false);
     }
 
     /// Runs one action on the open conversation and shows how it went: on the conversation,
@@ -198,16 +430,16 @@ impl Interaction {
         app.on_chat_send(move |text| this.send(&weak, text.to_string()));
         let (this, weak) = (self.clone(), app.as_weak());
         app.on_chat_approve(move || {
-            let target = host_store().and_then(|store| chat(|open| open.approval(&store)).flatten());
-            this.call(&weak, false, |_| {
-                target.map(|target| Call::ApproveStage {
-                    ticket_id: target.ticket_id,
-                    stage_number: target.stage_number,
-                    run: target.run,
-                    destination_override: None,
-                    prepared_message_edit: None,
-                })
-            });
+            if let Some(app) = weak.upgrade() {
+                tracing::debug!("Mobile Chat approval activated");
+                this.approve_chat(&app);
+            }
+        });
+        let weak = app.as_weak();
+        app.on_chat_approval_dismiss(move || {
+            if let Some(app) = weak.upgrade() {
+                with_chat(&app, |open| open.approved = None);
+            }
         });
         let (this, weak) = (self.clone(), app.as_weak());
         app.on_chat_cancel_turn(move || this.call(&weak, false, |session| Some(Call::CancelTurn { session })));
@@ -391,7 +623,10 @@ impl Interaction {
                 let call = Call::Enqueue {
                     session,
                     text,
-                    attachments: images.into_iter().map(hermes::WireAttachment::Image).collect(),
+                    attachments: images
+                        .into_iter()
+                        .map(hermes::WireAttachment::Image)
+                        .collect(),
                     restored_count: None,
                     submission,
                 };

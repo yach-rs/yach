@@ -225,28 +225,29 @@ impl ChatPage {
     }
 
     /// Toggles the selected conversation's rail; historical phase panels give way to its own phase.
-    /// The ticket's track around this conversation's phase; every other phase's flow opens a Tasks | Reviews menu
-    /// that shows that phase's tasks or reviews in the sidebar.
+    /// The track around this conversation's phase, with menu actions for neighboring phases.
     fn render_track(&self, view: &TicketReadView, here: usize, cx: &mut Context<Self>) -> Div {
         let weak = cx.weak_entity();
         let open = self.track_menu;
         let session = self.session_id;
         let ticket = view.ticket.id.clone();
         let project = view.ticket.project_id.0.clone();
-        let stages: Vec<Option<(u32, String)>> = view
+        let stages: Vec<_> = view
             .ticket
             .entries
             .iter()
             .map(|entry| match &entry.definition {
-                SequenceDefinition::Stage { stage } => {
-                    Some((entry.stage_number, stage.name.clone().unwrap_or_default()))
-                }
+                SequenceDefinition::Stage { stage } => Some((
+                    entry.stage_number,
+                    stage.name.clone().unwrap_or_default(),
+                    entry.session_id,
+                )),
                 _ => None,
             })
             .collect();
         let selection = cx.theme().selection;
         let wrap = move |index: usize, pill: AnyElement| -> AnyElement {
-            let (Some(session), Some(Some((number, name)))) = (session, stages.get(index).cloned()) else {
+            let (Some(session), Some(Some((number, name, phase_chat)))) = (session, stages.get(index).cloned()) else {
                 return pill;
             };
             let toggle = weak.clone();
@@ -279,6 +280,16 @@ impl ChatPage {
                         .flex()
                         .flex_col()
                         .min_w(px(140.0))
+                        .children(phase_chat.map(|id| {
+                            let chat = menu.clone();
+                            row("chat-track-menu-chat", labels::PANEL_CHAT).on_click(move |_, window, cx| {
+                                let _ = chat.update(cx, |page, cx| {
+                                    page.track_menu = None;
+                                    page.open_existing_session(id, window, cx);
+                                    cx.notify();
+                                });
+                            })
+                        }))
                         .child(
                             row("chat-track-menu-tasks", crate::labels::tasks::RAIL_BUTTON).on_click(
                                 move |_, _, cx| {

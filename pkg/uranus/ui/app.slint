@@ -1,6 +1,9 @@
 import { MobileTheme, MeTypography } from "theme.slint";
+import { MobileButton } from "components/buttons.slint";
+import { USpinner } from "../vendor/sleek-ui/widgets/spinner.slint";
 export { MobileTheme }
-export { MobileLabels } from "labels.slint";
+import { MobileLabels } from "labels.slint";
+export { MobileLabels }
 export { UOptionData } from "../vendor/sleek-ui/widgets/common/structs.slint";
 import { PairingView, PairingScreen } from "views/pairing.slint";
 import { ViewStack, MobileView } from "shell.slint";
@@ -61,6 +64,9 @@ export component MobileApp inherits Window {
     out property <string> current-ticket-id: stack.current.ticket-id;
     out property <string> current-chat-id: stack.current.chat-id;
     changed current-chat-id => { root.chat-file-link = ""; }
+    changed stack-entry-id => {
+        if root.chat-approval-waiting { root.dismiss-chat-approval(); }
+    }
     out property <string> current-file-id: stack.current.file-id;
     out property <int> current-chat-tab: stack.current.chat-tab;
     in property <image> dashboard-avatar;
@@ -72,6 +78,12 @@ export component MobileApp inherits Window {
     in property <ProjectViewModel> project-model;
     in property <TicketViewModel> ticket-model;
     in property <ChatViewModel> chat-model;
+    in-out property <bool> chat-approval-waiting;
+    in-out property <bool> chat-approval-lowered;
+    in-out property <string> chat-approval-result;
+    changed current-view => {
+        if root.current-view != MobileView.chat { root.dismiss-chat-approval(); }
+    }
     in-out property <string> chat-draft;
     in property <FileViewerModel> file-model;
     in-out property <string> chat-file-link;
@@ -123,6 +135,7 @@ export component MobileApp inherits Window {
     callback ticket-cancel-setup();
     callback chat-tab-changed(int);
     callback chat-approve();
+    callback chat-approval-dismiss();
     callback chat-rename(string);
     callback chat-reset();
     callback chat-remove();
@@ -183,6 +196,16 @@ export component MobileApp inherits Window {
     public function navigate-chat(project: string, ticket: string, chat: string) {
         stack.push({ view: MobileView.chat, project-id: project, ticket-id: ticket, chat-id: chat });
     }
+    public function replace-chat(project: string, ticket: string, chat: string) {
+        stack.current = { view: MobileView.chat, project-id: project, ticket-id: ticket, chat-id: chat };
+        root.open-chat(project, ticket, chat);
+    }
+    function dismiss-chat-approval() {
+        root.chat-approval-dismiss();
+        root.chat-approval-result = "";
+        root.chat-approval-lowered = false;
+        root.chat-approval-waiting = false;
+    }
     public function navigate-file(project: string, file: string) {
         stack.push({
             view: MobileView.file-viewer,
@@ -234,6 +257,7 @@ export component MobileApp inherits Window {
         width: root.content-width;
         height: root.content-height;
         visible: self.entered;
+        clip: true;
         open-dashboard => { root.open-dashboard(); }
         open-project(id) => { root.open-project(id); }
         open-ticket(project, ticket) => { root.open-ticket(project, ticket); }
@@ -285,7 +309,25 @@ export component MobileApp inherits Window {
                 approve-setup => { root.ticket-approve-setup(); }
                 cancel-setup => { root.ticket-cancel-setup(); }
             }
+            if stack.current-view == MobileView.chat && root.chat-approval-waiting: VerticalLayout {
+                alignment: center;
+                spacing: 12px;
+                if root.chat-approval-result == "": USpinner { }
+                Text {
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    color: MobileTheme.foreground;
+                    text: root.chat-approval-result == "" ? MobileLabels.chat-approval-wait : root.chat-approval-result;
+                }
+                if root.chat-approval-result != "": MobileButton {
+                    label: MobileLabels.common-close;
+                    clicked => { root.dismiss-chat-approval(); }
+                }
+            }
             if stack.current-view == MobileView.chat: ChatView {
+                y: root.chat-approval-waiting ? root.content-height : 0px;
+                height: root.content-height;
+                animate y { duration: 180ms; easing: ease-out; }
                 draft <=> root.chat-draft;
                 model: root.chat-model;
                 current-tab: stack.current.chat-tab;

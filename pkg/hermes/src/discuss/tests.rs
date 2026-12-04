@@ -778,8 +778,8 @@ fn pending_decisions_survive_bounded_history_eviction() {
         state.stream(message(id));
     }
     let session = state.snapshot().sessions.remove(0);
-    assert_eq!(session.events.len(), 256);
-    assert_eq!(session.truncated_events, 45);
+    assert_eq!(session.events.len(), 10);
+    assert_eq!(session.truncated_events, 291);
     assert_eq!(session.pending.len(), 1);
     assert!(
         matches!(session.pending[0].as_ref(), DiscussStreamEvent::PermissionRequested { permission_request_id, .. } if *permission_request_id == request)

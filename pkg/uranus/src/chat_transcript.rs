@@ -199,9 +199,11 @@ impl LiveTurns {
                     });
                     if let Some(delegation) = delegation {
                         *delegation = true;
-                    } else if let Some(turn) = self.turns.last_mut().filter(|turn| {
-                        turn.role == Role::Assistant && turn.status == Status::Streaming
-                    }) {
+                    } else if let Some(turn) = self
+                        .turns
+                        .last_mut()
+                        .filter(|turn| turn.role == Role::Assistant && turn.status == Status::Streaming)
+                    {
                         turn.parts.push(Part::Tool {
                             id: subagent.capture_id.clone(),
                             title: subagent.agent_name.clone(),
@@ -304,15 +306,27 @@ impl LiveTurns {
     fn tool(&mut self, update: ToolCallUpdate) -> Option<Part> {
         let id = update.tool_call_id.to_string();
         let fields = update.fields;
-        let reported_location = fields.locations.as_ref().and_then(|locations| locations.first()).map(|location| {
-            let path = location.path.to_string_lossy();
-            location.line.map_or_else(|| path.to_string(), |line| [path.as_ref(), ":", &u64::from(line).to_string()].concat())
-        });
+        let reported_location = fields
+            .locations
+            .as_ref()
+            .and_then(|locations| locations.first())
+            .map(|location| {
+                let path = location.path.to_string_lossy();
+                location.line.map_or_else(
+                    || path.to_string(),
+                    |line| [path.as_ref(), ":", &u64::from(line).to_string()].concat(),
+                )
+            });
         let input_location = || {
             let input = fields.raw_input.as_ref()?;
             ["filePath", "path", "workdir", "cwd"]
                 .into_iter()
-                .find_map(|key| input.get(key).and_then(Value::as_str).filter(|path| !path.is_empty()))
+                .find_map(|key| {
+                    input
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .filter(|path| !path.is_empty())
+                })
                 .map(str::to_owned)
         };
         let held = self
@@ -322,7 +336,11 @@ impl LiveTurns {
             .flat_map(|turn| turn.parts.iter_mut())
             .find(|part| matches!(part, Part::Tool { id: held, .. } if *held == id));
         if let Some(Part::Tool {
-            title, location, detail, status, ..
+            title,
+            location,
+            detail,
+            status,
+            ..
         }) = held
         {
             if let Some(new_title) = fields.title {

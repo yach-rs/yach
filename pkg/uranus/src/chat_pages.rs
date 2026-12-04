@@ -4,8 +4,8 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use hades::reviews::ReviewId;
-use hades::tasks::TaskId;
+use hades::reviews::{ReviewDetail, ReviewFieldValue, ReviewId, ReviewResult};
+use hades::tasks::{TaskId, TaskProgress};
 use hades::ticket::{BuildRun, BuildRunState, SequenceDefinition, TicketId};
 use hermes::{Call, Held, PipeClient, Store};
 use slint::{ComponentHandle, ModelRc, VecModel, Weak};
@@ -16,7 +16,7 @@ use crate::common::{
 };
 use crate::shell::{Interaction, SCREENS, chat, host_store, with_chat};
 use crate::store;
-use crate::{ChatPageRow, LoadStatus, MobileApp};
+use crate::{ChatPageRow, LoadStatus, MobileApp, StateMark};
 
 fn row(id: &str, title: &str, detail: &str) -> ChatPageRow {
     ChatPageRow {
@@ -24,6 +24,14 @@ fn row(id: &str, title: &str, detail: &str) -> ChatPageRow {
         title: title.into(),
         detail: detail.into(),
         ..Default::default()
+    }
+}
+
+fn review_mark(result: ReviewResult) -> StateMark {
+    match result {
+        ReviewResult::Pending | ReviewResult::DeferredToParent => StateMark::Waiting,
+        ReviewResult::Pass => StateMark::Passed,
+        ReviewResult::Fail => StateMark::Failed,
     }
 }
 
@@ -128,11 +136,22 @@ impl ChatPages {
                 .flat_map(|output| &output.reviews)
                 .filter(|review| review.stage_number == Some(stage))
                 .map(|review| {
-                    row(
+                    let mut item = row(
                         &review.id.0.to_string(),
                         &review.request,
                         &wire(serde_json::to_value(review.result)),
-                    )
+                    );
+                    item.point_only = review.child_of.is_some();
+                    item.mark = if !item.point_only {
+                        review_mark(review.result)
+                    } else if review.finding_total == 0 {
+                        StateMark::Approval
+                    } else if review.finding_terminal == review.finding_total {
+                        StateMark::Passed
+                    } else {
+                        StateMark::Decision
+                    };
+                    item
                 })
                 .collect::<Vec<_>>(),
         );
@@ -154,7 +173,15 @@ impl ChatPages {
             .map(|task| {
                 let id = task.id.0.to_string();
                 let state = wire(serde_json::to_value(task.progress));
-                (id.clone(), row(&id, &task.title, &state))
+                let mut item = row(&id, &task.title, &state);
+                item.mark = match task.progress {
+                    TaskProgress::Pending => StateMark::Upcoming,
+                    TaskProgress::Claimed => StateMark::Active,
+                    TaskProgress::Submitted => StateMark::Approval,
+                    TaskProgress::Approved | TaskProgress::Completed => StateMark::Passed,
+                    TaskProgress::Cancelled => StateMark::Cancelled,
+                };
+                (id, item)
             })
             .collect::<Vec<_>>();
         app.set_page_tasks_by_dependency(self.tasks_by_dependency.set(rows.clone()));
@@ -280,15 +307,23 @@ impl ChatPages {
                         .and_then(|revision| revision.entries.iter().find(|entry| &entry.kind == kind))
                         .map(|entry| entry.description.as_str())
                         .unwrap_or_default();
-                    let documents = bundle
+                    let documents: Vec<_> = bundle
                         .iter()
                         .flat_map(|output| &output.bundle.slots)
                         .filter(|entry| &entry.slot.kind == kind)
                         .flat_map(|entry| &entry.documents)
                         .map(|document| row(&document.document_id.0.to_string(), &document.title, ""))
                         .collect();
+                    let mut slot = row("", kind, description);
+                    if bundle.is_some() {
+                        slot.mark = if documents.is_empty() {
+                            StateMark::Waiting
+                        } else {
+                            StateMark::Passed
+                        };
+                    }
                     crate::WorkbookSlot {
-                        row: row("", kind, description),
+                        row: slot,
                         documents: cached(
                             &self.nested,
                             &["slot", &open.session.to_string(), kind].join(":"),
@@ -335,11 +370,15 @@ impl ChatPages {
                 .files
                 .iter()
                 .map(|file| {
-                    row(
+                    let mut item = row(
                         &file.file.path,
                         &file.file.path,
                         &wire(serde_json::to_value(file.file.role)),
-                    )
+                    );
+                    if file.broken {
+                        item.mark = StateMark::Warning;
+                    }
+                    item
                 })
                 .collect();
             let group = crate::WorkbookGroup {
@@ -382,10 +421,8 @@ pub(crate) fn page_detail(
         Some(Detail::Review(id)) => {
             let question = store::review(ticket, ReviewId(*id));
             let shown = question.held(store).map(|output| {
-                let review = &output.detail;
-                let state = wire(serde_json::to_value(review.result));
-                let rows = vec![row(&review.id.0.to_string(), &review.request, &state)];
-                (review.request.clone(), rows)
+                let labels = app.global::<crate::MobileLabels>();
+                (labels.get_ticket_reviews().to_string(), review_rows(&labels, &output.detail))
             });
             ("detail-review", id, shown.ok_or_else(|| question.failed(store)))
         }
@@ -405,12 +442,53 @@ pub(crate) fn page_detail(
         Err(false) => (String::new(), LoadStatus::Loading, Vec::new()),
     };
     crate::PageDetail {
+        review: kind == "detail-review",
         title: title.into(),
         status,
         rows: cached(nested, &[kind, id.as_str()].join(":"), rows),
         id: id.into(),
         ..Default::default()
     }
+}
+
+fn review_rows(labels: &crate::MobileLabels<'_>, review: &ReviewDetail) -> Vec<ChatPageRow> {
+    let mut verdict = row("", &wire(serde_json::to_value(review.result)), "");
+    verdict.mark = review_mark(review.result);
+    let mut rows = vec![verdict, row("", &labels.get_reviews_request(), &review.request)];
+    if review.findings.is_empty() {
+        rows.push(row("", &labels.get_reviews_no_findings(), ""));
+    }
+    for item in &review.findings {
+        let finding = &item.finding;
+        rows.push(row("", &finding.title, &wire(serde_json::to_value(finding.effective))));
+        for (label, value) in [
+            (labels.get_reviews_expected(), &finding.expected),
+            (labels.get_reviews_actual(), &finding.actual),
+            (labels.get_reviews_impact(), &finding.impact),
+            (labels.get_reviews_risk(), &finding.risk),
+            (labels.get_reviews_evidence(), &finding.evidence),
+        ] {
+            if !value.is_empty() {
+                rows.push(row("", &label, value));
+            }
+        }
+        for (name, value) in &finding.fields {
+            match value {
+                ReviewFieldValue::Text(value) if !value.is_empty() => rows.push(row("", name, value)),
+                ReviewFieldValue::Locations(locations) => {
+                    for location in locations {
+                        let line = location
+                            .start_line
+                            .map(|line| [":", &line.to_string()].concat())
+                            .unwrap_or_default();
+                        rows.push(row("", name, &[location.path.as_str(), &line].concat()));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    rows
 }
 
 impl Interaction {
@@ -437,7 +515,8 @@ impl Interaction {
             // A cold conversation may never deliver live history. Do not wait for the feed before
             // asking for its saved page; a retained live conversation already has what it needs.
             let has_live_history = client.bridge().is_some_and(|bridge| {
-                bridge.read_session(session, |held| held.is_ready() || !held.events.is_empty())
+                bridge
+                    .read_session(session, |held| held.is_ready() || !held.events.is_empty())
                     .is_ok_and(|live| live == Some(true))
             });
             if !has_live_history {

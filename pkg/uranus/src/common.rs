@@ -139,17 +139,22 @@ fn flow_mark(status: &EntryStatus, gate: Option<&GateReadView>) -> StateMark {
         EntryStatus::Running if gate.is_some_and(|gate| gate.flow_failed) => StateMark::Failed,
         EntryStatus::Running if gate.is_some_and(|gate| gate.flow_completed) => StateMark::Passed,
         EntryStatus::Running => StateMark::Active,
-        EntryStatus::Finished { outcome: FinishedStage::Completed } if gate.is_some_and(|gate| gate.flow_failed) => {
-            StateMark::Failed
-        }
-        EntryStatus::Finished { outcome: FinishedStage::Completed | FinishedStage::OverrideSettled } => StateMark::Passed,
+        EntryStatus::Finished {
+            outcome: FinishedStage::Completed,
+        } if gate.is_some_and(|gate| gate.flow_failed) => StateMark::Failed,
+        EntryStatus::Finished {
+            outcome: FinishedStage::Completed | FinishedStage::OverrideSettled,
+        } => StateMark::Passed,
         EntryStatus::Finished { .. } | EntryStatus::LaunchFailed => StateMark::Failed,
         EntryStatus::NeverStartedDeclined | EntryStatus::NeverStartedCancelled => StateMark::Waiting,
     }
 }
 
 fn gate_mark(gate: Option<&GateReadView>) -> StateMark {
-    match gate.and_then(|gate| gate.history.last()).map(|decision| decision.kind) {
+    match gate
+        .and_then(|gate| gate.history.last())
+        .map(|decision| decision.kind)
+    {
         Some(DecisionKind::Override) => return StateMark::Passed,
         Some(DecisionKind::Decline) => return StateMark::Failed,
         _ => {}
@@ -157,7 +162,10 @@ fn gate_mark(gate: Option<&GateReadView>) -> StateMark {
     match gate.and_then(|gate| gate.state) {
         Some(GateEvaluation::WaitingForWork) => StateMark::Waiting,
         Some(GateEvaluation::WaitingForApproval)
-            if gate.is_some_and(|gate| matches!(gate.rule, GatePolicySelection::Quorum { .. })) => StateMark::Waiting,
+            if gate.is_some_and(|gate| matches!(gate.rule, GatePolicySelection::Quorum { .. })) =>
+        {
+            StateMark::Waiting
+        }
         Some(GateEvaluation::WaitingForApproval) => StateMark::Approval,
         Some(GateEvaluation::Blocked) => StateMark::Decision,
         Some(GateEvaluation::Open) => StateMark::Passed,

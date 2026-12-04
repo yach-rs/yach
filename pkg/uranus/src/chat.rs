@@ -663,7 +663,11 @@ fn segment_rows(
                 .count();
             let tools = parts
                 .iter()
-                .filter(|part| matches!(part, Part::Tool { .. }))
+                .filter(|part| matches!(part, Part::Tool { delegation: false, .. }))
+                .count();
+            let subagents = parts
+                .iter()
+                .filter(|part| matches!(part, Part::Tool { delegation: true, .. }))
                 .count();
             let mut summary = Vec::new();
             if thoughts > 0 {
@@ -681,6 +685,14 @@ fn segment_rows(
                     labels.get_chat_activity_tools()
                 };
                 summary.push([tools.to_string(), word.to_string()].join(" "));
+            }
+            if subagents > 0 && !standalone {
+                let word = if subagents == 1 {
+                    labels.get_chat_activity_subagent()
+                } else {
+                    labels.get_chat_activity_subagents()
+                };
+                summary.push([subagents.to_string(), word.to_string()].join(" "));
             }
             let members = parts
                 .iter()
@@ -1064,16 +1076,15 @@ impl Chat {
             };
             let books = store
                 .and_then(|store| {
-                    let (ticket, stage) = open.ticket_stage(store)?;
-                    let held = store.ticket(&ticket)?;
-                    let bundle = store::bundle(&ticket).held(store);
-                    let tasks = store::stage_tasks(&ticket, stage).held(store);
+                    let scope = open.ticket_stage(store);
+                    let held = scope.as_ref().and_then(|(ticket, _)| store.ticket(ticket));
+                    let bundle = scope.as_ref().and_then(|(ticket, _)| store::bundle(ticket).held(store));
                     let catalog = store::workbooks(&open.project).held(store);
                     Some(hermes::workbook_candidates(
-                        Some(&held.view.ticket),
-                        stage,
+                        &open.project,
+                        held.as_ref().map(|held| &held.view.ticket),
+                        scope.map(|(_, stage)| stage),
                         bundle.as_ref().map(|output| &output.bundle),
-                        tasks.as_ref().map(|output| &output.tasks),
                         catalog
                             .as_ref()
                             .map_or(&[], |output| output.workbooks.as_slice()),
@@ -1172,6 +1183,7 @@ fn mention_choices(
             }
         })
         .collect();
+    let session_count = choices.len();
     choices.extend(files.paths.iter().filter_map(|path| {
         let path = path.to_str()?;
         let name = path.rsplit('/').next()?;
@@ -1185,6 +1197,7 @@ fn mention_choices(
             ..Default::default()
         })
     }));
+    let first_book = choices.len();
     choices.extend(books.iter().map(|book| crate::ChatChoice {
         id: book.id.to_string().into(),
         label: book.name.as_str().into(),
@@ -1194,37 +1207,23 @@ fn mention_choices(
         enabled,
         ..Default::default()
     }));
-    matching_choices(choices, query)
+    matching_choices(choices, query, session_count, first_book)
 }
 
-fn matching_choices(choices: Vec<crate::ChatChoice>, query: &str) -> Vec<crate::ChatChoice> {
-    let mut matches: Vec<_> = choices
-        .into_iter()
-        .filter_map(|choice| {
-            let rank = [choice.label.as_str(), choice.id.as_str(), choice.detail.as_str()]
-                .into_iter()
-                .filter_map(|key| {
-                    let key = key.to_lowercase();
-                    if key == query {
-                        Some(0)
-                    } else if key.starts_with(query) {
-                        Some(1)
-                    } else if key.contains(query) {
-                        Some(2)
-                    } else {
-                        let mut chars = key.chars();
-                        query
-                            .chars()
-                            .all(|wanted| chars.by_ref().any(|ch| ch == wanted))
-                            .then_some(3)
-                    }
-                })
-                .min()?;
-            Some((rank, choice))
-        })
-        .collect();
-    matches.sort_by_key(|(rank, _)| *rank);
-    matches.into_iter().map(|(_, choice)| choice).collect()
+fn matching_choices(
+    choices: Vec<crate::ChatChoice>, query: &str, session_count: usize, first_book: usize,
+) -> Vec<crate::ChatChoice> {
+    let mut matches = hermes::rank_mention_matches(&choices, query, |choice| {
+        [
+            Some(choice.label.as_str()),
+            Some(choice.id.as_str()),
+            Some(choice.detail.as_str()),
+        ]
+    });
+    matches.sort_by_key(|&index| {
+        if index < session_count { 0 } else if index >= first_book { 1 } else { 2 }
+    });
+    matches.into_iter().map(|index| choices[index].clone()).collect()
 }
 
 #[cfg(test)]
@@ -1250,16 +1249,16 @@ mod mention_tests {
                 ..Default::default()
             },
         ];
-        let result = matching_choices(choices, "main");
+        let result = matching_choices(choices, "main", 1, 2);
         assert_eq!(result.len(), 2);
-        assert_eq!(result[0].label.as_str(), "main.rs");
-        assert_eq!(result[1].label.as_str(), "Main plan");
+        assert_eq!(result[0].label.as_str(), "Main plan");
+        assert_eq!(result[1].label.as_str(), "main.rs");
         let partial = vec![crate::ChatChoice {
             label: "one.rs".into(),
             detail: "src/one.rs".into(),
             ..Default::default()
         }];
-        assert_eq!(matching_choices(partial.clone(), "src").len(), 1);
-        assert!(matching_choices(partial, "missing").is_empty());
+        assert_eq!(matching_choices(partial.clone(), "src", 0, 1).len(), 1);
+        assert!(matching_choices(partial, "missing", 0, 1).is_empty());
     }
 }

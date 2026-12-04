@@ -19,7 +19,6 @@ pub(in crate::chat) struct ModelMenu {
 impl ChatPage {
     /// Mirrors the bound session's options into the footer's model menu.
     pub(super) fn sync_model_menu(&mut self, disconnected: bool, cx: &mut Context<Self>) {
-        let visible = !self.option_selects.is_empty() || self.mode_select.is_some() || self.options.error.is_some();
         let find = |key: &str| {
             self.option_selects.iter().find(|select| {
                 Some(&select.option_id) != self.agent_config_option_id.as_ref()
@@ -27,6 +26,8 @@ impl ChatPage {
             })
         };
         let model = find("model");
+        let legacy_mode = self.mode_select.as_ref().filter(|_| find("mode").is_none());
+        let visible = !self.option_selects.is_empty() || legacy_mode.is_some() || self.options.error.is_some();
         let effort = find("thought_level")
             .or_else(|| find("model_config"))
             .or_else(|| find("effort"));
@@ -42,7 +43,7 @@ impl ChatPage {
             .filter(|select| Some(&select.option_id) != self.agent_config_option_id.as_ref())
             .map(|select| (select.option_id.clone(), select.name.clone(), select.state.clone()))
             .collect();
-        if let Some((_, select)) = &self.mode_select {
+        if let Some((_, select)) = legacy_mode {
             selects.push((select.option_id.clone(), select.name.clone(), select.state.clone()));
         }
         let (loading, failed) = (self.options.loading, self.options.error.is_some());

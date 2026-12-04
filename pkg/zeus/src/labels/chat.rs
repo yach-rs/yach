@@ -363,8 +363,23 @@ pub(crate) const DRAFT_KEPT: &str = "Your draft is kept.";
 pub(crate) const REFUSAL_REPLY: &str = "The model declined to answer this message.";
 pub(crate) const HIDE_SUBAGENTS: &str = "Hide subagents";
 pub(crate) const SHOW_SUBAGENTS: &str = "Show subagents";
-/// Summarize the thoughts and tool calls in an activity group.
-pub(crate) fn activity_summary(thoughts: usize, tools: usize) -> String {
+pub(crate) const EXPAND_THOUGHT: &str = "Show full thought";
+pub(crate) const COLLAPSE_THOUGHT: &str = "Hide full thought";
+
+/// A single-line preview containing at most four words of a thought.
+pub(crate) fn thought_preview(text: &str) -> String {
+    let mut words = text.trim_start().trim_start_matches('#').split_whitespace();
+    let mut preview = words.by_ref().take(4).collect::<Vec<_>>().join(" ");
+    if preview.is_empty() {
+        return "Thought".to_owned();
+    }
+    if words.next().is_some() {
+        preview.push('…');
+    }
+    preview
+}
+/// Summarize the thoughts, tool calls and subagents in an activity group.
+pub(crate) fn activity_summary(thoughts: usize, tools: usize, subagents: usize) -> String {
     let thought = match thoughts {
         0 => None,
         1 => Some("1 thought".to_owned()),
@@ -375,11 +390,16 @@ pub(crate) fn activity_summary(thoughts: usize, tools: usize) -> String {
         1 => Some("1 tool".to_owned()),
         count => Some(format!("{count} tools")),
     };
-    match (thought, tool) {
-        (Some(thought), Some(tool)) => format!("{thought} · {tool}"),
-        (Some(text), None) | (None, Some(text)) => text,
-        (None, None) => String::new(),
-    }
+    let subagent = match subagents {
+        0 => None,
+        1 => Some("1 subagent".to_owned()),
+        count => Some(format!("{count} subagents")),
+    };
+    [thought, tool, subagent]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 pub(crate) const UNKNOWN_TOOL_TITLE: &str = "Tool call";
 /// Longest delegation description shown on a subagent row before it is cut with an ellipsis.
@@ -772,12 +792,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn thought_preview_limits_the_summary_to_four_words() {
+        assert_eq!(
+            thought_preview("### Requesting actual logs\nfrom desktop"),
+            "Requesting actual logs from…"
+        );
+        assert_eq!(thought_preview("Requesting actual logs"), "Requesting actual logs");
+    }
+
+    #[test]
     fn activity_summary_omits_zero_counts_and_pluralizes() {
-        assert_eq!(activity_summary(2, 5), "2 thoughts · 5 tools");
-        assert_eq!(activity_summary(0, 5), "5 tools");
-        assert_eq!(activity_summary(1, 0), "1 thought");
-        assert_eq!(activity_summary(1, 1), "1 thought · 1 tool");
-        assert_eq!(activity_summary(0, 0), "");
+        assert_eq!(activity_summary(2, 5, 0), "2 thoughts · 5 tools");
+        assert_eq!(activity_summary(0, 5, 0), "5 tools");
+        assert_eq!(activity_summary(1, 0, 0), "1 thought");
+        assert_eq!(activity_summary(1, 1, 0), "1 thought · 1 tool");
+        assert_eq!(activity_summary(0, 0, 0), "");
+        assert_eq!(activity_summary(4, 8, 1), "4 thoughts · 8 tools · 1 subagent");
+        assert_eq!(activity_summary(0, 0, 2), "2 subagents");
     }
 
     fn at(day: u32, hour: u32, minute: u32) -> DateTime<Local> {

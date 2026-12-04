@@ -431,6 +431,7 @@ impl InspectorView {
                     match action {
                         TranscriptAction::ToggleSubagents(identity) => this.controls.toggle_subagents(identity),
                         TranscriptAction::ToggleTool(identity) => this.controls.toggle_tool(identity),
+                        TranscriptAction::ToggleThought(identity) => this.controls.toggle_part(identity),
                         TranscriptAction::SelectTool(identity) => this.controls.select_tool(identity),
                         TranscriptAction::ToggleGroup(identity, expanded) => {
                             this.controls.toggle_group(identity, expanded)

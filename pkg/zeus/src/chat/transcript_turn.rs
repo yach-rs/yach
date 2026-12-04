@@ -8,13 +8,14 @@ use gpui::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, button::ButtonVariants as _};
 use hermes::split_session_message;
 
 use {
     crate::application::theme::code_text,
     crate::chat::transcript::ItemRow,
     crate::chat::transcript::LUCIDE_BOT_SVG,
+    crate::chat::transcript::PHOSPHOR_BRAIN_SVG,
     crate::chat::transcript::PHOSPHOR_STAR_SVG,
     crate::chat::transcript::TranscriptAction,
     crate::chat::transcript::TranscriptUiAction,
@@ -291,7 +292,8 @@ impl TranscriptView<'_> {
     pub(super) fn render_part(&self, turn: &Turn, index: usize, part: &MessagePart, cx: &mut App) -> AnyElement {
         let assistant_settings = (turn.speaker == Speaker::Assistant).then_some(self.settings);
         match part {
-            MessagePart::Markdown(text) | MessagePart::Thought(text) => {
+            MessagePart::Thought(text) => self.thought_row(turn, index, text, cx),
+            MessagePart::Markdown(text) => {
                 let text = if index == 0 {
                     session_message(turn).map_or(text.as_str(), |(_, _, body)| body)
                 } else {
@@ -450,6 +452,68 @@ impl TranscriptView<'_> {
                     move |_, _, app| on_action(TranscriptUiAction::CopyMarkdown(copied.clone()), app)
                 }),
         )
+    }
+
+    fn thought_row(&self, turn: &Turn, index: usize, text: &str, cx: &App) -> AnyElement {
+        let identity = ToolIdentity {
+            turn: turn.identity.clone(),
+            part_index: index,
+        };
+        let expanded = self.controls.tool_expanded(&identity);
+        let on_action = Arc::clone(self.on_action);
+        let details = Button::new(element_key("chat-thought-details", &turn.identity, index))
+            .text()
+            .icon(if expanded {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
+            .label(labels::DETAILS_BUTTON)
+            .accessibility_label(if expanded {
+                labels::COLLAPSE_THOUGHT
+            } else {
+                labels::EXPAND_THOUGHT
+            })
+            .on_click(move |_, _, app| {
+                on_action(
+                    TranscriptUiAction::Action(TranscriptAction::ToggleThought(identity.clone())),
+                    app,
+                );
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .min_w_0()
+                    .min_h(px(36.0))
+                    .px(px(12.0))
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded(px(2.0))
+                    .child(
+                        Icon::default()
+                            .data(PHOSPHOR_BRAIN_SVG)
+                            .small()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(13.0))
+                            .child(labels::thought_preview(text)),
+                    )
+                    .child(details),
+            )
+            .children(expanded.then(|| self.markdown(turn, index, text, self.settings.line_breaks)))
+            .into_any_element()
     }
 
     fn markdown(&self, turn: &Turn, part_index: usize, markdown: &str, line_breaks: AssistantLineBreaks) -> AnyElement {

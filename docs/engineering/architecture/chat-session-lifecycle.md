@@ -94,7 +94,7 @@ Verification: source reading at landed commit 84690d0 only. No build, test or na
 
 ## Mention references and recipients
 
-- **Workbook candidates** (`workbook_candidates`, `hermes/store/queries.rs`): none without a ticket and a regular Stage entry for the conversation's stage; a publication entry or a missing stage yields none, and nothing is guessed for later stages. The ticket's own workbook appears first, only when its bundle pins one; its absence does not hide other eligible books. Global workbooks are those the stage definition lists. Project workbooks need the same project and a dynamic task's Workbooks field naming them; list tasks contribute none. Tasks count only when their ticket and stage match.
+- **Workbook candidates** (`workbook_candidates`, `hermes/store/queries.rs`): project workbooks can be referenced from conversations in their project without a task naming them. A matching regular ticket stage also contributes its configured global workbooks and the pinned ticket workbook. Selecting a workbook inserts its name and `workbookId` into the draft; it does not load the workbook or send a message.
 - **Partial results.** A truncated file listing shows a notice. Its entries are sorted only within the siblings inspected before the stop; once `truncated` is set, uninspected entries are unknown. An association-read failure empties the recipient list rather than keeping stale rows. A failed ticket read drops ticket rows and keeps Sonya's. A failed stage-task read drops project workbook rows; a failed workbook read drops catalog rows; a failed bundle read drops only the ticket's own workbook.
 - Recipient cache, eligibility and sender rules follow under agent messaging. Picker rules: [chat UI owner](../../../pkg/zeus/src/chat/AGENTS.md).
 

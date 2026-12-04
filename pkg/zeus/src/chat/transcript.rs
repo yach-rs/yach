@@ -169,6 +169,7 @@ pub(crate) enum TranscriptExpansion {
 pub(crate) enum TranscriptAction {
     ToggleGroup(ToolIdentity, bool),
     ToggleSubagents(TurnIdentity),
+    ToggleThought(ToolIdentity),
     ToggleTool(ToolIdentity),
     SelectTool(ToolIdentity),
 }
@@ -242,10 +243,14 @@ impl TranscriptControls {
     }
 
     pub(crate) fn toggle_tool(&mut self, identity: ToolIdentity) {
-        if !self.expanded_tools.remove(&identity) {
-            self.expanded_tools.insert(identity.clone());
-        }
+        self.toggle_part(identity.clone());
         self.selected_tool = Some(identity);
+    }
+
+    pub(crate) fn toggle_part(&mut self, identity: ToolIdentity) {
+        if !self.expanded_tools.remove(&identity) {
+            self.expanded_tools.insert(identity);
+        }
     }
 
     pub(crate) fn select_tool(&mut self, identity: ToolIdentity) {
@@ -292,25 +297,9 @@ impl TranscriptControls {
                 let TranscriptItem::Turn(turn) = item else {
                     return false;
                 };
-                let Some(part @ MessagePart::ToolCall(_)) = turn.parts.get(selected.part_index).map(|part| &**part)
-                else {
-                    return false;
-                };
-                if turn.identity != selected.turn {
-                    return false;
-                }
-                let mut start = selected.part_index;
-                while start > 0 && is_activity(&turn.parts[start - 1]) {
-                    start -= 1;
-                }
-                let group = ToolIdentity {
-                    turn: turn.identity.clone(),
-                    part_index: start,
-                };
-                match self.expanded_groups.get(&group) {
-                    Some(expanded) => *expanded,
-                    None => !part_hidden(self, settings, subagents, turn, part),
-                }
+                turn.identity == selected.turn
+                    && matches!(turn.parts.get(selected.part_index).map(|part| &**part), Some(MessagePart::ToolCall(_)))
+                    && activity_rows(turn, self, settings, subagents).contains(&ItemRow::Part(selected.part_index))
             })
             .then_some(selected)
     }
@@ -345,7 +334,7 @@ impl TranscriptControls {
                         part_index,
                     });
                 }
-                if matches!(**part, MessagePart::ToolCall(_)) {
+                if is_activity(part) {
                     tools.insert(ToolIdentity {
                         turn: turn.identity.clone(),
                         part_index,
@@ -382,13 +371,19 @@ pub(super) fn is_activity(part: &MessagePart) -> bool {
     matches!(part, MessagePart::Thought(_) | MessagePart::ToolCall(_))
 }
 
-pub(super) fn activity_counts(turn: &Turn, start: usize, end: usize) -> (usize, usize) {
+pub(super) fn activity_counts(
+    turn: &Turn,
+    start: usize,
+    end: usize,
+    subagents: &[DiscussSubagentRecord],
+) -> (usize, usize, usize) {
     turn.parts[start..end]
         .iter()
-        .fold((0, 0), |(thoughts, tools), part| match &**part {
-            MessagePart::Thought(_) => (thoughts + 1, tools),
-            MessagePart::ToolCall(_) => (thoughts, tools + 1),
-            _ => (thoughts, tools),
+        .fold((0, 0, 0), |(thoughts, tools, delegates), part| match &**part {
+            MessagePart::Thought(_) => (thoughts + 1, tools, delegates),
+            MessagePart::ToolCall(tool) if is_delegation(tool, subagents) => (thoughts, tools, delegates + 1),
+            MessagePart::ToolCall(_) => (thoughts, tools + 1, delegates),
+            _ => (thoughts, tools, delegates),
         })
 }
 
@@ -743,7 +738,8 @@ impl TranscriptModel {
             (Row::Group(old_item, old_start, old_end), Row::Group(item, start, end)) => {
                 match (old.turn(old_item), self.turn(item)) {
                     (Some(before), Some(after)) => {
-                        activity_counts(before, old_start, old_end) != activity_counts(after, start, end)
+                        activity_counts(before, old_start, old_end, &old.inputs.subagents)
+                            != activity_counts(after, start, end, &self.inputs.subagents)
                     }
                     _ => true,
                 }
@@ -758,6 +754,17 @@ impl TranscriptModel {
                 let (before_part, after_part) = (before.parts.get(old_part), after.parts.get(part));
                 if before_part != after_part {
                     return true;
+                }
+                if matches!(after_part.map(|part| &**part), Some(MessagePart::Thought(_))) {
+                    let expanded = |inputs: &TranscriptInputs, turn: &Turn, part_index| {
+                        inputs.controls.as_ref().is_some_and(|controls| {
+                            controls.tool_expanded(&ToolIdentity {
+                                turn: turn.identity.clone(),
+                                part_index,
+                            })
+                        })
+                    };
+                    return expanded(&old.inputs, before, old_part) != expanded(&self.inputs, after, part);
                 }
                 if !matches!(after_part.map(|part| &**part), Some(MessagePart::ToolCall(_))) {
                     return false;
@@ -1529,10 +1536,10 @@ mod tests {
         let mut turn = activity_turn(vec![MessagePart::Thought("a".into())], TurnLifecycle::Streaming);
         let settings = AssistantReadingSettings::default();
         let mut controls = TranscriptControls::default();
-        assert_eq!(activity_counts(&turn, 0, 1), (1, 0));
+        assert_eq!(activity_counts(&turn, 0, 1, &[]), (1, 0, 0));
         assert!(controls.group_expanded(&turn, 0, 1, &settings, &[]));
         turn.parts.push(MessagePart::Thought("b".into()).into());
-        assert_eq!(activity_counts(&turn, 0, 2), (2, 0));
+        assert_eq!(activity_counts(&turn, 0, 2, &[]), (2, 0, 0));
         controls.toggle_group(
             ToolIdentity {
                 turn: turn.identity.clone(),
@@ -1617,9 +1624,18 @@ mod tests {
             activity_rows(&turn, &controls, &settings, &subagents),
             [ItemRow::Group(0, 3), ItemRow::Part(3), ItemRow::Group(4, 8)]
         );
-        assert_eq!(activity_counts(&turn, 0, 3), (0, 3));
-        assert_eq!(activity_counts(&turn, 4, 8), (0, 4));
+        assert_eq!(activity_counts(&turn, 0, 8, &subagents), (0, 7, 1));
+        assert_eq!(activity_counts(&turn, 0, 3, &subagents), (0, 3, 0));
+        assert_eq!(activity_counts(&turn, 4, 8, &subagents), (0, 4, 0));
+        let selected = ToolIdentity {
+            turn: turn.identity.clone(),
+            part_index: 3,
+        };
+        controls.select_tool(selected.clone());
+        let items = VecDeque::from([TranscriptItem::Turn(turn.clone())]);
+        assert_eq!(controls.visible_selected_tool(&items, &settings, &subagents), Some(&selected));
         controls.toggle_subagents(turn.identity.clone());
+        assert_eq!(controls.visible_selected_tool(&items, &settings, &subagents), None);
         assert_eq!(
             activity_rows(&turn, &controls, &settings, &subagents),
             [ItemRow::Group(0, 8)]
@@ -1662,7 +1678,7 @@ mod tests {
                 ItemRow::Part(2)
             ]
         );
-        assert_eq!(activity_counts(&turn, 0, 2), (1, 1));
+        assert_eq!(activity_counts(&turn, 0, 2, &[]), (1, 1, 0));
     }
 
     #[test]

@@ -592,13 +592,16 @@ impl Composer {
                 cx.stop_propagation();
                 cx.notify();
             }
-            "up" if self.mention_is_open(cx) => self.move_mention_selection(false, cx),
-            "down" if self.mention_is_open(cx) => self.move_mention_selection(true, cx),
-            "up" if self.commands_open || self.slash_query.is_some() => self.move_command_selection(false, cx),
-            "down" if self.commands_open || self.slash_query.is_some() => self.move_command_selection(true, cx),
-            "up" => self.recall_history(false, window, cx),
-            "down" => self.recall_history(true, window, cx),
             _ => {}
+        }
+    }
+
+    /// Handle the textarea's arrow actions before they move the caret.
+    fn move_vertical(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mention_is_open(cx) || self.commands_open || self.slash_query.is_some() {
+            self.move_command_selection(down, cx);
+        } else {
+            self.recall_history(down, window, cx);
         }
     }
 
@@ -678,11 +681,7 @@ impl Render for Composer {
         } else {
             self.input.read(cx).focus_handle(cx)
         };
-        let utilities = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .children(self.leading.clone());
+        let utilities = div().flex().items_center().children(self.leading.clone());
         let command_picker = Popover::new("chat-commands-menu")
             .anchor(Anchor::BottomLeft)
             .open(show_commands)
@@ -811,8 +810,8 @@ impl Render for Composer {
                 div()
                     .relative()
                     .capture_action(cx.listener(Self::paste_images))
-                    .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_command_selection(false, cx)))
-                    .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.move_command_selection(true, cx)))
+                    .capture_action(cx.listener(|this, _: &MoveUp, window, cx| this.move_vertical(false, window, cx)))
+                    .capture_action(cx.listener(|this, _: &MoveDown, window, cx| this.move_vertical(true, window, cx)))
                     .capture_key_down(cx.listener(Self::handle_key_down))
                     .rounded(cx.theme().radius)
                     .border_1()

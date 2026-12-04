@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+nucleo-matcher = { workspace = true }
 async-trait = { workspace = true }
 hades = { workspace = true }
 aves = { workspace = true }

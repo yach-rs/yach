@@ -438,13 +438,24 @@ impl ChatPage {
         }
         // Dashboard, then All conversations, with no rule between them; the tabs start after a rule.
         tabs = tabs.child(
-            Button::new("chat-new-tab")
-                .ghost()
-                .small()
-                .icon(IconName::Plus)
-                .accessibility_label(labels::NEW_CHAT)
-                .tooltip(labels::NEW_CHAT)
-                .on_click(cx.listener(|page, _, window, cx| page.open_new_chat_dialog(window, cx))),
+            div()
+                .h_full()
+                .w(px(31.0)) // Match the page header's content height, excluding its bottom rule.
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .border_r_1()
+                .border_color(border)
+                .child(
+                    Button::new("chat-new-tab")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Plus)
+                        .accessibility_label(labels::NEW_CHAT)
+                        .tooltip(labels::NEW_CHAT)
+                        .on_click(cx.listener(|page, _, window, cx| page.open_new_chat_dialog(window, cx))),
+                ),
         );
         let mut row = div()
             .w_full()

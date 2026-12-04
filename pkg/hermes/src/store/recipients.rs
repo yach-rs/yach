@@ -7,10 +7,40 @@ use corv::DiscussSessionId;
 use hades::project::{ListSonyaScopeSessionsInput, SonyaScope, dispatch_list_sonya_scope_sessions};
 use hades::ticket::{ChildSource, SequenceDefinition, Ticket, TicketReadView, TicketState};
 use hades::utils::session_enqueue::SessionEnqueue;
+use nucleo_matcher::{
+    Config, Matcher, Utf32Str,
+    pattern::{Atom, AtomKind, CaseMatching, Normalization},
+};
 use tokio::sync::watch;
 use uuid::Uuid;
 
 use super::{Store, StoreChange};
+
+/// Rank mention suggestions by exact, prefix, substring, then fuzzy match.
+pub fn rank_mention_matches<'a, T, const N: usize>(
+    items: &'a [T], query: &str, keys: impl Fn(&'a T) -> [Option<&'a str>; N],
+) -> Vec<usize> {
+    if query.is_empty() {
+        return (0..items.len()).collect();
+    }
+    let query = query.to_lowercase();
+    let fuzzy = Atom::new(&query, CaseMatching::Ignore, Normalization::Never, AtomKind::Fuzzy, false);
+    let mut matcher = Matcher::new(Config::DEFAULT);
+    let mut buffer = Vec::new();
+    let mut matches: Vec<_> = items.iter().enumerate().filter_map(|(index, item)| {
+        let rank = keys(item).into_iter().flatten().filter_map(|key| {
+            let key = key.to_lowercase();
+            let (tier, score) = if key == query { (0, 0) }
+                else if key.starts_with(&query) { (1, 0) }
+                else if key.contains(&query) { (2, 0) }
+                else { (3, u16::MAX - fuzzy.score(Utf32Str::new(&key, &mut buffer), &mut matcher)?) };
+            Some((tier, score))
+        }).min()?;
+        Some((rank, index))
+    }).collect();
+    matches.sort_unstable();
+    matches.into_iter().map(|(_, index)| index).collect()
+}
 
 /// Builds a file reference using its workspace-relative path.
 pub fn file_reference_token(name: &str, path: &str) -> String {
@@ -598,3 +628,4 @@ impl Store {
         }
     }
 }
+

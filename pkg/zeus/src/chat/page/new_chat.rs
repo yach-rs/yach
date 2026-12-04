@@ -119,10 +119,11 @@ impl ChatPage {
             )
         });
         let weak = body.downgrade();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, window, _| {
             let weak = weak.clone();
             dialog
                 .centered()
+                .width((window.viewport_size().width - px(48.0)).min(px(560.0)))
                 .title(labels::NEW_CHAT)
                 .close_button(false)
                 .overlay_closable(false)
@@ -447,7 +448,8 @@ impl Render for NewChat {
             .flex()
             .flex_col()
             .gap_3()
-            .w(px(520.0))
+            .w_full()
+            .min_w_0()
             .child(labels::NEW_CHAT_CHOOSE)
             .children(self.team.as_ref().map(|team| {
                 Select::new(&team.state)

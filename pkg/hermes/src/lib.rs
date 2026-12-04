@@ -31,6 +31,6 @@ pub use store::{
     Approval, Avatar, BuildLogs, BuildRunFeed, CanvasContext, FLOWS_KEY, GlobalUnit, Held, Landings, MessageRecipient,
     MessageRecipientAddress, ModelCatalog, Operations, ProjectFacts, ProjectList, RemoteHost, RunningBuilds, Scope,
     Store, StoreChange, Stored, StoredTicket, TicketAction, UserUnit, WorkbookCandidate, approvable, approval,
-    file_reference_token, merge_ticket_order, shared, stage_run, stage_session, ticket_actions, workbook_candidates,
+    file_reference_token, merge_ticket_order, rank_mention_matches, shared, stage_run, stage_session, ticket_actions, workbook_candidates,
     workbook_reference_token,
 };

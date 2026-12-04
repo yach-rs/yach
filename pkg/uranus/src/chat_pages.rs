@@ -532,6 +532,9 @@ impl Interaction {
                 store::team_catalog().ask(&store),
             );
             state.touch();
+            if tab == 1 && ticket.is_none() && !project.is_empty() {
+                let _ = store::workbooks(&project).ask(&store).await;
+            }
             let Some(ticket) = ticket else { return };
             let Ok(held) = store.ticket_detail(&ticket).await else {
                 return;

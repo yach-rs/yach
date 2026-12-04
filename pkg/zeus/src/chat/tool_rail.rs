@@ -15,7 +15,7 @@ use {
     crate::chat::view_model::ToolIdentity, crate::chat::view_model::pretty_json, crate::components::Button,
     crate::components::Icon, crate::components::markdown::code_block_markdown, crate::components::markdown::markdown,
     crate::components::rail::rail_header, crate::components::rail::rail_section, crate::components::rail::rail_switch,
-    crate::components::rail::scroll_panel, crate::labels::chat as labels,
+    crate::components::rail::{PanelFollow, scroll_panel_follow}, crate::labels::chat as labels,
 };
 
 /// A click action on the supplemental panel.
@@ -31,6 +31,7 @@ pub(crate) struct PanelNav {
     pub(crate) scope: Option<AnyElement>,
     /// Who the panel is about, drawn in place of the title (a project's tile and name).
     pub(crate) identity: Option<AnyElement>,
+    pub(crate) follow: Option<PanelFollow>,
 }
 
 /// A switch between the two sides of a subagent panel.
@@ -191,7 +192,7 @@ pub(crate) fn render_panel(
         .size_full()
         .min_h_0()
         .child(header)
-        .child(scroll_panel(title, body, window, cx))
+        .child(scroll_panel_follow(title, body, nav.follow, window, cx))
         .into_any_element()
 }
 

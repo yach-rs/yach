@@ -7,7 +7,7 @@ use gpui::{
 use gpui_kit::component::{ActiveTheme as _, Selectable, Sizable as _, input::TextareaState, popover::Popover};
 use hermes::{
     ChatWorkspaceFiles, MessageRecipient, MessageRecipientAddress, Store, WorkbookCandidate, file_reference_token,
-    list_chat_workspace_files, shared, workbook_candidates, workbook_reference_token,
+    list_chat_workspace_files, workbook_candidates, workbook_reference_token,
 };
 
 use super::Composer;
@@ -20,7 +20,8 @@ use crate::labels::chat as labels;
 
 mod matching;
 
-use matching::{mention_query, rank_matches};
+use hermes::rank_mention_matches;
+use matching::mention_query;
 
 /// A caret anchor with no button chrome or focus stop.
 #[derive(IntoElement)]
@@ -251,11 +252,15 @@ impl Composer {
             )
             .await;
             let books =
-                if let (Some(ticket_id), Some(project), Some(stage)) = (ticket.as_ref(), project.as_ref(), stage) {
-                    let (bundle, workbooks, tasks) = tokio::join!(
-                        stored_bundle(&domains.store, ticket_id),
+                if let Some(project) = project.as_ref() {
+                    let (bundle, workbooks) = tokio::join!(
+                        async {
+                            match ticket.as_ref() {
+                                Some(id) => stored_bundle(&domains.store, id).await,
+                                None => None,
+                            }
+                        },
                         stored_workbooks(&domains.store, &project.0),
-                        shared::stage_tasks(ticket_id, stage).ask(&domains.store)
                     );
                     let tickets = domains
                         .store
@@ -264,13 +269,13 @@ impl Composer {
                         .unwrap_or_default();
                     let ticket = tickets
                         .iter()
-                        .find(|item| item.view.ticket.id == *ticket_id)
+                        .find(|item| Some(&item.view.ticket.id) == ticket.as_ref())
                         .map(|item| &item.view.ticket);
                     workbook_candidates(
+                        &project.0,
                         ticket,
                         stage,
                         bundle.as_ref(),
-                        tasks.as_ref().ok().map(|t| &t.tasks),
                         &workbooks.unwrap_or_default(),
                     )
                 } else {
@@ -502,16 +507,15 @@ fn load_is_current(
 }
 
 fn matching_rows(rows: &[MentionRow], query: &str) -> Vec<MentionRow> {
-    rank_matches(rows, query, |row| {
-        let mut keys = vec![row.label().to_owned()];
-        if let MentionRow::File { path, .. } = row {
-            keys.push(path.clone());
-        }
-        keys
-    })
-    .into_iter()
-    .map(|index| rows[index].clone())
-    .collect()
+    let mut matches = rank_mention_matches(rows, query, |row| {
+        [Some(row.label()), match row { MentionRow::File { path, .. } => Some(path.as_str()), _ => None }]
+    });
+    matches.sort_by_key(|&index| match &rows[index] {
+        MentionRow::Recipient(_) => 0,
+        MentionRow::Workbook(_) => 1,
+        MentionRow::File { .. } => 2,
+    });
+    matches.into_iter().map(|index| rows[index].clone()).collect()
 }
 
 fn file_rows(files: &ChatWorkspaceFiles) -> Vec<MentionRow> {
@@ -537,7 +541,7 @@ pub(super) fn matching_recipients(recipients: &[MessageRecipient], query: &str) 
     if query.is_empty() {
         return Vec::new();
     }
-    rank_matches(recipients, query, |recipient| vec![recipient.label.clone()])
+    rank_mention_matches(recipients, query, |recipient| [Some(recipient.label.as_str())])
 }
 
 fn recipient_token(recipient: &MessageRecipient) -> String {
@@ -602,7 +606,7 @@ mod tests {
             "see @plan.rs [path=src/plan.rs]"
         );
         assert_eq!(matching_rows(&rows, "src/").len(), 1);
-        assert_eq!(matching_rows(&rows, ""), rows);
+        assert_eq!(matching_rows(&rows, ""), [rows[0].clone(), rows[1].clone(), rows[3].clone(), rows[2].clone()]);
     }
 
     #[test]
@@ -641,7 +645,7 @@ mod tests {
     #[test]
     fn absent_workspace_is_empty_and_partial_listing_remains_filterable() {
         assert!(file_rows(&ChatWorkspaceFiles::default()).is_empty());
-        assert!(workbook_candidates(None, 1, None, None, &[]).is_empty());
+        assert!(workbook_candidates("project", None, None, None, &[]).is_empty());
         let partial = ChatWorkspaceFiles {
             paths: vec!["src/one.rs".into(), "src/two.rs".into()],
             truncated: true,
@@ -660,6 +664,20 @@ mod tests {
             identifier: "ticket-1".into(),
             busy: false,
         }
+    }
+
+    #[test]
+    fn matches_sessions_before_workbooks_before_files() {
+        let rows = [
+            MentionRow::File { name: "1028".into(), path: "docs/1028".into() },
+            MentionRow::Workbook(WorkbookCandidate {
+                id: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+                name: "1028 Workbook".into(),
+                description: String::new(),
+            }),
+            MentionRow::Recipient(ticket()),
+        ];
+        assert_eq!(matching_rows(&rows, "1028"), [rows[2].clone(), rows[1].clone(), rows[0].clone()]);
     }
 
     #[test]

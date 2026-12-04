@@ -709,12 +709,7 @@ pub(super) async fn cancel_unstarted(
     };
     match recover_child(context, flow_id).await? {
         LaunchRecovery::Active(detail) => {
-            adopt_child(config_dir, &stage, flow_id, detail.execution.execution_id).await?;
-            let _ = broadcasts
-                .send(TicketBroadcast::TicketChanged {
-                    ticket_id: ticket.id.clone(),
-                })
-                .await;
+            adopt_child(config_dir, &stage, flow_id, detail.execution.execution_id, broadcasts).await?;
             let _ = events
                 .send(SequenceEvent::Decision {
                     ticket_id: ticket.id.0.clone(),
@@ -723,12 +718,7 @@ pub(super) async fn cancel_unstarted(
                 .await;
         }
         LaunchRecovery::Terminal(detail) => {
-            adopt_child(config_dir, &stage, flow_id, detail.execution.execution_id).await?;
-            let _ = broadcasts
-                .send(TicketBroadcast::TicketChanged {
-                    ticket_id: ticket.id.clone(),
-                })
-                .await;
+            adopt_child(config_dir, &stage, flow_id, detail.execution.execution_id, broadcasts).await?;
             record_snapshot(config_dir, events, detail.execution, true).await?;
         }
         LaunchRecovery::Absent => {

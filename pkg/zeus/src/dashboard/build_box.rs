@@ -1,7 +1,6 @@
-use std::{collections::HashMap, rc::Rc};
+use std::collections::HashMap;
 
 use aves::bus::BusRpcContext;
-use corv::{ListProvidersInput, dispatch_list_providers};
 use gpui::{
     Anchor, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, Styled as _,
     Subscription, Task, Window, div, px,
@@ -14,12 +13,10 @@ use gpui_kit::component::{
 };
 use uuid::Uuid;
 
-use crate::ticket::just_do_it::{SeededCompletion, SeededOutcome};
 use hades::ticket::{
     CreateJustDoItInput, CreateTicketInput, LaunchCurrentStageInput, ProjectId, SequenceDefinition, TicketError,
     TicketId, dispatch_create_just_do_it, dispatch_create_ticket, dispatch_launch_current_stage,
 };
-use hades::utils::config::{load_last_chat_provider, save_last_chat_provider};
 use hades::workshop::{JUST_DO_IT_SET, LinkedStageSet};
 use {
     crate::application::shell::services::{DomainServices, stored_linked_sets},
@@ -30,24 +27,12 @@ use {
 
 /// Requests delegated to the dashboard and shell.
 pub(crate) enum BuildBoxEvent {
-    OpenTicket {
-        ticket: TicketId,
-        launch_failed: bool,
-    },
-    ProviderSaveFailed,
-    ChooseProvider {
-        project: ProjectId,
-        title: String,
-        instruction: String,
-        creation_key: String,
-        completion: SeededCompletion,
-    },
+    OpenTicket { ticket: TicketId, launch_failed: bool },
 }
 
 enum LaunchResult {
-    ChooseProvider,
     Failed(String, bool),
-    Created(TicketId, Option<String>, bool, bool),
+    Created(TicketId, Option<String>, bool),
 }
 
 #[derive(Clone)]
@@ -70,7 +55,6 @@ pub(crate) struct BuildBox {
     error: Option<String>,
     busy: bool,
     generation: u64,
-    clear_input: bool,
     flow_open: bool,
     flows: FlowList,
     flow_generation: u64,
@@ -87,7 +71,6 @@ impl BuildBox {
         let input_events = cx.subscribe(&input, |this: &mut Self, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.draft = input.read(cx).value().to_string();
-                this.clear_input = false;
                 this.creation_key = None;
                 this.error = None;
                 cx.notify();
@@ -103,7 +86,6 @@ impl BuildBox {
             error: None,
             busy: false,
             generation: 0,
-            clear_input: false,
             flow_open: false,
             flows: FlowList::Loading,
             flow_generation: 0,
@@ -132,7 +114,6 @@ impl BuildBox {
                 .and_then(|(id, _)| self.parked_drafts.remove(id))
                 .unwrap_or_default();
             self.error = None;
-            self.clear_input = false;
             self.flow_open = false;
             self.flow_generation = self.flow_generation.wrapping_add(1);
             let draft = self.draft.clone();
@@ -167,41 +148,14 @@ impl BuildBox {
         let requests = domains.requests.clone();
         let approval_domains = domains.clone();
         let project_id = project.clone();
-        let submission_title = title.clone();
-        let submission_instruction = instruction.clone();
         let submission_key = key.clone();
-        let task = domains.runtime.spawn(async move {
-            launch(
-                &requests,
-                project_id,
-                submission_title,
-                submission_instruction,
-                submission_key,
-                set,
-            )
-            .await
-        });
+        let task = domains
+            .runtime
+            .spawn(async move { launch(&requests, project_id, title, instruction, submission_key, set).await });
         self.task = Some(cx.spawn_in(window, async move |weak, cx| {
             let result = task.await;
             let _ = weak.update_in(cx, |this, window, cx| match result {
-                Ok(LaunchResult::ChooseProvider) if this.generation == generation => {
-                    let target = cx.entity().downgrade();
-                    let submitted_project = project.clone();
-                    let submitted_key = key.clone();
-                    let completion: SeededCompletion = Rc::new(move |outcome, cx| {
-                        let _ = target.update(cx, |this, cx| {
-                            this.seeded_complete(generation, &submitted_project, &submitted_key, outcome, cx);
-                        });
-                    });
-                    cx.emit(BuildBoxEvent::ChooseProvider {
-                        project,
-                        title,
-                        instruction,
-                        creation_key: key,
-                        completion,
-                    });
-                }
-                Ok(LaunchResult::Created(ticket, error, saved, needs_approval)) => {
+                Ok(LaunchResult::Created(ticket, error, needs_approval)) => {
                     let generation = if this.is_current_submission(&project, &key) {
                         this.generation
                     } else {
@@ -217,9 +171,6 @@ impl BuildBox {
                     if needs_approval {
                         crate::project::workspace_setup::open(window, cx, approval_domains, project, Some(ticket));
                     }
-                    if !saved {
-                        cx.emit(BuildBoxEvent::ProviderSaveFailed);
-                    }
                     this.finish(generation, error, window, cx);
                 }
                 Ok(LaunchResult::Failed(error, definitive)) => {
@@ -229,10 +180,6 @@ impl BuildBox {
                     this.finish(generation, Some(error), window, cx);
                 }
                 Err(_) => this.finish(generation, Some(labels::LAUNCH_FAILED.to_owned()), window, cx),
-                _ => {
-                    this.busy = false;
-                    cx.notify();
-                }
             });
         }));
         cx.notify();
@@ -296,35 +243,6 @@ impl BuildBox {
         cx.notify();
     }
 
-    fn seeded_complete(
-        &mut self,
-        generation: u64,
-        project: &ProjectId,
-        key: &str,
-        outcome: SeededOutcome,
-        cx: &mut Context<Self>,
-    ) {
-        self.busy = false;
-        if matches!(&outcome, SeededOutcome::Created { launch_error: None }) {
-            self.clear_parked_submission(project, key);
-        }
-        if self.generation == generation || self.is_current_submission(project, key) {
-            match outcome {
-                SeededOutcome::Cancelled => self.creation_key = None,
-                SeededOutcome::Failed(error) => self.error = Some(error),
-                SeededOutcome::Created {
-                    launch_error: Some(error),
-                } => self.error = Some(error),
-                SeededOutcome::Created { launch_error: None } => {
-                    self.draft.clear();
-                    self.creation_key = None;
-                    self.clear_input = true;
-                }
-            }
-        }
-        cx.notify();
-    }
-
     fn finish(&mut self, generation: u64, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.busy = false;
         if self.generation == generation {
@@ -372,7 +290,7 @@ async fn launch(
     key: String,
     set: Option<LinkedStageSet>,
 ) -> LaunchResult {
-    let (ticket, provider) = if let Some(set) = set {
+    let ticket = if let Some(set) = set {
         let created = dispatch_create_ticket(
             requests,
             CreateTicketInput {
@@ -390,27 +308,14 @@ async fn launch(
         )
         .await;
         match created {
-            Ok(response) => (response.ticket, None),
+            Ok(response) => response.ticket,
             Err(error) => return create_failure(error),
         }
     } else {
-        let provider = match load_last_chat_provider(requests).await {
-            Ok(Some(provider)) => provider,
-            Ok(None) => return LaunchResult::ChooseProvider,
-            Err(error) => return LaunchResult::Failed(error.to_string(), false),
-        };
-        match dispatch_list_providers(requests, ListProvidersInput {}).await {
-            Ok(providers)
-                if providers
-                    .providers
-                    .iter()
-                    .any(|item| item.provider_name == provider) => {}
-            Ok(_) => return LaunchResult::ChooseProvider,
-            Err(error) => return LaunchResult::Failed(error.to_string(), false),
-        }
         let created = dispatch_create_just_do_it(
             requests,
             CreateJustDoItInput {
+                chat: None,
                 project_id: project.0,
                 title,
                 creation_key: Some(key),
@@ -419,7 +324,7 @@ async fn launch(
         )
         .await;
         match created {
-            Ok(response) => (response.ticket, Some(provider)),
+            Ok(response) => response.ticket,
             Err(error) => return create_failure(error),
         }
     };
@@ -441,20 +346,11 @@ async fn launch(
             error.to_string()
         }
     });
-    let saved = match provider {
-        Some(provider) if error.is_none() => save_last_chat_provider(requests, &provider).await.is_ok(),
-        _ => true,
-    };
-    LaunchResult::Created(ticket.id, error, saved, needs_approval)
+    LaunchResult::Created(ticket.id, error, needs_approval)
 }
 
 impl Render for BuildBox {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.clear_input {
-            self.clear_input = false;
-            self.input
-                .update(cx, |input, cx| input.set_value("", window, cx));
-        }
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let disabled = self.busy || self.domains.is_none() || self.project.is_none() || self.draft.trim().is_empty();
         let weak = cx.weak_entity();
         let on_open = weak.clone();

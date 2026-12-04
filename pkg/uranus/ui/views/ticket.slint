@@ -37,9 +37,9 @@ import {
 
 export enum TicketActionKind {
     approve-setup,
-     approve,
-     vote-no,
-     override-gate,
+    approve,
+    vote-no,
+    override-gate,
     give-direction,
     start,
     open-ticket,
@@ -67,8 +67,8 @@ export struct TicketRow {
 export struct TicketStage {
         stage: StageItem,
         started: bool,
-         actions: [TicketAction],
-         gate-decisions: [string],
+        actions: [TicketAction],
+        gate-decisions: [string],
         tasks: [TicketRow],
         reviews: [TicketRow],
         workbook: [TicketRow],
@@ -357,13 +357,18 @@ export component TicketView inherits Rectangle {
                                 }
                             }
 
-                             if item.gate-decisions.length > 0: VerticalLayout {
-                                 SectionHeading { title: MobileLabels.ticket-gate-decisions; }
-                                 for decision in item.gate-decisions: EmptyLine { message: decision; }
-                             }
+                            if item.gate-decisions.length > 0: VerticalLayout {
+                                SectionHeading {
+                                    title: MobileLabels.ticket-gate-decisions;
+                                }
 
-                             TicketSection {
-                                 title: MobileLabels.ticket-tasks;
+                                for decision in item.gate-decisions: EmptyLine {
+                                    message: decision;
+                                }
+                            }
+
+                            TicketSection {
+                                title: MobileLabels.ticket-tasks;
                                 empty: MobileLabels.ticket-empty-tasks;
                                 status: item.tasks-status;
                                 error: item.tasks-error;

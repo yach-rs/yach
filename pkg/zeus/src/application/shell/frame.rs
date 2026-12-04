@@ -17,11 +17,11 @@ use crate::labels::diagnostics as labels;
 use crate::labels::just_do_it as just_do_it_labels;
 use crate::onboarding::welcome_screen::WelcomeScreen;
 use crate::profile::MyselfEvent;
+use crate::project::page::ProjectTab;
 use crate::settings::store::Workspace as BindingWorkspace;
 use crate::workshop::WorkshopDestination;
 use hades::user::{BillNumber, WorkshopRoom};
 use {crate::onboarding::passphrase_screen::PassphraseEvent, crate::onboarding::passphrase_screen::PassphraseScreen};
-use {crate::project::page::ProjectTab, crate::ticket::just_do_it};
 
 impl Render for YachUserInterface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -329,30 +329,6 @@ impl YachUserInterface {
                     self.overlays
                         .update(cx, |host, cx| host.open_ticket_flyover(ticket, window, cx));
                     cx.notify();
-                }
-                DashboardEvent::ProviderSaveFailed => {
-                    self.gate_command_message = Some(just_do_it_labels::PROVIDER_SAVE_FAILED);
-                    cx.notify();
-                }
-                DashboardEvent::ChooseProvider {
-                    project,
-                    title,
-                    instruction,
-                    creation_key,
-                    completion,
-                } => {
-                    just_do_it::begin_seeded(
-                        self,
-                        project,
-                        just_do_it::Seed {
-                            title,
-                            instruction,
-                            creation_key,
-                            completion,
-                        },
-                        window,
-                        cx,
-                    );
                 }
                 DashboardEvent::OpenSession(id) => self.open_session_in_chat(id, window, cx),
                 DashboardEvent::ReopenTicket(id) => crate::ticket::commands::reopen(self, id, cx),

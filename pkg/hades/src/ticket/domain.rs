@@ -32,6 +32,9 @@ use super::messages::{
     TicketValuesCapturedOutput,
 };
 use super::messages::{BuildCancellationRequestedOutput, CancelBuildRunInput, TicketPrivilegedCancelBuildRun};
+use super::messages::{
+    GetRecordedSessionRootInput, RecordedSessionRootFoundOutput, TicketPrivilegedGetRecordedSessionRoot,
+};
 use super::messages::{ListRunningBuildsInput, RunningBuildsListedOutput, TicketPrivilegedListRunningBuilds};
 use super::messages::{
     MergeBackRerunOutput, MergeBackSessionResolvedOutput, RerunMergeBackInput, ResolveMergeBackSessionInput,
@@ -80,6 +83,7 @@ aves::domain! {
         CancelInteractiveSession => InteractiveSessionCancelled,
         RecordInteractiveFailure => InteractiveFailureRecorded,
         GetInteractiveSessionRoot => InteractiveSessionRootFound,
+        GetRecordedSessionRoot => RecordedSessionRootFound,
         CaptureTicketValues => TicketValuesCaptured,
         CaptureLanding => LandingCaptured,
         RecoverMissingStage => StageLaunched,

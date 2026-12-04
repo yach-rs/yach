@@ -40,6 +40,7 @@ pub(super) mod header;
 mod input_area;
 mod lifecycle;
 mod model_menu;
+mod new_chat;
 mod response_save;
 mod session_details;
 mod tabs;

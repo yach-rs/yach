@@ -453,6 +453,7 @@ pub(super) async fn adopt_child(
     stage: &StageIdentity,
     flow_id: FlowId,
     execution_id: FlowExecutionId,
+    broadcasts: &mpsc::Sender<TicketBroadcast>,
 ) -> Result<(), TicketError> {
     let database = open_local_db(config_dir).await?;
     let mut connection = connect_database(&database).await?;
@@ -472,6 +473,11 @@ pub(super) async fn adopt_child(
         return Err(TicketError::StageNumberInvalid);
     }
     transaction.commit().await?;
+    let _ = broadcasts
+        .send(TicketBroadcast::TicketChanged {
+            ticket_id: stage.ticket_id.clone(),
+        })
+        .await;
     Ok(())
 }
 

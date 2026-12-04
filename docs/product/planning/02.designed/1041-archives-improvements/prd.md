@@ -8,6 +8,19 @@ references:
   - pkg/migrations/0089_ticket_archives.sql
 ---
 
+## Output
+
+The output of the work is a single parquet file that can be logged on the personal chain, and shared/logged using the project chain + iroh blobs/docs mechanics. The single parquet file should be a zipped file (or tarballs as long as those can work on windows) with zstd or other compression added to iroh and gossipable within the zone of sharing. 
+
+## North Star
+
+There are two interrelated purposes of the archive function.
+
+1. To be able to have a single compressed artifact to share and that collaborators can "load" thatt artifact into their yach's and see what the user's agents did and why. 
+2. To be able to have a single compressed artifact over the entirety of the work ticket so that the user can have a full view from concept to delivery and documentation of the work as a basis for future RL refinement of LLM models. Note that we are not building the RL system, simply archiving the data in a structured manner so that latter it can be used as such. 
+
+## Ideas
+
 - Archive ticket-owned chats from every supported provider in the ticket's Parquet file.
 - Include messages, tool activity, questions and permissions, attachments, session metadata, and child and recovery chats.
 - Use provider history. Don't mark incomplete history nor verify the archive opens offline.

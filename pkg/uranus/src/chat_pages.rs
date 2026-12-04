@@ -422,7 +422,10 @@ pub(crate) fn page_detail(
             let question = store::review(ticket, ReviewId(*id));
             let shown = question.held(store).map(|output| {
                 let labels = app.global::<crate::MobileLabels>();
-                (labels.get_ticket_reviews().to_string(), review_rows(&labels, &output.detail))
+                (
+                    labels.get_ticket_reviews().to_string(),
+                    review_rows(&labels, &output.detail),
+                )
             });
             ("detail-review", id, shown.ok_or_else(|| question.failed(store)))
         }

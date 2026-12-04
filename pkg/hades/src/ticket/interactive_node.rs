@@ -873,7 +873,15 @@ impl InteractiveServices {
         let requires_mcp_isolation = entry.definition.user_workspace()
             && project.machine_kind == ProjectMachineKind::UserRepository
             && project.local_root().is_ok();
-        let session_name = ticket.stage_session_name(&project.name, stage.stage_number);
+        let session_name = if config.new_chat.is_some() {
+            ticket.title.clone()
+        } else {
+            ticket.stage_session_name(&project.name, stage.stage_number)
+        };
+        let setup = config.new_chat.as_ref().map_or_else(
+            || session_setup(config.subject.as_ref(), leader_override),
+            |chat| chat.session_setup(),
+        );
         let jwt = self.bus_context.jwt()?;
         let sender = self.bus_context.bus_sender()?;
         let composed_ms = began.elapsed().as_millis() as u64;
@@ -886,16 +894,17 @@ impl InteractiveServices {
                 discuss_session_id: session_id,
                 agent_key: config.provider.clone(),
                 session_name: Some(session_name),
-                setup: Some(session_setup(config.subject.as_ref(), leader_override)),
+                setup: Some(setup),
                 session_cwd: Some(execution_root),
                 application_mcp_enabled: None,
             },
         )
         .await
         .map_err(shape_error)?;
-        if let Err(error) = self
-            .apply_interactive_provider_preferences(&config.provider, session_id)
-            .await
+        if config.new_chat.is_none()
+            && let Err(error) = self
+                .apply_interactive_provider_preferences(&config.provider, session_id)
+                .await
         {
             tracing::warn!(%session_id, ?error, "Could not restore phase session provider preferences");
         }

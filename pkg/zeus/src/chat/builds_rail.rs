@@ -460,10 +460,6 @@ impl BuildsRail {
             })
             .child(log)
     }
-
-    pub(super) fn panel_follow(&self) -> PanelFollow {
-        self.follow.clone()
-    }
 }
 
 impl RailDetail for BuildsRail {

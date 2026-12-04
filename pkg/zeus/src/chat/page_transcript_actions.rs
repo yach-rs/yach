@@ -66,7 +66,9 @@ impl ChatPage {
             TranscriptAction::ToggleTools(identity)
             | TranscriptAction::ToggleSubagents(identity)
             | TranscriptAction::ToggleThoughts(identity) => identity,
-            TranscriptAction::ToggleTool(identity) | TranscriptAction::SelectTool(identity) => &identity.turn,
+            TranscriptAction::ToggleTool(identity)
+            | TranscriptAction::SelectTool(identity)
+            | TranscriptAction::ToggleGroup(identity, _) => &identity.turn,
         };
         let owner = match identity {
             TurnIdentity::Live { session, .. } | TurnIdentity::Persisted { session, .. } => *session,
@@ -97,6 +99,7 @@ impl ChatPage {
             TranscriptAction::ToggleThoughts(identity) => controls.toggle_thoughts(identity),
             TranscriptAction::ToggleTool(identity) => controls.toggle_tool(identity),
             TranscriptAction::SelectTool(identity) => controls.select_tool(identity),
+            TranscriptAction::ToggleGroup(identity, expanded) => controls.toggle_group(identity, expanded),
         }
         // A subagent delegation opens on its chat; the Tool side of the switch shows the call itself.
         let launched = selected.and_then(|identity| {

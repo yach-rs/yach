@@ -434,6 +434,9 @@ impl InspectorView {
                         TranscriptAction::ToggleThoughts(identity) => this.controls.toggle_thoughts(identity),
                         TranscriptAction::ToggleTool(identity) => this.controls.toggle_tool(identity),
                         TranscriptAction::SelectTool(identity) => this.controls.select_tool(identity),
+                        TranscriptAction::ToggleGroup(identity, expanded) => {
+                            this.controls.toggle_group(identity, expanded)
+                        }
                     }
                     cx.notify();
                 }

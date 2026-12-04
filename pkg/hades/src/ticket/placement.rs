@@ -343,6 +343,7 @@ mod tests {
                 name: None,
                 child: ChildSource::Interactive {
                     config: InteractiveConfig {
+                        new_chat: None,
                         provider: "provider".into(),
                         subject: None,
                         tooling: Default::default(),

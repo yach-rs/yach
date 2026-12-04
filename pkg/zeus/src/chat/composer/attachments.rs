@@ -26,7 +26,7 @@ pub(super) enum ComposerImage {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{AppContext as _, ClipboardItem, Image, ImageFormat, TestAppContext, VisualContext as _};
+    use gpui::{ClipboardItem, Image, ImageFormat, TestAppContext, VisualContext as _};
 
     use super::{Composer, ComposerImage};
     use crate::settings::store::AssistantReadingSettings;

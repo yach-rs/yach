@@ -242,6 +242,7 @@ impl Interaction {
         let weak = app.as_weak();
         self.runtime.spawn(async move {
             let input = hades::ticket::CreateJustDoItInput {
+                chat: None,
                 project_id: project.clone(),
                 title,
                 creation_key: None,

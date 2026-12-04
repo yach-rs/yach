@@ -307,7 +307,7 @@ mod tests {
     use super::{Composer, acknowledged_turn, queue_draft, referenced_removals};
     use crate::chat::view_model::{Speaker, TranscriptItem, TranscriptProjection, Turn};
     use corv::{AcpAgentMessagePayload, AcpDispatchPayload, DiscussSessionId, DiscussStreamEvent};
-    use gpui::{AppContext as _, TestAppContext, VisualContext as _};
+    use gpui::{TestAppContext, VisualContext as _};
     use hermes::DiscussBridge;
     use tokio::runtime::Builder;
 

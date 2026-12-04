@@ -739,6 +739,7 @@ async fn reopened_legacy_stage_can_be_edited_through_shape_replacement() {
     if let SequenceDefinition::Stage { stage } = &mut definition {
         stage.child = ChildSource::Interactive {
             config: InteractiveConfig {
+                new_chat: None,
                 provider: "provider".into(),
                 subject: None,
                 tooling: Default::default(),
@@ -1519,6 +1520,7 @@ async fn repeat_cancel_keeps_the_first_request_id_and_closed_tickets_do_not_chan
 #[test]
 fn just_do_it_creation_round_trips_on_the_public_bus() {
     let request = TicketRequestPayload::CreateJustDoIt {
+        chat: None,
         project_id: "project".to_owned(),
         title: "First ticket".to_owned(),
         creation_key: None,
@@ -1527,7 +1529,7 @@ fn just_do_it_creation_round_trips_on_the_public_bus() {
     let encoded = serde_json::to_string(&request).unwrap();
     let decoded: TicketRequestPayload = serde_json::from_str(&encoded).unwrap();
     assert!(
-        matches!(decoded, TicketRequestPayload::CreateJustDoIt { project_id, title, creation_key: None, work_instruction: None }
+        matches!(decoded, TicketRequestPayload::CreateJustDoIt { project_id, title, creation_key: None, work_instruction: None, chat: None }
         if project_id == "project" && title == "First ticket")
     );
 }

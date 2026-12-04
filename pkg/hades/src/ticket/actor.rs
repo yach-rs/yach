@@ -598,6 +598,17 @@ impl Actor {
                             .await?,
                     })
                 }
+                TicketRequestPayload::GetRecordedSessionRoot { session_id } => {
+                    let (execution_root, ticket_id, stage_number) = self
+                        .interactive_services()
+                        .recorded_session_root(session_id)
+                        .await?;
+                    Ok(TicketResponse::RecordedSessionRootFound {
+                        execution_root,
+                        ticket_id,
+                        stage_number,
+                    })
+                }
             }
         }
         .await
@@ -1427,6 +1438,7 @@ impl Actor {
                 title,
                 creation_key,
                 work_instruction,
+                chat,
             } = &request.payload
             {
                 let mut set = match dispatch_get_just_do_it_set(&context, GetJustDoItSetInput {}).await {
@@ -1440,6 +1452,12 @@ impl Actor {
                     }
                 };
                 Self::attach_just_do_it_provenance(&context, project_id, &mut set.stages).await;
+                if let Some(chat) = chat.clone()
+                    && let Err(error) = super::compose::configure_just_do_it_chat(&mut set.stages, chat)
+                {
+                    let _ = request.reply_to.send(Err(error));
+                    return OperationCompletion::Complete;
+                }
                 request.payload = TicketRequestPayload::CreateResolvedJustDoIt {
                     project_id: project_id.clone(),
                     title: title.clone(),
@@ -1531,16 +1549,11 @@ impl Actor {
                 Ok((stage, launch)) => {
                     let adopted = match &launch {
                         StageLaunch::Execution { flow_id, execution_id } => {
-                            launch::adopt_child(&self.config_dir, &stage, *flow_id, *execution_id).await
+                            launch::adopt_child(&self.config_dir, &stage, *flow_id, *execution_id, &self.broadcasts)
+                                .await
                         }
                     };
                     if adopted.is_ok() {
-                        let _ = self
-                            .broadcasts
-                            .send(TicketBroadcast::TicketChanged {
-                                ticket_id: ticket_id.clone(),
-                            })
-                            .await;
                         let sender = self.sequence_sender.clone();
                         let ticket_id = stage.ticket_id.0.clone();
                         let stage_number = stage.stage_number;
@@ -1949,7 +1962,14 @@ impl Actor {
                         ticket_id: ticket_id.clone(),
                         stage_number,
                     };
-                    launch::adopt_child(&self.config_dir, &stage, snapshot.flow_id, snapshot.execution_id).await?;
+                    launch::adopt_child(
+                        &self.config_dir,
+                        &stage,
+                        snapshot.flow_id,
+                        snapshot.execution_id,
+                        &self.broadcasts,
+                    )
+                    .await?;
                 }
                 let ticket = shape::read_ticket(&self.config_dir, &ticket_id, &self.ready_sessions).await?;
                 Ok((ticket.current_stage == stage_number).then_some(ticket))

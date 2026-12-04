@@ -28,37 +28,48 @@ export enum Reason {
 
 export enum ButtonStyle { filled, outlined, quiet }
 
-export enum StateMark { none, waiting, active, approval, decision, passed, failed, warning, upcoming, delegated, cancelled }
+export enum StateMark {
+    none,
+    waiting,
+    active,
+    approval,
+    decision,
+    passed,
+    failed,
+    warning,
+    upcoming,
+    delegated,
+    cancelled }
 
 export struct StageItem {
-    number: int,
-    name: string,
-    current: bool,
-    selected: bool,
-    publication: bool,
-    fact: string,
-    mark: StateMark,
-    gate-mark: StateMark,
-    reached: bool,
-}
+        number: int,
+        name: string,
+        current: bool,
+        selected: bool,
+        publication: bool,
+        fact: string,
+        mark: StateMark,
+        gate-mark: StateMark,
+        reached: bool,
+    }
 
 export struct MobileRow { mark: StateMark, title: string, detail: string, opens: bool }
 
 // A row of a Chat tab or of a drill-in, and a drill-in as a titled list of rows.
 export struct ChatPageRow {
-    point-only: bool,
-    id: string,
-    title: string,
-    detail: string,
-    mark: StateMark,
-    depth: int,
-}
+        point-only: bool,
+        id: string,
+        title: string,
+        detail: string,
+        mark: StateMark,
+        depth: int,
+    }
 
 export struct PageDetail {
-    review: bool,
-    id: string,
-    title: string,
-    status: LoadStatus,
-    error: string,
-    rows: [ChatPageRow],
-}
+        review: bool,
+        id: string,
+        title: string,
+        status: LoadStatus,
+        error: string,
+        rows: [ChatPageRow],
+    }

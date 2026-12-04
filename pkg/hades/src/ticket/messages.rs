@@ -21,8 +21,8 @@ use super::read_model::{TicketDetail, TicketReadView};
 use super::record_levels::TicketRecordView;
 use super::session::{SessionDriver, SessionStageResolution};
 use super::types::{
-    BuildGrant, BuildResult, BuildRun, InteractiveConfig, MyWork, PublicationContext, SequenceDefinition,
-    StageIdentity, StageLaunch, Ticket, TicketError, TicketId, TicketState,
+    BuildGrant, BuildResult, BuildRun, InteractiveConfig, MyWork, NewChatLaunch, PublicationContext,
+    SequenceDefinition, StageIdentity, StageLaunch, Ticket, TicketError, TicketId, TicketState,
 };
 
 /// One upcoming definition and the stage identity it retains, if any.
@@ -63,6 +63,8 @@ pub enum TicketRequestPayload {
         creation_key: Option<String>,
         #[serde(default)]
         work_instruction: Option<String>,
+        #[serde(default)]
+        chat: Option<NewChatLaunch>,
     },
     /// A Just do it creation after its phases were read from the built-in set, off the mailbox.
     #[serde(skip)]

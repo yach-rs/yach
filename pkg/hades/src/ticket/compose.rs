@@ -10,7 +10,10 @@ use super::storage_error::TicketStorageError;
 const WORKSPACE_FLOW_ID: &str = "yach-workspace-agent";
 
 use super::interactive_node::INTERACTIVE_STAGE_IDENTITY_INPUT;
-use super::types::{AgentConfig, ChildSource, InteractiveConfig, SequenceDefinition, StageIdentity, TicketError};
+use super::types::{
+    AgentConfig, ChildSource, InteractiveConfig, NewChatLaunch, SequenceDefinition, StageDefinition, StageIdentity,
+    TicketError,
+};
 
 /// The Flow node kind of an interactive session.
 const INTERACTIVE_NODE_KIND: &str = "YachInteractiveSession";
@@ -259,6 +262,31 @@ pub(super) fn session_tooling(tooling: &corv::SessionLaunchConfig) -> Option<cor
         plugin_references: tooling.plugin_references.clone(),
         cli_tools: tooling.cli_tools.clone(),
     })
+}
+
+/// The child flow of an interactive-session stage: one session node running the given configuration.
+pub(super) fn configure_just_do_it_chat(
+    stages: &mut [StageDefinition],
+    chat: NewChatLaunch,
+) -> Result<(), TicketError> {
+    let [stage] = stages else {
+        return Err(TicketError::JustDoItSetUnavailable);
+    };
+    let ChildSource::Pinned { definition, .. } = &mut stage.child else {
+        return Err(TicketError::JustDoItSetUnavailable);
+    };
+    let GraphNode::Leaf { node } = &mut definition.graph.root else {
+        return Err(TicketError::JustDoItSetUnavailable);
+    };
+    if node.node_kind.as_str() != INTERACTIVE_NODE_KIND || stage.workspace != super::types::StageWorkspace::User {
+        return Err(TicketError::JustDoItSetUnavailable);
+    }
+    let mut config: InteractiveConfig = serde_json::from_value(node.configuration.clone())?;
+    config.provider.clone_from(&chat.provider);
+    config.subject = None;
+    config.new_chat = Some(chat);
+    node.configuration = serde_json::to_value(config)?;
+    Ok(())
 }
 
 /// The child flow of an interactive-session stage: one session node running the given configuration.

@@ -460,6 +460,7 @@ impl Actor {
 /// One interactive session on the harness's default agent, in the project folder, then a gate the user opens.
 fn just_do_it_payload(provider: &str) -> Result<StagePayload, WorkshopError> {
     let config = InteractiveConfig {
+        new_chat: None,
         provider: provider.to_owned(),
         subject: None,
         tooling: Default::default(),

@@ -9,9 +9,10 @@ references: []
 
 ## To be done
 
-* revisit the "spin up" instructions and the new ticket modal
 * let the planning set the commit message if performed in agent workspace (use ticket workbooks and mark one entry as the template for the merge commit)
-* show in desktop and mobile ui's and manage tags in desktop ui
+* revisit the new ticket modal. currently it doesn't create on enter (or on tabbing to create and hitting enter .... only mousedown on create button works); there's no "work to do" that we would combine with a default command from the phase set; and we have unnecessary git warnings about uncommitted changes that are unhelpful. 
+* manage tags in desktop ui
+* show tags in desktop and mobile ui's
 
 ## North star of agent workspaces
 

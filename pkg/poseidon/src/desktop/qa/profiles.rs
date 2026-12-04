@@ -178,6 +178,7 @@ async fn tasks(data_dir: &Path, requests: &BusRpcContext) -> Result<(), YachErro
     let ticket_id = dispatch_create_just_do_it(
         requests,
         CreateJustDoItInput {
+            chat: None,
             project_id: project.id.clone(),
             title: "PRD 1019: Task Management".to_owned(),
             creation_key: None,
@@ -323,6 +324,7 @@ async fn dashboard_states(data_dir: &Path, requests: &BusRpcContext) -> Result<(
         dispatch_create_just_do_it(
             requests,
             CreateJustDoItInput {
+                chat: None,
                 project_id: project.id.clone(),
                 title: title.to_owned(),
                 creation_key: Some(title.to_owned()),
@@ -366,6 +368,7 @@ async fn onboarded(data_dir: &Path, requests: &BusRpcContext) -> Result<(), Yach
         dispatch_create_just_do_it(
             requests,
             CreateJustDoItInput {
+                chat: None,
                 project_id: project.id.clone(),
                 title: title.to_owned(),
                 creation_key: None,

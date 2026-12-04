@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use aves::auth::AvesAuthError;
@@ -5,7 +6,7 @@ use aves::bus::DispatchContextError;
 use aves::flow::{FlowDefinition, FlowError, FlowExecutionId, FlowId};
 use aves::runtime::GeneratedCallError;
 use aves::utils::database::DatabaseError;
-use corv::DiscussSessionId;
+use corv::{DiscussSessionId, DiscussSessionSetup};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
@@ -283,6 +284,39 @@ pub struct InteractiveConfig {
     /// Saved response to use as the initial prompt, if available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_id: Option<Uuid>,
+    /// Explicit settings for a chat started from the New Chat dialog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_chat: Option<NewChatLaunch>,
+}
+
+/// The installed harness and its explicit session setup, pinned to one chat.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NewChatLaunch {
+    pub provider: String,
+    pub choice: NewChatChoice,
+}
+
+/// Start from an installed Team or directly from its provider.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum NewChatChoice {
+    Team(String),
+    Provider(BTreeMap<String, String>),
+}
+
+impl NewChatLaunch {
+    /// Convert the user's selection into the existing Corv launch contract.
+    pub fn session_setup(&self) -> DiscussSessionSetup {
+        match &self.choice {
+            NewChatChoice::Team(leader_id) => DiscussSessionSetup::Team {
+                leader_id: leader_id.clone(),
+            },
+            NewChatChoice::Provider(config_overrides) => DiscussSessionSetup::Provider {
+                config_overrides: config_overrides.clone(),
+            },
+        }
+    }
 }
 
 /// The accepted Workshop revision from which a child was captured.

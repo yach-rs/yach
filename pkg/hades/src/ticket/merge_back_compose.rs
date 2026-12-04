@@ -322,6 +322,7 @@ pub(super) fn compose_merge_back(
         })
         .collect();
     let interactive = InteractiveConfig {
+        new_chat: None,
         provider: config.provider.clone(),
         subject: if config.agent.is_empty() {
             phase_subject

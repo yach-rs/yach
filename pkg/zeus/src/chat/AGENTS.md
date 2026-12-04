@@ -5,7 +5,7 @@ Owns the retained chat page, persistent conversation tabs, per-session composers
 ## Ownership
 
 - `page.rs` composes `ChatPage` and `SessionSurface`. `page/lifecycle.rs` owns session start, restore, reconnect, agent and option memory, rename, and removal flows. `page/tabs.rs` owns open, selected and reordered tabs.
-- `composer.rs` owns per-session input, command and response pickers, the footer, and inspector lifecycle. `composer/queue.rs` and `composer/queue_view.rs` present and control the Hermes-owned send queue through an in-memory projection; that projection is never authoritative. `composer/mention_picker.rs` and its submodules own the `@` recipient picker.
+- `composer.rs` owns per-session input, command and response pickers, the footer, and inspector lifecycle. `composer/queue.rs` and `composer/queue_view.rs` present and control the Hermes-owned send queue through an in-memory projection; that projection is never authoritative. `composer/mention_picker.rs` and its submodules own the `@` picker: recipient, file and workbook rows.
 - `transcript.rs` owns transcript rendering, history load, expansion, and controls.
 - `view_model.rs` owns the projection from Corv stream events into display items.
 - `reading.rs` owns the assistant reading preferences view; `tool_rail.rs` and `fullscreen.rs` own their surfaces.
@@ -44,14 +44,18 @@ Owns the retained chat page, persistent conversation tabs, per-session composers
 - Claimed batches are immutable. Edit and delete apply only to unclaimed rows.
 - **Send now** cancels the active turn, then dispatches only after the old generation shows a terminal stop reason. A cancel call that returns is not evidence of a stop, and a cancel error or timeout is never terminal evidence.
 - **F9 accepted limitation:** inactive composers are not pruned and projection caches are not evicted.
+- **Gap at 84690d0.** `composer.rs` routes Up and Down to `recall_history`, whose reader calls `TranscriptProjection::recall_history`, and `composer/queue.rs` calls `AcknowledgedUserTurn::with_raw_text`. `view_model.rs` defines neither at that revision. Desktop recall is not working there; do not document it as working or document manifest stripping from persisted turns.
+- **Image identity.** Numbers come from Hermes (`next_image_number`, per session, never reused). `composer/attachments.rs` writes the `(image N)` marker only for pasted images. Only Hermes `dispatch_text` composes the manifest; Zeus must not.
 
-## Recipient mentions
+## Mention picker: recipients and references
 
-- The `@` picker reads `store.messageable_recipients(session)` only. Keystrokes make no bus call; the list refreshes on the store's session notification.
-- The picker never sends. Its rows are advisory and the `queueSessionMessage` call re-verifies each one.
-- Enter is taken in `handle_key_down` (key-down capture) before the textarea sees it. While the picker is open it chooses and stops propagation; the draft is never submitted.
+- Two lanes. **Recipient** rows come from `store.messageable_recipients(session)` and are the only rows addressed to sessions. **Reference** rows are workspace files (`list_chat_workspace_files`) and workbooks (`workbook_candidates`); they name content, never a session.
+- Recipient rows are advisory. The `queueSessionMessage` call re-verifies each recipient at send time. No check there covers file or workbook rows.
+- Recipient rows refresh on the store's session notification; keystrokes make no bus call. File and workbook lists load once per opened `@` anchor on a spawned task. The load fence (`load_is_current`) applies a result only when session, generation and anchor still match.
+- A truncated file listing shows its notice row; partial results are never silent.
+- The picker never sends. Enter is taken in `handle_key_down` (key-down capture) before the textarea sees it. While the picker is open it chooses and stops propagation; the draft is never submitted.
 - Click inserts only. Both paths reach one insertion funnel, `insert_mention`, which replaces the `@` token in place.
-- Insert exact text only: `@{label} [ticketId={id}]` for tickets and `@Sonya [destination=ProjectSonya]` for Sonya. No session id goes into the draft.
+- Insert exact text only. Recipients: `@{label} [ticketId={id}]` or `@Sonya [destination=ProjectSonya]`. References: `file_reference_token` (`[path=…]`) and `workbook_reference_token` (`[workbookId=…]`), escaping `\` and `]`. No session id goes into the draft.
 
 ## Footer
 

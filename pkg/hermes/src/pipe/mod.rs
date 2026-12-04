@@ -11,4 +11,5 @@ pub(crate) mod types;
 
 pub use client_calls::PipeClient;
 pub use client_feeds::{ChatLive, ConnectionPhase, HostSelection, SelectedHost, Snapshot};
+pub use host_calls::{ChatWorkspaceFiles, list_chat_workspace_files};
 pub use transport::{ApplicationFrame, PeerProof, PipeAttempt, PipeBridge, PipeHostServices};

@@ -77,6 +77,7 @@ pub use types::{
 pub(crate) use values::canvas_fields;
 
 pub use domain::{TicketDomain, TicketSudoService};
+pub use messages::GetRecordedSessionRootInput;
 pub use messages::ReadPublicationContextInput;
 pub use messages::{
     ApproveStageInput, ArchiveTicketInput, CancelTicketInput, CaptureLandingInput, CaptureTicketValuesInput,
@@ -107,6 +108,7 @@ pub use types::{
     InteractiveSessionState, MergeBackConfig, MergeBackState, ProjectId, SequenceDefinition, StageDefinition,
     StageTakeoffRecord, StageWorkspace, Ticket, TicketError, TicketId, TicketState, WorkshopProvenance,
 };
+pub use types::{NewChatChoice, NewChatLaunch};
 
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;

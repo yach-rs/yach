@@ -243,6 +243,7 @@ pub(super) struct AcknowledgedUserTurn {
     pub(super) event_offset: u64,
     pub(super) dispatch_id: u64,
     pub(super) text: String,
+    pub(super) raw_text: Option<String>,
     /// Images sent with the turn, shown with it as thumbnails.
     pub(super) images: Vec<DiscussImageAttachment>,
 }
@@ -263,6 +264,7 @@ impl AcknowledgedUserTurn {
             event_offset,
             dispatch_id,
             text: text.to_owned(),
+            raw_text: None,
             images: Vec::new(),
         })
     }
@@ -270,6 +272,11 @@ impl AcknowledgedUserTurn {
     /// The same turn carrying the images that were sent with it.
     pub(super) fn with_images(mut self, images: Vec<DiscussImageAttachment>) -> Self {
         self.images = images;
+        self
+    }
+
+    pub(super) fn with_raw_text(mut self, raw_text: String) -> Self {
+        self.raw_text = (raw_text != self.text).then_some(raw_text);
         self
     }
 }
@@ -696,6 +703,7 @@ pub(crate) struct TranscriptProjection {
     timings: Vec<TimingResult>,
     starts: Vec<TimingStart>,
     dispatch_users: HashMap<(u64, u64), TurnIdentity>,
+    raw_user_turns: VecDeque<(TurnIdentity, String)>,
     /// Everything shown before the latest provider change, ending with its divider.
     earlier: VecDeque<TranscriptItem>,
 }
@@ -828,6 +836,27 @@ impl TranscriptProjection {
         &self.items
     }
 
+    /// The user's recent drafts, newest first, without dispatch-only text on live sends.
+    pub(super) fn recall_history(&self) -> Vec<String> {
+        self.items
+            .iter()
+            .rev()
+            .filter_map(|item| {
+                let TranscriptItem::Turn(turn) = item else { return None };
+                if turn.speaker != Speaker::User {
+                    return None;
+                }
+                self.raw_user_turns
+                    .iter()
+                    .rev()
+                    .find(|(id, _)| id == &turn.identity)
+                    .map(|(_, raw)| raw.clone())
+                    .or_else(|| turn_plain_text(turn))
+                    .filter(|text| !text.is_empty())
+            })
+            .collect()
+    }
+
     /// The latest context-window usage the provider reported for this session.
     pub(crate) fn context_usage(&self) -> Option<ContextUsage> {
         self.context
@@ -927,6 +956,23 @@ impl TranscriptProjection {
                     })
                     && turn_plain_text(turn).as_deref() == Some(acknowledged.text.as_str()))
         });
+        if let Some(raw_text) = acknowledged.raw_text {
+            self.raw_user_turns.push_back((
+                TurnIdentity::Live {
+                    session: acknowledged.session,
+                    generation: acknowledged.generation,
+                    offset: if existing_echo {
+                        acknowledged.event_offset
+                    } else {
+                        u64::MAX.saturating_sub(acknowledged.dispatch_id)
+                    },
+                },
+                raw_text,
+            ));
+            if self.raw_user_turns.len() > TRANSCRIPT_LIMIT {
+                self.raw_user_turns.pop_front();
+            }
+        }
         if existing_echo {
             self.dispatch_users.insert(
                 (acknowledged.generation, acknowledged.dispatch_id),
@@ -2038,6 +2084,7 @@ mod tests {
         let mut projection = TranscriptProjection::default();
         projection.consume_snapshot(session, 3, 0, 0, &[]);
         projection.acknowledge_outgoing(AcknowledgedUserTurn {
+            raw_text: None,
             session,
             generation: 3,
             event_offset: 0,
@@ -2068,6 +2115,7 @@ mod tests {
         let mut projection = TranscriptProjection::default();
         projection.consume_snapshot(session, 3, 0, 0, &[response]);
         projection.acknowledge_outgoing(AcknowledgedUserTurn {
+            raw_text: None,
             session,
             generation: 3,
             event_offset: 0,
@@ -2097,6 +2145,7 @@ mod tests {
         projection.consume_snapshot(session, 3, 0, 0, &[]);
         for (dispatch_id, event_offset) in [(1, 0), (2, 1)] {
             projection.acknowledge_outgoing(AcknowledgedUserTurn {
+                raw_text: None,
                 session,
                 generation: 3,
                 event_offset,
@@ -2127,6 +2176,7 @@ mod tests {
         let mut projection = TranscriptProjection::default();
         projection.consume_snapshot(session, 3, 0, 0, &[]);
         projection.acknowledge_outgoing(AcknowledgedUserTurn {
+            raw_text: None,
             session,
             generation: 3,
             event_offset: 0,
@@ -2163,6 +2213,7 @@ mod tests {
         let mut projection = TranscriptProjection::default();
         projection.consume_snapshot(session, 3, 0, 0, &[]);
         projection.acknowledge_outgoing(AcknowledgedUserTurn {
+            raw_text: None,
             session,
             generation: 3,
             event_offset: 0,
@@ -2208,6 +2259,7 @@ mod tests {
         projection.apply_persisted(session, decode_persisted(std::slice::from_ref(&record)));
         projection.consume_snapshot(session, 5, 0, 0, &[]);
         projection.acknowledge_outgoing(AcknowledgedUserTurn {
+            raw_text: None,
             session,
             generation: 4,
             event_offset: 0,
@@ -2216,6 +2268,7 @@ mod tests {
             images: Vec::new(),
         });
         projection.acknowledge_outgoing(AcknowledgedUserTurn {
+            raw_text: None,
             session,
             generation: 5,
             event_offset: 0,

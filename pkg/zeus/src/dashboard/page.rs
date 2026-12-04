@@ -20,7 +20,6 @@ use crate::components::masthead::Masthead;
 use crate::labels::reports as reports_labels;
 use crate::reports::{Report, ReportsPage};
 use crate::settings::store::{read_workshop_order, save_workshop_order};
-use crate::ticket::just_do_it::SeededCompletion;
 use crate::ticket::{ContinueIn, WorkLocation};
 use hades::project::{CreateProjectInput, Project, ProjectMachineKind, dispatch_create_project};
 use hades::ticket::ProjectId;
@@ -64,14 +63,6 @@ pub(crate) enum DashboardEvent {
     BuildOpenTicket {
         ticket: TicketId,
         launch_failed: bool,
-    },
-    ProviderSaveFailed,
-    ChooseProvider {
-        project: ProjectId,
-        title: String,
-        instruction: String,
-        creation_key: String,
-        completion: SeededCompletion,
     },
 }
 
@@ -639,20 +630,6 @@ impl Dashboard {
                     BuildBoxEvent::OpenTicket { ticket, launch_failed } => DashboardEvent::BuildOpenTicket {
                         ticket: ticket.clone(),
                         launch_failed: *launch_failed,
-                    },
-                    BuildBoxEvent::ProviderSaveFailed => DashboardEvent::ProviderSaveFailed,
-                    BuildBoxEvent::ChooseProvider {
-                        project,
-                        title,
-                        instruction,
-                        creation_key,
-                        completion,
-                    } => DashboardEvent::ChooseProvider {
-                        project: project.clone(),
-                        title: title.clone(),
-                        instruction: instruction.clone(),
-                        creation_key: creation_key.clone(),
-                        completion: completion.clone(),
                     },
                 };
                 cx.emit(event);

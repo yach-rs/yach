@@ -184,7 +184,7 @@ where
                     config_dir,
                     context,
                     project.as_ref(),
-                    sender,
+                    &senders,
                     (&ticket, entry),
                     record,
                     cancelling,
@@ -260,12 +260,7 @@ where
                         }
                     }
                     if entry.execution_id.is_none() {
-                        adopt_child(config_dir, &stage, flow_id, detail.execution.execution_id).await?;
-                        let _ = broadcasts
-                            .send(TicketBroadcast::TicketChanged {
-                                ticket_id: ticket.id.clone(),
-                            })
-                            .await;
+                        adopt_child(config_dir, &stage, flow_id, detail.execution.execution_id, broadcasts).await?;
                     }
                 }
                 LaunchRecovery::Terminal(detail) => {
@@ -276,12 +271,7 @@ where
                         return Err(TicketError::LaunchAmbiguous);
                     }
                     if entry.execution_id.is_none() {
-                        adopt_child(config_dir, &stage, flow_id, detail.execution.execution_id).await?;
-                        let _ = broadcasts
-                            .send(TicketBroadcast::TicketChanged {
-                                ticket_id: ticket.id.clone(),
-                            })
-                            .await;
+                        adopt_child(config_dir, &stage, flow_id, detail.execution.execution_id, broadcasts).await?;
                     }
                     record_snapshot(config_dir, sender, detail.execution, true).await?;
                 }
@@ -391,11 +381,12 @@ async fn reconcile_remote(
     config_dir: &Path,
     context: &BusRpcContext,
     project: &dyn ProjectSudoService,
-    sender: &mpsc::Sender<SequenceEvent>,
+    senders: &EventSenders<'_>,
     (ticket, entry): (&Ticket, &TicketEntry),
     record: DelegationRecord,
     cancelling: bool,
 ) -> Result<(), TicketError> {
+    let sender = senders.sequence;
     let flow_id = record.manifest.flow_id;
     if record.manifest.project_id != ticket.project_id.0
         || entry.child_flow_id != Some(flow_id)
@@ -422,7 +413,7 @@ async fn reconcile_remote(
                     ticket_id: ticket.id.clone(),
                     stage_number: entry.stage_number,
                 };
-                adopt_child(config_dir, &stage, flow_id, execution_id).await?;
+                adopt_child(config_dir, &stage, flow_id, execution_id, senders.broadcasts).await?;
             }
             if matches!(record.phase, DelegationPhase::Finished | DelegationPhase::Landed) {
                 ensure_remote_workspace_intent(project, ticket, entry, flow_id, &record.manifest.base_commit).await?;

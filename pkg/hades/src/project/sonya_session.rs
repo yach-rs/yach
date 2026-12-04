@@ -342,6 +342,7 @@ pub async fn bootstrap_nudges(
         name: None,
         child: ChildSource::Interactive {
             config: InteractiveConfig {
+                new_chat: None,
                 provider: provider.to_owned(),
                 subject: Some(CapabilitySubject::Agent(LEADER.to_owned())),
                 tooling: SessionLaunchConfig::default(),

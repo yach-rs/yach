@@ -21,7 +21,7 @@ import {
     MobileIcons,
 } from "../components/buttons.slint";
 import { StageStrip } from "../components/stages.slint";
-import { SectionHeading, SharedRow } from "../components/rows.slint";
+import { DetailRow, SectionHeading, SharedRow } from "../components/rows.slint";
 import {
     EmptyLine,
     ErrorLine,
@@ -309,11 +309,9 @@ export component TicketView inherits Rectangle {
                         retry => { root.retry(); }
                     }
                     for item in root.model.detail.rows: VerticalLayout {
-                        if root.model.detail.status == LoadStatus.populated: SharedRow {
-                            item: { mark: item.mark, title: item.title, detail: item.detail, opens: false };
-                            wrap-text: root.model.detail.review;
-                            show-outcome-icons: root.model.detail.review;
-                            ring-failure: root.model.detail.review;
+                        if root.model.detail.status == LoadStatus.populated: DetailRow {
+                            data: item;
+                            review: root.model.detail.review;
                         }
                     }
                 }

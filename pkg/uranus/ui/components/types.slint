@@ -57,6 +57,7 @@ export struct MobileRow { mark: StateMark, title: string, detail: string, opens:
 
 // A row of a Chat tab or of a drill-in, and a drill-in as a titled list of rows.
 export struct ChatPageRow {
+        workbook-files: [MobileRow],
         point-only: bool,
         id: string,
         title: string,

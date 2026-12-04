@@ -66,6 +66,11 @@ impl ChatPage {
                 .into_any_element();
         }
         if self.pending_new_defaults.contains_key(&id) {
+            if self.options.error.is_none() && self.action_error.is_none()
+                && let Some(view) = composer.as_ref().filter(|_| attached)
+            {
+                return view.clone().into_any_element();
+            }
             let error = self
                 .options
                 .error
@@ -106,6 +111,9 @@ impl ChatPage {
                 .as_ref()
                 .map(|error| error.to_string())
                 .or_else(|| self.action_error.as_ref().map(|error| error.to_string()));
+            if error.is_none() && let Some(view) = composer.as_ref().filter(|_| attached) {
+                return view.clone().into_any_element();
+            }
             return div()
                 .flex()
                 .flex_col()

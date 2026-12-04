@@ -13,6 +13,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Selectable as _,
     input::{InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState},
     popover::Popover,
+    spinner::Spinner,
 };
 use hades::ticket::{ProjectId, TicketId};
 use tokio::runtime::Handle;
@@ -74,6 +75,7 @@ pub(super) struct Composer {
     project_id: Option<ProjectId>,
     stage_number: Option<u32>,
     read_only: bool,
+    options_loading: bool,
     agent_admission: Option<Option<u64>>,
     disconnected: bool,
     bridge: DiscussBridge,
@@ -209,6 +211,7 @@ impl Composer {
             project_id: None,
             stage_number: None,
             read_only: false,
+            options_loading: false,
             agent_admission: None,
             disconnected: false,
             bridge,
@@ -476,6 +479,13 @@ impl Composer {
         }
     }
 
+    pub(super) fn set_options_loading(&mut self, loading: bool, cx: &mut Context<Self>) {
+        if self.options_loading != loading {
+            self.options_loading = loading;
+            cx.notify();
+        }
+    }
+
     /// Hold an existing conversation until its agent is reconciled for this connection.
     pub(super) fn hold_agent_admission(&mut self) {
         let _ = self.bridge.hold_agent_admission(self.session_id);
@@ -681,7 +691,18 @@ impl Render for Composer {
         } else {
             self.input.read(cx).focus_handle(cx)
         };
-        let utilities = div().flex().items_center().children(self.leading.clone());
+        let utilities = div().flex().items_center();
+        let utilities = if self.options_loading {
+            utilities.child(
+                Button::new("chat-options-loading")
+                    .outline()
+                    .disabled(true)
+                    .accessibility_label(labels::OPTIONS_LOADING)
+                    .child(Spinner::new()),
+            )
+        } else {
+            utilities.children(self.leading.clone())
+        };
         let command_picker = Popover::new("chat-commands-menu")
             .anchor(Anchor::BottomLeft)
             .open(show_commands)

@@ -510,7 +510,10 @@ impl Interaction {
                         );
                         match drilled {
                             Some(Detail::Task(id)) => {
-                                let _ = store::stage_task(&ticket, TaskId(id)).ask(&store).await;
+                                let _ = tokio::join!(
+                                    store::stage_task(&ticket, TaskId(id)).ask(&store),
+                                    store::workbooks(&detail.view.ticket.project_id.0).ask(&store)
+                                );
                             }
                             Some(Detail::Review(id)) => {
                                 let _ = store::review(&ticket, ReviewId(id)).ask(&store).await;

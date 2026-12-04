@@ -550,6 +550,12 @@ impl ChatPage {
             let composer = self.ensure_composer(id, window, cx);
             composer.update(cx, |composer, cx| {
                 composer.set_read_only(read_only, cx);
+                let restoring = self.pending_session_agent.as_ref().is_some_and(|(session, _)| *session == id)
+                    || self.pending_new_defaults.contains_key(&id);
+                composer.set_options_loading(
+                    self.options.error.is_none() && (self.options.loading || (restoring && self.action_error.is_none())),
+                    cx,
+                );
                 composer.set_connection_available(!disconnected, cx);
             });
             composer

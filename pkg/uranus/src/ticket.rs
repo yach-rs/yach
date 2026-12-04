@@ -292,7 +292,14 @@ impl Ticket {
         });
         model.status = crate::LoadStatus::Populated;
         if let Some(store) = store {
-            model.detail = page_detail(app, &self.detail, open.detail.as_ref(), store, &open.ticket);
+            model.detail = page_detail(
+                app,
+                &self.detail,
+                open.detail.as_ref(),
+                store,
+                &open.ticket,
+                &open.project,
+            );
         }
         if open.setup {
             let question = store::workspace_setup(&open.project);

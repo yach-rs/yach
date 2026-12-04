@@ -101,7 +101,7 @@ pub(super) fn confined(root: &Path, path: &Path) -> Result<PathBuf, ProjectError
     resolve_root(root, Some(path)).map_err(|_| ProjectError::InvalidContextPath)
 }
 
-/// A bounded workspace listing. Truncation includes an unfinished directory.
+/// A workspace listing. Truncation includes an unfinished directory.
 #[derive(Clone, Debug)]
 pub struct WorkspaceFiles {
     /// Paths relative to the workspace root, in breadth-first order.
@@ -110,8 +110,17 @@ pub struct WorkspaceFiles {
     pub truncated: bool,
 }
 
-/// List regular files beneath a relative workspace directory on a blocking worker.
+/// List regular files beneath a relative workspace directory with peer reply limits.
 pub fn list_workspace_files(root: &Path, folder: &Path) -> Result<WorkspaceFiles, ProjectError> {
+    walk_workspace_files(root, folder, true)
+}
+
+/// Index all regular, non-dot files in the local workspace on a blocking worker.
+pub fn index_workspace_files(root: &Path) -> Result<WorkspaceFiles, ProjectError> {
+    walk_workspace_files(root, Path::new(""), false)
+}
+
+fn walk_workspace_files(root: &Path, folder: &Path, bounded: bool) -> Result<WorkspaceFiles, ProjectError> {
     if folder.is_absolute()
         || folder
             .components()
@@ -124,7 +133,7 @@ pub fn list_workspace_files(root: &Path, folder: &Path) -> Result<WorkspaceFiles
         .components()
         .filter(|part| matches!(part, Component::Normal(_)))
         .count();
-    if folder_depth >= 8 {
+    if bounded && folder_depth >= 8 {
         return Ok(WorkspaceFiles {
             paths: Vec::new(),
             truncated: true,
@@ -166,12 +175,14 @@ pub fn list_workspace_files(root: &Path, folder: &Path) -> Result<WorkspaceFiles
         let mut entries = Vec::new();
         let mut iter = dir.entries()?;
         loop {
-            if visited == 4000 {
+            if bounded && visited == 4000 {
                 result.truncated = true;
                 break;
             }
             let Some(entry) = iter.next() else { break };
-            visited += 1;
+            if bounded {
+                visited += 1;
+            }
             entries.push(entry?);
         }
         entries.sort_by_key(|entry| entry.file_name());
@@ -183,12 +194,12 @@ pub fn list_workspace_files(root: &Path, folder: &Path) -> Result<WorkspaceFiles
             let kind = entry.file_type()?;
             let path = parent.join(&name);
             if kind.is_file() {
-                if result.paths.len() == 1000 {
+                if bounded && result.paths.len() == 1000 {
                     result.truncated = true;
                     return Ok(result);
                 }
                 result.paths.push(path);
-            } else if kind.is_dir() && depth + 1 < 8 {
+            } else if kind.is_dir() && (!bounded || depth + 1 < 8) {
                 queue.push_back((path, depth + 1));
             } else if kind.is_dir() {
                 result.truncated = true;
@@ -306,7 +317,7 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use super::{ProjectError, RepositoryTextError, labels, list_workspace_files};
+    use super::{ProjectError, RepositoryTextError, index_workspace_files, labels, list_workspace_files};
 
     fn numbered(prefix: &str, n: usize) -> String {
         let mut name = prefix.to_owned();
@@ -406,6 +417,23 @@ mod tests {
         assert_eq!(result.paths[0], PathBuf::from("0000"));
         assert_eq!(result.paths[999], PathBuf::from("0999"));
         assert!(result.truncated);
+    }
+
+    #[test]
+    fn local_workspace_index_searches_beyond_all_peer_limits() {
+        let root = tempfile::tempdir().unwrap();
+        for n in 0..4001 {
+            fs::write(root.path().join(numbered("file", n)), b"").unwrap();
+        }
+        let deep = Path::new("d/d/d/d/d/d/d/d/d");
+        fs::create_dir_all(root.path().join(deep)).unwrap();
+        let target = deep.join("needle.rs");
+        fs::write(root.path().join(&target), b"").unwrap();
+
+        let result = index_workspace_files(root.path()).unwrap();
+        assert_eq!(result.paths.len(), 4002);
+        assert_eq!(result.paths.last(), Some(&target));
+        assert!(!result.truncated);
     }
 
     #[test]

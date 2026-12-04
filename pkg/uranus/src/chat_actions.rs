@@ -420,6 +420,16 @@ impl Interaction {
     }
 
     pub(crate) fn bind_chat(&self, app: &MobileApp) {
+        let weak = app.as_weak();
+        app.on_chat_toggle_subagents(move |id| {
+            if let Some(app) = weak.upgrade() {
+                with_chat(&app, |open| {
+                    if !open.shown_subagents.remove(id.as_str()) {
+                        open.shown_subagents.insert(id.to_string());
+                    }
+                });
+            }
+        });
         let (this, weak) = (self.clone(), app.as_weak());
         app.on_chat_open_link(move |link| {
             if let Some(app) = weak.upgrade() {

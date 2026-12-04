@@ -417,17 +417,17 @@ pub(super) fn status_chip(
 }
 
 impl TranscriptView<'_> {
-    pub(super) fn activity_group(&self, turn: &Turn, start: usize) -> AnyElement {
+    pub(super) fn activity_group(&self, turn: &Turn, start: usize, end: usize) -> AnyElement {
         let identity = ToolIdentity {
             turn: turn.identity.clone(),
             part_index: start,
         };
         let expanded = self
             .controls
-            .group_expanded(turn, start, self.settings, self.subagents);
-        let (thoughts, tools) = activity_counts(turn, start);
+            .group_expanded(turn, start, end, self.settings, self.subagents);
+        let (thoughts, tools) = activity_counts(turn, start, end);
         let on_action = Arc::clone(self.on_action);
-        Button::new(element_key("chat-activity-group", &turn.identity, start))
+        let button = Button::new(element_key("chat-activity-group", &turn.identity, start))
             .text()
             .icon(if expanded {
                 IconName::ChevronDown
@@ -440,8 +440,8 @@ impl TranscriptView<'_> {
                     TranscriptUiAction::Action(TranscriptAction::ToggleGroup(identity.clone(), expanded)),
                     app,
                 )
-            })
-            .into_any_element()
+            });
+        div().flex().child(button).into_any_element()
     }
 
     pub(super) fn tool_row(

@@ -88,7 +88,7 @@ Verification: source reading at landed commit 84690d0 only. No build, test or na
 
 - `GetRecordedSessionRoot` is privileged (`ticket/messages.rs`). The Hermes host reads it for the picker's file listing (`list_chat_workspace_files`, `hermes/pipe/host_calls.rs`); the view never reads a root.
 - Sources: `recorded_root` (`ticket/interactive_node.rs`) tries three root queries in order: interactive, delegated, Sonya. The first match wins. Ticket and stage come from a separate association lookup, which may be absent. Reconnect's `interactive_session_root` also ensures the local Sonya project when the Sonya row has no root; `recorded_root` does not.
-- Confinement and bounds (`list_workspace_files`, `project/instructions.rs`): directories are opened without following links; only regular files are listed; dot entries are skipped; descent stops at eight levels; at most 4,000 entries are visited and 1,000 files returned. Any stop sets `truncated`. An unreadable root yields an empty list.
+- Confinement (`project/instructions.rs`): directories are opened without following links; only regular files are listed; dot entries are skipped. Desktop searches the entire index. The mobile peer reply remains limited to eight levels, 4,000 inspected entries and 1,000 files, and reports truncation. An unreadable root yields an empty list.
 - Scope hints (project, ticket, stage) must match the verified association or the result is empty. A hint never grants access.
 - Accepted gap: the host authority branches are covered by helper tests only. No integrated host-level test exists.
 

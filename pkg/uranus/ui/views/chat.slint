@@ -180,6 +180,7 @@ export component ChatView inherits Rectangle {
     callback copy-message(string);
     callback open-link(string);
     callback message-details(string);
+    callback toggle-subagents(string);
     callback send(string);
     callback cancel-turn();
     callback attach();
@@ -408,6 +409,7 @@ export component ChatView inherits Rectangle {
                             copy(id) => { root.copy-message(id); }
                             open-link(link) => { root.open-link(link); }
                             details(id) => { root.message-details(id); }
+                            toggle-subagents(id) => { root.toggle-subagents(id); }
                         }
                     }
                 }

@@ -60,7 +60,6 @@ pub(crate) enum Part {
         detail: Option<String>,
         status: Option<ToolCallStatus>,
         delegation: bool,
-        standalone: bool,
     },
     Resource(String),
     Image,
@@ -73,10 +72,13 @@ pub(crate) enum Segment<'a> {
     Other(&'a Part),
 }
 
-pub(crate) fn segments(parts: &[Part]) -> Vec<Segment<'_>> {
+pub(crate) fn segments(parts: &[Part], show_subagents: bool) -> Vec<Segment<'_>> {
     let mut segments = Vec::new();
     let mut start = 0;
-    let activity = |part: &Part| matches!(part, Part::Thought(_) | Part::Tool { standalone: false, .. });
+    let activity = |part: &Part| {
+        matches!(part, Part::Thought(_) | Part::Tool { .. })
+            && !(show_subagents && matches!(part, Part::Tool { delegation: true, .. }))
+    };
     while start < parts.len() {
         if activity(&parts[start]) {
             let mut end = start + 1;
@@ -263,7 +265,6 @@ impl LiveTurns {
                                 .or_else(|| subagent.fallback_capability.clone()),
                             status: None,
                             delegation: true,
-                            standalone: true,
                         });
                     }
                 }
@@ -390,11 +391,9 @@ impl LiveTurns {
             location,
             detail,
             status,
-            standalone,
             ..
         }) = held
         {
-            *standalone = false;
             if let Some(new_title) = fields.title {
                 *title = new_title;
             }
@@ -418,7 +417,6 @@ impl LiveTurns {
             detail,
             status: fields.status,
             delegation: false,
-            standalone: false,
         })
     }
 }
@@ -543,11 +541,10 @@ mod tests {
             detail: Some("description".into()),
             status: None,
             delegation: true,
-            standalone: true,
         });
         assert!(matches!(
-            &segments(&turns.turns[0].parts)[1],
-            Segment::Other(Part::Tool { standalone: true, .. })
+            &segments(&turns.turns[0].parts, true)[1],
+            Segment::Other(Part::Tool { delegation: true, .. })
         ));
 
         update(
@@ -564,10 +561,10 @@ mod tests {
         assert_eq!(parts.len(), 2);
         assert!(matches!(&parts[1], Part::Tool {
             id, title, location: Some(location), status: Some(ToolCallStatus::Completed),
-            delegation: true, standalone: false, detail: Some(detail),
+            delegation: true, detail: Some(detail),
         } if id == "delegate" && title == "Delegate" && location == "src/main.rs"
             && serde_json::from_str::<Value>(detail).unwrap()["rawOutput"]["ok"] == true));
-        assert!(matches!(&segments(parts)[1], Segment::Activity(items) if items.len() == 1));
+        assert!(matches!(&segments(parts, false)[1], Segment::Activity(items) if items.len() == 1));
     }
 
     #[test]
@@ -584,15 +581,14 @@ mod tests {
     }
 
     #[test]
-    fn activity_runs_stop_at_prose_and_standalone_subagents() {
-        let tool = |standalone| Part::Tool {
+    fn showing_subagents_splits_activity_without_reordering() {
+        let tool = |delegation| Part::Tool {
             id: "id".into(),
             title: "tool".into(),
             location: None,
             detail: None,
             status: None,
-            delegation: standalone,
-            standalone,
+            delegation,
         };
         let parts = vec![
             Part::Text("before".into()),
@@ -602,13 +598,14 @@ mod tests {
             Part::Thought("two".into()),
             Part::Text("after".into()),
         ];
-        let groups = segments(&parts);
+        assert_eq!(segments(&parts, false).len(), 3);
+        let groups = segments(&parts, true);
         assert_eq!(groups.len(), 5);
         assert!(matches!(&groups[0], Segment::Other(Part::Text(_))));
         assert!(matches!(&groups[1], Segment::Activity(items) if items.len() == 2));
         assert!(matches!(
             &groups[2],
-            Segment::Other(Part::Tool { standalone: true, .. })
+            Segment::Other(Part::Tool { delegation: true, .. })
         ));
         assert!(matches!(&groups[3], Segment::Activity(items) if items.len() == 1));
         assert!(matches!(&groups[4], Segment::Other(Part::Text(_))));
@@ -625,9 +622,9 @@ mod tests {
         assert_eq!(parts.len(), 4);
         assert!(matches!(&parts[0], Part::Text(text) if text == "before"));
         assert!(matches!(&parts[1], Part::Thought(text) if text == "thinking"));
-        assert!(matches!(&parts[2], Part::Tool { title, standalone: false, .. } if title == "Read"));
+        assert!(matches!(&parts[2], Part::Tool { title, delegation: false, .. } if title == "Read"));
         assert!(matches!(&parts[3], Part::Text(text) if text == "after"));
-        assert!(matches!(&segments(&parts)[1], Segment::Activity(items) if items.len() == 2));
+        assert!(matches!(&segments(&parts, false)[1], Segment::Activity(items) if items.len() == 2));
     }
 
     #[test]
@@ -637,7 +634,7 @@ mod tests {
             {"kind": "other", "text": "not activity"},
             {"kind": "thought", "text": "second"}
         ]}));
-        let groups = segments(&parts);
+        let groups = segments(&parts, false);
         assert_eq!(groups.len(), 3);
         assert!(matches!(&groups[0], Segment::Activity(items) if items.len() == 1));
         assert!(matches!(&groups[1], Segment::Other(_)));

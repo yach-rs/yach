@@ -58,6 +58,7 @@ pub(crate) struct OpenChat {
     pub(crate) detail: Option<Detail>,
     /// The step each open question card is on.
     pub(crate) steps: HashMap<String, usize>,
+    pub(crate) shown_subagents: HashSet<String>,
     live: LiveTurns,
 }
 
@@ -92,6 +93,7 @@ impl OpenChat {
             page_outcome: HostStatus::Idle,
             detail: None,
             steps: HashMap::new(),
+            shown_subagents: HashSet::new(),
             live: LiveTurns::default(),
         }
     }
@@ -171,12 +173,36 @@ fn activity_peek(cache: &Nested<i32>, key: &str) -> ModelRc<i32> {
     ModelRc::from(model)
 }
 
-fn projection_keys(session: DiscussSessionId, turns: &[Turn]) -> (HashSet<String>, HashSet<String>) {
+fn subagents_visible(turn: &Turn, preferences: &Preferences, shown: &HashSet<String>) -> bool {
+    preferences.subagents == crate::MeDisplayChoice::AlwaysShow
+        || (preferences.subagents == crate::MeDisplayChoice::Default && turn.status == Status::Streaming)
+        || shown.contains(&turn.id.key())
+}
+
+fn indexed_segments(turn: &Turn, show_subagents: bool) -> impl Iterator<Item = (usize, Segment<'_>)> {
+    segments(&turn.parts, show_subagents)
+        .into_iter()
+        .scan(0, |index, segment| {
+            let start = *index;
+            *index += match &segment {
+                Segment::Activity(parts) => parts.len(),
+                Segment::Other(_) => 1,
+            };
+            Some((start, segment))
+        })
+}
+
+fn projection_keys(
+    session: DiscussSessionId,
+    turns: &[Turn],
+    preferences: &Preferences,
+    shown: &HashSet<String>,
+) -> (HashSet<String>, HashSet<String>) {
     let mut rows = HashSet::new();
     let mut children = HashSet::new();
     for turn in turns {
         let key = [session.to_string(), turn.id.key()].join(":");
-        for index in 0..segments(&turn.parts).len() {
+        for (index, _) in indexed_segments(turn, subagents_visible(turn, preferences, shown)) {
             children.insert([key.as_str(), &index.to_string()].join(":"));
         }
         rows.insert(key);
@@ -205,7 +231,6 @@ mod activity_tests {
             detail: None,
             status: None,
             delegation: false,
-            standalone: false,
         };
         assert!(!activity_default_open(
             std::slice::from_ref(&thought),
@@ -255,7 +280,7 @@ mod activity_tests {
             parts: vec![Part::Text("text".into()), Part::Thought("thought".into())],
             at_ms: None,
         };
-        let (rows, children) = projection_keys(session, &[turn]);
+        let (rows, children) = projection_keys(session, &[turn], &Preferences::default(), &HashSet::new());
         assert_eq!(
             rows,
             HashSet::from(["00000000-0000-4000-8000-000000000001:p:7".to_owned()])
@@ -267,7 +292,10 @@ mod activity_tests {
                 "00000000-0000-4000-8000-000000000001:p:7:1".to_owned(),
             ])
         );
-        assert_eq!(projection_keys(session, &[]), (HashSet::new(), HashSet::new()));
+        assert_eq!(
+            projection_keys(session, &[], &Preferences::default(), &HashSet::new()),
+            (HashSet::new(), HashSet::new())
+        );
     }
 
     #[test]
@@ -279,7 +307,6 @@ mod activity_tests {
             detail: None,
             status: Some(ToolCallStatus::Completed),
             delegation: false,
-            standalone: false,
         };
         let row = tool_line(&part).unwrap();
         assert_eq!(row.id.as_str(), "call");
@@ -589,20 +616,19 @@ fn segment_rows(
     turn: &Turn,
     session: DiscussSessionId,
     preferences: &Preferences,
+    show_subagents: bool,
     member_models: &Nested<crate::ChatActivityMember>,
     markdown_models: &Nested<crate::ChatMarkdownBlock>,
     peek_models: &Nested<i32>,
 ) -> Vec<crate::ChatSegment> {
     let labels = app.global::<crate::MobileLabels>();
     let theme = app.global::<crate::MobileTheme>();
-    segments(&turn.parts)
-        .into_iter()
-        .enumerate()
+    indexed_segments(turn, show_subagents)
         .map(|(index, segment)| {
             let key = [session.to_string(), turn.id.key(), index.to_string()].join(":");
             let (parts, activity, standalone) = match segment {
                 Segment::Activity(parts) => (parts, true, false),
-                Segment::Other(part @ Part::Tool { standalone: true, .. }) => (std::slice::from_ref(part), false, true),
+                Segment::Other(part @ Part::Tool { delegation: true, .. }) => (std::slice::from_ref(part), false, true),
                 Segment::Other(part) => {
                     let raw = match part {
                         Part::Text(text) | Part::Code(text) | Part::Resource(text) => text.as_str(),
@@ -967,7 +993,7 @@ impl Chat {
         // marked: what was saved since the conversation connected may repeat below it.
         let mut saved_above = false;
         let turns = open.turns(store);
-        let (row_keys, child_keys) = projection_keys(session, &turns);
+        let (row_keys, child_keys) = projection_keys(session, &turns, preferences, &open.shown_subagents);
         prune_models(&self.segments, &row_keys);
         prune_models(&self.segment_members, &child_keys);
         prune_models(&self.segment_markdown, &child_keys);
@@ -979,6 +1005,11 @@ impl Chat {
                 .iter()
                 .map(|turn| {
                     let mut row = turn_row(app, turn, connected, view.agent.as_str(), &mut self.markdown);
+                    row.has_subagents = turn
+                        .parts
+                        .iter()
+                        .any(|part| matches!(part, Part::Tool { delegation: true, .. }));
+                    row.show_subagents = subagents_visible(turn, preferences, &open.shown_subagents);
                     row.segments = cached(
                         &self.segments,
                         &[session.to_string(), turn.id.key()].join(":"),
@@ -987,6 +1018,7 @@ impl Chat {
                             turn,
                             session,
                             preferences,
+                            row.show_subagents,
                             &self.segment_members,
                             &self.segment_markdown,
                             &self.segment_peeks,

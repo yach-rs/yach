@@ -165,7 +165,6 @@ pub(crate) const MENTION_PICKER: &str = "Choose a message recipient";
 pub(crate) const MENTION_SEARCH_HINT: &str = "Type a recipient name";
 pub(crate) const MENTION_NO_MATCHES: &str = "No matching recipients";
 pub(crate) const MENTION_WORKBOOK_DETAIL: &str = "Whole workbook";
-pub(crate) const MENTION_FILES_TRUNCATED: &str = "Listing stopped early. Up to the first 1,000 files from inspected entries are shown; remaining entries were not considered.";
 /// Accessible label for a file mention.
 pub(crate) fn mention_file_accessible(name: &str) -> String {
     format!("File: {name}")
@@ -362,12 +361,8 @@ pub(crate) const PROBLEM_UNREAD_UPDATE: &str = "Provider sent updates Yach doesn
 pub(crate) const PROBLEM_UNPARSED: &str = "Provider sent a message Yach couldn't parse";
 pub(crate) const DRAFT_KEPT: &str = "Your draft is kept.";
 pub(crate) const REFUSAL_REPLY: &str = "The model declined to answer this message.";
-pub(crate) const HIDE_TOOL_CALLS: &str = "Hide tool calls";
-pub(crate) const SHOW_TOOL_CALLS: &str = "Show tool calls";
 pub(crate) const HIDE_SUBAGENTS: &str = "Hide subagents";
 pub(crate) const SHOW_SUBAGENTS: &str = "Show subagents";
-pub(crate) const HIDE_THINKING: &str = "Hide thinking";
-pub(crate) const SHOW_THINKING: &str = "Show thinking";
 /// Summarize the thoughts and tool calls in an activity group.
 pub(crate) fn activity_summary(thoughts: usize, tools: usize) -> String {
     let thought = match thoughts {

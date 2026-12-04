@@ -15,8 +15,6 @@ use {
     crate::application::theme::code_text,
     crate::chat::transcript::ItemRow,
     crate::chat::transcript::LUCIDE_BOT_SVG,
-    crate::chat::transcript::LUCIDE_WRENCH_SVG,
-    crate::chat::transcript::PHOSPHOR_BRAIN_SVG,
     crate::chat::transcript::PHOSPHOR_STAR_SVG,
     crate::chat::transcript::TranscriptAction,
     crate::chat::transcript::TranscriptUiAction,
@@ -255,7 +253,7 @@ impl TranscriptView<'_> {
         if turn.speaker == Speaker::Assistant {
             for part in activity_rows(turn, self.controls, self.settings, self.subagents) {
                 match part {
-                    ItemRow::Group(index) => body = body.child(self.activity_group(turn, index)),
+                    ItemRow::Group(start, end) => body = body.child(self.activity_group(turn, start, end)),
                     ItemRow::Part(index) => body = body.child(self.render_part(turn, index, &turn.parts[index], cx)),
                     _ => {}
                 }
@@ -410,40 +408,11 @@ impl TranscriptView<'_> {
     fn action_cluster(&self, turn: &Turn, active: bool) -> Div {
         let identity = turn.identity.clone();
         let mut cluster = div().flex().items_center().gap_2().flex_shrink_0();
-        let (mut plain_tools, mut delegations) = (false, false);
-        for part in &turn.parts {
-            if let MessagePart::ToolCall(tool) = &**part {
-                if is_delegation(tool, self.subagents) {
-                    delegations = true;
-                } else {
-                    plain_tools = true;
-                }
-            }
-        }
-        if plain_tools {
-            let visible = display_visible(self.settings.tool_calls, active, self.controls.tools_toggled(&identity));
-            let on_action = Arc::clone(self.on_action);
-            let toggle = identity.clone();
-            cluster = cluster.child(
-                Button::new(element_key("chat-tools", &identity, 0))
-                    .outline()
-                    .icon(Icon::default().data(LUCIDE_WRENCH_SVG))
-                    .tooltip(if visible {
-                        labels::HIDE_TOOL_CALLS
-                    } else {
-                        labels::SHOW_TOOL_CALLS
-                    })
-                    .selected(visible)
-                    .disabled(display_toggle_disabled(self.settings.tool_calls, active))
-                    .on_click(move |_, _, app| {
-                        on_action(
-                            TranscriptUiAction::Action(TranscriptAction::ToggleTools(toggle.clone())),
-                            app,
-                        )
-                    }),
-            );
-        }
-        if delegations {
+        if turn
+            .parts
+            .iter()
+            .any(|part| matches!(&**part, MessagePart::ToolCall(tool) if is_delegation(tool, self.subagents)))
+        {
             let visible = display_visible(
                 self.settings.subagents,
                 active,
@@ -465,37 +434,6 @@ impl TranscriptView<'_> {
                     .on_click(move |_, _, app| {
                         on_action(
                             TranscriptUiAction::Action(TranscriptAction::ToggleSubagents(toggle.clone())),
-                            app,
-                        )
-                    }),
-            );
-        }
-        if turn
-            .parts
-            .iter()
-            .any(|part| matches!(**part, MessagePart::Thought(_)))
-        {
-            let visible = display_visible(
-                self.settings.thinking,
-                active,
-                self.controls.thoughts_toggled(&identity),
-            );
-            let on_action = Arc::clone(self.on_action);
-            let toggle = identity.clone();
-            cluster = cluster.child(
-                Button::new(element_key("chat-thoughts", &identity, 0))
-                    .outline()
-                    .icon(Icon::default().data(PHOSPHOR_BRAIN_SVG))
-                    .tooltip(if visible {
-                        labels::HIDE_THINKING
-                    } else {
-                        labels::SHOW_THINKING
-                    })
-                    .selected(visible)
-                    .disabled(display_toggle_disabled(self.settings.thinking, active))
-                    .on_click(move |_, _, app| {
-                        on_action(
-                            TranscriptUiAction::Action(TranscriptAction::ToggleThoughts(toggle.clone())),
                             app,
                         )
                     }),

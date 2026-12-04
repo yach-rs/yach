@@ -64,6 +64,8 @@ export struct ChatTurn {
     copy-text: string,
     status: string,
     active: bool,
+    has-subagents: bool,
+    show-subagents: bool,
     expanded: bool,
     can-save: bool,
     // The first live turn after saved ones: turns just above may repeat below.
@@ -96,18 +98,17 @@ component ActivityGroup inherits Rectangle {
 
     VerticalLayout {
         spacing: 6px;
-        if root.segment.activity: UButton {
-            text: root.segment.summary;
-            variant: text;
-            horizontal-stretch: 0;
-            accessible-label: root.segment.summary + " · " + (root.expanded ? MobileLabels.chat-activity-collapse : MobileLabels.chat-activity-expand);
-            clicked => { root.segment.peek[0] = root.expanded ? 2 : 1; }
-        }
-        if root.segment.standalone && !root.visible-member(root.subagent-preference): UButton {
-            text: MobileLabels.chat-show-subagents;
-            variant: text;
-            horizontal-stretch: 0;
-            clicked => { root.segment.peek[0] = 1; }
+        if root.segment.activity: HorizontalLayout {
+            alignment: start;
+            UButton {
+                text: root.segment.summary;
+                icon: root.expanded ? @image-url("../../vendor/sleek-ui/assets/icons/chevron-down.svg") : @image-url("../../vendor/sleek-ui/assets/icons/chevron-right.svg");
+                icon-placement: start;
+                variant: text;
+                horizontal-stretch: 0;
+                accessible-label: root.segment.summary + " · " + (root.expanded ? MobileLabels.chat-activity-collapse : MobileLabels.chat-activity-expand);
+                clicked => { root.segment.peek[0] = root.expanded ? 2 : 1; }
+            }
         }
         for member in root.segment.members: VerticalLayout {
             if member.is-thought && root.expanded && root.visible-member(root.thinking-preference): UCard {
@@ -125,7 +126,7 @@ component ActivityGroup inherits Rectangle {
                     }
                 }
             }
-            if !member.is-thought && (root.segment.standalone || root.expanded) && root.visible-member(member.delegation ? root.subagent-preference : root.tool-preference): UCard {
+            if !member.is-thought && (root.segment.standalone || (root.expanded && root.visible-member(member.delegation ? root.subagent-preference : root.tool-preference))): UCard {
                 border-width: 1px;
                 border-color: MobileTheme.edge;
 
@@ -185,6 +186,7 @@ export component TranscriptRow inherits Rectangle {
     callback copy(string);
     callback open-link(string);
     callback details(string);
+    callback toggle-subagents(string);
     background: transparent;
     min-width: 0px;
 
@@ -250,6 +252,13 @@ export component TranscriptRow inherits Rectangle {
                 label: MobileLabels.chat-save-response;
                 icon: MobileIcons.star;
                 clicked => { root.save(root.turn.id); }
+            }
+            if root.turn.has-subagents: MessageAction {
+                label: root.turn.show-subagents ? MobileLabels.chat-hide-subagents : MobileLabels.chat-show-subagents;
+                icon: MobileIcons.agent;
+                selected: root.turn.show-subagents;
+                enabled: root.subagent-preference != ChatDisplayPreference.always-show && !(root.turn.active && root.subagent-preference == ChatDisplayPreference.default);
+                clicked => { root.toggle-subagents(root.turn.id); }
             }
             if root.turn.kind == ChatTurnKind.agent: MessageAction {
                 label: MobileLabels.chat-copy;
@@ -419,14 +428,7 @@ export component TranscriptRow inherits Rectangle {
                 }
             }
 
-            if segment.activity: ActivityGroup {
-                segment: segment;
-                thinking-preference: root.thinking-preference;
-                tool-preference: root.tool-preference;
-                subagent-preference: root.subagent-preference;
-                active: root.turn.active;
-            }
-            if segment.standalone: ActivityGroup {
+            if segment.activity || segment.standalone: ActivityGroup {
                 segment: segment;
                 thinking-preference: root.thinking-preference;
                 tool-preference: root.tool-preference;

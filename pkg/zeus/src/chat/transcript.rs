@@ -168,9 +168,7 @@ pub(crate) enum TranscriptExpansion {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TranscriptAction {
     ToggleGroup(ToolIdentity, bool),
-    ToggleTools(TurnIdentity),
     ToggleSubagents(TurnIdentity),
-    ToggleThoughts(TurnIdentity),
     ToggleTool(ToolIdentity),
     SelectTool(ToolIdentity),
 }
@@ -195,11 +193,8 @@ pub(super) type TranscriptExpansionHandler = Arc<dyn Fn(TranscriptExpansion, &mu
 
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct TranscriptControls {
-    /// Finished turns whose tool calls the reader chose to show; a streaming turn always shows them.
-    shown_tools: HashSet<TurnIdentity>,
     /// Finished turns whose subagent delegations the reader chose to show.
     shown_subagents: HashSet<TurnIdentity>,
-    visible_thoughts: HashSet<TurnIdentity>,
     expanded_tools: HashSet<ToolIdentity>,
     expanded_groups: HashMap<ToolIdentity, bool>,
     selected_tool: Option<ToolIdentity>,
@@ -215,6 +210,7 @@ impl TranscriptControls {
         &self,
         turn: &Turn,
         start: usize,
+        end: usize,
         settings: &AssistantReadingSettings,
         subagents: &[DiscussSubagentRecord],
     ) -> bool {
@@ -226,9 +222,8 @@ impl TranscriptControls {
             .get(&identity)
             .copied()
             .unwrap_or_else(|| {
-                turn.parts[start..]
+                turn.parts[start..end]
                     .iter()
-                    .take_while(|part| is_activity(part))
                     .any(|part| !part_hidden(self, settings, subagents, turn, part))
             })
     }
@@ -240,21 +235,9 @@ impl TranscriptControls {
         }
     }
 
-    pub(crate) fn toggle_tools(&mut self, identity: TurnIdentity) {
-        if !self.shown_tools.remove(&identity) {
-            self.shown_tools.insert(identity);
-        }
-    }
-
     pub(crate) fn toggle_subagents(&mut self, identity: TurnIdentity) {
         if !self.shown_subagents.remove(&identity) {
             self.shown_subagents.insert(identity);
-        }
-    }
-
-    pub(crate) fn toggle_thoughts(&mut self, identity: TurnIdentity) {
-        if !self.visible_thoughts.remove(&identity) {
-            self.visible_thoughts.insert(identity);
         }
     }
 
@@ -332,8 +315,7 @@ impl TranscriptControls {
             .then_some(selected)
     }
 
-    /// Whether a tool row in this turn shows: delegations follow the subagent setting and toggle,
-    /// other tool calls the tool setting and toggle.
+    /// Whether a tool row in this turn shows by default.
     pub(super) fn row_visible(&self, turn: &Turn, delegation: bool, settings: &AssistantReadingSettings) -> bool {
         let active = turn.lifecycle == TurnLifecycle::Streaming;
         if delegation {
@@ -343,7 +325,7 @@ impl TranscriptControls {
                 self.shown_subagents.contains(&turn.identity),
             )
         } else {
-            display_visible(settings.tool_calls, active, self.shown_tools.contains(&turn.identity))
+            display_visible(settings.tool_calls, active, false)
         }
     }
 
@@ -357,7 +339,7 @@ impl TranscriptControls {
             };
             turns.insert(turn.identity.clone());
             for (part_index, part) in turn.parts.iter().enumerate() {
-                if is_activity(part) && (part_index == 0 || !is_activity(&turn.parts[part_index - 1])) {
+                if is_activity(part) {
                     groups.insert(ToolIdentity {
                         turn: turn.identity.clone(),
                         part_index,
@@ -371,10 +353,7 @@ impl TranscriptControls {
                 }
             }
         }
-        self.shown_tools.retain(|identity| turns.contains(identity));
         self.shown_subagents
-            .retain(|identity| turns.contains(identity));
-        self.visible_thoughts
             .retain(|identity| turns.contains(identity));
         self.expanded_tools
             .retain(|identity| tools.contains(identity));
@@ -389,19 +368,9 @@ impl TranscriptControls {
         }
     }
 
-    /// Whether the reader chose to show this turn's tool calls.
-    pub(super) fn tools_toggled(&self, identity: &TurnIdentity) -> bool {
-        self.shown_tools.contains(identity)
-    }
-
     /// Whether the reader chose to show this turn's subagent delegations.
     pub(super) fn subagents_toggled(&self, identity: &TurnIdentity) -> bool {
         self.shown_subagents.contains(identity)
-    }
-
-    /// Whether the reader chose to show this turn's thinking.
-    pub(super) fn thoughts_toggled(&self, identity: &TurnIdentity) -> bool {
-        self.visible_thoughts.contains(identity)
     }
 
     pub(super) fn tool_expanded(&self, identity: &ToolIdentity) -> bool {
@@ -413,10 +382,9 @@ pub(super) fn is_activity(part: &MessagePart) -> bool {
     matches!(part, MessagePart::Thought(_) | MessagePart::ToolCall(_))
 }
 
-pub(super) fn activity_counts(turn: &Turn, start: usize) -> (usize, usize) {
-    turn.parts[start..]
+pub(super) fn activity_counts(turn: &Turn, start: usize, end: usize) -> (usize, usize) {
+    turn.parts[start..end]
         .iter()
-        .take_while(|part| is_activity(part))
         .fold((0, 0), |(thoughts, tools), part| match &**part {
             MessagePart::Thought(_) => (thoughts + 1, tools),
             MessagePart::ToolCall(_) => (thoughts, tools + 1),
@@ -438,11 +406,9 @@ pub(super) fn part_hidden(
     part: &MessagePart,
 ) -> bool {
     match part {
-        MessagePart::Thought(_) => !display_visible(
-            settings.thinking,
-            turn.lifecycle == TurnLifecycle::Streaming,
-            controls.thoughts_toggled(&turn.identity),
-        ),
+        MessagePart::Thought(_) => {
+            !display_visible(settings.thinking, turn.lifecycle == TurnLifecycle::Streaming, false)
+        }
         MessagePart::ToolCall(tool) => !controls.row_visible(turn, is_delegation(tool, subagents), settings),
         _ => false,
     }
@@ -590,7 +556,7 @@ enum Row {
     /// Part `1` of the reply at item `0`.
     Part(usize, usize),
     /// The rule left where hidden tool calls or thinking sat, before part `1`.
-    Group(usize, usize),
+    Group(usize, usize, usize),
     /// The line under a reply that failed or was stopped.
     Tail(usize),
 }
@@ -601,7 +567,7 @@ pub(super) enum ItemRow {
     Whole,
     Header,
     Part(usize),
-    Group(usize),
+    Group(usize, usize),
     Tail,
 }
 
@@ -611,23 +577,33 @@ pub(super) fn activity_rows(
     settings: &AssistantReadingSettings,
     subagents: &[DiscussSubagentRecord],
 ) -> Vec<ItemRow> {
+    let show_subagents = controls.row_visible(turn, true, settings);
+    let grouped = |part: &MessagePart| {
+        is_activity(part)
+            && !(show_subagents && matches!(part, MessagePart::ToolCall(tool) if is_delegation(tool, subagents)))
+    };
     let mut rows = Vec::new();
     let mut index = 0;
     while index < turn.parts.len() {
-        if !is_activity(&turn.parts[index]) {
+        if !grouped(&turn.parts[index]) {
             rows.push(ItemRow::Part(index));
             index += 1;
             continue;
         }
         let start = index;
-        rows.push(ItemRow::Group(start));
+        let end = start
+            + turn.parts[start..]
+                .iter()
+                .take_while(|part| grouped(part))
+                .count();
+        rows.push(ItemRow::Group(start, end));
         let identity = ToolIdentity {
             turn: turn.identity.clone(),
             part_index: start,
         };
         let override_expanded = controls.expanded_groups.get(&identity).copied();
-        let expanded = controls.group_expanded(turn, start, settings, subagents);
-        while index < turn.parts.len() && is_activity(&turn.parts[index]) {
+        let expanded = controls.group_expanded(turn, start, end, settings, subagents);
+        while index < end {
             if expanded
                 && (override_expanded == Some(true)
                     || !part_hidden(controls, settings, subagents, turn, &turn.parts[index]))
@@ -672,7 +648,7 @@ impl TranscriptModel {
                     ItemRow::Whole => Row::Whole(ix),
                     ItemRow::Header => Row::Header(ix),
                     ItemRow::Part(part) => Row::Part(ix, part),
-                    ItemRow::Group(part) => Row::Group(ix, part),
+                    ItemRow::Group(start, end) => Row::Group(ix, start, end),
                     ItemRow::Tail => Row::Tail(ix),
                 })
             })
@@ -756,7 +732,7 @@ impl TranscriptModel {
             Row::Whole(item) => (items - item, 0, 0),
             Row::Header(item) => (items - item, 1, 0),
             Row::Part(item, part) => (items - item, 2, from_end(item, part)),
-            Row::Group(item, part) => (items - item, 3, from_end(item, part)),
+            Row::Group(item, start, _) => (items - item, 3, from_end(item, start)),
             Row::Tail(item) => (items - item, 4, 0),
         }
     }
@@ -764,10 +740,14 @@ impl TranscriptModel {
     /// Whether row `ix` may have changed height since it was row `old_ix` of `old`.
     fn row_changed(&self, old: &Self, old_ix: usize, ix: usize) -> bool {
         match (old.rows[old_ix], self.rows[ix]) {
-            (Row::Group(old_item, old_part), Row::Group(item, part)) => match (old.turn(old_item), self.turn(item)) {
-                (Some(before), Some(after)) => activity_counts(before, old_part) != activity_counts(after, part),
-                _ => true,
-            },
+            (Row::Group(old_item, old_start, old_end), Row::Group(item, start, end)) => {
+                match (old.turn(old_item), self.turn(item)) {
+                    (Some(before), Some(after)) => {
+                        activity_counts(before, old_start, old_end) != activity_counts(after, start, end)
+                    }
+                    _ => true,
+                }
+            }
             (Row::Whole(before), Row::Whole(after)) => {
                 old.items().and_then(|items| items.get(before)) != self.items().and_then(|items| items.get(after))
             }
@@ -856,9 +836,10 @@ impl TranscriptModel {
                     Some(view.render_part(turn, part, part_ref, cx))
                 }),
             ),
-            Row::Group(item, part) => (
+            Row::Group(item, start, end) => (
                 if after_header { 6.0 } else { 8.0 },
-                self.turn(item).map(|turn| view.activity_group(turn, part)),
+                self.turn(item)
+                    .map(|turn| view.activity_group(turn, start, end)),
             ),
             Row::Tail(item) => (
                 6.0,
@@ -1507,21 +1488,21 @@ mod tests {
             ],
             TurnLifecycle::Complete,
         );
-        let settings = AssistantReadingSettings::default();
+        let mut settings = AssistantReadingSettings::default();
         let mut controls = TranscriptControls::default();
         assert_eq!(
             activity_rows(&turn, &controls, &settings, &[]),
-            vec![ItemRow::Group(0), ItemRow::Part(2), ItemRow::Group(3)]
+            vec![ItemRow::Group(0, 2), ItemRow::Part(2), ItemRow::Group(3, 4)]
         );
-        controls.toggle_thoughts(turn.identity.clone());
+        settings.thinking = AssistantDisplayPreference::AlwaysShow;
         assert_eq!(
             activity_rows(&turn, &controls, &settings, &[]),
             vec![
-                ItemRow::Group(0),
+                ItemRow::Group(0, 2),
                 ItemRow::Part(0),
                 ItemRow::Part(1),
                 ItemRow::Part(2),
-                ItemRow::Group(3),
+                ItemRow::Group(3, 4),
                 ItemRow::Part(3)
             ]
         );
@@ -1534,7 +1515,12 @@ mod tests {
         );
         assert_eq!(
             activity_rows(&turn, &controls, &settings, &[]),
-            vec![ItemRow::Group(0), ItemRow::Part(2), ItemRow::Group(3), ItemRow::Part(3)]
+            vec![
+                ItemRow::Group(0, 2),
+                ItemRow::Part(2),
+                ItemRow::Group(3, 4),
+                ItemRow::Part(3)
+            ]
         );
     }
 
@@ -1543,10 +1529,10 @@ mod tests {
         let mut turn = activity_turn(vec![MessagePart::Thought("a".into())], TurnLifecycle::Streaming);
         let settings = AssistantReadingSettings::default();
         let mut controls = TranscriptControls::default();
-        assert_eq!(activity_counts(&turn, 0), (1, 0));
-        assert!(controls.group_expanded(&turn, 0, &settings, &[]));
+        assert_eq!(activity_counts(&turn, 0, 1), (1, 0));
+        assert!(controls.group_expanded(&turn, 0, 1, &settings, &[]));
         turn.parts.push(MessagePart::Thought("b".into()).into());
-        assert_eq!(activity_counts(&turn, 0), (2, 0));
+        assert_eq!(activity_counts(&turn, 0, 2), (2, 0));
         controls.toggle_group(
             ToolIdentity {
                 turn: turn.identity.clone(),
@@ -1557,13 +1543,12 @@ mod tests {
         controls.shift_parts(&turn.identity, 1);
         turn.parts
             .insert(0, MessagePart::Markdown("before".into()).into());
-        assert!(!controls.group_expanded(&turn, 1, &settings, &[]));
+        assert!(!controls.group_expanded(&turn, 1, 3, &settings, &[]));
         controls.retain_projection(&VecDeque::new());
         assert!(controls.expanded_groups.is_empty());
     }
 
-    #[test]
-    fn default_group_shows_only_visible_members_and_peek_shows_all() {
+    fn reported_tool_turn() -> Turn {
         use corv::{AcpAgentMessagePayload, AcpDispatchPayload, DiscussStreamEvent};
 
         let session = DiscussSessionId::new();
@@ -1586,7 +1571,64 @@ mod tests {
         let Some(TranscriptItem::Turn(tool_turn)) = projection.items().front() else {
             panic!("tool turn missing");
         };
-        let mut turn = tool_turn.clone();
+        tool_turn.clone()
+    }
+
+    #[test]
+    fn subagent_toggle_splits_a_collapsed_group_at_the_delegation() {
+        use corv::DiscussSubagentSurfaceState;
+
+        let mut turn = reported_tool_turn();
+        turn.lifecycle = TurnLifecycle::Complete;
+        let delegated = turn.parts[0].clone();
+        if let MessagePart::ToolCall(tool) = &*delegated {
+            let mut ordinary = tool.clone();
+            ordinary.id = Some("ordinary".into());
+            let ordinary = MessagePart::ToolCall(ordinary).into();
+            turn.parts = vec![ordinary; 8];
+            turn.parts[3] = delegated;
+        } else {
+            panic!("tool call missing");
+        }
+        let subagents = [DiscussSubagentRecord {
+            capture_id: "read".into(),
+            child_session_id: None,
+            agent_name: "Reviewer".into(),
+            description: None,
+            fallback_capability: None,
+            surface_state: DiscussSubagentSurfaceState::Done,
+            last_updated_at: 0,
+        }];
+        let settings = AssistantReadingSettings::default();
+        let mut controls = TranscriptControls::default();
+        controls.toggle_group(
+            ToolIdentity {
+                turn: turn.identity.clone(),
+                part_index: 0,
+            },
+            true,
+        );
+        assert_eq!(
+            activity_rows(&turn, &controls, &settings, &subagents),
+            [ItemRow::Group(0, 8)]
+        );
+        controls.toggle_subagents(turn.identity.clone());
+        assert_eq!(
+            activity_rows(&turn, &controls, &settings, &subagents),
+            [ItemRow::Group(0, 3), ItemRow::Part(3), ItemRow::Group(4, 8)]
+        );
+        assert_eq!(activity_counts(&turn, 0, 3), (0, 3));
+        assert_eq!(activity_counts(&turn, 4, 8), (0, 4));
+        controls.toggle_subagents(turn.identity.clone());
+        assert_eq!(
+            activity_rows(&turn, &controls, &settings, &subagents),
+            [ItemRow::Group(0, 8)]
+        );
+    }
+
+    #[test]
+    fn default_group_shows_only_visible_members_and_peek_shows_all() {
+        let mut turn = reported_tool_turn();
         turn.parts
             .insert(0, MessagePart::Thought("thinking".into()).into());
         turn.parts
@@ -1599,7 +1641,7 @@ mod tests {
         let mut controls = TranscriptControls::default();
         assert_eq!(
             activity_rows(&turn, &controls, &settings, &[]),
-            vec![ItemRow::Group(0), ItemRow::Part(1), ItemRow::Part(2)]
+            vec![ItemRow::Group(0, 2), ItemRow::Part(1), ItemRow::Part(2)]
         );
         let identity = ToolIdentity {
             turn: turn.identity.clone(),
@@ -1608,14 +1650,19 @@ mod tests {
         controls.toggle_group(identity.clone(), true);
         assert_eq!(
             activity_rows(&turn, &controls, &settings, &[]),
-            vec![ItemRow::Group(0), ItemRow::Part(2)]
+            vec![ItemRow::Group(0, 2), ItemRow::Part(2)]
         );
         controls.toggle_group(identity, false);
         assert_eq!(
             activity_rows(&turn, &controls, &settings, &[]),
-            vec![ItemRow::Group(0), ItemRow::Part(0), ItemRow::Part(1), ItemRow::Part(2)]
+            vec![
+                ItemRow::Group(0, 2),
+                ItemRow::Part(0),
+                ItemRow::Part(1),
+                ItemRow::Part(2)
+            ]
         );
-        assert_eq!(activity_counts(&turn, 0), (1, 1));
+        assert_eq!(activity_counts(&turn, 0, 2), (1, 1));
     }
 
     #[test]
@@ -1641,19 +1688,14 @@ mod tests {
     }
 
     #[test]
-    fn tool_and_thought_disclosures_are_independent_and_never_hide_active_content() {
+    fn subagent_disclosure_can_show_finished_turns() {
         let session = DiscussSessionId::new();
         let turn = turn(session, 0);
         let mut controls = TranscriptControls::default();
         let default = AssistantDisplayPreference::Default;
-        assert!(!display_visible(default, false, controls.tools_toggled(&turn)));
-        assert!(!display_visible(default, false, controls.thoughts_toggled(&turn)));
-        controls.toggle_tools(turn.clone());
-        controls.toggle_thoughts(turn.clone());
-        assert!(display_visible(default, false, controls.tools_toggled(&turn)));
-        assert!(display_visible(default, false, controls.thoughts_toggled(&turn)));
-        assert!(display_visible(default, true, controls.tools_toggled(&turn)));
-        assert!(display_visible(default, true, controls.thoughts_toggled(&turn)));
+        assert!(!display_visible(default, false, controls.subagents_toggled(&turn)));
+        controls.toggle_subagents(turn.clone());
+        assert!(display_visible(default, false, controls.subagents_toggled(&turn)));
     }
 
     #[test]
@@ -1690,14 +1732,12 @@ mod tests {
             part_index: 2,
         };
         let mut controls = TranscriptControls::default();
-        controls.toggle_tools(turn.clone());
-        controls.toggle_thoughts(turn.clone());
+        controls.toggle_subagents(turn.clone());
         controls.toggle_tool(tool.clone());
         controls.select_tool(tool.clone());
         controls.retain_projection(&VecDeque::new());
 
-        assert!(!controls.tools_toggled(&turn));
-        assert!(!controls.thoughts_toggled(&turn));
+        assert!(!controls.subagents_toggled(&turn));
         assert!(!controls.tool_expanded(&tool));
         assert!(controls.selected_tool().is_none());
     }

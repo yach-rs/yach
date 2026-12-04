@@ -13,7 +13,7 @@ use hades::app::ProfileRoots;
 use hades::gate::{CastUserVoteInput, GateSudoService, OverrideGateInput, VoteDecision};
 use hades::project::{
     ApproveWorkspaceSetupCommandInput, ProjectError, ProjectSudoService, ReadLandedFileInput, ReadWorkLocationInput,
-    SonyaScope, list_workspace_files, read_repository_text,
+    SonyaScope, index_workspace_files, list_workspace_files, read_repository_text,
 };
 use hades::reviews::{CreateReviewAsUserInput, ReviewSudoService};
 use hades::ticket::{
@@ -44,19 +44,25 @@ fn hints_match(
         && !stage_hint.is_some_and(|hint| Some(hint) != stage)
 }
 
-async fn walk_chat_root(root: PathBuf) -> ChatWorkspaceFiles {
-    tokio::task::spawn_blocking(move || list_workspace_files(&root, Path::new("")))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .map(|files| ChatWorkspaceFiles {
-            paths: files.paths,
-            truncated: files.truncated,
-        })
-        .unwrap_or_default()
+async fn walk_chat_root(root: PathBuf, bounded: bool) -> ChatWorkspaceFiles {
+    tokio::task::spawn_blocking(move || {
+        if bounded {
+            list_workspace_files(&root, Path::new(""))
+        } else {
+            index_workspace_files(&root)
+        }
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .map(|files| ChatWorkspaceFiles {
+        paths: files.paths,
+        truncated: files.truncated,
+    })
+    .unwrap_or_default()
 }
 
-/// Lists only the recorded local root; scope hints never grant access.
+/// Indexes the complete recorded local root for desktop; scope hints never grant access.
 pub async fn list_chat_workspace_files(
     ticket: &dyn TicketSudoService,
     store: &Store,
@@ -64,6 +70,18 @@ pub async fn list_chat_workspace_files(
     project_hint: Option<&str>,
     ticket_hint: Option<&TicketId>,
     stage_hint: Option<u32>,
+) -> ChatWorkspaceFiles {
+    chat_workspace_files(ticket, store, session, project_hint, ticket_hint, stage_hint, false).await
+}
+
+async fn chat_workspace_files(
+    ticket: &dyn TicketSudoService,
+    store: &Store,
+    session: DiscussSessionId,
+    project_hint: Option<&str>,
+    ticket_hint: Option<&TicketId>,
+    stage_hint: Option<u32>,
+    bounded: bool,
 ) -> ChatWorkspaceFiles {
     let Ok(record) = ticket
         .get_recorded_session_root(GetRecordedSessionRootInput { session_id: session })
@@ -110,7 +128,7 @@ pub async fn list_chat_workspace_files(
             return ChatWorkspaceFiles::default();
         }
     }
-    walk_chat_root(root).await
+    walk_chat_root(root, bounded).await
 }
 
 /// The host's end of the pipe: the running services its calls and feeds use.
@@ -262,13 +280,14 @@ impl PipeHost {
                 ticket_id,
                 stage,
             } => {
-                let files = list_chat_workspace_files(
+                let files = chat_workspace_files(
                     ticket.as_ref(),
                     &self.store,
                     session,
                     project_id.as_deref(),
                     ticket_id.as_ref(),
                     stage,
+                    true,
                 )
                 .await;
                 CallSuccess::ChatFiles { files }
@@ -509,7 +528,7 @@ mod tests {
     async fn absent_root_is_empty_and_truncation_is_preserved() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir(&dir).unwrap();
-        let missing = walk_chat_root(dir.join("missing")).await;
+        let missing = walk_chat_root(dir.join("missing"), true).await;
         assert!(missing.paths.is_empty());
         assert!(!missing.truncated);
         for index in 0..1001 {
@@ -517,7 +536,7 @@ mod tests {
             write!(&mut name, "{index:04}").unwrap();
             std::fs::write(dir.join(name), b"").unwrap();
         }
-        let files = walk_chat_root(dir.clone()).await;
+        let files = walk_chat_root(dir.clone(), true).await;
         assert_eq!(files.paths.len(), 1000);
         assert!(files.truncated);
         std::fs::remove_dir_all(dir).unwrap();

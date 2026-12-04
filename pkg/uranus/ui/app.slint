@@ -145,6 +145,7 @@ export component MobileApp inherits Window {
     callback chat-save-response(string, string);
     callback chat-copy-message(string);
     callback chat-message-details(string);
+    callback chat-toggle-subagents(string);
     callback chat-send(string);
     callback chat-cancel-turn();
     callback chat-attach();
@@ -346,6 +347,7 @@ export component MobileApp inherits Window {
                 copy-message(id) => { root.chat-copy-message(id); }
                 open-link(link) => { root.chat-open-link(link); }
                 message-details(id) => { root.chat-message-details(id); }
+                toggle-subagents(id) => { root.chat-toggle-subagents(id); }
                 send(text) => { root.chat-send(text); }
                 cancel-turn => { root.chat-cancel-turn(); }
                 attach => { root.chat-attach(); }

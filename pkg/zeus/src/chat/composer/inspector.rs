@@ -429,9 +429,7 @@ impl InspectorView {
             let _ = view.update(app, |this, cx| match action {
                 TranscriptUiAction::Action(action) => {
                     match action {
-                        TranscriptAction::ToggleTools(identity) => this.controls.toggle_tools(identity),
                         TranscriptAction::ToggleSubagents(identity) => this.controls.toggle_subagents(identity),
-                        TranscriptAction::ToggleThoughts(identity) => this.controls.toggle_thoughts(identity),
                         TranscriptAction::ToggleTool(identity) => this.controls.toggle_tool(identity),
                         TranscriptAction::SelectTool(identity) => this.controls.select_tool(identity),
                         TranscriptAction::ToggleGroup(identity, expanded) => {

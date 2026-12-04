@@ -204,7 +204,9 @@ impl Composer {
                 .cloned()
                 .map(MentionRow::Workbook),
         );
-        let rows = matching_rows(&all, &query);
+        let mut rows = matching_rows(&all, &query);
+        // Rank against every candidate before limiting how many rows the picker renders.
+        rows.truncate(100);
         Some((query, rows))
     }
 
@@ -388,7 +390,6 @@ impl Composer {
         let closed = weak.clone();
         let selected = self.mentions.selected.min(rows.len().saturating_sub(1));
         let scroll = self.mentions.scroll.clone();
-        let truncated = self.mentions.files.truncated;
         let popover = Popover::new("chat-mention-picker")
             .anchor(Anchor::BottomLeft)
             .open(true)
@@ -427,15 +428,6 @@ impl Composer {
                             .py_1()
                             .text_color(theme.muted_foreground)
                             .child(hint),
-                    );
-                }
-                if truncated {
-                    list = list.child(
-                        div()
-                            .px_3()
-                            .py_1()
-                            .text_color(theme.muted_foreground)
-                            .child(labels::MENTION_FILES_TRUNCATED),
                     );
                 }
                 for (index, recipient) in rows.iter().enumerate() {

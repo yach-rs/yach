@@ -1,7 +1,10 @@
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
+use cap_fs_ext::DirExt as _;
+use cap_std::{ambient_authority, fs::Dir};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::fs;
@@ -96,6 +99,106 @@ pub(super) fn confined(root: &Path, path: &Path) -> Result<PathBuf, ProjectError
     }
     std::fs::metadata(root)?;
     resolve_root(root, Some(path)).map_err(|_| ProjectError::InvalidContextPath)
+}
+
+/// A bounded workspace listing. Truncation includes an unfinished directory.
+#[derive(Clone, Debug)]
+pub struct WorkspaceFiles {
+    /// Paths relative to the workspace root, in breadth-first order.
+    pub paths: Vec<PathBuf>,
+    /// Whether a limit stopped the walk before it completed.
+    pub truncated: bool,
+}
+
+/// List regular files beneath a relative workspace directory on a blocking worker.
+pub fn list_workspace_files(root: &Path, folder: &Path) -> Result<WorkspaceFiles, ProjectError> {
+    if folder.is_absolute()
+        || folder
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+    {
+        return Err(ProjectError::InvalidContextPath);
+    }
+    let root = std::fs::canonicalize(root)?;
+    let folder_depth = folder
+        .components()
+        .filter(|part| matches!(part, Component::Normal(_)))
+        .count();
+    if folder_depth >= 8 {
+        return Ok(WorkspaceFiles {
+            paths: Vec::new(),
+            truncated: true,
+        });
+    }
+    let root_dir = match (root.parent(), root.file_name()) {
+        (Some(parent), Some(name)) => Dir::open_ambient_dir(parent, ambient_authority())?.open_dir_nofollow(name)?,
+        _ => Dir::open_ambient_dir(&root, ambient_authority())?,
+    };
+    let mut dir = root_dir.try_clone()?;
+    for part in folder.components() {
+        if let Component::Normal(name) = part {
+            dir = dir
+                .open_dir_nofollow(name)
+                .map_err(|_| ProjectError::InvalidContextPath)?;
+        }
+    }
+    drop(dir);
+    let folder: PathBuf = folder
+        .components()
+        .filter_map(|part| match part {
+            Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .collect();
+    let mut queue = VecDeque::from([(folder, folder_depth)]);
+    let mut result = WorkspaceFiles {
+        paths: Vec::new(),
+        truncated: false,
+    };
+    let mut visited = 0;
+    while let Some((parent, depth)) = queue.pop_front() {
+        let mut dir = root_dir.try_clone()?;
+        for part in parent.components() {
+            if let Component::Normal(name) = part {
+                dir = dir.open_dir_nofollow(name)?;
+            }
+        }
+        let mut entries = Vec::new();
+        let mut iter = dir.entries()?;
+        loop {
+            if visited == 4000 {
+                result.truncated = true;
+                break;
+            }
+            let Some(entry) = iter.next() else { break };
+            visited += 1;
+            entries.push(entry?);
+        }
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let kind = entry.file_type()?;
+            let path = parent.join(&name);
+            if kind.is_file() {
+                if result.paths.len() == 1000 {
+                    result.truncated = true;
+                    return Ok(result);
+                }
+                result.paths.push(path);
+            } else if kind.is_dir() && depth + 1 < 8 {
+                queue.push_back((path, depth + 1));
+            } else if kind.is_dir() {
+                result.truncated = true;
+            }
+        }
+        if result.truncated && visited == 4000 {
+            break;
+        }
+    }
+    Ok(result)
 }
 
 pub(super) fn read_text(root: &Path, path: &Path) -> Result<ProjectText, ProjectError> {
@@ -199,8 +302,134 @@ impl Actor {
 #[cfg(test)]
 mod tests {
     use std::error::Error;
+    use std::fmt::Write as _;
+    use std::fs;
+    use std::path::{Path, PathBuf};
 
-    use super::{ProjectError, RepositoryTextError, labels};
+    use super::{ProjectError, RepositoryTextError, labels, list_workspace_files};
+
+    fn numbered(prefix: &str, n: usize) -> String {
+        let mut name = prefix.to_owned();
+        write!(&mut name, "{n:04}").unwrap();
+        name
+    }
+
+    #[test]
+    fn workspace_walk_is_breadth_first_and_skips_only_dot_names() {
+        let root = tempfile::tempdir().unwrap();
+        for dir in ["build", "dist", "target", "node_modules", ".hidden"] {
+            fs::create_dir(root.path().join(dir)).unwrap();
+            fs::write(root.path().join(dir).join("file"), b"").unwrap();
+        }
+        fs::write(root.path().join("z"), b"").unwrap();
+        fs::write(root.path().join("a"), b"").unwrap();
+        fs::write(root.path().join(".secret"), b"").unwrap();
+        let result = list_workspace_files(root.path(), Path::new("")).unwrap();
+        assert_eq!(
+            result.paths,
+            ["a", "z", "build/file", "dist/file", "node_modules/file", "target/file"].map(PathBuf::from)
+        );
+        assert!(!result.truncated);
+    }
+
+    #[test]
+    fn workspace_walk_rejects_unconfined_paths_and_links() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("root");
+        fs::create_dir(&root).unwrap();
+        fs::write(base.path().join("outside"), b"").unwrap();
+        fs::write(root.join("inside"), b"").unwrap();
+        assert!(matches!(
+            list_workspace_files(&root, Path::new("../")),
+            Err(ProjectError::InvalidContextPath)
+        ));
+        assert!(matches!(
+            list_workspace_files(&root, &root),
+            Err(ProjectError::InvalidContextPath)
+        ));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(base.path(), root.join("escape")).unwrap();
+            std::os::unix::fs::symlink(base.path().join("outside"), root.join("link")).unwrap();
+            assert!(list_workspace_files(&root, Path::new("escape")).is_err());
+        }
+        assert_eq!(
+            list_workspace_files(&root, Path::new("")).unwrap().paths,
+            [PathBuf::from("inside")]
+        );
+    }
+
+    #[test]
+    fn workspace_walk_caps_depth() {
+        let root = tempfile::tempdir().unwrap();
+        let mut dir = root.path().to_path_buf();
+        for _ in 0..8 {
+            dir.push("d");
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("file"), b"").unwrap();
+        }
+        let result = list_workspace_files(root.path(), Path::new("")).unwrap();
+        assert_eq!(result.paths.len(), 7);
+        assert!(
+            !result
+                .paths
+                .contains(&PathBuf::from("d/d/d/d/d/d/d/d/file"))
+        );
+        assert!(result.truncated);
+    }
+
+    #[test]
+    fn workspace_walk_counts_supplied_folder_depth() {
+        let root = tempfile::tempdir().unwrap();
+        let seven = Path::new("d/d/d/d/d/d/d");
+        let eight = seven.join("d");
+        fs::create_dir_all(root.path().join(&eight)).unwrap();
+        fs::write(root.path().join(seven).join("visible"), b"").unwrap();
+        fs::write(root.path().join(&eight).join("hidden"), b"").unwrap();
+
+        let result = list_workspace_files(root.path(), seven).unwrap();
+        assert_eq!(result.paths, [seven.join("visible")]);
+        assert!(result.truncated);
+        let result = list_workspace_files(root.path(), &eight).unwrap();
+        assert!(result.paths.is_empty());
+        assert!(result.truncated);
+    }
+
+    #[test]
+    fn workspace_walk_caps_files() {
+        let root = tempfile::tempdir().unwrap();
+        for n in 0..1001 {
+            fs::write(root.path().join(numbered("", n)), b"").unwrap();
+        }
+        let result = list_workspace_files(root.path(), Path::new("")).unwrap();
+        assert_eq!(result.paths.len(), 1000);
+        assert_eq!(result.paths[0], PathBuf::from("0000"));
+        assert_eq!(result.paths[999], PathBuf::from("0999"));
+        assert!(result.truncated);
+    }
+
+    #[test]
+    fn workspace_walk_counts_skipped_entries_and_stops_mid_directory() {
+        let root = tempfile::tempdir().unwrap();
+        for n in 0..4001 {
+            fs::write(root.path().join(numbered(".hidden", n)), b"").unwrap();
+        }
+        let result = list_workspace_files(root.path(), Path::new("")).unwrap();
+        assert!(result.paths.is_empty());
+        assert!(result.truncated);
+    }
+
+    #[test]
+    fn workspace_walk_returns_only_inspected_entries_on_budget_stop() {
+        let root = tempfile::tempdir().unwrap();
+        for n in 0..4001 {
+            fs::write(root.path().join(numbered("file", n)), b"").unwrap();
+        }
+        let result = list_workspace_files(root.path(), Path::new("")).unwrap();
+        assert_eq!(result.paths.len(), 1000);
+        assert!(result.truncated);
+        assert!(result.paths.windows(2).all(|pair| pair[0] < pair[1]));
+    }
 
     #[test]
     fn repository_text_errors_preserve_display_and_project_source() {

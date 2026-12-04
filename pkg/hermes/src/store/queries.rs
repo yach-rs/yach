@@ -8,14 +8,194 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use aves::bus::BusRpcContext;
-use hades::ticket::TicketId;
+use hades::documents::TicketBundle;
+use hades::project::{Workbook, WorkbookLevel};
+use hades::tasks::{StageTasks, TaskFieldKind, TaskKind};
+use hades::ticket::{SequenceDefinition, Ticket, TicketId};
 use serde::{Serialize, de::DeserializeOwned};
+use uuid::Uuid;
 
 use super::host::{Operations, Reads};
 use super::types::{GlobalUnit, Scope, State, Store, StoreChange};
 use crate::errors::BusError;
 
 type Reading<T, E> = Pin<Box<dyn Future<Output = Result<T, Option<E>>> + Send>>;
+
+/// A referenceable workbook, including the ticket's own pinned workbook.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkbookCandidate {
+    pub id: Uuid,
+    pub name: String,
+    pub description: String,
+}
+
+/// Projects a conversation's held ticket, bundle, stage tasks and catalog into accessible references.
+pub fn workbook_candidates(
+    ticket: Option<&Ticket>,
+    stage_number: u32,
+    bundle: Option<&TicketBundle>,
+    tasks: Option<&StageTasks>,
+    workbooks: &[Workbook],
+) -> Vec<WorkbookCandidate> {
+    let Some(ticket) = ticket else { return Vec::new() };
+    let definition = ticket
+        .entries
+        .iter()
+        .find(|entry| entry.stage_number == stage_number)
+        .and_then(|entry| match &entry.definition {
+            SequenceDefinition::Stage { stage } => Some(stage),
+            SequenceDefinition::Publication { .. } => None,
+        });
+    let Some(definition) = definition else {
+        return Vec::new();
+    };
+    let mut result = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(id) = bundle.and_then(|bundle| bundle.workbook_id) {
+        seen.insert(id);
+        result.push(WorkbookCandidate {
+            id,
+            name: ticket.title.clone(),
+            description: String::new(),
+        });
+    }
+    let mut named = HashSet::new();
+    if let Some(tasks) = tasks.filter(|tasks| tasks.ticket_id == ticket.id && tasks.stage_number == stage_number) {
+        for task in tasks
+            .tasks
+            .iter()
+            .filter(|task| task.kind == TaskKind::Dynamic)
+        {
+            for field in tasks
+                .fields_for(task.kind)
+                .iter()
+                .filter(|field| field.kind == TaskFieldKind::Workbooks)
+            {
+                named.extend(
+                    task.payload
+                        .get(&field.name)
+                        .and_then(serde_json::Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(serde_json::Value::as_str)
+                        .filter_map(|id| Uuid::parse_str(id.trim()).ok()),
+                );
+            }
+        }
+    }
+    for book in workbooks {
+        let eligible = (book.level == WorkbookLevel::Global && definition.global_workbooks.contains(&book.id))
+            || (book.level == WorkbookLevel::Project
+                && book.project_id.as_deref() == Some(ticket.project_id.0.as_str())
+                && named.contains(&book.id));
+        if eligible && seen.insert(book.id) {
+            result.push(WorkbookCandidate {
+                id: book.id,
+                name: book.name.clone(),
+                description: book.description.clone(),
+            });
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod workbook_candidate_tests {
+    use hades::documents::{BundlePinState, TicketBundle};
+    use hades::project::{Workbook, WorkbookLevel};
+    use hades::tasks::StageTasks;
+    use hades::ticket::{Ticket, TicketId};
+    use serde_json::json;
+    use uuid::Uuid;
+
+    use super::workbook_candidates;
+
+    fn id(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
+
+    fn ticket() -> Ticket {
+        serde_json::from_value(json!({
+            "id": "ticket", "projectId": "own", "title": "Ticket",
+            "state": "active", "currentStage": 1,
+            "entries": [{"stageNumber": 1, "definition": {"stage": {"stage": {
+                "child": {"interactive": {"config": {"provider": "test"}}},
+                "gate": "userOpen", "globalWorkbooks": [id(2), id(5)]
+            }}}, "status": "running", "childFlowId": null, "executionId": null, "sessionId": null}]
+        }))
+        .unwrap()
+    }
+
+    fn book(n: u128, level: WorkbookLevel, project: Option<&str>) -> Workbook {
+        Workbook {
+            id: id(n),
+            level,
+            project_id: project.map(str::to_owned),
+            name: n.to_string(),
+            description: String::new(),
+            files: vec![],
+            byte_size_total: 0,
+            estimated_tokens_total: 0,
+            updated_at: None,
+        }
+    }
+
+    fn tasks() -> StageTasks {
+        serde_json::from_value(json!({
+            "ticketId": "ticket", "stageNumber": 1,
+            "plan": {"planId": id(21), "mode": "hybrid",
+                "dynamicFields": [{"name": "books", "kind": "workbooks", "required": false}],
+                "affixedFields": [{"name": "books", "kind": "workbooks", "required": false}]},
+            "tasks": [
+                {"id": id(20), "kind": "dynamic", "title": "dynamic", "payload": {"books": [id(3), id(4)]}, "progress": "pending", "createdAt": 0, "updatedAt": 0},
+                {"id": id(22), "kind": "affixed", "title": "affixed", "payload": {"books": [id(6)]}, "progress": "pending", "createdAt": 0, "updatedAt": 0}
+            ], "dependencies": []
+        })).unwrap()
+    }
+
+    #[test]
+    fn candidates_follow_ticket_stage_and_actual_access() {
+        let ticket = ticket();
+        let books = vec![
+            book(2, WorkbookLevel::Global, None),
+            book(3, WorkbookLevel::Project, Some("own")),
+            book(4, WorkbookLevel::Project, Some("other")),
+            book(5, WorkbookLevel::Project, Some("other")),
+            book(6, WorkbookLevel::Project, Some("own")),
+            book(7, WorkbookLevel::Project, Some("own")),
+            book(8, WorkbookLevel::Global, None),
+        ];
+        let tasks = tasks();
+        let mut bundle = TicketBundle {
+            workbook_id: Some(id(1)),
+            pin_state: BundlePinState::Pinned,
+            slots: vec![],
+            other: vec![],
+            estimated_total: 0,
+            has_gallery: false,
+            gallery: vec![],
+        };
+        let ids = |bundle: Option<&TicketBundle>| {
+            workbook_candidates(Some(&ticket), 1, bundle, Some(&tasks), &books)
+                .into_iter()
+                .map(|candidate| candidate.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(Some(&bundle)), vec![id(1), id(2), id(3)]);
+        bundle.workbook_id = None;
+        assert_eq!(ids(Some(&bundle)), vec![id(2), id(3)]);
+        assert_eq!(ids(None), vec![id(2), id(3)]);
+        assert!(workbook_candidates(None, 1, Some(&bundle), Some(&tasks), &books).is_empty());
+        assert!(workbook_candidates(Some(&ticket), 2, Some(&bundle), Some(&tasks), &books).is_empty());
+        let mut wrong = tasks.clone();
+        wrong.ticket_id = TicketId("other".into());
+        let got = workbook_candidates(Some(&ticket), 1, None, Some(&wrong), &books);
+        assert_eq!(
+            got.iter().map(|candidate| candidate.id).collect::<Vec<_>>(),
+            vec![id(2)]
+        );
+    }
+}
 
 /// One question whose answer the store holds: where it is held and how it is read. Both
 /// interfaces ask the same question through the same key, so its answer is held once.

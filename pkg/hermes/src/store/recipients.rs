@@ -8,8 +8,31 @@ use hades::project::{ListSonyaScopeSessionsInput, SonyaScope, dispatch_list_sony
 use hades::ticket::{ChildSource, SequenceDefinition, Ticket, TicketReadView, TicketState};
 use hades::utils::session_enqueue::SessionEnqueue;
 use tokio::sync::watch;
+use uuid::Uuid;
 
 use super::{Store, StoreChange};
+
+/// Builds a file reference using its workspace-relative path.
+pub fn file_reference_token(name: &str, path: &str) -> String {
+    reference_token(name, "path", path)
+}
+
+/// Builds a workbook reference using its durable identity.
+pub fn workbook_reference_token(name: &str, id: Uuid) -> String {
+    reference_token(name, "workbookId", &id.to_string())
+}
+
+fn reference_token(name: &str, key: &str, value: &str) -> String {
+    let mut token = ["@", name, " [", key, "="].concat();
+    for character in value.chars() {
+        if matches!(character, '\\' | ']') {
+            token.push('\\');
+        }
+        token.push(character);
+    }
+    token.push(']');
+    token
+}
 
 /// Stable destination inserted into a message, not a session identity.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -105,6 +128,17 @@ mod tests {
     use super::super::types::{Inner, State, TicketSlot};
     use super::super::{Store, StoreChange, StoredTicket};
     use super::{Candidate, MessageRecipient, MessageRecipientAddress, eligible_ticket, resolve};
+
+    #[test]
+    fn reference_tokens_preserve_spelling_and_escape_values() {
+        let id = "00000000-0000-4000-8000-000000000001".parse().unwrap();
+        assert_eq!(super::file_reference_token("a.rs", "src/a.rs"), "@a.rs [path=src/a.rs]");
+        assert_eq!(super::file_reference_token("a]b", "a\\b]c"), "@a]b [path=a\\\\b\\]c]");
+        assert_eq!(
+            super::workbook_reference_token("Plan", id),
+            "@Plan [workbookId=00000000-0000-4000-8000-000000000001]"
+        );
+    }
 
     #[derive(Default)]
     struct FakeSource(Mutex<HashMap<DiscussSessionId, SessionEligibility>>);

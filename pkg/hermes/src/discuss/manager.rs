@@ -635,6 +635,29 @@ impl DiscussBridge {
         self.publish_queue_event(id, QueueEvent::Changed);
     }
 
+    /// Allocate a stable image number for a desktop draft in this session.
+    pub fn next_image_number(&self, id: DiscussSessionId) -> u64 {
+        self.with_turn_queue(id, PendingTurnQueue::next_image_number)
+    }
+
+    /// Queue a desktop draft with per-attachment image identities and its failed-batch provenance.
+    /// `image_numbers` is parallel to `attachments`; resources and unnumbered images use `None`.
+    pub fn enqueue_numbered_draft(
+        &self,
+        id: DiscussSessionId,
+        text: String,
+        attachments: Vec<super::QueuedAttachment>,
+        image_numbers: Vec<Option<u64>>,
+        removed_numbers: Vec<u64>,
+        failed_ids: Option<&[u64]>,
+    ) -> bool {
+        let enqueued = self.with_turn_queue(id, |queue| {
+            queue.resubmit(text, attachments, image_numbers, removed_numbers, failed_ids)
+        });
+        self.publish_queue_event(id, QueueEvent::Changed);
+        enqueued
+    }
+
     /// Add attachments to the retained batch instead of duplicating a restored draft.
     pub fn enqueue_draft(
         &self,

@@ -102,22 +102,27 @@ impl ChatPage {
         }
     }
 
-    fn response_context(&self, id: DiscussSessionId) -> (Option<TicketId>, Option<ProjectId>) {
+    fn response_context(&self, id: DiscussSessionId) -> (Option<TicketId>, Option<ProjectId>, Option<u32>) {
         let ticket = self.session_links.get(&id).map(|link| link.ticket());
         let project = ticket.map(|ticket| ticket.project_id.clone()).or_else(|| {
             self.project_links
                 .get(&id)
                 .map(|(project, _)| project.clone())
         });
-        (ticket.map(|ticket| ticket.id.clone()), project)
+        let stage = self.session_links.get(&id).and_then(|link| {
+            link.here()
+                .and_then(|index| link.ticket().entries.get(index))
+                .map(|entry| entry.stage_number)
+        });
+        (ticket.map(|ticket| ticket.id.clone()), project, stage)
     }
 
     pub(super) fn refresh_composer_contexts(&self, cx: &mut Context<Self>) {
         for (id, entry) in &self.composers {
-            let (ticket, project) = self.response_context(*id);
-            entry
-                .view
-                .update(cx, |composer, _| composer.set_response_context(ticket, project));
+            let (ticket, project, stage) = self.response_context(*id);
+            entry.view.update(cx, |composer, cx| {
+                composer.set_response_context(ticket, project, stage, cx)
+            });
         }
     }
 
@@ -137,12 +142,13 @@ impl ChatPage {
         let model_menu: AnyView = self.model_menu.clone().into();
         let agent_menu: AnyView = self.agent_menu.clone().into();
         let workshop_domains = self.workshop_domains.clone();
-        let (ticket, project) = self.response_context(id);
+        let (ticket, project, stage) = self.response_context(id);
         let restoring_agent = self
             .pending_session_agent
             .as_ref()
             .is_some_and(|(session, _)| *session == id);
         let restored_generation = self.restored_session_agents.get(&id).copied();
+        let page = cx.weak_entity();
         let view = cx.new(|cx| {
             let mut composer = Composer::new(id, bridge, runtime, commands, settings, window, cx);
             if restoring_agent {
@@ -151,7 +157,17 @@ impl ChatPage {
                 composer.admit_agent_generation(generation, cx);
             }
             composer.set_domains(workshop_domains, cx);
-            composer.set_response_context(ticket, project);
+            composer.set_response_context(ticket, project, stage, cx);
+            composer.set_recall_reader(move |cx| {
+                page.upgrade()
+                    .and_then(|page| {
+                        page.read(cx)
+                            .transcripts
+                            .get(&id)
+                            .map(TranscriptProjection::recall_history)
+                    })
+                    .unwrap_or_default()
+            });
             composer.set_leading(vec![agent_menu, model_menu]);
             composer
         });

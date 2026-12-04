@@ -83,6 +83,7 @@ export struct ChatViewModel {
     model: string,
     picker-items: [ChatChoice],
     picker-status: LoadStatus,
+    picker-files-truncated: bool,
     turn-running: bool,
     reconnect-visible: bool,
     send-enabled: bool,
@@ -222,11 +223,11 @@ export component ChatView inherits Rectangle {
     private property <string> session-id: root.model.session-id;
     changed session-id => { session-menu.close(); root.composer-menu-open = false; root.slash-open = false; root.rename-open = false; root.remove-open = false; root.save-turn-id = ""; root.save-name = ""; root.picker = ChatPickerKind.none; }
     background: MobileTheme.canvas;
-    function select-tab(index: int) { root.composer-menu-open = false; root.slash-open = false; root.current-tab = index; root.tab-changed(index); }
+    function select-tab(index: int) { root.composer-menu-open = false; root.slash-open = false; root.select-picker(ChatPickerKind.none); root.current-tab = index; root.tab-changed(index); }
     function select-picker(kind: ChatPickerKind) {
         root.picker = kind;
         root.search = "";
-        if kind != ChatPickerKind.none { root.picker-opened(kind); }
+        root.picker-opened(kind);
     }
     function open-picker(kind: ChatPickerKind) {
         root.slash-open = false;
@@ -239,7 +240,7 @@ export component ChatView inherits Rectangle {
         let kind = slash != "" ? ChatPickerKind.command : ChatPickerKind.mention;
         let token = slash != "" ? slash : root.mention-query(text, caret);
         if token == "" {
-            if root.slash-open { root.composer-menu-open = false; root.slash-open = false; }
+            if root.slash-open { root.composer-menu-open = false; root.slash-open = false; root.select-picker(ChatPickerKind.none); }
         } else if (kind == ChatPickerKind.command && root.model.command-enabled) || (kind == ChatPickerKind.mention && root.model.send-enabled) {
             if !root.slash-open || root.picker != kind { root.select-picker(kind); }
             root.slash-open = true;
@@ -397,7 +398,7 @@ export component ChatView inherits Rectangle {
                         if turn.id == "": Rectangle {
                             height: 1px;
                         }
-                        if turn.id != "" && (turn.kind == ChatTurnKind.agent || turn.text != "" || turn.activity != "" || turn.status != ""): TranscriptRow {
+                        if turn.id != "" && (turn.kind == ChatTurnKind.agent || turn.text != "" || turn.segments.length > 0 || turn.status != ""): TranscriptRow {
                             turn: turn;
                             thinking-preference: root.model.thinking-preference;
                             tool-preference: root.model.tool-preference;
@@ -759,7 +760,7 @@ export component ChatView inherits Rectangle {
     }
 
     if root.composer-menu-open && !root.slash-open: TouchArea {
-        clicked => { root.composer-menu-open = false; }
+        clicked => { root.composer-menu-open = false; root.select-picker(ChatPickerKind.none); }
     }
 
     // Keep the flyup in the keyboard-resized Chat view, rather than in a separate popup.
@@ -835,6 +836,11 @@ export component ChatView inherits Rectangle {
                 if root.picker != ChatPickerKind.none && root.model.picker-status == LoadStatus.populated && root.model.picker-items.length == 0: EmptyLine {
                     message: MobileLabels.chat-picker-empty;
                 }
+                if root.picker == ChatPickerKind.mention && root.model.picker-files-truncated: UText {
+                    text: MobileLabels.chat-picker-files-truncated;
+                    color: MobileTheme.muted;
+                    wrap: word-wrap;
+                }
                 for item in (root.picker == ChatPickerKind.none ? [] : root.model.picker-items): UInteractiveBase {
                     height: composer-menu.option-height;
                     enabled: item.enabled;
@@ -854,13 +860,14 @@ export component ChatView inherits Rectangle {
                         if root.picker == ChatPickerKind.command { root.draft = item.draft; }
                         else if root.picker == ChatPickerKind.effort { root.config-selected(item.option-id, item.id); }
                         else if root.picker != ChatPickerKind.mention { root.picker-selected(root.picker, item.id); }
+                        root.select-picker(ChatPickerKind.none);
                     }
 
                     VerticalLayout {
                         alignment: center;
 
                         UText {
-                            text: item.label;
+                            text: item.kind == "" ? item.label : item.kind + " · " + item.label;
                             overflow: elide;
                         }
 

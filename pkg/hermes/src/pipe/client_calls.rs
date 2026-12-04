@@ -8,12 +8,15 @@ use std::time::Duration;
 use aves::auth::{AuthSudoService, MachineIssuerId, PairingOwner};
 use aves::bus::BusRpcContext;
 use aves::machine::MachinePeerServices;
+use corv::DiscussSessionId;
+use hades::ticket::TicketId;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use uuid::Uuid;
 
 use crate::errors::{CallError, PipeError};
 
 use super::client_feeds::{ConnectionPhase, Following, HostSelection, ProvenPipe};
+use super::host_calls::ChatWorkspaceFiles;
 use super::transport::{ApplicationFrame, PipeBridge};
 use super::types::{Call, CallReply, CallRequest, CallResult, CallSuccess, FeedMessage, NotificationSignal};
 
@@ -44,6 +47,28 @@ pub struct PipeClient {
 }
 
 impl PipeClient {
+    /// List the selected conversation's host-local workspace files.
+    pub async fn list_chat_files(
+        &self,
+        session: DiscussSessionId,
+        project_id: Option<String>,
+        ticket_id: Option<TicketId>,
+        stage: Option<u32>,
+    ) -> Result<ChatWorkspaceFiles, CallError> {
+        match self
+            .request(Call::ListChatFiles {
+                session,
+                project_id,
+                ticket_id,
+                stage,
+            })
+            .await?
+        {
+            CallSuccess::ChatFiles { files } => Ok(files),
+            _ => Err(CallError::Host),
+        }
+    }
+
     /// Construct a client using the existing machine pipe.
     pub fn new(
         state: HostSelection,

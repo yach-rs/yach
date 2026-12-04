@@ -29,6 +29,7 @@ pub(crate) const BUILD_STDERR: &str = "stderr";
 pub(crate) const BUILD_LOG_EMPTY: &str = "Nothing written.";
 pub(crate) const BUILD_LOGS_UNAVAILABLE: &str = "Logs are no longer available.";
 pub(crate) const BUILD_LOG_WATCH_FAILED: &str = "Live log monitoring is unavailable.";
+pub(crate) const BUILD_STICK_TO_BOTTOM: &str = "Stick to bottom";
 pub(crate) const BUILD_SEPARATOR: &str = " · ";
 pub(crate) fn build_exit(code: i32) -> String {
     format!("exit {code}")
@@ -163,6 +164,17 @@ pub(crate) const MESSAGE_INPUT: &str = "Message input";
 pub(crate) const MENTION_PICKER: &str = "Choose a message recipient";
 pub(crate) const MENTION_SEARCH_HINT: &str = "Type a recipient name";
 pub(crate) const MENTION_NO_MATCHES: &str = "No matching recipients";
+pub(crate) const MENTION_WORKBOOK_DETAIL: &str = "Whole workbook";
+pub(crate) const MENTION_FILES_TRUNCATED: &str = "Listing stopped early. Up to the first 1,000 files from inspected entries are shown; remaining entries were not considered.";
+/// Accessible label for a file mention.
+pub(crate) fn mention_file_accessible(name: &str) -> String {
+    format!("File: {name}")
+}
+
+/// Accessible label for a workbook mention.
+pub(crate) fn mention_workbook_accessible(name: &str) -> String {
+    format!("Workbook: {name}")
+}
 pub(crate) const PROJECT_SONYA_SENDER: &str = "Project Sonya";
 pub(crate) fn ticket_message_sender(agent: &str, ticket: &str) -> String {
     format!("{agent} · {ticket}")
@@ -290,6 +302,10 @@ pub(crate) const REQUEST_FIELD_MINIMUM: &str = "Minimum: ";
 pub(crate) const REQUEST_FIELD_MAXIMUM: &str = "Maximum: ";
 pub(crate) const REQUEST_VALUE_OUT_OF_RANGE: &str = "Value is outside the requested range.";
 pub(crate) const IMAGE_ALT: &str = "Image";
+/// Identify an attached image by its stable number.
+pub(crate) fn image_number(number: u64) -> String {
+    format!("Image {number}")
+}
 pub(crate) const IMAGE_DECODE_OUTPUT_LIMIT: &str = "Decoded image exceeds the supported size.";
 pub(crate) const INVALID_IMAGE_DATA: &str = "Image data is invalid or unavailable.";
 pub(crate) const DISPATCH_PENDING: &str = "Sending message…";
@@ -334,6 +350,24 @@ pub(crate) const HIDE_SUBAGENTS: &str = "Hide subagents";
 pub(crate) const SHOW_SUBAGENTS: &str = "Show subagents";
 pub(crate) const HIDE_THINKING: &str = "Hide thinking";
 pub(crate) const SHOW_THINKING: &str = "Show thinking";
+/// Summarize the thoughts and tool calls in an activity group.
+pub(crate) fn activity_summary(thoughts: usize, tools: usize) -> String {
+    let thought = match thoughts {
+        0 => None,
+        1 => Some("1 thought".to_owned()),
+        count => Some(format!("{count} thoughts")),
+    };
+    let tool = match tools {
+        0 => None,
+        1 => Some("1 tool".to_owned()),
+        count => Some(format!("{count} tools")),
+    };
+    match (thought, tool) {
+        (Some(thought), Some(tool)) => format!("{thought} · {tool}"),
+        (Some(text), None) | (None, Some(text)) => text,
+        (None, None) => String::new(),
+    }
+}
 pub(crate) const UNKNOWN_TOOL_TITLE: &str = "Tool call";
 /// Longest delegation description shown on a subagent row before it is cut with an ellipsis.
 const SUBAGENT_ROW_DESCRIPTION_LIMIT: usize = 120;
@@ -723,6 +757,15 @@ pub(crate) fn problem_seen(count: u32, last_at_ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_summary_omits_zero_counts_and_pluralizes() {
+        assert_eq!(activity_summary(2, 5), "2 thoughts · 5 tools");
+        assert_eq!(activity_summary(0, 5), "5 tools");
+        assert_eq!(activity_summary(1, 0), "1 thought");
+        assert_eq!(activity_summary(1, 1), "1 thought · 1 tool");
+        assert_eq!(activity_summary(0, 0), "");
+    }
 
     fn at(day: u32, hour: u32, minute: u32) -> DateTime<Local> {
         Local

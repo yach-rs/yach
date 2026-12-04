@@ -13,16 +13,105 @@ use hades::app::ProfileRoots;
 use hades::gate::{CastUserVoteInput, GateSudoService, OverrideGateInput, VoteDecision};
 use hades::project::{
     ApproveWorkspaceSetupCommandInput, ProjectError, ProjectSudoService, ReadLandedFileInput, ReadWorkLocationInput,
-    read_repository_text,
+    SonyaScope, list_workspace_files, read_repository_text,
 };
 use hades::reviews::{CreateReviewAsUserInput, ReviewSudoService};
 use hades::ticket::{
-    ApproveStageInput, ArchiveTicketInput, CancelBuildRunInput, CancelTicketInput, ListBuildRunsInput,
-    ReadBuildRunInput, RunBuildAsUserInput, TicketId, TicketSudoService,
+    ApproveStageInput, ArchiveTicketInput, CancelBuildRunInput, CancelTicketInput, GetRecordedSessionRootInput,
+    ListBuildRunsInput, ReadBuildRunInput, RunBuildAsUserInput, TicketId, TicketSudoService,
 };
 
 use super::types::{BlameSource, Call, CallReply, CallRequest, CallResult, CallSuccess};
 use crate::{DiscussBridge, Store};
+
+/// A session's confined workspace files, or an empty list when authority cannot be established.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct ChatWorkspaceFiles {
+    pub paths: Vec<PathBuf>,
+    pub truncated: bool,
+}
+
+fn hints_match(
+    project: &str,
+    ticket: Option<&TicketId>,
+    stage: Option<u32>,
+    project_hint: Option<&str>,
+    ticket_hint: Option<&TicketId>,
+    stage_hint: Option<u32>,
+) -> bool {
+    !project_hint.is_some_and(|hint| hint != project)
+        && !ticket_hint.is_some_and(|hint| Some(hint) != ticket)
+        && !stage_hint.is_some_and(|hint| Some(hint) != stage)
+}
+
+async fn walk_chat_root(root: PathBuf) -> ChatWorkspaceFiles {
+    tokio::task::spawn_blocking(move || list_workspace_files(&root, Path::new("")))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map(|files| ChatWorkspaceFiles {
+            paths: files.paths,
+            truncated: files.truncated,
+        })
+        .unwrap_or_default()
+}
+
+/// Lists only the recorded local root; scope hints never grant access.
+pub async fn list_chat_workspace_files(
+    ticket: &dyn TicketSudoService,
+    store: &Store,
+    session: DiscussSessionId,
+    project_hint: Option<&str>,
+    ticket_hint: Option<&TicketId>,
+    stage_hint: Option<u32>,
+) -> ChatWorkspaceFiles {
+    let Ok(record) = ticket
+        .get_recorded_session_root(GetRecordedSessionRootInput { session_id: session })
+        .await
+    else {
+        return ChatWorkspaceFiles::default();
+    };
+    let Some(root) = record.execution_root else {
+        return ChatWorkspaceFiles::default();
+    };
+    if project_hint.is_some() || ticket_hint.is_some() || stage_hint.is_some() {
+        let mut association = None;
+        if let (Some(ticket_id), Some(stage_number)) = (record.ticket_id, record.stage_number) {
+            let Ok(detail) = store.ticket_detail(&ticket_id).await else {
+                return ChatWorkspaceFiles::default();
+            };
+            association = Some((
+                Some(ticket_id),
+                Some(stage_number),
+                detail.view.ticket.project_id.0.clone(),
+            ));
+        }
+        if association.is_none()
+            && let Ok(scopes) = crate::shared::scopes().ask(store).await
+            && let Some(scope) = scopes
+                .sessions
+                .iter()
+                .find(|scope| scope.session_id == session)
+            && let SonyaScope::Project { project_id } = &scope.scope
+        {
+            association = Some((None, None, project_id.0.clone()));
+        }
+        let Some((actual_ticket, actual_stage, actual_project)) = association else {
+            return ChatWorkspaceFiles::default();
+        };
+        if !hints_match(
+            &actual_project,
+            actual_ticket.as_ref(),
+            actual_stage,
+            project_hint,
+            ticket_hint,
+            stage_hint,
+        ) {
+            return ChatWorkspaceFiles::default();
+        }
+    }
+    walk_chat_root(root).await
+}
 
 /// The host's end of the pipe: the running services its calls and feeds use.
 #[derive(Clone)]
@@ -167,6 +256,23 @@ impl PipeHost {
     async fn call(&self, call: Call) -> Result<CallSuccess, Failed> {
         let (ticket, bridge) = (&self.ticket, &self.bridge);
         Ok(match call {
+            Call::ListChatFiles {
+                session,
+                project_id,
+                ticket_id,
+                stage,
+            } => {
+                let files = list_chat_workspace_files(
+                    ticket.as_ref(),
+                    &self.store,
+                    session,
+                    project_id.as_deref(),
+                    ticket_id.as_ref(),
+                    stage,
+                )
+                .await;
+                CallSuccess::ChatFiles { files }
+            }
             Call::ReadChatFile {
                 project_id,
                 ticket_id,
@@ -341,5 +447,79 @@ impl PipeHost {
             }
             Call::Blame { source, relative_path } => self.blame(source, relative_path).await?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{hints_match, walk_chat_root};
+    use hades::ticket::TicketId;
+    use std::fmt::Write as _;
+
+    #[test]
+    fn mismatched_hints_never_authorize_another_association() {
+        let ticket = TicketId("ticket".into());
+        let other = TicketId("other".into());
+        assert!(hints_match(
+            "project",
+            Some(&ticket),
+            Some(2),
+            Some("project"),
+            Some(&ticket),
+            Some(2)
+        ));
+        assert!(hints_match(
+            "project",
+            Some(&ticket),
+            Some(2),
+            Some("project"),
+            None,
+            None
+        ));
+        assert!(hints_match("project", Some(&ticket), Some(2), None, None, Some(2)));
+        assert!(hints_match(
+            "project",
+            Some(&ticket),
+            Some(2),
+            None,
+            Some(&ticket),
+            None
+        ));
+        assert!(!hints_match(
+            "project",
+            Some(&ticket),
+            Some(2),
+            Some("other"),
+            None,
+            None
+        ));
+        assert!(!hints_match(
+            "project",
+            Some(&ticket),
+            Some(2),
+            None,
+            Some(&other),
+            None
+        ));
+        assert!(!hints_match("project", Some(&ticket), Some(2), None, None, Some(3)));
+        assert!(!hints_match("project", None, None, None, Some(&ticket), None));
+    }
+
+    #[tokio::test]
+    async fn absent_root_is_empty_and_truncation_is_preserved() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let missing = walk_chat_root(dir.join("missing")).await;
+        assert!(missing.paths.is_empty());
+        assert!(!missing.truncated);
+        for index in 0..1001 {
+            let mut name = String::new();
+            write!(&mut name, "{index:04}").unwrap();
+            std::fs::write(dir.join(name), b"").unwrap();
+        }
+        let files = walk_chat_root(dir.clone()).await;
+        assert_eq!(files.paths.len(), 1000);
+        assert!(files.truncated);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

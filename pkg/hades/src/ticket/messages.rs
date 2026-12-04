@@ -348,6 +348,10 @@ pub enum TicketRequestPayload {
     #[privileged(reason = "Ticket session reconnect uses its recorded execution directory")]
     #[serde(skip)]
     GetInteractiveSessionRoot { session_id: DiscussSessionId },
+    /// Read only a positively recorded session workspace, without creating a fallback.
+    #[privileged(reason = "The user may list files in a recorded session workspace")]
+    #[serde(skip)]
+    GetRecordedSessionRoot { session_id: DiscussSessionId },
 }
 
 #[expect(
@@ -502,6 +506,11 @@ mod responses {
         InteractiveSessionRootFound {
             execution_root: Option<PathBuf>,
         },
+        RecordedSessionRootFound {
+            execution_root: Option<PathBuf>,
+            ticket_id: Option<TicketId>,
+            stage_number: Option<u32>,
+        },
     }
 }
 
@@ -512,14 +521,15 @@ pub use responses::{
     InteractiveSessionRootFoundOutput, InteractiveSessionStartedOutput, InteractiveSessionTickedOutput,
     JoinOutcomeFoundOutput, JoinOutcomeRecordedOutput, JustDoItCreatedOutput, JustDoItStageCheckedOutput,
     LandingCapturedOutput, MergeBackRerunOutput, MergeBackSessionResolvedOutput, MessagingApprovalRequestedOutput,
-    MyWorkFoundOutput, ProjectTicketIdsListedOutput, PublicationContextReadOutput, RemoteBuildAuthorizedOutput,
-    ReviewRetriedOutput, RunningBuildsListedOutput, SequencesReconciledOutput, SessionDriverFoundOutput,
-    SessionHandedOverOutput, SessionStageResolvedOutput, SessionTakenBackOutput, SessionTicketStateReadOutput,
-    StageApprovedOutput, StageBaseRefreshedOutput, StageLaunchedOutput, StagePlacementSetOutput, StageRenamedOutput,
-    TakeoffOverrideSetOutput, TicketArchiveRequestedOutput, TicketCancellationRequestedOutput, TicketCreatedOutput,
-    TicketDetailFoundOutput, TicketFoundOutput, TicketRecordFoundOutput, TicketRenamedOutput, TicketResponse,
-    TicketSessionsListedOutput, TicketTagAddedOutput, TicketValueUpsertedOutput, TicketValuesCapturedOutput,
-    TicketViewsListedOutput, TicketsListedOutput, UpcomingStagesSetOutput,
+    MyWorkFoundOutput, ProjectTicketIdsListedOutput, PublicationContextReadOutput, RecordedSessionRootFoundOutput,
+    RemoteBuildAuthorizedOutput, ReviewRetriedOutput, RunningBuildsListedOutput, SequencesReconciledOutput,
+    SessionDriverFoundOutput, SessionHandedOverOutput, SessionStageResolvedOutput, SessionTakenBackOutput,
+    SessionTicketStateReadOutput, StageApprovedOutput, StageBaseRefreshedOutput, StageLaunchedOutput,
+    StagePlacementSetOutput, StageRenamedOutput, TakeoffOverrideSetOutput, TicketArchiveRequestedOutput,
+    TicketCancellationRequestedOutput, TicketCreatedOutput, TicketDetailFoundOutput, TicketFoundOutput,
+    TicketRecordFoundOutput, TicketRenamedOutput, TicketResponse, TicketSessionsListedOutput, TicketTagAddedOutput,
+    TicketValueUpsertedOutput, TicketValuesCapturedOutput, TicketViewsListedOutput, TicketsListedOutput,
+    UpcomingStagesSetOutput,
 };
 
 /// Changes to ticket records.

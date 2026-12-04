@@ -5,12 +5,17 @@ use gpui::{
     ScrollHandle, Subscription, Window, div, prelude::*, px,
 };
 use gpui_kit::component::{ActiveTheme as _, Selectable, Sizable as _, input::TextareaState, popover::Popover};
-use hermes::{MessageRecipient, MessageRecipientAddress, Store};
+use hermes::{
+    ChatWorkspaceFiles, MessageRecipient, MessageRecipientAddress, Store, WorkbookCandidate, file_reference_token,
+    list_chat_workspace_files, shared, workbook_candidates, workbook_reference_token,
+};
 
 use super::Composer;
+use crate::application::shell::services::DomainServices;
 use crate::chat::transcript::LUCIDE_BOT_SVG;
 use crate::components::Icon;
 use crate::components::project_store::ProjectStore;
+use crate::components::task_workbooks::{stored_bundle, stored_workbooks};
 use crate::labels::chat as labels;
 
 mod matching;
@@ -43,6 +48,11 @@ pub(super) struct MentionPicker {
     selected: usize,
     recipients: Vec<MessageRecipient>,
     store: Option<Store>,
+    pub(super) domains: Option<DomainServices>,
+    files: ChatWorkspaceFiles,
+    workbooks: Vec<WorkbookCandidate>,
+    open_anchor: Option<usize>,
+    generation: u64,
     scroll: ScrollHandle,
     _input_watch: Subscription,
     _sessions_watch: Option<Subscription>,
@@ -61,6 +71,7 @@ impl MentionPicker {
                 composer.mentions.dismissed = None;
                 composer.mentions.selected = 0;
             }
+            composer.sync_mention_open(cx);
             cx.notify();
         });
         let sessions_watch = ProjectStore::watch_sessions(cx, |composer: &mut Composer, cx| {
@@ -72,9 +83,63 @@ impl MentionPicker {
             selected: 0,
             recipients: Vec::new(),
             store: None,
+            domains: None,
+            files: ChatWorkspaceFiles::default(),
+            workbooks: Vec::new(),
+            open_anchor: None,
+            generation: 0,
             scroll: ScrollHandle::new(),
             _input_watch: input_watch,
             _sessions_watch: sessions_watch,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum MentionRow {
+    Recipient(MessageRecipient),
+    File { name: String, path: String },
+    Workbook(WorkbookCandidate),
+}
+
+#[cfg(test)]
+impl PartialEq<MessageRecipient> for MentionRow {
+    fn eq(&self, other: &MessageRecipient) -> bool {
+        matches!(self, Self::Recipient(value) if value == other)
+    }
+}
+
+impl MentionRow {
+    fn label(&self) -> &str {
+        match self {
+            Self::Recipient(r) => &r.label,
+            Self::File { name, .. } => name,
+            Self::Workbook(w) => &w.name,
+        }
+    }
+    fn detail(&self) -> Option<&str> {
+        match self {
+            Self::Recipient(_) => None,
+            Self::File { path, .. } => Some(path),
+            Self::Workbook(w) => Some(if w.description.is_empty() {
+                labels::MENTION_WORKBOOK_DETAIL
+            } else {
+                &w.description
+            }),
+        }
+    }
+    fn accessible_label(&self) -> String {
+        match self {
+            Self::Recipient(r) => r.label.clone(),
+            Self::File { name, .. } => labels::mention_file_accessible(name),
+            Self::Workbook(w) => labels::mention_workbook_accessible(&w.name),
+        }
+    }
+    fn token(&self) -> String {
+        match self {
+            Self::Recipient(r) => recipient_token(r),
+            Self::File { name, path } => file_reference_token(name, path),
+            Self::Workbook(w) => workbook_reference_token(&w.name, w.id),
         }
     }
 }
@@ -97,8 +162,19 @@ pub(super) fn picker_key(open: bool, key: &str) -> PickerKey {
 }
 
 impl Composer {
-    fn mention_matches(&self, cx: &Context<Self>) -> Option<(String, Vec<MessageRecipient>)> {
-        if self.commands_open || self.read_only || self.mentions.recipients.is_empty() {
+    pub(super) fn reset_mention_open(&mut self, cx: &mut Context<Self>) {
+        self.mentions.open_anchor = None;
+        self.mentions.generation = self.mentions.generation.wrapping_add(1);
+        self.mentions.files = ChatWorkspaceFiles::default();
+        self.mentions.workbooks.clear();
+        self.sync_mention_open(cx);
+    }
+
+    fn mention_matches(&self, cx: &Context<Self>) -> Option<(String, Vec<MentionRow>)> {
+        if self.commands_open
+            || self.read_only
+            || (self.mentions.domains.is_none() && self.mentions.recipients.is_empty())
+        {
             return None;
         }
         let input = self.input.read(cx);
@@ -113,12 +189,112 @@ impl Composer {
             return None;
         }
         let (_, query) = mention_query(&draft, caret)?;
-        let recipients = &self.mentions.recipients;
-        let rows = matching_recipients(recipients, &query)
-            .into_iter()
-            .map(|i| recipients[i].clone())
+        let mut all: Vec<_> = self
+            .mentions
+            .recipients
+            .iter()
+            .cloned()
+            .map(MentionRow::Recipient)
             .collect();
+        all.extend(file_rows(&self.mentions.files));
+        all.extend(
+            self.mentions
+                .workbooks
+                .iter()
+                .cloned()
+                .map(MentionRow::Workbook),
+        );
+        let rows = matching_rows(&all, &query);
         Some((query, rows))
+    }
+
+    fn sync_mention_open(&mut self, cx: &mut Context<Self>) {
+        let input = self.input.read(cx);
+        let anchor = if self.commands_open
+            || self.read_only
+            || self
+                .mentions
+                .dismissed
+                .as_ref()
+                .is_some_and(|(text, caret)| text.as_str() == input.value().as_ref() && *caret == input.cursor())
+        {
+            None
+        } else {
+            mention_query(input.value().as_ref(), input.cursor()).map(|(range, _)| range.start)
+        };
+        if anchor == self.mentions.open_anchor {
+            return;
+        }
+        self.mentions.generation = self.mentions.generation.wrapping_add(1);
+        self.mentions.open_anchor = anchor;
+        self.mentions.files = ChatWorkspaceFiles::default();
+        self.mentions.workbooks.clear();
+        let (Some(_), Some(domains)) = (anchor, self.mentions.domains.clone()) else {
+            return;
+        };
+        let generation = self.mentions.generation;
+        let session = self.session_id;
+        let ticket = self.ticket_id.clone();
+        let project = self.project_id.clone();
+        let stage = self.stage_number;
+        let runtime = domains.runtime.clone();
+        let task = runtime.spawn(async move {
+            let files = list_chat_workspace_files(
+                domains.ticket.as_ref(),
+                &domains.store,
+                session,
+                project.as_ref().map(|p| p.0.as_str()),
+                ticket.as_ref(),
+                stage,
+            )
+            .await;
+            let books =
+                if let (Some(ticket_id), Some(project), Some(stage)) = (ticket.as_ref(), project.as_ref(), stage) {
+                    let (bundle, workbooks, tasks) = tokio::join!(
+                        stored_bundle(&domains.store, ticket_id),
+                        stored_workbooks(&domains.store, &project.0),
+                        shared::stage_tasks(ticket_id, stage).ask(&domains.store)
+                    );
+                    let tickets = domains
+                        .store
+                        .tickets()
+                        .and_then(Result::ok)
+                        .unwrap_or_default();
+                    let ticket = tickets
+                        .iter()
+                        .find(|item| item.view.ticket.id == *ticket_id)
+                        .map(|item| &item.view.ticket);
+                    workbook_candidates(
+                        ticket,
+                        stage,
+                        bundle.as_ref(),
+                        tasks.as_ref().ok().map(|t| &t.tasks),
+                        &workbooks.unwrap_or_default(),
+                    )
+                } else {
+                    Vec::new()
+                };
+            (files, books)
+        });
+        cx.spawn(async move |weak, cx| {
+            let Ok((files, books)) = task.await else { return };
+            let _ = weak.update(cx, |this, cx| {
+                if !load_is_current(
+                    this.session_id,
+                    this.mentions.generation,
+                    this.mentions.open_anchor,
+                    session,
+                    generation,
+                    anchor,
+                ) {
+                    return;
+                }
+                this.mentions.files = files;
+                this.mentions.workbooks = books;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn set_mention_store(&mut self, store: Option<Store>) {
@@ -143,6 +319,7 @@ impl Composer {
     pub(super) fn dismiss_mentions(&mut self, cx: &mut Context<Self>) {
         let input = self.input.read(cx);
         self.mentions.dismissed = Some((input.value().to_string(), input.cursor()));
+        self.sync_mention_open(cx);
     }
 
     pub(super) fn mention_is_open(&self, cx: &Context<Self>) -> bool {
@@ -177,14 +354,14 @@ impl Composer {
         }
     }
 
-    fn apply_mention(&mut self, recipient: &MessageRecipient, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_mention(&mut self, recipient: &MentionRow, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.input.read(cx);
         let draft = input.value().to_string();
         let caret = input.cursor();
         let Some((range, _)) = mention_query(&draft, caret) else {
             return;
         };
-        let Some((result, end)) = insert_mention(&draft, caret, recipient) else {
+        let Some((result, end)) = insert_mention(&draft, caret, &recipient.token()) else {
             return;
         };
         let text = result[range.start..end].to_owned();
@@ -193,6 +370,7 @@ impl Composer {
             state.replace(text, window, cx);
         });
         self.mentions.dismissed = Some((result, end));
+        self.sync_mention_open(cx);
         self.mentions.selected = 0;
         window.focus(&self.input.read(cx).focus_handle(cx), cx);
         cx.notify();
@@ -210,6 +388,7 @@ impl Composer {
         let closed = weak.clone();
         let selected = self.mentions.selected.min(rows.len().saturating_sub(1));
         let scroll = self.mentions.scroll.clone();
+        let truncated = self.mentions.files.truncated;
         let popover = Popover::new("chat-mention-picker")
             .anchor(Anchor::BottomLeft)
             .open(true)
@@ -250,6 +429,15 @@ impl Composer {
                             .child(hint),
                     );
                 }
+                if truncated {
+                    list = list.child(
+                        div()
+                            .px_3()
+                            .py_1()
+                            .text_color(theme.muted_foreground)
+                            .child(labels::MENTION_FILES_TRUNCATED),
+                    );
+                }
                 for (index, recipient) in rows.iter().enumerate() {
                     let recipient = recipient.clone();
                     let click = weak.clone();
@@ -263,19 +451,35 @@ impl Composer {
                             .min_w_0()
                             .px_3()
                             .py_1()
-                            .aria_label(recipient.label.clone())
+                            .aria_label(recipient.accessible_label())
                             .cursor_pointer()
                             .when(index == selected, |row| row.bg(selected_bg))
                             .hover(move |row| row.bg(selected_bg))
                             .child(
                                 div().flex_none().child(
-                                    Icon::default()
-                                        .data(LUCIDE_BOT_SVG)
-                                        .with_size(px(12.0))
-                                        .text_color(theme.muted_foreground),
+                                    (match &recipient {
+                                        MentionRow::Recipient(_) => Icon::default().data(LUCIDE_BOT_SVG),
+                                        MentionRow::File { .. } => Icon::new(gpui_kit::component::IconName::File),
+                                        MentionRow::Workbook(_) => Icon::new(gpui_kit::component::IconName::BookOpen),
+                                    })
+                                    .with_size(px(12.0))
+                                    .text_color(theme.muted_foreground),
                                 ),
                             )
-                            .child(div().flex_1().min_w_0().truncate().child(recipient.label))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().truncate().child(recipient.label().to_owned()))
+                                    .children(recipient.detail().filter(|s| !s.is_empty()).map(|detail| {
+                                        div()
+                                            .truncate()
+                                            .text_color(theme.muted_foreground)
+                                            .child(detail.to_owned())
+                                    })),
+                            )
                             .on_click(move |_, window, cx| {
                                 let _ = click.update(cx, |this, cx| this.choose_mention_row(index, window, cx));
                             }),
@@ -294,11 +498,49 @@ impl Composer {
     }
 }
 
+fn load_is_current(
+    current_session: corv::DiscussSessionId,
+    current_generation: u64,
+    current_anchor: Option<usize>,
+    session: corv::DiscussSessionId,
+    generation: u64,
+    anchor: Option<usize>,
+) -> bool {
+    anchor.is_some() && current_session == session && current_generation == generation && current_anchor == anchor
+}
+
+fn matching_rows(rows: &[MentionRow], query: &str) -> Vec<MentionRow> {
+    rank_matches(rows, query, |row| {
+        let mut keys = vec![row.label().to_owned()];
+        if let MentionRow::File { path, .. } = row {
+            keys.push(path.clone());
+        }
+        keys
+    })
+    .into_iter()
+    .map(|index| rows[index].clone())
+    .collect()
+}
+
+fn file_rows(files: &ChatWorkspaceFiles) -> Vec<MentionRow> {
+    files
+        .paths
+        .iter()
+        .filter_map(|path| {
+            Some(MentionRow::File {
+                name: path.file_name()?.to_str()?.to_owned(),
+                path: path.to_str()?.to_owned(),
+            })
+        })
+        .collect()
+}
+
 fn replace_recipients(current: &mut Vec<MessageRecipient>, selected: &mut usize, next: Vec<MessageRecipient>) {
     *current = next;
     *selected = (*selected).min(current.len().saturating_sub(1));
 }
 
+#[cfg(test)]
 pub(super) fn matching_recipients(recipients: &[MessageRecipient], query: &str) -> Vec<usize> {
     if query.is_empty() {
         return Vec::new();
@@ -306,8 +548,7 @@ pub(super) fn matching_recipients(recipients: &[MessageRecipient], query: &str) 
     rank_matches(recipients, query, |recipient| vec![recipient.label.clone()])
 }
 
-pub(super) fn insert_mention(draft: &str, caret: usize, recipient: &MessageRecipient) -> Option<(String, usize)> {
-    let (range, _) = mention_query(draft, caret)?;
+fn recipient_token(recipient: &MessageRecipient) -> String {
     let mut mention = String::from("@");
     match &recipient.address {
         MessageRecipientAddress::ProjectSonya => mention.push_str("Sonya [destination=ProjectSonya]"),
@@ -318,9 +559,14 @@ pub(super) fn insert_mention(draft: &str, caret: usize, recipient: &MessageRecip
             mention.push(']');
         }
     }
+    mention
+}
+
+fn insert_mention(draft: &str, caret: usize, mention: &str) -> Option<(String, usize)> {
+    let (range, _) = mention_query(draft, caret)?;
     let caret = range.start + mention.len();
     let mut result = draft.to_owned();
-    result.replace_range(range, &mention);
+    result.replace_range(range, mention);
     Some((result, caret))
 }
 
@@ -330,6 +576,88 @@ mod tests {
     use corv::DiscussSessionId;
     use gpui::TestAppContext;
     use hermes::DiscussBridge;
+
+    #[test]
+    fn merged_rows_rank_and_references_insert_without_sending() {
+        let book = WorkbookCandidate {
+            id: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+            name: "Plan".into(),
+            description: "Notes".into(),
+        };
+        let sonya = MessageRecipient {
+            address: MessageRecipientAddress::ProjectSonya,
+            label: "Sonya".into(),
+            identifier: "ProjectSonya".into(),
+            busy: false,
+        };
+        let rows = vec![
+            MentionRow::Recipient(ticket()),
+            MentionRow::Recipient(sonya),
+            MentionRow::File {
+                name: "plan.rs".into(),
+                path: "src/plan.rs".into(),
+            },
+            MentionRow::Workbook(book),
+        ];
+        let matches = matching_rows(&rows, "plan");
+        assert_eq!(matches.len(), 2);
+        assert_eq!(
+            matches[0].token(),
+            "@Plan [workbookId=00000000-0000-4000-8000-000000000001]"
+        );
+        assert_eq!(
+            insert_mention("see @pl", 7, &matches[1].token()).unwrap().0,
+            "see @plan.rs [path=src/plan.rs]"
+        );
+        assert_eq!(matching_rows(&rows, "src/").len(), 1);
+        assert_eq!(matching_rows(&rows, ""), rows);
+    }
+
+    #[test]
+    fn reference_rows_expose_kind_and_workbook_fallback() {
+        let file = MentionRow::File {
+            name: "a.rs".into(),
+            path: "src/a.rs".into(),
+        };
+        let book = MentionRow::Workbook(WorkbookCandidate {
+            id: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+            name: "Plan".into(),
+            description: String::new(),
+        });
+        assert_eq!(file.accessible_label(), "File: a.rs");
+        assert_eq!(book.accessible_label(), "Workbook: Plan");
+        assert_eq!(book.detail(), Some("Whole workbook"));
+        assert_eq!(MentionRow::Recipient(ticket()).accessible_label(), "PRD 1028");
+    }
+
+    #[test]
+    fn closed_or_reopened_picker_rejects_stale_loads() {
+        let session = DiscussSessionId::new();
+        assert!(load_is_current(session, 4, Some(2), session, 4, Some(2)));
+        assert!(!load_is_current(session, 5, None, session, 4, Some(2)));
+        assert!(!load_is_current(session, 6, Some(2), session, 4, Some(2)));
+        assert!(!load_is_current(
+            DiscussSessionId::new(),
+            4,
+            Some(2),
+            session,
+            4,
+            Some(2)
+        ));
+    }
+
+    #[test]
+    fn absent_workspace_is_empty_and_partial_listing_remains_filterable() {
+        assert!(file_rows(&ChatWorkspaceFiles::default()).is_empty());
+        assert!(workbook_candidates(None, 1, None, None, &[]).is_empty());
+        let partial = ChatWorkspaceFiles {
+            paths: vec!["src/one.rs".into(), "src/two.rs".into()],
+            truncated: true,
+        };
+        let rows = file_rows(&partial);
+        assert!(partial.truncated);
+        assert_eq!(matching_rows(&rows, "two")[0].token(), "@two.rs [path=src/two.rs]");
+    }
 
     fn ticket() -> MessageRecipient {
         MessageRecipient {
@@ -349,7 +677,7 @@ mod tests {
 
     #[test]
     fn replaces_only_the_token_and_positions_the_caret() {
-        let (draft, caret) = insert_mention("ask @PRD now", 8, &ticket()).unwrap();
+        let (draft, caret) = insert_mention("ask @PRD now", 8, &recipient_token(&ticket())).unwrap();
         assert_eq!(draft, "ask @PRD 1028 [ticketId=ticket-1] now");
         assert_eq!(&draft[caret..], " now");
     }
@@ -363,7 +691,9 @@ mod tests {
             busy: false,
         };
         assert_eq!(
-            insert_mention("@so", 3, &recipient).unwrap().0,
+            insert_mention("@so", 3, &recipient_token(&recipient))
+                .unwrap()
+                .0,
             "@Sonya [destination=ProjectSonya]"
         );
     }
@@ -387,8 +717,8 @@ mod tests {
 
     #[test]
     fn insertion_requires_a_mention_at_the_caret() {
-        assert!(insert_mention("ask someone", 11, &ticket()).is_none());
-        assert!(insert_mention("ask @猫", 6, &ticket()).is_none());
+        assert!(insert_mention("ask someone", 11, &recipient_token(&ticket())).is_none());
+        assert!(insert_mention("ask @猫", 6, &recipient_token(&ticket())).is_none());
     }
 
     #[test]
@@ -419,7 +749,7 @@ mod tests {
             identifier: "ProjectSonya".into(),
             busy: false,
         };
-        let (draft, caret) = insert_mention("ask @so please", 7, &recipient).unwrap();
+        let (draft, caret) = insert_mention("ask @so please", 7, &recipient_token(&recipient)).unwrap();
         assert_eq!(draft, "ask @Sonya [destination=ProjectSonya] please");
         assert_eq!(&draft[caret..], " please");
     }
@@ -451,17 +781,22 @@ mod tests {
             assert!(!composer.mention_is_open(cx));
             composer.update_mention_recipients(vec![ticket()]);
             assert!(composer.mention_is_open(cx));
-            assert!(composer.mention_matches(cx).unwrap().1.is_empty());
+            assert_eq!(composer.mention_matches(cx).unwrap().1, vec![ticket()]);
         });
         visual.update(|window, cx| window.draw(cx).clear(cx));
         let window = visual.windows()[0];
         visual.dispatch_keystroke(window, gpui::Keystroke::parse("enter").unwrap());
         visual.run_until_parked();
         visual.update_window_entity(&composer, |composer, window, cx| {
-            assert_eq!(composer.input.read(cx).value().as_ref(), "ask @");
-            composer
-                .input
-                .update(cx, |input, cx| input.replace("pr", window, cx));
+            assert_eq!(
+                composer.input.read(cx).value().as_ref(),
+                "ask @PRD 1028 [ticketId=ticket-1]"
+            );
+            composer.input.update(cx, |input, cx| {
+                let len = input.value().len();
+                input.set_selected_range(0..len, cx);
+                input.replace("ask @pr", window, cx);
+            });
         });
         visual.run_until_parked();
         visual.update_window_entity(&composer, |composer, _, _| {

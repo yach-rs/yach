@@ -21,7 +21,7 @@ use crate::components::Button;
 use crate::components::marks::MarkState;
 use crate::components::project_store::ProjectStore;
 use crate::components::rail::{
-    RailDetail, RailRow, rail_code_box, rail_empty, rail_failure, rail_section, rail_switch,
+    PanelFollow, RailDetail, RailRow, rail_code_box, rail_empty, rail_failure, rail_section, rail_switch,
 };
 use crate::labels::chat as labels;
 
@@ -30,6 +30,14 @@ use crate::labels::chat as labels;
 enum LogTab {
     Stdout,
     Stderr,
+}
+
+fn default_log_tab(state: BuildRunState) -> LogTab {
+    if state == BuildRunState::Failed {
+        LogTab::Stderr
+    } else {
+        LogTab::Stdout
+    }
 }
 
 pub(super) struct BuildsRail {
@@ -51,6 +59,7 @@ pub(super) struct BuildsRail {
     busy: bool,
     generation: u64,
     logs: BuildLogs,
+    follow: PanelFollow,
     log_updates: Option<Task<()>>,
     _watch: Option<Subscription>,
     _project_watch: Option<Subscription>,
@@ -77,6 +86,7 @@ impl BuildsRail {
             busy: false,
             generation: 0,
             logs: BuildLogs::default(),
+            follow: PanelFollow::default(),
             log_updates: None,
             _watch: watch,
             _project_watch: project_watch,
@@ -168,6 +178,8 @@ impl BuildsRail {
         self.detail = None;
         self.detail_failed = false;
         self.log_tab = None;
+        self.follow.reset();
+        self.follow.set_active(false);
         self.stop_logs();
         self.refresh(cx);
     }
@@ -181,10 +193,14 @@ impl BuildsRail {
         self.log_updates = None;
         match feed {
             BuildRunFeed::Finished { run, logs } => {
+                self.follow.set_active(run.state == BuildRunState::Running);
+                self.follow.updated();
                 self.detail = Some((*run).clone());
                 self.logs = (*logs).clone();
             }
             BuildRunFeed::Running { run, mut logs } => {
+                self.follow.set_active(true);
+                self.follow.updated();
                 let run_id = run.run_id;
                 self.detail = Some((*run).clone());
                 self.logs = (*logs.borrow_and_update()).as_ref().clone();
@@ -195,6 +211,7 @@ impl BuildsRail {
                             .update(cx, |rail, cx| {
                                 if rail.generation == generation && rail.selected_run == Some(run_id) {
                                     rail.logs = value;
+                                    rail.follow.updated();
                                     cx.notify();
                                 }
                             })
@@ -389,23 +406,18 @@ impl BuildsRail {
         {
             status.push(labels::build_failure(failure).to_owned());
         }
-        let tab = self
-            .log_tab
-            .unwrap_or(if run.state == BuildRunState::Failed {
-                LogTab::Stderr
-            } else {
-                LogTab::Stdout
-            });
-        let tabs = [LogTab::Stderr, LogTab::Stdout];
+        let tab = self.log_tab.unwrap_or_else(|| default_log_tab(run.state));
+        let tabs = [LogTab::Stdout, LogTab::Stderr];
         let current = tabs.iter().position(|which| *which == tab).unwrap_or(0);
         let weak = cx.weak_entity();
         let switch = rail_switch(
             "chat-build-log-tab",
-            &[labels::BUILD_STDERR, labels::BUILD_STDOUT],
+            &[labels::BUILD_STDOUT, labels::BUILD_STDERR],
             current,
             move |index, _, cx| {
                 let _ = weak.update(cx, |rail, cx| {
                     rail.log_tab = Some(tabs[index.min(1)]);
+                    rail.follow.reset();
                     cx.notify();
                 });
             },
@@ -448,6 +460,10 @@ impl BuildsRail {
             })
             .child(log)
     }
+
+    pub(super) fn panel_follow(&self) -> PanelFollow {
+        self.follow.clone()
+    }
 }
 
 impl RailDetail for BuildsRail {
@@ -466,6 +482,7 @@ impl RailDetail for BuildsRail {
         self.detail = None;
         self.detail_failed = false;
         self.log_tab = None;
+        self.follow.set_active(false);
         self.stop_logs();
         cx.notify();
     }
@@ -504,5 +521,17 @@ impl Render for BuildsRail {
         }
         body.child(self.render_builds(cx))
             .child(self.render_runs(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BuildRunState, LogTab, default_log_tab};
+
+    #[test]
+    fn failed_runs_default_to_stderr_and_others_to_stdout() {
+        assert!(matches!(default_log_tab(BuildRunState::Failed), LogTab::Stderr));
+        assert!(matches!(default_log_tab(BuildRunState::Running), LogTab::Stdout));
+        assert!(matches!(default_log_tab(BuildRunState::Succeeded), LogTab::Stdout));
     }
 }

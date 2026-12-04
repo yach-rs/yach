@@ -117,6 +117,12 @@ pub enum BlameSource {
 /// The complete set of privileged user-path calls.
 #[derive(Serialize, Deserialize)]
 pub enum Call {
+    ListChatFiles {
+        session: DiscussSessionId,
+        project_id: Option<String>,
+        ticket_id: Option<TicketId>,
+        stage: Option<u32>,
+    },
     ReadChatFile {
         project_id: String,
         ticket_id: Option<TicketId>,
@@ -221,17 +227,37 @@ pub enum Call {
 /// The payload returned by a successful call.
 #[derive(Serialize, Deserialize)]
 pub enum CallSuccess {
+    ChatFiles {
+        files: super::host_calls::ChatWorkspaceFiles,
+    },
     GateDecisionRecorded,
-    ChatFile { content: String },
+    ChatFile {
+        content: String,
+    },
     Approved,
-    TicketCancelled { ticket: Ticket },
-    TicketArchived { ticket_id: TicketId, pending: bool },
+    TicketCancelled {
+        ticket: Ticket,
+    },
+    TicketArchived {
+        ticket_id: TicketId,
+        pending: bool,
+    },
     SetupCommandApproved,
-    BuildStarted { run: BuildRun },
-    BuildRuns { runs: Vec<BuildRun> },
-    BuildRun { run: BuildRun },
-    BuildCancelled { run_id: Uuid },
-    ReviewCreated { review: Review },
+    BuildStarted {
+        run: BuildRun,
+    },
+    BuildRuns {
+        runs: Vec<BuildRun>,
+    },
+    BuildRun {
+        run: BuildRun,
+    },
+    BuildCancelled {
+        run_id: Uuid,
+    },
+    ReviewCreated {
+        review: Review,
+    },
     TurnSent,
     PermissionAnswered,
     ElicitationAnswered,
@@ -239,12 +265,20 @@ pub enum CallSuccess {
     TurnCancelled,
     SessionCancelled,
     SessionReset,
-    Enqueued { enqueued: bool },
-    QueuedTurnEdited { edited: bool },
-    QueuedTurnDeleted { deleted: bool },
+    Enqueued {
+        enqueued: bool,
+    },
+    QueuedTurnEdited {
+        edited: bool,
+    },
+    QueuedTurnDeleted {
+        deleted: bool,
+    },
     QueueSteered,
     QueueRetried,
-    Blame { result: BlameResult },
+    Blame {
+        result: BlameResult,
+    },
 }
 
 /// A reply always retains the caller's identity and generation.
@@ -706,6 +740,40 @@ fn validate_feed(message: &FeedMessage) -> Result<(), FeedError> {
 mod tests {
     use super::*;
     use crate::DiscussBridge;
+
+    #[test]
+    fn chat_file_listing_wire_round_trips_truncation() {
+        let request = CallRequest {
+            correlation_id: Uuid::nil(),
+            generation: 1,
+            call: Call::ListChatFiles {
+                session: DiscussSessionId::new(),
+                project_id: None,
+                ticket_id: None,
+                stage: None,
+            },
+        };
+        let decoded = decode_request(&encode(&request).unwrap()).unwrap();
+        assert!(matches!(decoded.call, Call::ListChatFiles { .. }));
+        let reply = request.reply(CallResult::Success(Box::new(CallSuccess::ChatFiles {
+            files: super::super::host_calls::ChatWorkspaceFiles {
+                paths: vec!["src/main.rs".into()],
+                truncated: true,
+            },
+        })));
+        let decoded = decode_reply(&encode(&reply).unwrap()).unwrap();
+        let CallResult::Success(value) = decoded.result else {
+            panic!("expected success")
+        };
+        let CallSuccess::ChatFiles { files } = *value else {
+            panic!("expected files")
+        };
+        assert!(files.truncated);
+        assert_eq!(files.paths, [std::path::PathBuf::from("src/main.rs")]);
+        let failure = request.reply(CallResult::HostError);
+        let decoded = decode_reply(&encode(&failure).unwrap()).unwrap();
+        assert!(matches!(decoded.result, CallResult::HostError));
+    }
 
     #[test]
     fn subscribers_resume_independently_from_the_same_retained_events() {

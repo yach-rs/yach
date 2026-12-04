@@ -1,6 +1,9 @@
 //! The parts every supplemental rail is built from: section labels, rows with their state mark, the segmented
 //! switch, scrolling, and the empty and failure lines. The panel frame stays in `chat/tool_rail.rs`.
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, FocusHandle, InteractiveElement as _, IntoElement,
@@ -38,6 +41,50 @@ struct PanelScroll {
     focus: FocusHandle,
 }
 
+/// Optional live-tail state shared by a panel and the feed supplying its body.
+#[derive(Clone, Default)]
+pub(crate) struct PanelFollow(Rc<FollowState>);
+
+#[derive(Default)]
+struct FollowState {
+    active: Cell<bool>,
+    following: Cell<bool>,
+    pending: Cell<bool>,
+    handle: RefCell<Option<ScrollHandle>>,
+}
+
+impl PanelFollow {
+    pub(crate) fn reset(&self) {
+        self.0.following.set(true);
+        self.0.pending.set(true);
+    }
+
+    pub(crate) fn set_active(&self, active: bool) {
+        self.0.active.set(active);
+    }
+
+    pub(crate) fn updated(&self) {
+        if self.0.active.get() && self.0.following.get() {
+            if !self.0.pending.get()
+                && self
+                    .0
+                    .handle
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|handle| scroll_edges(handle).1)
+            {
+                self.detach();
+                return;
+            }
+            self.0.pending.set(true);
+        }
+    }
+
+    fn detach(&self) {
+        self.0.following.set(false);
+    }
+}
+
 /// Page Up/Down and Ctrl+Home/End over a panel body; reports whether the key scrolled it.
 fn scroll_by_key(handle: &ScrollHandle, event: &KeyDownEvent, cx: &App) -> bool {
     let mut offset = handle.offset();
@@ -59,12 +106,25 @@ fn scroll_by_key(handle: &ScrollHandle, event: &KeyDownEvent, cx: &App) -> bool 
 
 /// Owns scrolling for supplemental content, including panels that supply their own header.
 pub(crate) fn scroll_panel(id: &'static str, body: AnyElement, window: &mut Window, cx: &mut App) -> AnyElement {
+    scroll_panel_follow(id, body, None, window, cx)
+}
+
+pub(crate) fn scroll_panel_follow(
+    id: &'static str,
+    body: AnyElement,
+    follow: Option<PanelFollow>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let scroll = window.use_keyed_state(ElementId::Name(id.into()), cx, |_, cx| PanelScroll {
         handle: ScrollHandle::new(),
         focus: cx.focus_handle().tab_stop(true),
     });
     let scroll = scroll.read(cx);
     let (handle, focus) = (scroll.handle.clone(), scroll.focus.clone());
+    if let Some(follow) = &follow {
+        *follow.0.handle.borrow_mut() = Some(handle.clone());
+    }
     let click_focus = focus.clone();
     let keys = handle.clone();
     div()
@@ -106,7 +166,7 @@ pub(crate) fn scroll_panel(id: &'static str, body: AnyElement, window: &mut Wind
                         .child(Scrollbar::vertical(&handle).mode(ScrollbarMode::Always)),
                 ),
         )
-        .child(panel_scroll_footer(handle, focus, cx))
+        .child(panel_scroll_footer(handle, focus, follow, cx))
         .into_any_element()
 }
 
@@ -116,12 +176,36 @@ fn scroll_edges(handle: &ScrollHandle) -> (bool, bool) {
     (position > px(0.0), position < max)
 }
 
-fn panel_scroll_footer(handle: ScrollHandle, focus: FocusHandle, cx: &App) -> impl IntoElement {
+fn panel_scroll_footer(
+    handle: ScrollHandle,
+    focus: FocusHandle,
+    follow: Option<PanelFollow>,
+    cx: &App,
+) -> impl IntoElement {
     let edges = scroll_edges(&handle);
     let measured = handle.clone();
+    let measured_follow = follow.clone();
+    let active = follow.as_ref().is_some_and(|follow| follow.0.active.get());
+    let following = follow
+        .as_ref()
+        .is_some_and(|follow| follow.0.following.get());
     let measure = canvas(
         move |_, window, cx| {
-            if scroll_edges(&measured) != edges {
+            let mut changed = scroll_edges(&measured) != edges;
+            if let Some(follow) = &measured_follow {
+                let state = &follow.0;
+                if state.active.get() && state.pending.replace(false) && state.following.get() {
+                    let mut offset = measured.offset();
+                    offset.y = -measured.max_offset().y;
+                    measured.set_offset(offset);
+                    changed = true;
+                } else if state.active.get() && state.following.get() && scroll_edges(&measured).1 {
+                    follow.detach();
+                    changed = true;
+                }
+                changed |= state.active.get() != active || state.following.get() != following;
+            }
+            if changed {
                 let view = window.current_view();
                 cx.defer(move |cx| cx.notify(view));
             }
@@ -143,7 +227,7 @@ fn panel_scroll_footer(handle: ScrollHandle, focus: FocusHandle, cx: &App) -> im
         .child(measure);
     for (visible, bottom, id, label) in [
         (edges.0, false, "rail-scroll-top", labels::SCROLL_TO_TOP),
-        (edges.1, true, "rail-scroll-bottom", labels::SCROLL_TO_BOTTOM),
+        (edges.1 && !active, true, "rail-scroll-bottom", labels::SCROLL_TO_BOTTOM),
     ] {
         if visible {
             let handle = handle.clone();
@@ -157,7 +241,46 @@ fn panel_scroll_footer(handle: ScrollHandle, focus: FocusHandle, cx: &App) -> im
             }));
         }
     }
+    if active && !following {
+        let handle = handle.clone();
+        let focus = focus.clone();
+        let follow = follow.expect("active follow state exists");
+        footer = footer.child(
+            scroll_link("rail-stick-bottom", labels::BUILD_STICK_TO_BOTTOM, cx).on_activate(move |_, window, cx| {
+                follow.reset();
+                let mut offset = handle.offset();
+                offset.y = -handle.max_offset().y;
+                handle.set_offset(offset);
+                window.focus(&focus, cx);
+                window.refresh();
+            }),
+        );
+    }
     footer
+}
+
+#[cfg(test)]
+mod follow_tests {
+    use super::PanelFollow;
+
+    #[test]
+    fn detached_feed_stays_detached_until_reset() {
+        let follow = PanelFollow::default();
+        follow.reset();
+        follow.set_active(true);
+        follow.0.pending.set(false);
+        follow.detach();
+        follow.updated();
+        assert!(!follow.0.following.get());
+        assert!(!follow.0.pending.get());
+        follow.reset();
+        assert!(follow.0.following.get());
+        assert!(follow.0.pending.get());
+        follow.set_active(false);
+        follow.0.pending.set(false);
+        follow.updated();
+        assert!(!follow.0.pending.get());
+    }
 }
 
 /// A rail that lists items and shows one of them as a detail; the panel header carries the back arrow.

@@ -65,11 +65,14 @@ pub(super) enum ComposerEvent {
 /// Composer width below which every footer control except Send and Cancel shows only its icon.
 const COMPACT_BELOW: Pixels = px(640.0);
 
+type RecallReader = Box<dyn Fn(&gpui::App) -> Vec<String>>;
+
 /// Retained composer controls over the page's session-owned message input.
 pub(super) struct Composer {
     session_id: DiscussSessionId,
     ticket_id: Option<TicketId>,
     project_id: Option<ProjectId>,
+    stage_number: Option<u32>,
     read_only: bool,
     agent_admission: Option<Option<u64>>,
     disconnected: bool,
@@ -86,7 +89,9 @@ pub(super) struct Composer {
     queue: QueuePresentation,
     queue_editor: Option<(u64, Entity<TextareaState>)>,
     restored_failed_text: Option<String>,
-    restored_failed_count: Option<usize>,
+    restored_failed_ids: Option<Vec<u64>>,
+    recall_reader: Option<RecallReader>,
+    recall: Option<(usize, String)>,
     timing: Option<ActiveTiming>,
     settings: AssistantReadingSettings,
     inspector: Option<InspectorSurface>,
@@ -110,6 +115,7 @@ pub(super) struct Composer {
     responses: responses::ResponsesList,
     /// Images attached to the next message.
     attachments: Vec<ComposerImage>,
+    removed_image_numbers: Vec<u64>,
     _input_subscription: Subscription,
     _search_subscription: Subscription,
     /// Last processed revision of this composer's session.
@@ -201,6 +207,7 @@ impl Composer {
             session_id,
             ticket_id: None,
             project_id: None,
+            stage_number: None,
             read_only: false,
             agent_admission: None,
             disconnected: false,
@@ -218,7 +225,9 @@ impl Composer {
             queue,
             queue_editor: None,
             restored_failed_text: None,
-            restored_failed_count: None,
+            restored_failed_ids: None,
+            recall_reader: None,
+            recall: None,
             timing: None,
             inspector: None,
             inspector_generation: 0,
@@ -237,6 +246,7 @@ impl Composer {
             mentions,
             responses: responses::ResponsesList::default(),
             attachments: Vec::new(),
+            removed_image_numbers: Vec::new(),
             _input_subscription: input_subscription,
             _search_subscription: search_subscription,
             bridge_revision: None,
@@ -247,15 +257,31 @@ impl Composer {
 
     /// Supplies the store to the composer's pickers.
     pub(in crate::chat) fn set_domains(&mut self, domains: Option<DomainServices>, cx: &mut Context<Self>) {
+        self.mentions.domains = domains.clone();
         let store = domains.map(|domains| domains.store);
         self.set_mention_store(store.clone());
         self.set_response_store(store, cx);
     }
 
     /// Updates the context belonging to this composer's conversation.
-    pub(super) fn set_response_context(&mut self, ticket_id: Option<TicketId>, project_id: Option<ProjectId>) {
+    pub(super) fn set_response_context(
+        &mut self,
+        ticket_id: Option<TicketId>,
+        project_id: Option<ProjectId>,
+        stage_number: Option<u32>,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self.ticket_id != ticket_id || self.project_id != project_id || self.stage_number != stage_number;
         self.ticket_id = ticket_id;
         self.project_id = project_id;
+        self.stage_number = stage_number;
+        if changed {
+            self.reset_mention_open(cx);
+        }
+    }
+
+    pub(super) fn set_recall_reader(&mut self, reader: impl Fn(&gpui::App) -> Vec<String> + 'static) {
+        self.recall_reader = Some(Box::new(reader));
     }
 
     /// Applies a provider-command delivery; selection resets only when its advertised list changes.
@@ -286,12 +312,18 @@ impl Composer {
             InputEvent::Change => {
                 let value = state.read(cx).value().to_string();
                 if self
+                    .recall
+                    .as_ref()
+                    .is_some_and(|(_, expected)| *expected != value)
+                {
+                    self.recall = None;
+                }
+                if self
                     .restored_failed_text
                     .as_deref()
                     .is_some_and(|restored| restored != value)
                 {
                     self.restored_failed_text = None;
-                    self.restored_failed_count = None;
                 }
                 let query = slash_completion_query(&value);
                 if query != self.slash_query {
@@ -439,6 +471,7 @@ impl Composer {
     pub(super) fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
         if self.read_only != read_only {
             self.read_only = read_only;
+            self.reset_mention_open(cx);
             cx.notify();
         }
     }
@@ -524,6 +557,7 @@ impl Composer {
     }
 
     pub(super) fn navigation_away(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_mentions(cx);
         self.inspector_generation = self.inspector_generation.wrapping_add(1);
         self.pending_inspector = None;
         self.inspector_error = false;
@@ -560,10 +594,31 @@ impl Composer {
             }
             "up" if self.mention_is_open(cx) => self.move_mention_selection(false, cx),
             "down" if self.mention_is_open(cx) => self.move_mention_selection(true, cx),
-            "up" => self.move_command_selection(false, cx),
-            "down" => self.move_command_selection(true, cx),
+            "up" if self.commands_open || self.slash_query.is_some() => self.move_command_selection(false, cx),
+            "down" if self.commands_open || self.slash_query.is_some() => self.move_command_selection(true, cx),
+            "up" => self.recall_history(false, window, cx),
+            "down" => self.recall_history(true, window, cx),
             _ => {}
         }
+    }
+
+    fn recall_history(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.input.read(cx).value().to_string();
+        let history = self
+            .recall_reader
+            .as_ref()
+            .map(|reader| reader(cx))
+            .unwrap_or_default();
+        let Some((index, text)) = recall_step(self.recall.as_ref(), &current, &history, down) else {
+            return;
+        };
+        self.recall = index.map(|index| (index, text.clone()));
+        self.input
+            .update(cx, |input, cx| input.set_value(text, window, cx));
+        // Programmatic input changes do not emit Change; refresh picker state explicitly.
+        let input = self.input.clone();
+        self.handle_message_input_event(&input, &InputEvent::Change, window, cx);
+        cx.stop_propagation();
     }
 
     fn move_command_selection(&mut self, down: bool, cx: &mut Context<Self>) {
@@ -593,6 +648,24 @@ impl Composer {
         self.selected_command = index;
         self.command_scroll.scroll_to_item(index);
     }
+}
+
+fn recall_step(
+    recall: Option<&(usize, String)>,
+    current: &str,
+    history: &[String],
+    down: bool,
+) -> Option<(Option<usize>, String)> {
+    let index = match recall {
+        Some((index, expected)) if expected == current => *index,
+        None if current.is_empty() && !down => return history.first().cloned().map(|text| (Some(0), text)),
+        _ => return None,
+    };
+    if down && index == 0 {
+        return Some((None, String::new()));
+    }
+    let next = if down { index - 1 } else { index.saturating_add(1) };
+    history.get(next).cloned().map(|text| (Some(next), text))
 }
 
 impl Render for Composer {
@@ -638,6 +711,7 @@ impl Render for Composer {
                     .selected(show_commands)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.commands_open = !this.commands_open;
+                        this.reset_mention_open(cx);
                         if this.commands_open {
                             this.select_command_row(0);
                             this.refresh_responses(cx);
@@ -683,7 +757,11 @@ impl Render for Composer {
             .child(
                 Button::new("chat-send")
                     .label(labels::SEND)
-                    .disabled(!footer_actions.send_enabled || self.disconnected)
+                    .disabled(
+                        !footer_actions.send_enabled
+                            || self.disconnected
+                            || (self.queue.failed && self.restored_failed_ids.is_none()),
+                    )
                     .on_click(cx.listener(|this, _, window, cx| this.submit_draft(window, cx))),
             );
         if footer_actions.cancel_turn {
@@ -791,6 +869,30 @@ mod tests {
     use super::queue::{FooterActions, can_restore_failed_text};
     use super::*;
     use hermes::BridgeError;
+
+    #[test]
+    fn recall_traverses_and_restores_blank_without_overwriting_authored_text() {
+        let history = vec!["new".to_owned(), "old".to_owned()];
+        assert_eq!(recall_step(None, "", &history, false), Some((Some(0), "new".into())));
+        let newest = (0, "new".to_owned());
+        assert_eq!(
+            recall_step(Some(&newest), "new", &history, false),
+            Some((Some(1), "old".into()))
+        );
+        let oldest = (1, "old".to_owned());
+        assert_eq!(recall_step(Some(&oldest), "old", &history, false), None);
+        assert_eq!(
+            recall_step(Some(&oldest), "old", &history, true),
+            Some((Some(0), "new".into()))
+        );
+        assert_eq!(
+            recall_step(Some(&newest), "new", &history, true),
+            Some((None, String::new()))
+        );
+        assert_eq!(recall_step(None, "authored", &history, false), None);
+        assert_eq!(recall_step(Some(&newest), "edited", &history, true), None);
+        assert_eq!(recall_step(None, "", &history, true), None);
+    }
 
     #[test]
     fn picker_filters_only_advertised_provider_commands() {

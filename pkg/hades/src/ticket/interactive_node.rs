@@ -79,6 +79,35 @@ const GET_INTERACTIVE_INSTRUCTION: &str = include_str!("queries/get_interactive_
 const CLAIM_DELEGATED_INSTRUCTION: &str = include_str!("queries/delegated_claim_instruction.sql");
 const UPDATE_DELEGATED_INSTRUCTION: &str = include_str!("queries/delegated_update_instruction.sql");
 const GET_DELEGATED_INSTRUCTION: &str = include_str!("queries/delegated_get_instruction.sql");
+const RECORDED_SESSION_STAGE: &str = include_str!("queries/resolve_session_stage.sql");
+
+async fn recorded_root(
+    config_dir: &Path,
+    session_id: DiscussSessionId,
+) -> Result<(Option<PathBuf>, Option<TicketId>, Option<u32>), TicketError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut root = None;
+    for query in [INTERACTIVE_SESSION_ROOT, DELEGATED_SESSION_ROOT, SONYA_SESSION_ROOT] {
+        let mut rows = connection.query(query, (session_id.to_string(),)).await?;
+        if let Some(row) = rows.next().await? {
+            root = row.get::<Option<String>>(0)?.map(PathBuf::from);
+            break;
+        }
+    }
+    if root.is_none() {
+        return Ok((None, None, None));
+    }
+    let mut rows = connection
+        .query(RECORDED_SESSION_STAGE, (session_id.to_string(),))
+        .await?;
+    if let Some(row) = rows.next().await? {
+        let ticket = TicketId(row.get(0)?);
+        let stage = u32::try_from(row.get::<i64>(1)?).map_err(|_| TicketError::StageNumberInvalid)?;
+        return Ok((root, Some(ticket), Some(stage)));
+    }
+    Ok((root, None, None))
+}
 
 /// Owner-visible blackboard binding for a ticket stage identity.
 pub(super) const INTERACTIVE_STAGE_IDENTITY_INPUT: &str = "stage_identity";
@@ -673,6 +702,13 @@ impl InteractiveServices {
             .execute(CLEAR_DELEGATED_SESSION_FAILURE, (session_id.to_string(),))
             .await?;
         Ok(())
+    }
+
+    pub(super) async fn recorded_session_root(
+        &self,
+        session_id: DiscussSessionId,
+    ) -> Result<(Option<PathBuf>, Option<TicketId>, Option<u32>), TicketError> {
+        recorded_root(&self.config_dir, session_id).await
     }
 
     pub(super) async fn interactive_session_root(
@@ -1533,6 +1569,106 @@ mod tests {
     use crate::utils::database::open_local_db;
     use crate::utils::migrations::apply_all_migrations;
     use corv::DiscussSessionSetup;
+
+    #[tokio::test]
+    async fn recorded_roots_follow_only_persisted_launch_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let database = open_local_db(dir.path()).await.unwrap();
+        let connection = connect_database(&database).await.unwrap();
+        connection
+            .execute(
+                "INSERT INTO projects (id, name, created_at) VALUES ('project', 'project', 0)",
+                (),
+            )
+            .await
+            .unwrap();
+        connection.execute("INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES ('ticket', 'project', 'ticket', '\"active\"', 1, '')", ()).await.unwrap();
+        connection.execute("INSERT INTO ticket_stages (ticket_id, stage_number, definition, status) VALUES ('ticket', 1, '{}', '\"upcoming\"')", ()).await.unwrap();
+        let interactive = corv::DiscussSessionId::new();
+        connection
+            .execute(
+                super::INSERT_INTERACTIVE_SESSION,
+                ("ticket", 1_i64, interactive.to_string(), "execution", "/interactive"),
+            )
+            .await
+            .unwrap();
+        let merge = corv::DiscussSessionId::new();
+        let automated = corv::DiscussSessionId::new();
+        connection.execute("INSERT INTO ticket_merge_back (ticket_id, stage_number, attempt_id, state, worktree_path, session_id, automated_session_id) VALUES ('ticket', 1, 'attempt', 'pending', '/merge', ?1, ?2)", (merge.to_string(), automated.to_string())).await.unwrap();
+        let delegation_id = Uuid::new_v4();
+        let delegated = reserve_delegated_session(
+            dir.path(),
+            delegation_id,
+            FlowId(Uuid::new_v4()),
+            FlowExecutionId(Uuid::new_v4()),
+            std::path::Path::new("/delegated"),
+        )
+        .await
+        .unwrap()
+        .0;
+        connection
+            .execute(
+                "UPDATE ticket_stages SET delegation_id = ?1 WHERE ticket_id = 'ticket' AND stage_number = 1",
+                (delegation_id.to_string(),),
+            )
+            .await
+            .unwrap();
+        let sonya = corv::DiscussSessionId::new();
+        connection
+            .execute(
+                "INSERT INTO project_local_bindings (project_id, root_path) VALUES ('project', '/binding')",
+                (),
+            )
+            .await
+            .unwrap();
+        connection.execute("INSERT INTO sonya_scope_sessions (scope_kind, ticket_id, provider, session_id, created_at, updated_at) VALUES ('ticket', 'ticket', 'provider', ?1, 0, 0)", (sonya.to_string(),)).await.unwrap();
+        let project_sonya = corv::DiscussSessionId::new();
+        connection.execute("INSERT INTO sonya_scope_sessions (scope_kind, project_id, provider, session_id, created_at, updated_at) VALUES ('project', 'project', 'provider', ?1, 0, 0)", (project_sonya.to_string(),)).await.unwrap();
+        for (session, expected) in [
+            (interactive, "/interactive"),
+            (merge, "/merge"),
+            (automated, "/merge"),
+            (delegated, "/delegated"),
+            (sonya, "/binding"),
+            (project_sonya, "/binding"),
+        ] {
+            let (root, ticket, stage) = super::recorded_root(dir.path(), session).await.unwrap();
+            assert_eq!(root, Some(std::path::PathBuf::from(expected)));
+            if session == project_sonya {
+                assert_eq!((ticket, stage), (None, None));
+            } else {
+                assert_eq!(ticket, Some(super::TicketId("ticket".into())));
+                assert_eq!(stage, Some(1));
+            }
+        }
+        connection
+            .execute(
+                "UPDATE project_local_bindings SET root_path = NULL WHERE project_id = 'project'",
+                (),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            super::recorded_root(dir.path(), sonya).await.unwrap(),
+            (None, None, None)
+        );
+        assert_eq!(
+            super::recorded_root(dir.path(), project_sonya)
+                .await
+                .unwrap(),
+            (None, None, None)
+        );
+        let app = corv::DiscussSessionId::new();
+        connection.execute("INSERT INTO sonya_scope_sessions (scope_kind, provider, session_id, created_at, updated_at) VALUES ('application', 'provider', ?1, 0, 0)", (app.to_string(),)).await.unwrap();
+        assert_eq!(super::recorded_root(dir.path(), app).await.unwrap(), (None, None, None));
+        assert_eq!(
+            super::recorded_root(dir.path(), corv::DiscussSessionId::new())
+                .await
+                .unwrap(),
+            (None, None, None)
+        );
+    }
 
     #[test]
     fn reconcile_prefers_frozen_prompt_and_falls_back_only_for_null() {

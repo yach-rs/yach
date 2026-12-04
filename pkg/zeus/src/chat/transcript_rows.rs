@@ -22,8 +22,9 @@ use {
     crate::chat::transcript::LUCIDE_PENCIL_SVG, crate::chat::transcript::LUCIDE_WRENCH_SVG,
     crate::chat::transcript::PHOSPHOR_BRAIN_SVG, crate::chat::transcript::TranscriptAction,
     crate::chat::transcript::TranscriptUiAction, crate::chat::transcript::TranscriptView,
-    crate::chat::transcript::element_key, crate::chat::view_model::ToolCall, crate::chat::view_model::ToolIdentity,
-    crate::components::Button, crate::components::Icon, crate::labels::chat as labels,
+    crate::chat::transcript::activity_counts, crate::chat::transcript::element_key, crate::chat::view_model::ToolCall,
+    crate::chat::view_model::ToolIdentity, crate::chat::view_model::Turn, crate::components::Button,
+    crate::components::Icon, crate::labels::chat as labels,
 };
 
 /// Semantic status roles; each also carries a glyph form so colour never speaks alone.
@@ -416,6 +417,33 @@ pub(super) fn status_chip(
 }
 
 impl TranscriptView<'_> {
+    pub(super) fn activity_group(&self, turn: &Turn, start: usize) -> AnyElement {
+        let identity = ToolIdentity {
+            turn: turn.identity.clone(),
+            part_index: start,
+        };
+        let expanded = self
+            .controls
+            .group_expanded(turn, start, self.settings, self.subagents);
+        let (thoughts, tools) = activity_counts(turn, start);
+        let on_action = Arc::clone(self.on_action);
+        Button::new(element_key("chat-activity-group", &turn.identity, start))
+            .text()
+            .icon(if expanded {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
+            .label(labels::activity_summary(thoughts, tools))
+            .on_click(move |_, _, app| {
+                on_action(
+                    TranscriptUiAction::Action(TranscriptAction::ToggleGroup(identity.clone(), expanded)),
+                    app,
+                )
+            })
+            .into_any_element()
+    }
+
     pub(super) fn tool_row(
         &self,
         tool: &ToolCall,

@@ -150,10 +150,48 @@ impl Interaction {
                 Default::default()
             }
         });
-        let weak = app.as_weak();
+        let (this, weak) = (self.clone(), app.as_weak());
         app.on_chat_picker_opened(move |kind| {
             if let Some(app) = weak.upgrade() {
-                SCREENS.with(|screens| screens.borrow_mut().set_picker_kind(&app, kind));
+                let target = SCREENS.with(|screens| {
+                    let mut screens = screens.borrow_mut();
+                    screens.set_picker_kind(&app, kind);
+                    let open = screens.chat.open.as_ref()?;
+                    (kind == ChatPickerKind::Mention).then(|| {
+                        (
+                            open.session,
+                            open.instance,
+                            open.project.clone(),
+                            open.ticket.clone(),
+                            open.stage,
+                            screens.chat.picker_generation,
+                        )
+                    })
+                });
+                if kind == ChatPickerKind::Mention {
+                    this.refresh_chat(1);
+                }
+                if let (Some((session, instance, project, ticket, stage, generation)), Some(client)) =
+                    (target, this.client())
+                {
+                    let weak = app.as_weak();
+                    this.runtime.spawn(async move {
+                        let files = file_lane(
+                            client
+                                .list_chat_files(session, (!project.is_empty()).then_some(project), ticket, stage)
+                                .await,
+                        );
+                        let _ = weak.upgrade_in_event_loop(move |app| {
+                            SCREENS.with(|screens| {
+                                let mut screens = screens.borrow_mut();
+                                if accepts_files(&screens.chat, session, instance, generation) {
+                                    screens.chat.picker_files = files;
+                                    screens.reshow(&app);
+                                }
+                            });
+                        });
+                    });
+                }
             }
         });
         let weak = app.as_weak();
@@ -239,5 +277,56 @@ impl Interaction {
                 value,
             }
         });
+    }
+}
+
+fn accepts_files(chat: &crate::chat::Chat, session: DiscussSessionId, instance: uuid::Uuid, generation: u64) -> bool {
+    chat.picker_kind == ChatPickerKind::Mention
+        && chat.picker_generation == generation
+        && chat
+            .open
+            .as_ref()
+            .is_some_and(|open| open.session == session && open.instance == instance)
+}
+
+fn file_lane<E>(result: Result<hermes::ChatWorkspaceFiles, E>) -> hermes::ChatWorkspaceFiles {
+    result.unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat::{Chat, OpenChat};
+
+    #[test]
+    fn reply_is_fenced_by_open_instance_and_kind() {
+        let session = DiscussSessionId::new();
+        let mut state = Chat::default();
+        state.open = Some(OpenChat::new(session, String::new(), None, None));
+        state.picker_kind = ChatPickerKind::Mention;
+        state.picker_generation = 4;
+        let instance = state.open.as_ref().unwrap().instance;
+        assert!(accepts_files(&state, session, instance, 4));
+        assert!(!accepts_files(&state, session, instance, 3));
+        state.picker_kind = ChatPickerKind::Command;
+        assert!(!accepts_files(&state, session, instance, 4));
+        state.picker_kind = ChatPickerKind::Mention;
+        state.open = Some(OpenChat::new(session, String::new(), None, None));
+        assert!(!accepts_files(&state, session, instance, 4));
+    }
+
+    #[test]
+    fn failed_and_empty_lanes_are_empty_and_partial_results_survive() {
+        let failed = file_lane::<()>(Err(()));
+        assert!(failed.paths.is_empty());
+        assert!(!failed.truncated);
+        let empty = file_lane::<()>(Ok(Default::default()));
+        assert!(empty.paths.is_empty());
+        let partial = file_lane::<()>(Ok(hermes::ChatWorkspaceFiles {
+            paths: vec!["src/a.rs".into()],
+            truncated: true,
+        }));
+        assert_eq!(partial.paths.len(), 1);
+        assert!(partial.truncated);
     }
 }

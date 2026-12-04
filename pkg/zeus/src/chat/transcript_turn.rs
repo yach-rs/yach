@@ -13,6 +13,7 @@ use hermes::split_session_message;
 
 use {
     crate::application::theme::code_text,
+    crate::chat::transcript::ItemRow,
     crate::chat::transcript::LUCIDE_BOT_SVG,
     crate::chat::transcript::LUCIDE_WRENCH_SVG,
     crate::chat::transcript::PHOSPHOR_BRAIN_SVG,
@@ -20,6 +21,7 @@ use {
     crate::chat::transcript::TranscriptAction,
     crate::chat::transcript::TranscriptUiAction,
     crate::chat::transcript::TranscriptView,
+    crate::chat::transcript::activity_rows,
     crate::chat::transcript::display_toggle_disabled,
     crate::chat::transcript::display_visible,
     crate::chat::transcript::element_key,
@@ -250,7 +252,20 @@ impl TranscriptView<'_> {
         if turn.speaker == Speaker::User && session_message(turn).is_none() {
             body = body.px(px(12.0)).py(px(8.0)).bg(popover).rounded(px(4.0));
         }
-        // Hidden tool calls and thinking between two pieces of output leave a rule in their place.
+        if turn.speaker == Speaker::Assistant {
+            for part in activity_rows(turn, self.controls, self.settings, self.subagents) {
+                match part {
+                    ItemRow::Group(index) => body = body.child(self.activity_group(turn, index)),
+                    ItemRow::Part(index) => body = body.child(self.render_part(turn, index, &turn.parts[index], cx)),
+                    _ => {}
+                }
+            }
+            row = row.child(body);
+            return row
+                .children(self.turn_tail(turn, can_retry, cx))
+                .into_any_element();
+        }
+        // Other speakers retain their original rendering.
         let (mut rendered_any, mut rule_due) = (false, false);
         for (index, part) in turn.parts.iter().enumerate() {
             if self.part_hidden(turn, part) {

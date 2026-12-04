@@ -106,7 +106,7 @@ pub use blame::{BlameResult, BlameRun, BlameSource, BlameUnavailableReason, blam
 pub use doc_inspector::{DocClassification, DocInspection, DocReference, ProjectVaultSelection};
 pub use instructions::{
     InstructionEntry, InstructionInventory, InstructionKind, ProjectText, RepositoryTextError, TEXT_LIMIT,
-    read_confined_file, read_repository_text,
+    WorkspaceFiles, list_workspace_files, read_confined_file, read_repository_text,
 };
 pub use messages::BindProjectRootInput;
 pub(crate) use messages::CheckRecordDependencyInput;

@@ -60,9 +60,37 @@ pub(crate) enum Part {
         detail: Option<String>,
         status: Option<ToolCallStatus>,
         delegation: bool,
+        standalone: bool,
     },
     Resource(String),
     Image,
+}
+
+/// A consecutive activity run, or one non-activity part at its original position.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Segment<'a> {
+    Activity(&'a [Part]),
+    Other(&'a Part),
+}
+
+pub(crate) fn segments(parts: &[Part]) -> Vec<Segment<'_>> {
+    let mut segments = Vec::new();
+    let mut start = 0;
+    let activity = |part: &Part| matches!(part, Part::Thought(_) | Part::Tool { standalone: false, .. });
+    while start < parts.len() {
+        if activity(&parts[start]) {
+            let mut end = start + 1;
+            while end < parts.len() && activity(&parts[end]) {
+                end += 1;
+            }
+            segments.push(Segment::Activity(&parts[start..end]));
+            start = end;
+        } else {
+            segments.push(Segment::Other(&parts[start]));
+            start += 1;
+        }
+    }
+    segments
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,43 +132,64 @@ pub(crate) fn saved_turn(record: &DiscussChatTurnRecord) -> Turn {
         None | Some("end_turn") => Status::Complete,
         Some(reason) => Status::Stopped(reason.to_owned()),
     };
-    let text = saved_text(&content);
     Turn {
         id: TurnId::Saved {
             position: record.position,
         },
         role,
         status,
-        parts: if text.is_empty() {
-            Vec::new()
-        } else {
-            vec![Part::Text(text)]
-        },
+        parts: saved_parts(&content),
         at_ms: Some(record.created_at),
     }
 }
 
-fn saved_text(content: &Value) -> String {
+fn saved_parts(content: &Value) -> Vec<Part> {
     if let Some(parts) = content.get("parts").and_then(Value::as_array) {
+        let mut live = LiveTurns::default();
         return parts
             .iter()
             .filter_map(|part| match part.get("kind").and_then(Value::as_str) {
-                Some("text") => part.get("text").and_then(Value::as_str),
-                Some("content") => part
-                    .get("block")
-                    .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
-                    .and_then(|block| block.get("text"))
-                    .and_then(Value::as_str),
-                _ => None,
+                Some("text") => part
+                    .get("text")?
+                    .as_str()
+                    .map(|text| Part::Text(text.to_owned())),
+                Some("thought") => part
+                    .get("text")?
+                    .as_str()
+                    .map(|text| Part::Thought(text.to_owned())),
+                Some("code") => part
+                    .get("source")
+                    .or_else(|| part.get("code"))?
+                    .as_str()
+                    .map(|text| Part::Code(text.to_owned())),
+                Some("image") => Some(Part::Image),
+                Some("content") => serde_json::from_value::<ContentBlock>(part.get("block")?.clone())
+                    .ok()
+                    .and_then(|block| content_part(block, false)),
+                Some("tool_call") => {
+                    let mut update: ToolCallUpdate = serde_json::from_value(part.get("update")?.clone()).ok()?;
+                    if update.fields.title.is_none() {
+                        update.fields.title = Some(String::new());
+                    }
+                    live.tool(update)
+                }
+                // An unrecognized persisted part is still an ordering boundary.
+                _ => Some(Part::Resource(String::new())),
             })
             .collect();
     }
-    content
+    let mut parts = Vec::new();
+    if let Some(text) = content
         .get("text")
         .and_then(Value::as_str)
         .or_else(|| content.as_str())
-        .unwrap_or_default()
-        .to_owned()
+    {
+        parts.push(Part::Text(text.to_owned()));
+    }
+    if let Some(thought) = content.get("thought").and_then(Value::as_str) {
+        parts.push(Part::Thought(thought.to_owned()));
+    }
+    parts
 }
 
 /// The live turns of one conversation, brought up to date event by event.
@@ -214,6 +263,7 @@ impl LiveTurns {
                                 .or_else(|| subagent.fallback_capability.clone()),
                             status: None,
                             delegation: true,
+                            standalone: true,
                         });
                     }
                 }
@@ -340,9 +390,11 @@ impl LiveTurns {
             location,
             detail,
             status,
+            standalone,
             ..
         }) = held
         {
+            *standalone = false;
             if let Some(new_title) = fields.title {
                 *title = new_title;
             }
@@ -366,6 +418,7 @@ impl LiveTurns {
             detail,
             status: fields.status,
             delegation: false,
+            standalone: false,
         })
     }
 }
@@ -476,6 +529,48 @@ mod tests {
     }
 
     #[test]
+    fn standalone_subagent_is_promoted_by_tool_reports() {
+        let mut turns = LiveTurns::default();
+        update(
+            &mut turns,
+            json!({"sessionUpdate":"agent_message_chunk", "content":{"type":"text", "text":"start"}}),
+        );
+        // This is the row emitted by an unmatched subagent utility event.
+        turns.turns[0].parts.push(Part::Tool {
+            id: "delegate".into(),
+            title: "Agent".into(),
+            location: None,
+            detail: Some("description".into()),
+            status: None,
+            delegation: true,
+            standalone: true,
+        });
+        assert!(matches!(
+            &segments(&turns.turns[0].parts)[1],
+            Segment::Other(Part::Tool { standalone: true, .. })
+        ));
+
+        update(
+            &mut turns,
+            json!({"sessionUpdate":"tool_call", "toolCallId":"delegate", "title":"Delegate",
+                "status":"in_progress", "rawInput":{"path":"src/main.rs"}}),
+        );
+        update(
+            &mut turns,
+            json!({"sessionUpdate":"tool_call_update", "toolCallId":"delegate",
+                "status":"completed", "rawOutput":{"ok":true}}),
+        );
+        let parts = &turns.turns[0].parts;
+        assert_eq!(parts.len(), 2);
+        assert!(matches!(&parts[1], Part::Tool {
+            id, title, location: Some(location), status: Some(ToolCallStatus::Completed),
+            delegation: true, standalone: false, detail: Some(detail),
+        } if id == "delegate" && title == "Delegate" && location == "src/main.rs"
+            && serde_json::from_str::<Value>(detail).unwrap()["rawOutput"]["ok"] == true));
+        assert!(matches!(&segments(parts)[1], Segment::Activity(items) if items.len() == 1));
+    }
+
+    #[test]
     fn malformed_required_fields_are_rejected() {
         let mut turns = LiveTurns::default();
         for malformed in [
@@ -486,5 +581,66 @@ mod tests {
             update(&mut turns, malformed);
             assert!(turns.turns.is_empty());
         }
+    }
+
+    #[test]
+    fn activity_runs_stop_at_prose_and_standalone_subagents() {
+        let tool = |standalone| Part::Tool {
+            id: "id".into(),
+            title: "tool".into(),
+            location: None,
+            detail: None,
+            status: None,
+            delegation: standalone,
+            standalone,
+        };
+        let parts = vec![
+            Part::Text("before".into()),
+            Part::Thought("one".into()),
+            tool(false),
+            tool(true),
+            Part::Thought("two".into()),
+            Part::Text("after".into()),
+        ];
+        let groups = segments(&parts);
+        assert_eq!(groups.len(), 5);
+        assert!(matches!(&groups[0], Segment::Other(Part::Text(_))));
+        assert!(matches!(&groups[1], Segment::Activity(items) if items.len() == 2));
+        assert!(matches!(
+            &groups[2],
+            Segment::Other(Part::Tool { standalone: true, .. })
+        ));
+        assert!(matches!(&groups[3], Segment::Activity(items) if items.len() == 1));
+        assert!(matches!(&groups[4], Segment::Other(Part::Text(_))));
+    }
+
+    #[test]
+    fn saved_parts_keep_activity_between_prose() {
+        let parts = saved_parts(&json!({"parts": [
+            {"kind": "text", "text": "before"},
+            {"kind": "thought", "text": "thinking"},
+            {"kind": "tool_call", "update": {"toolCallId": "a", "title": "Read", "status": "completed"}},
+            {"kind": "text", "text": "after"}
+        ]}));
+        assert_eq!(parts.len(), 4);
+        assert!(matches!(&parts[0], Part::Text(text) if text == "before"));
+        assert!(matches!(&parts[1], Part::Thought(text) if text == "thinking"));
+        assert!(matches!(&parts[2], Part::Tool { title, standalone: false, .. } if title == "Read"));
+        assert!(matches!(&parts[3], Part::Text(text) if text == "after"));
+        assert!(matches!(&segments(&parts)[1], Segment::Activity(items) if items.len() == 2));
+    }
+
+    #[test]
+    fn other_saved_kinds_split_activity_runs() {
+        let parts = saved_parts(&json!({"parts": [
+            {"kind": "thought", "text": "first"},
+            {"kind": "other", "text": "not activity"},
+            {"kind": "thought", "text": "second"}
+        ]}));
+        let groups = segments(&parts);
+        assert_eq!(groups.len(), 3);
+        assert!(matches!(&groups[0], Segment::Activity(items) if items.len() == 1));
+        assert!(matches!(&groups[1], Segment::Other(_)));
+        assert!(matches!(&groups[2], Segment::Activity(items) if items.len() == 1));
     }
 }

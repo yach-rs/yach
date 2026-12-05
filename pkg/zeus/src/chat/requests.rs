@@ -1207,7 +1207,13 @@ impl RequestsView {
             .into_any_element()
     }
 
-    fn render_card(&self, key: &RequestKey, state: &RequestCardState, cx: &Context<Self>) -> AnyElement {
+    fn render_card(
+        &self,
+        key: &RequestKey,
+        state: &RequestCardState,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let (muted, border, primary, background, danger) = (
             theme.muted_foreground,
@@ -1239,6 +1245,7 @@ impl RequestsView {
         };
         let mut left = div().flex().items_center().gap(px(12.0));
         let mut right = div().flex().items_center().gap(px(8.0));
+        let wrap_actions = matches!(state.card.event().as_ref(), DiscussStreamEvent::PermissionRequested { .. });
         match state.card.event().as_ref() {
             DiscussStreamEvent::PermissionRequested { payload, .. } => {
                 let question = labels::request_tool_details(
@@ -1248,6 +1255,9 @@ impl RequestsView {
                 .unwrap_or_else(|| labels::PERMISSION_REQUEST.to_owned());
                 card = card.child(
                     div()
+                        .id(key.control_id("tool-details", None, None))
+                        .max_h((window.viewport_size().height * 0.25).min(px(160.0)))
+                        .overflow_y_scroll()
                         .text_size(px(16.0))
                         .font_weight(FontWeight::MEDIUM)
                         .child(question),
@@ -1260,7 +1270,7 @@ impl RequestsView {
                             .child(labels::REQUEST_NO_PERMISSION_OPTIONS),
                     );
                 }
-                left = left.child(
+                right = right.child(
                     button("cancel")
                         .text()
                         .label(labels::REQUEST_CANCEL)
@@ -1379,26 +1389,29 @@ impl RequestsView {
             }
             RequestStatus::Failed(RequestFailure::Task) => Some((labels::REQUEST_ACTION_FAILED.to_owned(), danger)),
         };
+        let actions = if wrap_actions {
+            right.flex_wrap()
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(left)
+                .child(right)
+        };
         card.children(status.map(|(text, color)| div().text_size(px(12.0)).text_color(color).child(text)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .child(left)
-                    .child(right),
-            )
+            .child(actions)
             .into_any_element()
     }
 }
 
 impl Render for RequestsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut cards = div().flex().flex_col().gap_3();
         for key in &self.order {
             if let Some(state) = self.cards.get(key) {
-                cards = cards.child(self.render_card(key, state, cx));
+                cards = cards.child(self.render_card(key, state, window, cx));
             }
         }
         cards

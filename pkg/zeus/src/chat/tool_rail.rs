@@ -304,6 +304,29 @@ fn tool_identity_lines(mut header: Div, tool: &ToolCall, cx: &App) -> Div {
     header
 }
 
+/// A delegation's reported child and task, without synthetic tool metadata.
+pub(super) fn render_delegation_details(
+    tool: &ToolCall,
+    record: Option<&corv::DiscussSubagentRecord>,
+    cx: &App,
+) -> AnyElement {
+    let (tone, word) = record.map_or_else(
+        || tool_status(None),
+        |record| super::transcript_rows::subagent_status(record.surface_state),
+    );
+    let mut details = div().flex().flex_col().gap_2();
+    if let Some(record) = record {
+        details = details.child(record.agent_name.clone());
+    }
+    details = details.child(status_chip(tone, word, "delegation-status".to_owned(), None, cx));
+    if let Some(task) = tool.input_text(&["description"]) {
+        details = details
+            .child(rail_section(labels::TOOL_INPUT, cx))
+            .child(div().child(task.to_owned()));
+    }
+    details.into_any_element()
+}
+
 /// A tool's reported data — input, output, locations and content — in the panel viewport.
 pub(crate) fn render_tool_details(tool: &ToolCall, identity: &ToolIdentity, cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;

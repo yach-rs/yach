@@ -535,7 +535,9 @@ impl DiscussBridge {
             Ok(timeout(Duration::from_secs(15), operation(service)).await??)
         }
         .await;
-        if let Err(error) = &result {
+        if let Err(error) = &result
+            && !matches!(error, BridgeError::Discuss(DiscussError::InspectorUnavailable { .. }))
+        {
             self.update(|state| state.command_failed(id, error.to_string()))?;
         }
         result

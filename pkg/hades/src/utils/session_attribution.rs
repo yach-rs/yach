@@ -91,12 +91,14 @@ fn require_identity_service(
 pub(crate) async fn resolve_verified_identity(
     projection: AuthProjection,
     identity: &ServiceReader<dyn DiscussIdentityService>,
+    allow_provider_label: bool,
 ) -> Result<VerifiedIdentity, SessionBindingError> {
     let service = require_identity_service(identity.get())?;
     let resolved = service
         .resolve_session_identity(ResolveSessionIdentityInput {
             issuer: projection.issuer,
             subject: projection.sub,
+            allow_provider_label,
         })
         .await
         .map_err(SessionBindingError::IdentityResolution)?;
@@ -137,7 +139,7 @@ pub(crate) async fn resolve_session_binding(
     identity: &ServiceReader<dyn DiscussIdentityService>,
     stages: &impl StageResolver,
 ) -> Result<SessionBinding, SessionBindingError> {
-    let verified = resolve_verified_identity(projection, identity).await?;
+    let verified = resolve_verified_identity(projection, identity, false).await?;
     let (ticket_id, stage_number) = match resolve_stage_outcome(&verified, stages).await? {
         StageOutcome::Stage {
             ticket_id,
@@ -327,7 +329,7 @@ mod tests {
                 resolution: resolution.clone(),
                 calls: AtomicUsize::new(0),
             };
-            let verified = super::resolve_verified_identity(projection(), &reader)
+            let verified = super::resolve_verified_identity(projection(), &reader, false)
                 .await
                 .unwrap();
             let outcome = super::resolve_stage_outcome(&verified, &stages)
@@ -361,7 +363,7 @@ mod tests {
 
     #[tokio::test]
     async fn resolver_failure_is_preserved_by_both_entry_points() {
-        let verified = super::resolve_verified_identity(projection(), &identity(false))
+        let verified = super::resolve_verified_identity(projection(), &identity(false), false)
             .await
             .unwrap();
         assert!(matches!(

@@ -59,6 +59,7 @@ pub(super) enum ComposerEvent {
     TimingStart(TimingStart),
     TimingDiscard(DiscussSessionId, u64, u64),
     SaveResponse(TurnIdentity, String),
+    InspectorUnavailable(DiscussSessionId, String),
     /// The composer crossed the width below which footer controls show icons only.
     Compact(bool),
 }
@@ -101,6 +102,7 @@ pub(super) struct Composer {
     inspector_opening: bool,
     pending_inspector: Option<DiscussSubagentRecord>,
     inspector_error: bool,
+    inspector_unsupported: bool,
     /// Each opened subagent's own model and effort, by capture identity.
     subagent_models: HashMap<String, String>,
     retire_after_disposal: bool,
@@ -237,6 +239,7 @@ impl Composer {
             inspector_opening: false,
             pending_inspector: None,
             inspector_error: false,
+            inspector_unsupported: false,
             subagent_models: HashMap::new(),
             retire_after_disposal: false,
             commands_open: false,
@@ -343,6 +346,7 @@ impl Composer {
                 if self.read_only {
                     return;
                 }
+                // Choose or submit here, never in key capture as well. Choosing closes the picker.
                 if picker_key(self.mention_is_open(cx), "enter") == PickerKey::Choose {
                     self.choose_mention(window, cx);
                 } else if self.commands_open || self.slash_query.is_some() {
@@ -588,15 +592,11 @@ impl Composer {
         }
     }
 
-    fn handle_key_down(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn handle_key_down(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.modifiers.modified() {
             return;
         }
         match event.keystroke.key.as_str() {
-            "enter" if picker_key(self.mention_is_open(cx), "enter") == PickerKey::Choose => {
-                self.choose_mention(window, cx);
-                cx.stop_propagation();
-            }
             "escape" if picker_key(self.mention_is_open(cx), "escape") == PickerKey::Dismiss => {
                 self.dismiss_mentions(cx);
                 cx.stop_propagation();

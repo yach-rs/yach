@@ -13,6 +13,18 @@ pub(crate) const RESOLVED: &str = "Resolved";
 pub(crate) const VERIFIED: &str = "Verified";
 pub(crate) const VERIFIED_BY: &str = "Verified by";
 pub(crate) const OPEN_VERIFYING_REVIEW: &str = "Open verifying review";
+pub(crate) const FINDING_TEXT: &str = "Finding:";
+
+pub(crate) fn finding_number(number: usize) -> String {
+    format!("Finding {number:02}")
+}
+
+pub(crate) fn finding_preview(number: usize, title: &str) -> String {
+    let mut words = title.split_whitespace();
+    let preview = words.by_ref().take(5).collect::<Vec<_>>().join(" ");
+    let suffix = if words.next().is_some() { "…" } else { "" };
+    format!("{}: {preview}{suffix}", finding_number(number))
+}
 
 pub(crate) fn finalized_message(id: hades::reviews::ReviewId, addition: Option<&str>) -> String {
     let mut message = format!("Review {} is finalized by the User", id.0);

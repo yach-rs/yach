@@ -699,6 +699,7 @@ fn segment_rows(
                 .filter_map(|part| match part {
                     Part::Thought(text) => Some(crate::ChatActivityMember {
                         thought: text.as_str().into(),
+                        thought_preview: text.split_whitespace().collect::<Vec<_>>().join(" ").into(),
                         is_thought: true,
                         ..Default::default()
                     }),

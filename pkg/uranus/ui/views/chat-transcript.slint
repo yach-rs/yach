@@ -37,6 +37,7 @@ export struct ChatMarkdownBlock {
 
 export struct ChatActivityMember {
     thought: string,
+    thought-preview: string,
     tool: ChatToolLine,
     is-thought: bool,
     delegation: bool,
@@ -83,6 +84,35 @@ component ActivityDetails inherits UButton {
     horizontal-stretch: 0;
 }
 
+component ActivityRowHeader inherits HorizontalLayout {
+    in property <string> summary;
+    in property <StateMark> mark: StateMark.none;
+    callback details();
+    height: 36px;
+    spacing: 6px;
+
+    UText {
+        text: root.summary;
+        min-width: 0px;
+        horizontal-stretch: 1;
+        wrap: no-wrap;
+        overflow: elide;
+        vertical-alignment: center;
+        font-family: MobileTheme.default-code;
+        font-size: 12px;
+    }
+    if root.mark != StateMark.none: Rectangle {
+        width: 10px;
+        StateDot {
+            y: (parent.height - self.height) / 2;
+            mark: root.mark;
+        }
+    }
+    ActivityDetails {
+        clicked => { root.details(); }
+    }
+}
+
 component ActivityGroup inherits Rectangle {
     in-out property <ChatSegment> segment;
     in property <ChatDisplayPreference> thinking-preference;
@@ -119,18 +149,9 @@ component ActivityGroup inherits Rectangle {
                 VerticalLayout {
                     padding-left: 8px;
                     padding-right: 8px;
-                    HorizontalLayout {
-                        height: 36px;
-                        UText {
-                            text: member.thought;
-                            min-width: 0px;
-                            horizontal-stretch: 1;
-                            overflow: elide;
-                            vertical-alignment: center;
-                        }
-                        ActivityDetails {
-                            clicked => { thought-card.show-thought = !thought-card.show-thought; }
-                        }
+                    ActivityRowHeader {
+                        summary: member.thought-preview;
+                        details => { thought-card.show-thought = !thought-card.show-thought; }
                     }
                     if thought-card.show-thought: UText {
                         text: member.thought;
@@ -149,30 +170,10 @@ component ActivityGroup inherits Rectangle {
                     padding-right: 8px;
                     spacing: 6px;
 
-                    HorizontalLayout {
-                        height: 36px;
-                        spacing: 6px;
-
-                        UText {
-                            text: member.tool.location == "" ? member.tool.title : member.tool.title + " · " + member.tool.location;
-                            min-width: 0px;
-                            overflow: elide;
-                            vertical-alignment: center;
-                            font-family: MobileTheme.default-code;
-                            font-size: 12px;
-                            horizontal-stretch: 1;
-                        }
-
-                        if member.tool.mark != StateMark.none: Rectangle {
-                            width: 10px;
-                            StateDot {
-                                y: (parent.height - self.height) / 2;
-                                mark: member.tool.mark;
-                            }
-                        }
-                        ActivityDetails {
-                            clicked => { root.open-tool = root.open-tool == member.tool.id ? "" : member.tool.id; }
-                        }
+                    ActivityRowHeader {
+                        summary: member.tool.location == "" ? member.tool.title : member.tool.title + " · " + member.tool.location;
+                        mark: member.tool.mark;
+                        details => { root.open-tool = root.open-tool == member.tool.id ? "" : member.tool.id; }
                     }
 
                     if root.open-tool == member.tool.id: VerticalLayout {

@@ -204,6 +204,7 @@ impl ChatPage {
                 cx.notify();
             }
             ComposerEvent::SaveResponse(identity, text) => this.open_response_save(identity.clone(), text.clone(), cx),
+            ComposerEvent::InspectorUnavailable(session, capture) => this.show_subagent_tool(*session, capture, cx),
             ComposerEvent::Compact(compact) => {
                 let compact = *compact;
                 this.agent_menu.update(cx, |menu, cx| {

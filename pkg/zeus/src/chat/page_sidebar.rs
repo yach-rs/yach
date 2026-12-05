@@ -18,7 +18,7 @@ use crate::chat::{
     page::{ChatPage, ChatPageEvent, Rail},
     page_surface::phase_scope,
     tasks_rail::TasksRail,
-    tool_rail::{PanelClick, PanelNav, SubagentSide, SubagentSwitch, render_panel, render_tool_details},
+    tool_rail::{PanelClick, PanelNav, SubagentSide, SubagentSwitch, render_delegation_details, render_panel, render_tool_details},
     workbook_rail::{WorkbookRail, WorkbookRailEvent},
 };
 use crate::components::{
@@ -36,6 +36,14 @@ impl ChatPage {
     /// Opens a subagent's read-only session in the sidebar; the sidebar shows one item, so tool, project
     /// and ticket details close.
     pub(super) fn open_subagent(&mut self, session: DiscussSessionId, capture_id: &str, cx: &mut Context<Self>) {
+        if self
+            .composers
+            .get(&session)
+            .is_some_and(|entry| entry.view.read(cx).inspector_unsupported())
+        {
+            self.show_subagent_tool(session, capture_id, cx);
+            return;
+        }
         if let Some(controls) = self.transcript_controls.get_mut(&session) {
             controls.close_tool();
         }
@@ -49,7 +57,7 @@ impl ChatPage {
     }
 
     /// Shows the tool call that launched a subagent in place of the subagent's chat.
-    fn show_subagent_tool(&mut self, session: DiscussSessionId, capture_id: &str, cx: &mut Context<Self>) {
+    pub(super) fn show_subagent_tool(&mut self, session: DiscussSessionId, capture_id: &str, cx: &mut Context<Self>) {
         let record = self.composers.get(&session).and_then(|entry| {
             entry
                 .view
@@ -633,21 +641,30 @@ impl ChatPage {
             let launched = records
                 .iter()
                 .find(|record| record.child_session_id.is_some() && tool.launched(record));
-            let switch = launched.map(|record| {
-                let page = page.clone();
-                let capture = record.capture_id.clone();
-                SubagentSwitch {
-                    agent_name: record.agent_name.clone(),
-                    description: subagent_description(record),
-                    model: composer_view.and_then(|composer| composer.read(cx).subagent_model(&record.capture_id)),
-                    current: SubagentSide::Tool,
-                    on_switch: Box::new(move |_, _, cx| {
-                        let _ = page.update(cx, |page, cx| page.open_subagent(id, &capture, cx));
-                    }),
-                }
-            });
+            let switch = launched
+                .filter(|_| !composer_view.is_some_and(|composer| composer.read(cx).inspector_unsupported()))
+                .map(|record| {
+                    let page = page.clone();
+                    let capture = record.capture_id.clone();
+                    SubagentSwitch {
+                        agent_name: record.agent_name.clone(),
+                        description: subagent_description(record),
+                        model: composer_view.and_then(|composer| composer.read(cx).subagent_model(&record.capture_id)),
+                        current: SubagentSide::Tool,
+                        on_switch: Box::new(move |_, _, cx| {
+                            let _ = page.update(cx, |page, cx| page.open_subagent(id, &capture, cx));
+                        }),
+                    }
+                });
+            let is_delegation = tool.is_session_delegation();
+            let (title, body) = if is_delegation {
+                let record = records.iter().find(|record| tool.launched(record));
+                (labels::SUBAGENT_DELEGATION, render_delegation_details(tool, record, cx))
+            } else {
+                (labels::TOOL_DETAILS, render_tool_details(tool, &identity, cx))
+            };
             sidebar.push(render_panel(
-                labels::TOOL_DETAILS,
+                title,
                 PanelNav {
                     back: None,
                     full: self.full_toggle(cx),
@@ -655,10 +672,10 @@ impl ChatPage {
                     follow: None,
                     identity: None,
                 },
-                Some(tool),
+                (!is_delegation).then_some(tool),
                 switch,
                 close,
-                render_tool_details(tool, &identity, cx),
+                body,
                 window,
                 cx,
             ));

@@ -97,6 +97,7 @@ pub(crate) async fn resolve_verified_identity(
         .resolve_session_identity(ResolveSessionIdentityInput {
             issuer: projection.issuer,
             subject: projection.sub,
+            allow_provider_label: false,
         })
         .await
         .map_err(SessionBindingError::IdentityResolution)?;

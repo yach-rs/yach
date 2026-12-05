@@ -21,7 +21,7 @@ use crate::common::{HostReason, HostStatus};
 use crate::file::{File, FileContent, FileViewerRequest, SourceLine};
 use crate::shell::{
     Interaction, PENDING_STAGE_CHAT, PickFailed, PickedImage, SCREENS, call_status, chat, host_call, host_store,
-    outcome, reshow, with_chat,
+    open_ticket, outcome, reshow, with_chat,
 };
 use crate::store;
 
@@ -59,12 +59,57 @@ impl Interaction {
                         .unwrap_or_default(),
                 )
             });
+        let (path, line) = if line == 0 {
+            path.rsplit_once(':')
+                .and_then(|(path, line)| {
+                    line.parse::<i32>()
+                        .ok()
+                        .filter(|line| *line > 0)
+                        .map(|line| (path, line))
+                })
+                .unwrap_or((path, 0))
+        } else {
+            (path, line)
+        };
         if path.is_empty() || path.contains([':', '\\', '?', '#']) || path.starts_with('/') {
             return;
         }
-        let Some((session, project_id, ticket_id, stage)) =
-            chat(|open| (open.session, open.project.clone(), open.ticket.clone(), open.stage))
-        else {
+        let scope = if app.get_current_chat_tab() == 0 {
+            chat(|open| {
+                (
+                    Some(open.session),
+                    open.project.clone(),
+                    open.ticket.clone(),
+                    open.stage,
+                )
+            })
+        } else {
+            host_store().and_then(|store| {
+                let chat_stage = (app.get_current_chat_tab() > 0)
+                    .then(|| chat(|open| open.ticket_stage(&store)).flatten())
+                    .flatten();
+                open_ticket(|open| {
+                    let detail = crate::ticket::held(&store, &open.ticket)?;
+                    let stage = chat_stage
+                        .filter(|(ticket, _)| ticket == &open.ticket && open.stage.is_none())
+                        .map_or_else(|| open.selected(&detail), |(_, stage)| stage);
+                    let entry = detail
+                        .view
+                        .ticket
+                        .entries
+                        .iter()
+                        .find(|entry| entry.stage_number == stage)?;
+                    Some((
+                        entry.session_id,
+                        detail.view.ticket.project_id.0.clone(),
+                        Some(open.ticket.clone()),
+                        Some(stage),
+                    ))
+                })
+                .flatten()
+            })
+        };
+        let Some((session, project_id, ticket_id, stage)) = scope else {
             return;
         };
         let title = path.rsplit('/').next().unwrap_or(path).to_owned();
@@ -84,6 +129,9 @@ impl Interaction {
             return;
         };
         let weak = app.as_weak();
+        let entry = app.get_stack_entry_id();
+        let tab = app.get_current_chat_tab();
+        let chat_id = app.get_current_chat_id();
         let path = path.to_owned();
         self.runtime.spawn(async move {
             let result = client
@@ -117,7 +165,11 @@ impl Interaction {
                 Err(error) => call_status(Err(error)),
             };
             let _ = weak.upgrade_in_event_loop(move |app| {
-                if app.get_chat_file_link().as_str() == link && chat(|open| open.session) == Some(session) {
+                if app.get_chat_file_link().as_str() == link
+                    && app.get_stack_entry_id() == entry
+                    && app.get_current_chat_tab() == tab
+                    && app.get_current_chat_id() == chat_id
+                {
                     show_chat_file(&app, &file, line);
                 }
             });
@@ -126,6 +178,12 @@ impl Interaction {
 
     /// Opens a conversation, or returns to the one already open, and follows it on the host.
     pub(crate) fn open_chat(&self, app: &MobileApp, project: &str, ticket: &str, chat: &str) {
+        if chat.is_empty() {
+            self.close_chat();
+            app.set_chat_draft(Default::default());
+            reshow(app);
+            return;
+        }
         let Ok(session) = chat.parse::<DiscussSessionId>() else {
             return;
         };
@@ -148,7 +206,7 @@ impl Interaction {
             app.set_chat_draft(Default::default());
         }
         self.run(|client| async move { client.follow_chat(session).await });
-        self.refresh_chat(app.get_current_chat_tab());
+        self.refresh_chat(app.get_current_chat_tab().max(0));
         reshow(app);
     }
 
@@ -492,12 +550,6 @@ impl Interaction {
             this.discuss(&weak, "renameSession", |discuss_session_id| corv::RenameSessionInput {
                 discuss_session_id,
                 display_title,
-            });
-        });
-        let (this, weak) = (self.clone(), app.as_weak());
-        app.on_chat_remove(move || {
-            this.discuss(&weak, "removeSession", |discuss_session_id| corv::RemoveSessionInput {
-                discuss_session_id,
             });
         });
         let (this, weak) = (self.clone(), app.as_weak());

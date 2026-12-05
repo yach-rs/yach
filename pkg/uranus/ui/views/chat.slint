@@ -11,31 +11,28 @@ import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
 import {
     ButtonStyle,
+    StateMark,
     ChatMark,
     LoadStatus,
     Reason,
-    StageItem,
 } from "../components/types.slint";
 import {
-    MobileBackButton,
     MobileButton,
+    HeaderMenuRow,
     MobileGlyph,
     MobileIconButton,
     MobileIcons,
 } from "../components/buttons.slint";
 import {
-    ChatState,
     EmptyLine,
     ErrorLine,
     LoadingLine,
     OutcomeUnknownLine,
     ReasonLine,
 } from "../components/status.slint";
-import { StageStrip } from "../components/stages.slint";
-import {
-    ConfirmationDialog,
-    PromptSheet,
-} from "../components/sheets.slint";
+import { TicketActionKind, TicketViewModel } from "ticket.slint";
+import { SubjectHeader } from "../components/subject-header.slint";
+import { PromptSheet } from "../components/sheets.slint";
 import { RowDivider, SectionHeading } from "../components/rows.slint";
 import {
     ChatDisplayPreference,
@@ -57,14 +54,15 @@ export struct ChatQueueItem { id: string, text: string, claimed: bool }
 export struct ChatAttachment { id: string, name: string, has-thumbnail: bool, thumbnail: image }
 export struct ChatViewModel {
     session-id: string,
+    read-only: bool,
+    project-id: string,
+    ticket-id: string,
     project: string,
     ticket: string,
     ticket-context: bool,
     state: ChatMark,
     state-reason: Reason,
     subagent-count: int,
-    stages: [StageItem],
-    approve-visible: bool,
     approve-enabled: bool,
     approve-reason: string,
     transcript-status: LoadStatus,
@@ -96,7 +94,6 @@ export struct ChatViewModel {
     cancel-enabled: bool,
     rename-enabled: bool,
     reset-enabled: bool,
-    remove-enabled: bool,
     action-status: LoadStatus,
     action-error: string,
     action-reason: Reason,
@@ -106,73 +103,41 @@ component ComposerIconButton inherits MobileIconButton {
     inset-focus: true;
 }
 
-component ChatMenuRow inherits UInteractiveBase {
-    in property <string> label;
-    in property <string> icon;
-    in property <bool> destination: false;
-    in property <bool> selected: false;
-    in property <bool> danger: false;
-    height: MobileTheme.touch-target;
-    min-width: 0px;
-    preferred-width: 0px;
-    horizontal-stretch: 1;
-    background: root.selected ? MobileTheme.floating : transparent;
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-item-selectable: root.destination;
-    accessible-item-selected: root.selected;
-    accessible-action-default => { if root.enabled { root.clicked(); } }
-    border-width: self.has-tab-focus ? 1px : 0px;
-    border-color: MobileTheme.blue;
-
-    Rectangle {
-        x: 0px;
-        width: 2px;
-        height: parent.height;
-        background: root.selected ? MobileTheme.blue : transparent;
-    }
-
-    HorizontalLayout {
-        spacing: 8px;
-        padding-left: 6px;
-        padding-right: 6px;
-
-        VerticalLayout {
-            width: 20px;
-            alignment: center;
-
-            MobileGlyph {
-                commands: root.icon;
-                fill: root.enabled ? MobileTheme.foreground : MobileTheme.muted;
-                width: 20px;
-                height: 20px;
-            }
-        }
-
-        UText {
-            text: root.label;
-            color: !root.enabled ? MobileTheme.muted : root.danger ? MobileTheme.failed : MobileTheme.foreground;
-            font-family: MobileTheme.default-interface;
-            font-size: 16px;
-            horizontal-alignment: left;
-            vertical-alignment: center;
-            min-width: 0px;
-            overflow: elide;
-        }
-    }
-}
+component ChatMenuRow inherits HeaderMenuRow { }
 
 export component ChatView inherits Rectangle {
     in property <ChatViewModel> model;
     in-out property <int> current-tab: 0;
+    in property <bool> has-overview;
+    in property <string> overview-title;
+    in property <StateMark> overview-mark;
+    in property <bool> overview-chat-empty;
+    in property <TicketViewModel> overview;
+    in property <length> overview-graph-top;
+    in property <length> overview-graph-bottom;
+    in property <bool> overview-graph-scrollable;
+    in property <bool> can-create-review;
+    in property <string> create-review-reason;
+    in-out property <bool> tasks-by-title;
+    callback rename-ticket();
+    callback ticket-action(TicketActionKind);
+    callback new-review(string);
+    private property <bool> review-prompt-open;
+    private property <string> review-request;
+    private property <string> menu-project: root.overview.project-id != "" ? root.overview.project-id : root.model.project-id;
+    out property <length> pane-width: pane-swipe.width;
+    out property <length> pane-height: pane-swipe.height;
+    public pure function pane-x(index: int) -> length {
+        let distance = index + pane-swipe.wrap-offset - pane-swipe.position + pane-swipe.drag-offset;
+        return (root.has-overview && distance < -4 ? distance + 6
+            : root.has-overview && distance > 4 ? distance - 6 : distance) * root.pane-width;
+    }
     callback tab-changed(int);
     callback back();
-    callback open-project();
-    callback open-ticket();
+    callback open-project(string);
     callback approve();
     callback rename(string);
     callback reset();
-    callback remove();
     callback load-earlier(string);
     callback retry-transcript();
     callback retry-action();
@@ -216,15 +181,41 @@ export component ChatView inherits Rectangle {
     private property <int> mention-caret: -1;
     private property <bool> rename-open: false;
     private property <string> rename-value;
-    private property <bool> remove-open: false;
     private property <string> edit-id;
     private property <string> edit-text;
     private property <string> save-turn-id;
     private property <string> save-name;
     private property <string> session-id: root.model.session-id;
-    changed session-id => { session-menu.close(); root.composer-menu-open = false; root.slash-open = false; root.rename-open = false; root.remove-open = false; root.save-turn-id = ""; root.save-name = ""; root.picker = ChatPickerKind.none; }
+    changed session-id => { session-menu.close(); root.composer-menu-open = false; root.slash-open = false; root.rename-open = false; root.review-prompt-open = false; root.save-turn-id = ""; root.save-name = ""; root.picker = ChatPickerKind.none; }
     background: MobileTheme.canvas;
-    function select-tab(index: int) { root.composer-menu-open = false; root.slash-open = false; root.select-picker(ChatPickerKind.none); root.current-tab = index; root.tab-changed(index); }
+    function select-tab(index: int) { root.composer-menu-open = false; root.slash-open = false; root.select-picker(ChatPickerKind.none); root.tab-changed(index); }
+    function next-pane() {
+        if root.current-tab < pane-swipe.last-pane {
+            root.select-tab(root.current-tab + 1);
+        } else if root.has-overview {
+            pane-swipe.wrap-offset += 6;
+            root.select-tab(pane-swipe.first-pane);
+        }
+    }
+    function previous-pane() {
+        if root.current-tab > pane-swipe.first-pane {
+            root.select-tab(root.current-tab - 1);
+        } else if root.has-overview {
+            pane-swipe.wrap-offset -= 6;
+            root.select-tab(pane-swipe.last-pane);
+        }
+    }
+    public function open-builds() { root.previous-pane(); }
+    pure function pane-label(index: int) -> string {
+        return index < 0 ? MobileLabels.ticket-overview : index == 0 ? MobileLabels.chat-title
+            : index == 1 ? MobileLabels.chat-workbooks : index == 2 ? MobileLabels.chat-tasks
+            : index == 3 ? MobileLabels.chat-reviews : MobileLabels.chat-builds;
+    }
+    pure function pane-icon(index: int) -> string {
+        return index < 0 ? MobileIcons.ticket : index == 0 ? MobileIcons.chat
+            : index == 1 ? MobileIcons.book : index == 2 ? MobileIcons.task
+            : index == 3 ? MobileIcons.search : MobileIcons.cube;
+    }
     function select-picker(kind: ChatPickerKind) {
         root.picker = kind;
         root.search = "";
@@ -259,52 +250,22 @@ export component ChatView inherits Rectangle {
         padding: 12px;
         spacing: 8px;
 
-        header := HorizontalLayout {
-            height: back-button.height;
-
-            back-button := MobileBackButton {
-                clicked => { root.back(); }
-            }
-
-            UInteractiveBase {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                height: header.height;
-                border-radius: 4px;
-                background: self.pressed ? MobileTheme.floating : transparent;
-                accessible-role: button;
-                accessible-label: subject.text;
-                accessible-description: status.summary + " · " + MobileLabels.chat-session-menu;
-                accessible-action-default => { session-menu.show(); }
-                clicked => { session-menu.show(); }
-
-                HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    spacing: 8px;
-
-                    status := ChatState {
-                        width: 8px;
-                        dot-only: true;
-                        sending: root.model.sending;
-                        mark: root.model.state;
-                        subagent-count: root.model.subagent-count;
-                    }
-
-                    subject := UText {
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-                        color: MobileTheme.foreground;
-                        font-family: MobileTheme.default-heading;
-                        font-size: 22px;
-                        text: root.model.ticket-context
-                            ? (root.model.project == "" ? root.model.ticket : root.model.project + " · " + root.model.ticket)
-                            : (root.model.project == "" ? MobileLabels.chat-title : root.model.project);
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                }
-            }
+        header := SubjectHeader {
+            chat: root.current-tab >= 0;
+            sending: root.model.sending;
+            chat-mark: root.model.state;
+            subagent-count: root.model.subagent-count;
+            title: root.current-tab < 0 || root.overview-chat-empty ? root.overview-title : root.model.ticket-context
+                ? (root.model.project == "" ? root.model.ticket : root.model.project + " · " + root.model.ticket)
+                : (root.model.project == "" ? MobileLabels.chat-title : root.model.project);
+            ticket-mark: root.overview-mark;
+            menu-label: root.current-tab < 0 ? MobileLabels.ticket-actions : MobileLabels.chat-session-menu;
+            show-shortcut: pane-swipe.can-advance;
+            shortcut-label: root.pane-label(root.current-tab == pane-swipe.last-pane ? pane-swipe.first-pane : root.current-tab + 1);
+            shortcut-icon: root.pane-icon(root.current-tab == pane-swipe.last-pane ? pane-swipe.first-pane : root.current-tab + 1);
+            back => { root.back(); }
+            open-menu => { session-menu.show(); }
+            open-shortcut => { root.next-pane(); }
         }
 
         if root.rename-open: PromptSheet {
@@ -314,447 +275,523 @@ export component ChatView inherits Rectangle {
             submit(value) => { root.rename(value); root.rename-open = false; }
             cancel => { root.rename-open = false; }
         }
-        if root.remove-open: ConfirmationDialog {
-            message: MobileLabels.chat-remove-confirm;
-            confirm-label: MobileLabels.chat-remove;
-            confirmed => { root.remove-open = false; root.remove(); }
-            cancelled => { root.remove-open = false; }
+        if root.review-prompt-open: PromptSheet {
+            title: MobileLabels.reviews-new-prompt;
+            value <=> root.review-request;
+            can-submit: root.can-create-review && root.review-request != "";
+            submit(value) => { root.review-prompt-open = false; root.new-review(value); }
+            cancel => { root.review-prompt-open = false; }
         }
-        SwipeGestureHandler {
+        pane-swipe := SwipeGestureHandler {
             vertical-stretch: 1;
-            handle-swipe-left: root.current-tab < 4;
-            handle-swipe-right: root.current-tab > 0;
+            private property <int> wrap-offset;
+            private property <float> position: root.current-tab + self.wrap-offset;
+            private property <float> drag-offset;
+            private property <int> first-pane: root.has-overview ? -1 : 0;
+            private property <int> last-pane: 4;
+            private property <bool> can-advance: root.current-tab < self.last-pane || root.has-overview;
+            private property <bool> can-go-back: root.current-tab > self.first-pane || root.has-overview;
+            // The start point keeps ownership with the graph even if the finger leaves its bounds.
+            private property <length> press-y: self.absolute-position.y + self.pressed-position.y;
+            private property <bool> graph-owns-gesture: root.current-tab < 0 && root.overview-graph-scrollable
+                && self.press-y >= root.overview-graph-top && self.press-y < root.overview-graph-bottom;
+            private property <length> travel: clamp(self.current-position.x - self.pressed-position.x,
+                self.can-advance ? -self.width : 0px, self.can-go-back ? self.width : 0px);
+            private property <length> commit-distance: min(64px, self.width / 5);
+            animate position {
+                duration: 200ms;
+                easing: ease-out;
+            }
+            states [
+                dragging when self.swiping: {
+                    drag-offset: self.travel / max(1px, self.width);
+                    out {
+                        animate drag-offset {
+                            duration: 200ms;
+                            easing: ease-out;
+                        }
+                    }
+                }
+            ]
+            handle-swipe-left: self.can-advance && !self.graph-owns-gesture;
+            handle-swipe-right: self.can-go-back && !self.graph-owns-gesture;
             swiped => {
-                if self.current-position.x < self.pressed-position.x - self.width / 4 && root.current-tab < 4 { root.select-tab(root.current-tab + 1); }
-                else if self.current-position.x > self.pressed-position.x + self.width / 4 && root.current-tab > 0 { root.select-tab(root.current-tab - 1); }
+                if self.travel < -self.commit-distance { root.next-pane(); }
+                else if self.travel > self.commit-distance { root.previous-pane(); }
             }
 
             Rectangle {
+                x: 0px;
+                y: 0px;
                 width: parent.width;
                 height: parent.height;
-                visible: root.current-tab != 0;
-                background: transparent;
+                clip: true;
                 @children
-            }
 
-            if root.current-tab == 0: VerticalLayout {
-                width: parent.width;
-                height: parent.height;
-                vertical-stretch: 1;
-                spacing: 8px;
-                if root.model.transcript-status == LoadStatus.loading: LoadingLine {
-                    message: MobileLabels.chat-loading;
-                }
-                if root.model.transcript-status == LoadStatus.error-with-retry || root.model.transcript-status == LoadStatus.unavailable: ErrorLine {
-                    message: MobileLabels.chat-error;
-                    retry => { root.retry-transcript(); }
-                }
-                if root.model.transcript-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
-                if root.model.transcript-status == LoadStatus.populated && root.model.turns.length <= 1: EmptyLine {
-                    message: MobileLabels.chat-empty;
-                }
-                ListView {
-                    min-height: 0px;
-                    vertical-stretch: 1;
-                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-                    vertical-scrollbar-policy: ScrollBarPolicy.always-off;
-                    content-width: self.visible-width;
-                    property <int> turn-count: root.model.turns.length;
-                    property <string> conversation: root.session-id;
-                    property <bool> loaded: root.model.transcript-status == LoadStatus.populated;
-                    property <string> positioned;
-                    property <bool> following-bottom: true;
-                    property <length> bottom: min(0px, self.visible-height - self.content-height);
-                    function follow-latest() {
-                        if !self.loaded || self.conversation == "" || self.turn-count <= 1 {
-                            return;
-                        }
-                        if self.positioned != self.conversation || self.following-bottom {
-                            self.ensure-row-visible(self.turn-count - 1, ScrollBehavior.instant);
-                            self.positioned = self.conversation;
-                            self.following-bottom = true;
-                        }
+                if root.overview-chat-empty: VerticalLayout {
+                    x: root.pane-x(0);
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    visible: self.x > -self.width && self.x < self.width;
+                    alignment: start;
+
+                    EmptyLine {
+                        message: MobileLabels.chat-no-phase-conversation;
                     }
-                    init => { self.follow-latest(); }
-                    changed loaded => { self.follow-latest(); }
-                    changed turn-count => { self.follow-latest(); }
-                    changed conversation => { self.follow-latest(); }
+                }
+                if !root.overview-chat-empty: transcript-pane := VerticalLayout {
+                    x: root.pane-x(0);
+                    y: 0px;
+                    visible: self.x > -self.width && self.x < self.width;
+                    width: parent.width;
+                    height: parent.height;
+                    vertical-stretch: 1;
+                    spacing: 8px;
+                    if root.model.transcript-status == LoadStatus.loading: LoadingLine {
+                        message: MobileLabels.chat-loading;
+                    }
+                    if root.model.transcript-status == LoadStatus.populated && root.model.turns.length <= 1: EmptyLine {
+                        message: MobileLabels.chat-empty;
+                    }
+                    ListView {
+                        min-height: 0px;
+                        vertical-stretch: 1;
+                        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                        vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                        content-width: self.visible-width;
+                        property <int> turn-count: root.model.turns.length;
+                        property <string> conversation: root.session-id;
+                        property <bool> loaded: root.model.transcript-status == LoadStatus.populated;
+                        property <string> positioned;
+                        property <bool> following-bottom: true;
+                        property <length> bottom: min(0px, self.visible-height - self.content-height);
+                        function follow-latest() {
+                            if !self.loaded || self.conversation == "" || self.turn-count <= 1 {
+                                return;
+                            }
+                            if self.positioned != self.conversation || self.following-bottom {
+                                self.ensure-row-visible(self.turn-count - 1, ScrollBehavior.instant);
+                                self.positioned = self.conversation;
+                                self.following-bottom = true;
+                            }
+                        }
+                        init => { self.follow-latest(); }
+                        changed loaded => { self.follow-latest(); }
+                        changed turn-count => { self.follow-latest(); }
+                        changed conversation => { self.follow-latest(); }
                     // Streaming text can grow the last row without adding a row.
                     changed bottom => {
-                        if self.following-bottom && self.positioned == self.conversation && self.loaded {
-                            self.content-y = self.bottom;
+                            if self.following-bottom && self.positioned == self.conversation && self.loaded {
+                                self.content-y = self.bottom;
+                            }
+                        }
+                        scrolled => { self.following-bottom = self.content-y <= self.bottom + 2px; }
+                        for turn[index] in root.model.turns: VerticalLayout {
+                            if index == 0 && root.model.earlier-cursor != "": MobileButton {
+                                label: MobileLabels.chat-earlier;
+                                style: ButtonStyle.quiet;
+                                enabled: !root.model.earlier-loading;
+                                clicked => { root.load-earlier(root.model.earlier-cursor); }
+                            }
+                            if turn.boundary: SectionHeading {
+                                title: MobileLabels.chat-live-boundary;
+                            }
+                            if turn.id == "": Rectangle {
+                                height: 1px;
+                            }
+                            if turn.id != "" && (turn.kind == ChatTurnKind.agent || turn.text != "" || turn.segments.length > 0 || turn.status != ""): TranscriptRow {
+                                turn: turn;
+                                thinking-preference: root.model.thinking-preference;
+                                tool-preference: root.model.tool-preference;
+                                subagent-preference: root.model.subagent-preference;
+                                visible: turn.kind == ChatTurnKind.tool ? root.model.tool-preference == ChatDisplayPreference.always-show || (root.model.tool-preference == ChatDisplayPreference.default && turn.active) || turn.expanded : turn.kind == ChatTurnKind.subagent ? root.model.subagent-preference == ChatDisplayPreference.always-show || (root.model.subagent-preference == ChatDisplayPreference.default && turn.active) || turn.expanded : turn.kind == ChatTurnKind.thinking ? root.model.thinking-preference == ChatDisplayPreference.always-show || (root.model.thinking-preference == ChatDisplayPreference.default && turn.active) || turn.expanded : true;
+                                save(id) => { if root.session-id != "" { root.save-turn-id = id; root.save-name = ""; } }
+                                copy(id) => { root.copy-message(id); }
+                                open-link(link) => { root.open-link(link); }
+                                details(id) => { root.message-details(id); }
+                                toggle-subagents(id) => { root.toggle-subagents(id); }
+                            }
                         }
                     }
-                    scrolled => { self.following-bottom = self.content-y <= self.bottom + 2px; }
-                    for turn[index] in root.model.turns: VerticalLayout {
-                        if index == 0 && root.model.earlier-cursor != "": MobileButton {
-                            label: MobileLabels.chat-earlier;
-                            style: ButtonStyle.quiet;
-                            enabled: !root.model.earlier-loading;
-                            clicked => { root.load-earlier(root.model.earlier-cursor); }
-                        }
-                        if turn.boundary: SectionHeading {
-                            title: MobileLabels.chat-live-boundary;
-                        }
-                        if turn.id == "": Rectangle {
-                            height: 1px;
-                        }
-                        if turn.id != "" && (turn.kind == ChatTurnKind.agent || turn.text != "" || turn.segments.length > 0 || turn.status != ""): TranscriptRow {
-                            turn: turn;
-                            thinking-preference: root.model.thinking-preference;
-                            tool-preference: root.model.tool-preference;
-                            subagent-preference: root.model.subagent-preference;
-                            visible: turn.kind == ChatTurnKind.tool ? root.model.tool-preference == ChatDisplayPreference.always-show || (root.model.tool-preference == ChatDisplayPreference.default && turn.active) || turn.expanded : turn.kind == ChatTurnKind.subagent ? root.model.subagent-preference == ChatDisplayPreference.always-show || (root.model.subagent-preference == ChatDisplayPreference.default && turn.active) || turn.expanded : turn.kind == ChatTurnKind.thinking ? root.model.thinking-preference == ChatDisplayPreference.always-show || (root.model.thinking-preference == ChatDisplayPreference.default && turn.active) || turn.expanded : true;
-                            save(id) => { if root.session-id != "" { root.save-turn-id = id; root.save-name = ""; } }
-                            copy(id) => { root.copy-message(id); }
-                            open-link(link) => { root.open-link(link); }
-                            details(id) => { root.message-details(id); }
-                            toggle-subagents(id) => { root.toggle-subagents(id); }
-                        }
-                    }
-                }
 
-                if root.save-turn-id != "": UCard {
-                    border-width: 1px;
-                    border-color: MobileTheme.edge;
+                    if root.save-turn-id != "": UCard {
+                        border-width: 1px;
+                        border-color: MobileTheme.edge;
 
-                    VerticalLayout {
-                        padding: 10px;
-                        spacing: 8px;
-
-                        UText {
-                            text: MobileLabels.chat-save-response;
-                            color: MobileTheme.foreground;
-                            font-family: MobileTheme.default-interface;
-                        }
-
-                        UInput {
-                            min-height: MobileTheme.touch-target;
-                            text <=> root.save-name;
-                            placeholder: MobileLabels.common-name;
-                        }
-
-                        HorizontalLayout {
+                        VerticalLayout {
+                            padding: 10px;
                             spacing: 8px;
 
-                            MobileButton {
-                                label: MobileLabels.common-cancel;
-                                clicked => { root.save-turn-id = ""; root.save-name = ""; }
+                            UText {
+                                text: MobileLabels.chat-save-response;
+                                color: MobileTheme.foreground;
+                                font-family: MobileTheme.default-interface;
                             }
 
-                            MobileButton {
-                                label: MobileLabels.common-save;
-                                enabled: root.save-name != "" && root.session-id != "";
-                                clicked => { root.save-response(root.save-turn-id, root.save-name); root.save-turn-id = ""; root.save-name = ""; }
-                            }
-                        }
-                    }
-                }
-                if root.model.action-status == LoadStatus.error-with-retry: ErrorLine {
-                    message: root.model.action-error;
-                    retry => { root.retry-action(); }
-                }
-                if root.model.action-status == LoadStatus.error-with-retry || root.model.action-status == LoadStatus.unavailable: ReasonLine {
-                    reason: root.model.action-reason;
-                }
-                if root.model.action-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
-                if root.model.action-status == LoadStatus.loading: LoadingLine { }
-                if root.model.decisions.length > 0: ScrollView {
-                    // Leave room for the draft when the keyboard and attachment strip are both up.
-                     height: min(decision-cards.preferred-height, parent.height * 0.54);
-                    vertical-stretch: 0;
-                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-                    content-width: self.visible-width;
-                    content-height: decision-cards.preferred-height;
-
-                    decision-cards := VerticalLayout {
-                        width: parent.visible-width;
-                        height: self.preferred-height;
-                        spacing: 8px;
-                        for request in root.model.decisions: RequestCard {
-                            request: request;
-                            permission-answer(id, option) => { root.permission-answer(id, option); }
-                            question-answer(id, kind, value) => { root.question-answer(id, kind, value); }
-                            question-toggle(id, option, checked) => { root.question-toggle(id, option, checked); }
-                            back(id) => { root.question-back(id); }
-                            decline(id) => { root.question-decline(id); }
-                        }
-                    }
-                }
-                if root.model.queue.length > 0: UText {
-                    text: MobileLabels.chat-queued + " · " + root.model.queue.length;
-                    color: MobileTheme.muted;
-                    font-family: MobileTheme.default-interface;
-                }
-                if root.model.queue-failed: ErrorLine {
-                    message: MobileLabels.chat-queue-error;
-                    retry => { root.retry-queue(); }
-                }
-                for item in root.model.queue: UCard {
-                    border-width: 1px;
-                    border-color: MobileTheme.edge;
-
-                    VerticalLayout {
-                        padding: 8px;
-                        spacing: 4px;
-                        if root.edit-id != item.id: UText {
-                            text: item.text;
-                            color: MobileTheme.foreground;
-                            wrap: word-wrap;
-                        }
-                        if root.edit-id == item.id: UInput {
-                            min-height: MobileTheme.touch-target;
-                            text <=> root.edit-text;
-                        }
-                        HorizontalLayout {
-                            spacing: 6px;
-
-                            MobileButton {
-                                label: MobileLabels.chat-send-now;
-                                style: ButtonStyle.quiet;
-                                enabled: !item.claimed;
-                                clicked => { root.queue-send-now(item.id); }
+                            UInput {
+                                min-height: MobileTheme.touch-target;
+                                text <=> root.save-name;
+                                placeholder: MobileLabels.common-name;
                             }
 
-                            MobileButton {
-                                label: root.edit-id == item.id ? MobileLabels.common-save : MobileLabels.chat-edit;
-                                style: ButtonStyle.quiet;
-                                enabled: !item.claimed;
-                                clicked => { if root.edit-id == item.id { root.queue-edit(item.id, root.edit-text); root.edit-id = ""; } else { root.edit-id = item.id; root.edit-text = item.text; } }
-                            }
+                            HorizontalLayout {
+                                spacing: 8px;
 
-                            MobileButton {
-                                label: MobileLabels.chat-delete;
-                                style: ButtonStyle.quiet;
-                                enabled: !item.claimed;
-                                clicked => { root.queue-delete(item.id); }
-                            }
-                        }
-                    }
-                }
-                if root.model.attachments.length > 0: Rectangle {
-                    height: 56px;
-                    vertical-stretch: 0;
-                    clip: true;
-
-                    ScrollView {
-                        width: parent.width;
-                        height: parent.height;
-                        vertical-scrollbar-policy: ScrollBarPolicy.always-off;
-                        content-width: max(self.visible-width, attachment-row.preferred-width);
-                        content-height: self.visible-height;
-
-                        attachment-row := HorizontalLayout {
-                            width: parent.content-width;
-                            height: parent.visible-height;
-                            spacing: 8px;
-                            for attachment in root.model.attachments: HorizontalLayout {
-                                spacing: 4px;
-                                if attachment.has-thumbnail: Image {
-                                    width: 44px;
-                                    height: 44px;
-                                    source: attachment.thumbnail;
-                                    image-fit: contain;
-                                    accessible-role: image;
-                                    accessible-label: attachment.name;
-                                }
                                 MobileButton {
-                                    label: attachment.has-thumbnail ? MobileLabels.chat-remove-attachment : attachment.name;
-                                    style: ButtonStyle.quiet;
-                                    enabled: !root.model.sending;
-                                    clicked => { root.remove-attachment(attachment.id); }
+                                    label: MobileLabels.common-cancel;
+                                    clicked => { root.save-turn-id = ""; root.save-name = ""; }
+                                }
+
+                                MobileButton {
+                                    label: MobileLabels.common-save;
+                                    enabled: root.save-name != "" && root.session-id != "";
+                                    clicked => { root.save-response(root.save-turn-id, root.save-name); root.save-turn-id = ""; root.save-name = ""; }
                                 }
                             }
                         }
                     }
-                }
-                composer-card := UCard {
-                    property <length> draft-inset: 12px;
-                    property <length> cursor-bottom: 0px;
-                    property <length> draft-height: max(draft-measure.preferred-height, self.cursor-bottom);
-                    height: clamp(self.draft-height, one-line.preferred-height, three-lines.preferred-height) + 2 * self.draft-inset;
-                    vertical-stretch: 0;
-                    border-width: UAppTheme.border-width-base;
-                    border-color: message-input.has-focus ? UAppTheme.focus-color : UAppTheme.border;
-
-                    one-line := Text {
-                        opacity: 0;
-                        accessible-role: none;
-                        text: "M";
-                        font-family: message-input.font-family;
-                        font-size: message-input.font-size;
+                    if root.model.read-only: EmptyLine {
+                        message: MobileLabels.chat-phase-read-only;
                     }
-
-                    three-lines := Text {
-                        opacity: 0;
-                        accessible-role: none;
-                        text: "M\nM\nM";
-                        font-family: message-input.font-family;
-                        font-size: message-input.font-size;
-                    }
-                    // Give Slint's layout engine a width constraint before it measures wrapped height.
-                    draft-measure := VerticalLayout {
-                        opacity: 0;
-                        width: max(1px, composer-card.width - 2 * composer-card.draft-inset);
-                        height: self.preferred-height;
-
-                        Text {
-                            accessible-role: none;
-                            // Keep a blank final line measurable after Return.
-                            text: root.draft + "\u{200b}";
-                            font-family: message-input.font-family;
-                            font-size: message-input.font-size;
-                            wrap: word-wrap;
+                    if !root.model.read-only: VerticalLayout {
+                        vertical-stretch: 0;
+                        spacing: 8px;
+                        if root.model.action-status == LoadStatus.error-with-retry: ErrorLine {
+                            message: root.model.action-error;
+                            retry => { root.retry-action(); }
                         }
-                    }
-
-                    ContextMenuArea {
-                        Menu {
-                            MenuItem {
-                                title: MobileLabels.chat-draft-undo;
-                                activated => { message-input.undo(); }
-                            }
-
-                            MenuItem {
-                                title: MobileLabels.chat-draft-redo;
-                                activated => { message-input.redo(); }
-                            }
-
-                            MenuSeparator { }
-
-                            MenuItem {
-                                title: MobileLabels.chat-draft-cut;
-                                enabled: message-input.has-selection;
-                                activated => { message-input.cut(); }
-                            }
-
-                            MenuItem {
-                                title: MobileLabels.common-copy;
-                                enabled: message-input.has-selection;
-                                activated => { message-input.copy(); }
-                            }
-
-                            MenuItem {
-                                title: MobileLabels.chat-draft-paste;
-                                activated => { message-input.paste(); }
-                            }
-
-                            MenuItem {
-                                title: MobileLabels.chat-draft-select-all;
-                                enabled: root.draft != "";
-                                activated => { message-input.select-all(); }
-                            }
+                        if root.model.action-status == LoadStatus.error-with-retry || root.model.action-status == LoadStatus.unavailable: ReasonLine {
+                            reason: root.model.action-reason;
                         }
-
-                        draft-scroll := ScrollView {
-                            x: composer-card.draft-inset;
-                            y: composer-card.draft-inset;
-                            width: parent.width - 2 * composer-card.draft-inset;
-                            height: parent.height - 2 * composer-card.draft-inset;
+                        if root.model.action-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+                        if root.model.action-status == LoadStatus.loading: LoadingLine { }
+                        if root.model.decisions.length > 0: ScrollView {
+                    // Leave room for the draft when the keyboard and attachment strip are both up.
+                     height: min(decision-cards.preferred-height, root.pane-height * 0.54);
+                            vertical-stretch: 0;
                             horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
                             content-width: self.visible-width;
-                            content-height: max(self.visible-height, composer-card.draft-height, message-input.preferred-height);
+                            content-height: decision-cards.preferred-height;
+                            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
 
-                            message-input := TextInput {
-                                private property <int> requested-caret: root.mention-caret;
-                                changed requested-caret => {
-                                    if self.requested-caret >= 0 {
-                                        self.set-selection-offsets(self.requested-caret, self.requested-caret);
-                                        self.focus();
-                                        root.mention-caret = -1;
+                            decision-cards := VerticalLayout {
+                                width: parent.visible-width;
+                                height: self.preferred-height;
+                                spacing: 8px;
+                                for request in root.model.decisions: RequestCard {
+                                    request: request;
+                                    permission-answer(id, option) => { root.permission-answer(id, option); }
+                                    question-answer(id, kind, value) => { root.question-answer(id, kind, value); }
+                                    question-toggle(id, option, checked) => { root.question-toggle(id, option, checked); }
+                                    back(id) => { root.question-back(id); }
+                                    decline(id) => { root.question-decline(id); }
+                                }
+                            }
+                        }
+                        if root.model.queue.length > 0: UText {
+                            text: MobileLabels.chat-queued + " · " + root.model.queue.length;
+                            color: MobileTheme.muted;
+                            font-family: MobileTheme.default-interface;
+                        }
+                        if root.model.queue-failed: ErrorLine {
+                            message: MobileLabels.chat-queue-error;
+                            retry => { root.retry-queue(); }
+                        }
+                        if root.model.queue.length > 0: queue-scroll := ScrollView {
+                            height: min(queue-cards.preferred-height, root.pane-height * 0.35, 140px);
+                            vertical-stretch: 0;
+                            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                            content-width: self.visible-width;
+                            content-height: queue-cards.preferred-height;
+                            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+
+                            queue-cards := VerticalLayout {
+                                width: queue-scroll.visible-width;
+                                height: self.preferred-height;
+                                spacing: 4px;
+                                for item in root.model.queue: UCard {
+                                    border-width: 1px;
+                                    border-color: MobileTheme.edge;
+
+                                    VerticalLayout {
+                                        padding: 6px;
+                                        spacing: 2px;
+                                        if root.edit-id != item.id: UText {
+                                            text: item.text;
+                                            color: MobileTheme.foreground;
+                                            wrap: word-wrap;
+                                        }
+                                        if root.edit-id == item.id: UInput {
+                                            height: 36px;
+                                            text <=> root.edit-text;
+                                        }
+                                        HorizontalLayout {
+                                            alignment: end;
+                                            spacing: 4px;
+
+                                            MobileButton {
+                                                label: MobileLabels.chat-send-now;
+                                                button-height: 36px;
+                                                style: ButtonStyle.quiet;
+                                                enabled: !item.claimed;
+                                                clicked => { root.queue-send-now(item.id); }
+                                            }
+
+                                            MobileButton {
+                                                label: root.edit-id == item.id ? MobileLabels.common-save : MobileLabels.chat-edit;
+                                                button-height: 36px;
+                                                style: ButtonStyle.quiet;
+                                                enabled: !item.claimed;
+                                                clicked => { if root.edit-id == item.id { root.queue-edit(item.id, root.edit-text); root.edit-id = ""; } else { root.edit-id = item.id; root.edit-text = item.text; } }
+                                            }
+
+                                            MobileButton {
+                                                label: MobileLabels.chat-delete;
+                                                button-height: 36px;
+                                                style: ButtonStyle.quiet;
+                                                enabled: !item.claimed;
+                                                clicked => { root.queue-delete(item.id); }
+                                            }
+                                        }
                                     }
                                 }
-                                width: draft-scroll.visible-width;
-                                height: draft-scroll.content-height;
-                                page-height: draft-scroll.visible-height;
-                                text <=> root.draft;
-                                edited => { root.update-inline-picker(self.text, self.cursor-position-byte-offset); }
-                                single-line: false;
-                                wrap: word-wrap;
-                                font-family: MobileTheme.default-interface;
-                                font-size: 16px;
-                                color: UAppTheme.text;
-                                text-cursor-width: 2px;
+                            }
+                        }
+                        if root.model.attachments.length > 0: Rectangle {
+                            height: 56px;
+                            vertical-stretch: 0;
+                            clip: true;
+
+                            ScrollView {
+                                width: parent.width;
+                                height: parent.height;
+                                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                                content-width: max(self.visible-width, attachment-row.preferred-width);
+                                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                                content-height: self.visible-height;
+
+                                attachment-row := HorizontalLayout {
+                                    width: parent.content-width;
+                                    height: parent.visible-height;
+                                    spacing: 8px;
+                                    for attachment in root.model.attachments: HorizontalLayout {
+                                        spacing: 4px;
+                                        if attachment.has-thumbnail: Image {
+                                            width: 44px;
+                                            height: 44px;
+                                            source: attachment.thumbnail;
+                                            image-fit: contain;
+                                            accessible-role: image;
+                                            accessible-label: attachment.name;
+                                        }
+                                        MobileButton {
+                                            label: attachment.has-thumbnail ? MobileLabels.chat-remove-attachment : attachment.name;
+                                            style: ButtonStyle.quiet;
+                                            enabled: !root.model.sending;
+                                            clicked => { root.remove-attachment(attachment.id); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if root.model.reconnect-visible: UText {
+                            text: root.model.transcript-status == LoadStatus.unavailable ? MobileLabels.reason-transport-unavailable : MobileLabels.chat-error;
+                            color: MobileTheme.failed;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                        if root.model.transcript-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+                        composer-card := UCard {
+                            property <length> draft-inset: 12px;
+                            property <length> cursor-bottom: 0px;
+                            property <length> draft-height: max(draft-measure.preferred-height, self.cursor-bottom);
+                            height: clamp(self.draft-height, one-line.preferred-height, three-lines.preferred-height) + 2 * self.draft-inset;
+                            vertical-stretch: 0;
+                            border-width: UAppTheme.border-width-base;
+                            border-color: message-input.has-focus ? UAppTheme.focus-color : UAppTheme.border;
+
+                            one-line := Text {
+                                opacity: 0;
+                                accessible-role: none;
+                                text: "M";
+                                font-family: message-input.font-family;
+                                font-size: message-input.font-size;
+                            }
+
+                            three-lines := Text {
+                                opacity: 0;
+                                accessible-role: none;
+                                text: "M\nM\nM";
+                                font-family: message-input.font-family;
+                                font-size: message-input.font-size;
+                            }
+                    // Give Slint's layout engine a width constraint before it measures wrapped height.
+                    draft-measure := VerticalLayout {
+                                opacity: 0;
+                                width: max(1px, composer-card.width - 2 * composer-card.draft-inset);
+                                height: self.preferred-height;
+
+                                Text {
+                                    accessible-role: none;
+                            // Keep a blank final line measurable after Return.
+                            text: root.draft + "\u{200b}";
+                                    font-family: message-input.font-family;
+                                    font-size: message-input.font-size;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            ContextMenuArea {
+                                Menu {
+                                    MenuItem {
+                                        title: MobileLabels.chat-draft-undo;
+                                        activated => { message-input.undo(); }
+                                    }
+
+                                    MenuItem {
+                                        title: MobileLabels.chat-draft-redo;
+                                        activated => { message-input.redo(); }
+                                    }
+
+                                    MenuSeparator { }
+
+                                    MenuItem {
+                                        title: MobileLabels.chat-draft-cut;
+                                        enabled: message-input.has-selection;
+                                        activated => { message-input.cut(); }
+                                    }
+
+                                    MenuItem {
+                                        title: MobileLabels.common-copy;
+                                        enabled: message-input.has-selection;
+                                        activated => { message-input.copy(); }
+                                    }
+
+                                    MenuItem {
+                                        title: MobileLabels.chat-draft-paste;
+                                        activated => { message-input.paste(); }
+                                    }
+
+                                    MenuItem {
+                                        title: MobileLabels.chat-draft-select-all;
+                                        enabled: root.draft != "";
+                                        activated => { message-input.select-all(); }
+                                    }
+                                }
+
+                                draft-scroll := ScrollView {
+                                    x: composer-card.draft-inset;
+                                    y: composer-card.draft-inset;
+                                    width: parent.width - 2 * composer-card.draft-inset;
+                                    height: parent.height - 2 * composer-card.draft-inset;
+                                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                                    content-width: self.visible-width;
+                                    content-height: max(self.visible-height, composer-card.draft-height, message-input.preferred-height);
+                                    vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+
+                                    message-input := TextInput {
+                                        private property <int> requested-caret: root.mention-caret;
+                                        changed requested-caret => {
+                                            if self.requested-caret >= 0 {
+                                                self.set-selection-offsets(self.requested-caret, self.requested-caret);
+                                                self.focus();
+                                                root.mention-caret = -1;
+                                            }
+                                        }
+                                        width: draft-scroll.visible-width;
+                                        height: draft-scroll.content-height;
+                                        page-height: draft-scroll.visible-height;
+                                        text <=> root.draft;
+                                        edited => { root.update-inline-picker(self.text, self.cursor-position-byte-offset); }
+                                        single-line: false;
+                                        wrap: word-wrap;
+                                        font-family: MobileTheme.default-interface;
+                                        font-size: 16px;
+                                        color: UAppTheme.text;
+                                        text-cursor-width: 2px;
                                 // On Android and iOS, Slint uses the selection background for the caret.
                                 selection-background-color: UAppTheme.primary.base;
-                                selection-foreground-color: UAppTheme.primary-text;
-                                accessible-label: MobileLabels.chat-message;
-                                accessible-placeholder-text: MobileLabels.chat-message;
-                                changed text => {
-                                    if self.text == "" && self.preedit-text == "" {
-                                        composer-card.cursor-bottom = 0px;
-                                        draft-scroll.content-y = 0px;
-                                    }
-                                }
-                                cursor-position-changed(position) => {
-                                    root.draft-caret = self.cursor-position-byte-offset;
+                                        selection-foreground-color: UAppTheme.primary-text;
+                                        accessible-label: MobileLabels.chat-message;
+                                        accessible-placeholder-text: MobileLabels.chat-message;
+                                        changed text => {
+                                            if self.text == "" && self.preedit-text == "" {
+                                                composer-card.cursor-bottom = 0px;
+                                                draft-scroll.content-y = 0px;
+                                            }
+                                        }
+                                        cursor-position-changed(position) => {
+                                            root.draft-caret = self.cursor-position-byte-offset;
                                     // Include the actual caret line, including Android IME composition.
                                     composer-card.cursor-bottom = position.y + one-line.preferred-height;
-                                    draft-scroll.content-y = clamp(draft-scroll.content-y,
+                                            draft-scroll.content-y = clamp(draft-scroll.content-y,
                                         clamp(draft-scroll.visible-height - position.y - one-line.preferred-height,
                                             draft-scroll.visible-height - draft-scroll.content-height, 0px),
                                         clamp(-position.y, draft-scroll.visible-height - draft-scroll.content-height, 0px));
+                                        }
+                                    }
+
+                                    if root.draft == "" && message-input.preedit-text == "": UText {
+                                        x: 0px;
+                                        y: 0px;
+                                        text: MobileLabels.chat-message;
+                                        color: UAppTheme.text-secondary;
+                                        font-size: message-input.font-size;
+                                        accessible-role: none;
+                                    }
                                 }
                             }
+                        }
 
-                            if root.draft == "" && message-input.preedit-text == "": UText {
-                                x: 0px;
-                                y: 0px;
-                                text: MobileLabels.chat-message;
-                                color: UAppTheme.text-secondary;
-                                font-size: message-input.font-size;
-                                accessible-role: none;
+                        HorizontalLayout {
+                            spacing: 4px;
+
+                            if !root.model.reconnect-visible: ComposerIconButton {
+                                label: MobileLabels.chat-agent-settings;
+                                icon: MobileIcons.agent;
+                                enabled: root.model.agent-enabled || root.model.effort-enabled || root.model.model-enabled;
+                                clicked => { root.open-picker(ChatPickerKind.none); }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                            }
+
+                            if !root.model.reconnect-visible: ComposerIconButton {
+                                label: MobileLabels.chat-attach;
+                                icon: MobileIcons.add;
+                                enabled: root.model.attach-enabled;
+                                clicked => { root.attach(); }
+                            }
+
+                            if !root.model.reconnect-visible: ComposerIconButton {
+                                label: MobileLabels.chat-commands;
+                                icon: MobileIcons.command;
+                                enabled: root.model.command-enabled;
+                                clicked => { root.open-picker(ChatPickerKind.command); }
+                            }
+
+                            if !root.model.reconnect-visible: ComposerIconButton {
+                                label: root.model.sending ? MobileLabels.chat-sending : MobileLabels.chat-send;
+                                icon: MobileIcons.send;
+                                primary: true;
+                                busy: root.model.sending;
+                                enabled: root.can-send && !root.model.sending;
+                                clicked => { root.submit-draft(); }
+                            }
+
+                            if !root.model.reconnect-visible && root.model.turn-running: ComposerIconButton {
+                                label: MobileLabels.chat-cancel;
+                                icon: MobileIcons.stop;
+                                enabled: root.model.cancel-enabled;
+                                clicked => { root.cancel-turn(); }
+                            }
+                            if root.model.reconnect-visible: ComposerIconButton {
+                                label: root.model.transcript-status == LoadStatus.unavailable ? MobileLabels.chat-reconnect : MobileLabels.common-retry;
+                                icon: MobileIcons.reconnect;
+                                clicked => { root.retry-transcript(); }
                             }
                         }
-                    }
-                }
-
-                HorizontalLayout {
-                    spacing: 4px;
-
-                    if !root.model.reconnect-visible: ComposerIconButton {
-                        label: MobileLabels.chat-agent-settings;
-                        icon: MobileIcons.agent;
-                        enabled: root.model.agent-enabled || root.model.effort-enabled || root.model.model-enabled;
-                        clicked => { root.open-picker(ChatPickerKind.none); }
-                    }
-                    Rectangle {
-                        horizontal-stretch: 1;
-                    }
-
-                    if !root.model.reconnect-visible: ComposerIconButton {
-                        label: MobileLabels.chat-attach;
-                        icon: MobileIcons.add;
-                        enabled: root.model.attach-enabled;
-                        clicked => { root.attach(); }
-                    }
-
-                    if !root.model.reconnect-visible: ComposerIconButton {
-                        label: MobileLabels.chat-commands;
-                        icon: MobileIcons.command;
-                        enabled: root.model.command-enabled;
-                        clicked => { root.open-picker(ChatPickerKind.command); }
-                    }
-
-                    if !root.model.reconnect-visible: ComposerIconButton {
-                        label: root.model.sending ? MobileLabels.chat-sending : MobileLabels.chat-send;
-                        icon: MobileIcons.send;
-                        primary: true;
-                        busy: root.model.sending;
-                        enabled: root.can-send && !root.model.sending;
-                        clicked => { root.submit-draft(); }
-                    }
-
-                    if !root.model.reconnect-visible && root.model.turn-running: ComposerIconButton {
-                        label: MobileLabels.chat-cancel;
-                        icon: MobileIcons.stop;
-                        enabled: root.model.cancel-enabled;
-                        clicked => { root.cancel-turn(); }
-                    }
-                    if root.model.reconnect-visible: ComposerIconButton {
-                        label: MobileLabels.chat-reconnect;
-                        icon: MobileIcons.reconnect;
-                        clicked => { root.retry-transcript(); }
                     }
                 }
             }
@@ -779,6 +816,7 @@ export component ChatView inherits Rectangle {
 
         composer-menu-scroll := ScrollView {
             horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
             content-width: self.visible-width;
             content-height: composer-menu-content.preferred-height;
 
@@ -894,6 +932,7 @@ export component ChatView inherits Rectangle {
 
         panel := ScrollView {
             horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
             content-width: self.visible-width;
             content-height: panel-content.preferred-height;
 
@@ -906,108 +945,162 @@ export component ChatView inherits Rectangle {
                 spacing: 0px;
                 alignment: start;
 
-                if root.model.ticket-context: HorizontalLayout {
-                    spacing: 8px;
-                    padding-bottom: 12px;
+                pane-nav := ScrollView {
+                    height: self.tile-size + 8px;
+                    private property <length> tile-size: 64px;
+                    private property <length> tile-gap: 6px;
+                    private property <int> count: pane-swipe.last-pane - pane-swipe.first-pane + 1;
+                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                    vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                    content-width: max(self.visible-width, self.count * self.tile-size + (self.count - 1) * self.tile-gap);
+                    content-height: self.visible-height;
+                    init => {
+                        let available = root.width - 32px;
+                        let center = (root.current-tab - pane-swipe.first-pane) * (self.tile-size + self.tile-gap) + self.tile-size / 2;
+                        let strip = self.count * self.tile-size + (self.count - 1) * self.tile-gap;
+                        self.content-x = -clamp(center - available / 2, 0px, max(0px, strip - available));
+                    }
 
-                    VerticalLayout {
-                        min-width: 0px;
-                        horizontal-stretch: 1;
-                        alignment: center;
+                    HorizontalLayout {
+                        width: pane-nav.content-width;
+                        height: pane-nav.tile-size;
+                        spacing: pane-nav.tile-gap;
+                        alignment: start;
+                        accessible-role: tab-list;
+                        accessible-item-count: pane-nav.count;
 
-                        StageStrip {
-                            stages: root.model.stages;
-                            compact: true;
-                            spread: true;
+                        for offset in pane-nav.count: nav-tile := UInteractiveBase {
+                            private property <int> index: pane-swipe.first-pane + offset;
+                            private property <bool> active: root.current-tab == self.index;
+                            width: pane-nav.tile-size;
+                            border-radius: 4px;
+                            border-width: 1px;
+                            border-color: self.active || self.has-tab-focus ? MobileTheme.blue : MobileTheme.edge;
+                            background: self.active || self.pressed ? MobileTheme.floating : MobileTheme.inset;
+                            accessible-role: tab;
+                            accessible-label: root.pane-label(self.index);
+                            accessible-item-index: offset;
+                            accessible-item-selectable: true;
+                            accessible-item-selected: self.active;
+                            accessible-action-default => { self.clicked(); }
+                            clicked => { session-menu.close(); root.select-tab(self.index); }
+
+                            VerticalLayout {
+                                alignment: center;
+                                padding-left: 2px;
+                                padding-right: 2px;
+                                spacing: 3px;
+
+                                HorizontalLayout {
+                                    alignment: center;
+
+                                    MobileGlyph {
+                                        width: 15px;
+                                        height: 15px;
+                                        commands: root.pane-icon(nav-tile.index);
+                                        fill: nav-tile.active ? MobileTheme.blue : MobileTheme.muted;
+                                    }
+                                }
+
+                                UText {
+                                    text: root.pane-label(nav-tile.index);
+                                    horizontal-alignment: center;
+                                    font-size: 11px;
+                                    font-weight: nav-tile.active ? 700 : 400;
+                                    color: nav-tile.active ? MobileTheme.blue : MobileTheme.foreground;
+                                    overflow: elide;
+                                }
+                            }
                         }
                     }
-
-                    if root.model.approve-visible: MobileButton {
-                        label: MobileLabels.chat-approve;
-                        style: ButtonStyle.filled;
-                        button-height: 36px;
-                        min-width: 88px;
-                        horizontal-stretch: 0;
-                        alignment: center;
-                        enabled: root.model.approve-enabled;
-                        reason: root.model.approve-reason;
-                        clicked => { root.approve(); session-menu.close(); }
-                    }
-                }
-                if root.model.ticket-context: RowDivider { }
-
-                ChatMenuRow {
-                    label: MobileLabels.chat-title;
-                    icon: MobileIcons.chat;
-                    destination: true;
-                    selected: root.current-tab == 0;
-                    clicked => { session-menu.close(); root.select-tab(0); }
                 }
 
                 ChatMenuRow {
-                    label: MobileLabels.chat-workbooks;
-                    icon: MobileIcons.book;
-                    destination: true;
-                    selected: root.current-tab == 1;
-                    clicked => { session-menu.close(); root.select-tab(1); }
-                }
-
-                ChatMenuRow {
-                    label: MobileLabels.chat-tasks;
-                    icon: MobileIcons.task;
-                    destination: true;
-                    selected: root.current-tab == 2;
-                    clicked => { session-menu.close(); root.select-tab(2); }
-                }
-
-                ChatMenuRow {
-                    label: MobileLabels.chat-reviews;
-                    icon: MobileIcons.search;
-                    destination: true;
-                    selected: root.current-tab == 3;
-                    clicked => { session-menu.close(); root.select-tab(3); }
-                }
-
-                ChatMenuRow {
-                    label: MobileLabels.chat-builds;
-                    icon: MobileIcons.cube;
-                    destination: true;
-                    selected: root.current-tab == 4;
-                    clicked => { session-menu.close(); root.select-tab(4); }
+                    label: MobileLabels.chat-open-project;
+                    icon: MobileIcons.folder;
+                    enabled: root.menu-project != "";
+                    clicked => { root.open-project(root.menu-project); }
                 }
 
                 RowDivider { }
 
-                if root.model.project != "": ChatMenuRow {
-                    label: MobileLabels.chat-open-project;
-                    icon: MobileIcons.folder;
-                    clicked => { session-menu.close(); root.open-project(); }
+                if root.current-tab < 0: ChatMenuRow {
+                    label: MobileLabels.ticket-rename;
+                    icon: MobileIcons.pencil;
+                    enabled: root.overview.rename-enabled;
+                    reason: root.overview.rename-reason;
+                    clicked => { session-menu.close(); root.rename-ticket(); }
                 }
-                if root.model.ticket-context: ChatMenuRow {
-                    label: MobileLabels.chat-open-ticket;
-                    icon: MobileIcons.ticket;
-                    clicked => { session-menu.close(); root.open-ticket(); }
+                if root.current-tab < 0: ChatMenuRow {
+                    label: MobileLabels.ticket-cancel;
+                    icon: MobileIcons.stop;
+                    danger: true;
+                    enabled: root.overview.cancel.enabled;
+                    reason: root.overview.cancel.reason;
+                    clicked => { session-menu.close(); root.ticket-action(TicketActionKind.cancel); }
                 }
-                ChatMenuRow {
+                if root.current-tab < 0: ChatMenuRow {
+                    label: MobileLabels.ticket-gate-vote-no;
+                    icon: MobileIcons.close;
+                    enabled: root.overview.vote-no.enabled;
+                    reason: root.overview.vote-no.reason;
+                    clicked => { session-menu.close(); root.ticket-action(TicketActionKind.vote-no); }
+                }
+                if root.current-tab < 0: ChatMenuRow {
+                    label: MobileLabels.ticket-override-agents;
+                    icon: MobileIcons.task;
+                    enabled: root.overview.override-gate.enabled;
+                    reason: root.overview.override-gate.reason;
+                    clicked => { session-menu.close(); root.ticket-action(TicketActionKind.override-gate); }
+                }
+                if root.current-tab == 0: ChatMenuRow {
                     label: MobileLabels.chat-rename;
                     icon: MobileIcons.pencil;
                     enabled: root.model.rename-enabled;
                     clicked => { session-menu.close(); root.rename-open = true; }
                 }
 
-                ChatMenuRow {
+                if root.current-tab == 0: ChatMenuRow {
                     label: MobileLabels.chat-reset;
                     icon: MobileIcons.reset;
                     enabled: root.model.reset-enabled;
                     clicked => { session-menu.close(); root.reset(); }
                 }
 
+                if root.current-tab == 2: ChatMenuRow {
+                    label: MobileLabels.tasks-by-dependency;
+                    icon: MobileIcons.task;
+                    destination: true;
+                    selected: !root.tasks-by-title;
+                    clicked => { root.tasks-by-title = false; session-menu.close(); }
+                }
+                if root.current-tab == 2: ChatMenuRow {
+                    label: MobileLabels.tasks-by-title;
+                    icon: MobileIcons.task;
+                    destination: true;
+                    selected: root.tasks-by-title;
+                    clicked => { root.tasks-by-title = true; session-menu.close(); }
+                }
+                if root.current-tab == 3: ChatMenuRow {
+                    label: MobileLabels.reviews-new;
+                    icon: MobileIcons.add;
+                    enabled: root.can-create-review;
+                    reason: root.create-review-reason;
+                    clicked => { session-menu.close(); root.review-request = ""; root.review-prompt-open = true; }
+                }
+
+                if root.current-tab != 1 && root.current-tab != 4: RowDivider { }
+
                 ChatMenuRow {
-                    label: MobileLabels.chat-remove;
-                    icon: MobileIcons.trash;
-                    danger: true;
-                    enabled: root.model.remove-enabled;
-                    clicked => { session-menu.close(); root.remove-open = true; }
+                    label: MobileLabels.chat-approve;
+                    icon: MobileIcons.task;
+                    enabled: root.current-tab < 0 ? root.overview.approve.enabled : root.model.approve-enabled;
+                    reason: root.current-tab < 0 ? root.overview.approve.reason : root.model.approve-reason;
+                    clicked => {
+                        if root.current-tab < 0 { root.ticket-action(TicketActionKind.approve); }
+                        else { root.approve(); }
+                        session-menu.close();
+                    }
                 }
             }
         }

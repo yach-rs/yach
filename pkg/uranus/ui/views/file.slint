@@ -2,8 +2,15 @@ import { ScrollView } from "std-widgets.slint";
 import { USlider, USwitch } from "../../vendor/sleek-ui/widgets.slint";
 import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
-import { ButtonStyle, LoadStatus, Reason } from "../components/types.slint";
-import { MobileButton } from "../components/buttons.slint";
+import {
+    FileHighlight,
+    FileLine,
+    FileSpan,
+    LoadStatus,
+    Reason,
+} from "../components/types.slint";
+import { MobileIcons } from "../components/buttons.slint";
+import { SubjectHeader } from "../components/subject-header.slint";
 import {
     EmptyLine,
     ErrorLine,
@@ -12,188 +19,153 @@ import {
     ReasonLine,
 } from "../components/status.slint";
 
+import {
+    MarkdownTable,
+    MarkdownTableRow,
+} from "../components/markdown-table.slint";
+
 export enum FileBlockKind { heading, prose, code }
-export enum FileHighlight {
-    plain,
-    comment,
-    keyword,
-    string,
-    number,
-    function,
-    type,
-    variable,
-    constant,
-    operator,
-    punctuation,
-    property,
-    attribute,
-    tag }
-    export struct FileBlock { kind: FileBlockKind, text: string, level: int }
-    export struct FileSpan { text: string, highlight: FileHighlight }
-    export struct FileBlame { commit: string, author: string, detail: string }
-    export struct FileLine { number: int, spans: [FileSpan], blame: FileBlame }
-    export struct FileViewerModel {
-        title: string,
-        detail: string,
-        status: LoadStatus,
-        reason: Reason,
-        empty-message: string,
-        empty: bool,
-        markdown: bool,
-        blocks: [FileBlock],
-        lines: [FileLine],
-        has-grammar: bool,
-        has-git-provenance: bool,
-        blame-status: LoadStatus,
-        blame-reason: Reason,
-        heading-family: string,
-        prose-family: string,
-        code-family: string,
-        text-scale: float,
-        line-height: float,
-        target-line: int,
-    }
+export struct FileBlock { kind: FileBlockKind, text: string, level: int, table: [MarkdownTableRow] }
+export struct FileViewerModel {
+    title: string,
+    detail: string,
+    status: LoadStatus,
+    reason: Reason,
+    empty-message: string,
+    empty: bool,
+    markdown: bool,
+    blocks: [FileBlock],
+    lines: [FileLine],
+    has-grammar: bool,
+    has-git-provenance: bool,
+    blame-status: LoadStatus,
+    blame-reason: Reason,
+    heading-family: string,
+    prose-family: string,
+    code-family: string,
+    text-scale: float,
+    line-height: float,
+    target-line: int,
+}
 
  export component SourceSpan inherits Text {
-        in property <FileSpan> span;
-        in property <string> family;
-        in property <float> scale: 1;
-        in property <bool> highlighted: true;
-        text: root.span.text;
-        font-family: root.family;
-        font-size: 13px * root.scale;
-        color: !root.highlighted ? MobileTheme.highlight-plain
-            : root.span.highlight == FileHighlight.comment ? MobileTheme.highlight-comment
-            : root.span.highlight == FileHighlight.keyword ? MobileTheme.highlight-keyword
-            : root.span.highlight == FileHighlight.string ? MobileTheme.highlight-string
-            : root.span.highlight == FileHighlight.number ? MobileTheme.highlight-number
-            : root.span.highlight == FileHighlight.function ? MobileTheme.highlight-function
-            : root.span.highlight == FileHighlight.type ? MobileTheme.highlight-type
-            : root.span.highlight == FileHighlight.variable ? MobileTheme.highlight-variable
-            : root.span.highlight == FileHighlight.constant ? MobileTheme.highlight-constant
-            : root.span.highlight == FileHighlight.operator ? MobileTheme.highlight-operator
-            : root.span.highlight == FileHighlight.punctuation ? MobileTheme.highlight-punctuation
-            : root.span.highlight == FileHighlight.property ? MobileTheme.highlight-property
-            : root.span.highlight == FileHighlight.attribute ? MobileTheme.highlight-attribute
-            : root.span.highlight == FileHighlight.tag ? MobileTheme.highlight-tag : MobileTheme.highlight-plain;
-    }
+    in property <FileSpan> span;
+    in property <string> family;
+    in property <float> scale: 1;
+    in property <bool> highlighted: true;
+    text: root.span.text;
+    font-family: root.family;
+    font-size: 13px * root.scale;
+    color: !root.highlighted ? MobileTheme.highlight-plain
+        : root.span.highlight == FileHighlight.comment ? MobileTheme.highlight-comment
+        : root.span.highlight == FileHighlight.keyword ? MobileTheme.highlight-keyword
+        : root.span.highlight == FileHighlight.string ? MobileTheme.highlight-string
+        : root.span.highlight == FileHighlight.number ? MobileTheme.highlight-number
+        : root.span.highlight == FileHighlight.function ? MobileTheme.highlight-function
+        : root.span.highlight == FileHighlight.type ? MobileTheme.highlight-type
+        : root.span.highlight == FileHighlight.variable ? MobileTheme.highlight-variable
+        : root.span.highlight == FileHighlight.constant ? MobileTheme.highlight-constant
+        : root.span.highlight == FileHighlight.operator ? MobileTheme.highlight-operator
+        : root.span.highlight == FileHighlight.punctuation ? MobileTheme.highlight-punctuation
+        : root.span.highlight == FileHighlight.property ? MobileTheme.highlight-property
+        : root.span.highlight == FileHighlight.attribute ? MobileTheme.highlight-attribute
+        : root.span.highlight == FileHighlight.tag ? MobileTheme.highlight-tag : MobileTheme.highlight-plain;
+}
 
 export component FileViewer inherits Rectangle {
-        in property <FileViewerModel> model;
-        callback back();
-        callback retry();
-        callback request-blame();
-        callback retry-blame();
-        private property <bool> settings-open: false;
-        private property <bool> line-numbers: true;
-        private property <bool> show-blame: false;
-        private property <float> content-width: 100;
-        background: MobileTheme.canvas;
+    in property <FileViewerModel> model;
+    callback back();
+    callback retry();
+    callback request-blame();
+    callback retry-blame();
+    private property <bool> settings-open: false;
+    private property <bool> line-numbers: true;
+    private property <bool> show-blame: false;
+    private property <float> content-width: 100;
+    background: MobileTheme.canvas;
 
-        VerticalLayout {
-            padding: 16px;
-            spacing: 12px;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
 
-            HorizontalLayout {
+        SubjectHeader {
+            title: root.model.title;
+            subtitle: root.model.detail == root.model.title ? "" : root.model.detail;
+            menu-label: MobileLabels.file-reading-settings;
+            show-shortcut: true;
+            shortcut-label: MobileLabels.file-reading-settings;
+            shortcut-icon: MobileIcons.more;
+            back => { root.back(); }
+            open-menu => { root.settings-open = !root.settings-open; }
+            open-shortcut => { root.settings-open = !root.settings-open; }
+        }
+
+        if root.settings-open: Rectangle {
+            vertical-stretch: 0;
+            background: MobileTheme.floating;
+            border-color: MobileTheme.edge;
+            border-width: 1px;
+            border-radius: 4px;
+
+            VerticalLayout {
+                padding: 12px;
                 spacing: 8px;
 
-                MobileButton {
-                    label: "‹";
-                    style: ButtonStyle.quiet;
-                    clicked => { root.back(); }
+                Text {
+                    text: MobileLabels.file-reading-settings;
+                    color: MobileTheme.muted;
+                    font-family: MobileTheme.default-interface;
+                    font-size: 12px;
                 }
 
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    alignment: center;
-                    spacing: 2px;
+                if !root.model.markdown: VerticalLayout {
+                    spacing: 6px;
 
-                    Text {
-                        text: root.model.title;
-                        color: MobileTheme.foreground;
-                        font-family: MobileTheme.default-heading;
-                        font-size: 18px;
-                        overflow: elide;
-                    }
-
-                    Text {
-                        text: root.model.detail;
-                        color: MobileTheme.muted;
-                        font-family: MobileTheme.default-interface;
-                        font-size: 12px;
-                        overflow: elide;
-                    }
-                }
-
-                MobileButton {
-                    label: "⋯";
-                    clicked => { root.settings-open = !root.settings-open; }
-                }
-            }
-
-            if root.settings-open: Rectangle {
-                background: MobileTheme.floating;
-                border-color: MobileTheme.edge;
-                border-width: 1px;
-                border-radius: 4px;
-
-                VerticalLayout {
-                    padding: 12px;
-                    spacing: 8px;
-
-                    Text {
-                        text: MobileLabels.file-reading-settings;
-                        color: MobileTheme.foreground;
-                        font-family: MobileTheme.default-heading;
-                    }
-
-                    if !root.model.markdown: VerticalLayout {
-                        spacing: 6px;
-
-                        HorizontalLayout {
-                            Text {
-                                text: MobileLabels.file-line-numbers;
-                                color: MobileTheme.foreground;
-                                font-family: MobileTheme.default-interface;
-                                vertical-alignment: center;
-                                horizontal-stretch: 1;
-                            }
-
-                            VerticalLayout {
-                                alignment: center;
-                                height: MobileTheme.touch-target;
-
-                                USwitch {
-                                    accessible-label: MobileLabels.file-line-numbers;
-                                    checked <=> root.line-numbers;
-                                }
-                            }
+                    HorizontalLayout {
+                        Text {
+                            text: MobileLabels.file-line-numbers;
+                            color: MobileTheme.foreground;
+                            font-family: MobileTheme.default-interface;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
                         }
 
-                        if root.model.has-git-provenance: HorizontalLayout {
-                            Text {
-                                text: MobileLabels.file-blame;
-                                color: MobileTheme.foreground;
-                                font-family: MobileTheme.default-interface;
-                                vertical-alignment: center;
-                                horizontal-stretch: 1;
-                            }
+                        VerticalLayout {
+                            alignment: center;
+                            height: MobileTheme.touch-target;
 
-                            VerticalLayout {
-                                alignment: center;
-                                height: MobileTheme.touch-target;
-
-                                USwitch {
-                                    accessible-label: MobileLabels.file-blame;
-                                    checked <=> root.show-blame;
-                                    changed checked => {
-                                        if self.checked && root.model.blame-status == LoadStatus.idle { root.request-blame(); }
-                                    }
-                                }
+                            USwitch {
+                                accessible-label: MobileLabels.file-line-numbers;
+                                checked <=> root.line-numbers;
                             }
                         }
                     }
 
+                    if root.model.has-git-provenance: HorizontalLayout {
+                        Text {
+                            text: MobileLabels.file-blame;
+                            color: MobileTheme.foreground;
+                            font-family: MobileTheme.default-interface;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            height: MobileTheme.touch-target;
+
+                            USwitch {
+                                accessible-label: MobileLabels.file-blame;
+                                checked <=> root.show-blame;
+                                changed checked => {
+                                    if self.checked && root.model.blame-status == LoadStatus.idle { root.request-blame(); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
                     HorizontalLayout {
                         spacing: 8px;
 
@@ -201,107 +173,121 @@ export component FileViewer inherits Rectangle {
                             text: MobileLabels.file-content-width;
                             color: MobileTheme.foreground;
                             font-family: MobileTheme.default-interface;
-                            vertical-alignment: center;
+                            horizontal-stretch: 1;
                         }
 
+                        Text {
+                            text: "\{Math.round(root.content-width)}%";
+                            color: MobileTheme.muted;
+                            font-family: MobileTheme.default-interface;
+                            horizontal-alignment: right;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        height: MobileTheme.touch-target;
+                        padding-left: 8px;
+                        padding-right: 8px;
+
                         USlider {
+                            width: 100%;
                             accessible-label: MobileLabels.file-content-width;
                             height: MobileTheme.touch-target;
-                            horizontal-stretch: 1;
                             min-value: 5;
                             max-value: 100;
                             step: 5;
                             value <=> root.content-width;
                         }
-
-                        Text {
-                            text: "\{root.content-width}%";
-                            color: MobileTheme.muted;
-                            vertical-alignment: center;
-                        }
                     }
                 }
             }
-            if root.model.status == LoadStatus.loading: LoadingLine {
-                message: MobileLabels.file-loading;
+        }
+        if root.model.status == LoadStatus.loading: LoadingLine {
+            message: MobileLabels.file-loading;
+        }
+        if root.model.status == LoadStatus.idle: EmptyLine {
+            message: root.model.empty-message;
+        }
+        if root.model.status == LoadStatus.unavailable: ReasonLine {
+            reason: root.model.reason;
+        }
+        if root.model.status == LoadStatus.error-with-retry: VerticalLayout {
+            ErrorLine {
+                message: MobileLabels.file-error;
+                retry => { root.retry(); }
             }
-            if root.model.status == LoadStatus.idle: EmptyLine {
-                message: root.model.empty-message;
-            }
-            if root.model.status == LoadStatus.unavailable: ReasonLine {
+
+            ReasonLine {
                 reason: root.model.reason;
             }
-            if root.model.status == LoadStatus.error-with-retry: VerticalLayout {
+        }
+        if root.model.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+        if root.model.status == LoadStatus.populated && root.model.empty: EmptyLine {
+            message: root.model.empty-message;
+        }
+        if root.model.status == LoadStatus.populated && !root.model.empty: file-area := VerticalLayout {
+            vertical-stretch: 1;
+            min-width: 0px;
+            spacing: 8px;
+            if !root.model.markdown && root.show-blame && root.model.has-git-provenance && root.model.blame-status == LoadStatus.loading: LoadingLine { }
+            if !root.model.markdown && root.show-blame && root.model.has-git-provenance && root.model.blame-status == LoadStatus.error-with-retry: VerticalLayout {
                 ErrorLine {
-                    message: MobileLabels.file-error;
-                    retry => { root.retry(); }
+                    message: MobileLabels.file-blame;
+                    retry => { root.retry-blame(); }
                 }
 
                 ReasonLine {
-                    reason: root.model.reason;
-                }
-            }
-            if root.model.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
-            if root.model.status == LoadStatus.populated && root.model.empty: EmptyLine {
-                message: root.model.empty-message;
-            }
-            if root.model.status == LoadStatus.populated && !root.model.empty: file-area := VerticalLayout {
-                vertical-stretch: 1;
-                min-width: 0px;
-                spacing: 8px;
-                if !root.model.markdown && root.show-blame && root.model.has-git-provenance && root.model.blame-status == LoadStatus.loading: LoadingLine { }
-                if !root.model.markdown && root.show-blame && root.model.has-git-provenance && root.model.blame-status == LoadStatus.error-with-retry: VerticalLayout {
-                    ErrorLine {
-                        message: MobileLabels.file-blame;
-                        retry => { root.retry-blame(); }
-                    }
-
-                    ReasonLine {
-                        reason: root.model.blame-reason;
-                    }
-                }
-                if !root.model.markdown && root.show-blame && root.model.has-git-provenance && root.model.blame-status == LoadStatus.unavailable: ReasonLine {
                     reason: root.model.blame-reason;
                 }
-                if !root.model.markdown && root.show-blame && root.model.has-git-provenance && root.model.blame-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
-                Rectangle {
-                    width: file-area.width * root.content-width / 100;
-                    min-height: 0px;
-                    vertical-stretch: 1;
-                    background: MobileTheme.inset;
-                    border-color: MobileTheme.edge;
-                    border-width: 1px;
-                    border-radius: 4px;
+            }
+            if !root.model.markdown && root.show-blame && root.model.has-git-provenance && root.model.blame-status == LoadStatus.unavailable: ReasonLine {
+                reason: root.model.blame-reason;
+            }
+            if !root.model.markdown && root.show-blame && root.model.has-git-provenance && root.model.blame-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+            Rectangle {
+                width: file-area.width * root.content-width / 100;
+                min-height: 0px;
+                vertical-stretch: 1;
+                background: MobileTheme.inset;
+                border-color: MobileTheme.edge;
+                border-width: 1px;
+                border-radius: 4px;
 
-                    clip: true;
+                clip: true;
 
-                    scroll := ScrollView {
-                        x: 1px;
-                        y: 1px;
-                        width: parent.width - 2px;
-                        height: parent.height - 2px;
-                        horizontal-scrollbar-policy: root.model.markdown ? ScrollBarPolicy.always-off : ScrollBarPolicy.as-needed;
-                        content-width: root.model.markdown ? self.visible-width : max(self.visible-width, body.preferred-width);
-                        content-height: body.preferred-height;
-                        property <bool> positioned;
-                        callback reveal-line(length);
-                        reveal-line(offset) => {
-                            if !self.positioned && offset > 0px && self.visible-height > 0px {
-                                self.content-y = clamp(self.visible-height / 2 - offset, min(0px, self.visible-height - self.content-height), 0px);
-                                self.positioned = true;
-                            }
+                scroll := ScrollView {
+                    x: 1px;
+                    y: 1px;
+                    width: parent.width - 2px;
+                    height: parent.height - 2px;
+                    horizontal-scrollbar-policy: root.model.markdown ? ScrollBarPolicy.always-off : ScrollBarPolicy.as-needed;
+                    content-width: root.model.markdown ? self.visible-width : max(self.visible-width, body.preferred-width);
+                    content-height: body.preferred-height;
+                    property <bool> positioned;
+                    callback reveal-line(length);
+                    reveal-line(offset) => {
+                        if !self.positioned && offset > 0px && self.visible-height > 0px {
+                            self.content-y = clamp(self.visible-height / 2 - offset, min(0px, self.visible-height - self.content-height), 0px);
+                            self.positioned = true;
                         }
+                    }
 
-                        body := VerticalLayout {
-                            width: scroll.content-width;
-                            height: self.preferred-height;
-                            padding: 12px;
+                    body := VerticalLayout {
+                        width: scroll.content-width;
+                        height: self.preferred-height;
+                        padding: 12px;
+                        alignment: start;
+                        spacing: 8px;
+                        if root.model.markdown: VerticalLayout {
                             alignment: start;
                             spacing: 8px;
-                            if root.model.markdown: VerticalLayout {
-                                alignment: start;
-                                spacing: 8px;
-                                for block in root.model.blocks: Text {
+                            for block in root.model.blocks: VerticalLayout {
+                                if block.table.length > 0: MarkdownTable {
+                                    rows: block.table;
+                                    font-family: root.model.prose-family;
+                                    font-size: 14px * root.model.text-scale;
+                                }
+                                if block.table.length == 0: Text {
                                     text: block.text;
                                     wrap: word-wrap;
                                     color: block.kind == FileBlockKind.heading ? MobileTheme.blue : MobileTheme.foreground;
@@ -310,39 +296,39 @@ export component FileViewer inherits Rectangle {
                                     line-height-factor: root.model.line-height;
                                 }
                             }
-                            if !root.model.markdown: VerticalLayout {
+                        }
+                        if !root.model.markdown: VerticalLayout {
+                            alignment: start;
+                            for line in root.model.lines: HorizontalLayout {
+                                property <length> offset: self.absolute-position.y - scroll.absolute-position.y - scroll.content-y;
+                                changed offset => {
+                                    if line.number == root.model.target-line { scroll.reveal-line(self.offset); }
+                                }
                                 alignment: start;
-                                for line in root.model.lines: HorizontalLayout {
-                                    property <length> offset: self.absolute-position.y - scroll.absolute-position.y - scroll.content-y;
-                                    changed offset => {
-                                        if line.number == root.model.target-line { scroll.reveal-line(self.offset); }
-                                    }
-                                    alignment: start;
-                                    spacing: 0px;
-                                    min-height: 13px * root.model.text-scale * root.model.line-height;
-                                    if root.line-numbers: Text {
-                                        text: "\{line.number}";
-                                        width: 32px;
-                                        color: line.number == root.model.target-line ? MobileTheme.blue : MobileTheme.muted;
-                                        font-family: root.model.code-family;
-                                        font-size: 13px * root.model.text-scale;
-                                        horizontal-alignment: right;
-                                    }
-                                    if root.line-numbers: Rectangle {
-                                        width: 8px;
-                                    }
-                                    if root.show-blame && root.model.has-git-provenance && root.model.blame-status == LoadStatus.populated: Text {
-                                        text: line.blame.commit + " " + line.blame.author + " " + line.blame.detail;
-                                        color: MobileTheme.muted;
-                                        font-family: root.model.code-family;
-                                        font-size: 13px * root.model.text-scale;
-                                    }
-                                    for span in line.spans: SourceSpan {
-                                        span: span;
-                                        family: root.model.code-family;
-                                        scale: root.model.text-scale;
-                                        highlighted: root.model.has-grammar;
-                                    }
+                                spacing: 0px;
+                                min-height: 13px * root.model.text-scale * root.model.line-height;
+                                if root.line-numbers: Text {
+                                    text: "\{line.number}";
+                                    width: 32px;
+                                    color: line.number == root.model.target-line ? MobileTheme.blue : MobileTheme.muted;
+                                    font-family: root.model.code-family;
+                                    font-size: 13px * root.model.text-scale;
+                                    horizontal-alignment: right;
+                                }
+                                if root.line-numbers: Rectangle {
+                                    width: 8px;
+                                }
+                                if root.show-blame && root.model.has-git-provenance && root.model.blame-status == LoadStatus.populated: Text {
+                                    text: line.blame.commit + " " + line.blame.author + " " + line.blame.detail;
+                                    color: MobileTheme.muted;
+                                    font-family: root.model.code-family;
+                                    font-size: 13px * root.model.text-scale;
+                                }
+                                for span in line.spans: SourceSpan {
+                                    span: span;
+                                    family: root.model.code-family;
+                                    scale: root.model.text-scale;
+                                    highlighted: root.model.has-grammar;
                                 }
                             }
                         }
@@ -351,3 +337,4 @@ export component FileViewer inherits Rectangle {
             }
         }
     }
+}

@@ -40,7 +40,7 @@ The Git-first path is chosen only by a strict first-takeoff predicate in `hook.r
 
 On that first takeoff Yach:
 
-1. **Creates or replaces the generated ref** `refs/heads/yach/<ticket>/<stage>` at the takeoff parent (`git_link.rs::create_phase_ref`, `PreviousValue::Any`). This is the only ref overwrite in Project. It is refused when the branch is the HEAD of the primary checkout or any linked worktree, and the name passes the commit-back ref-name contract.
+1. **Creates or replaces the generated ref** `refs/heads/yach/<ticket>/<stage>` at the takeoff parent (`git_link.rs::create_phase_ref`, `PreviousValue::Any`). This replacement is allowed only on first Git-first takeoff. It is refused when the branch is the HEAD of the primary checkout or any linked worktree, and the name passes the commit-back ref-name contract.
 2. **Registers the linked worktree attached to that branch** (`register_branch_worktree`) instead of a detached HEAD.
 3. Runs the jj takeoff and index build as in the steps above.
 4. Records `phase_branch` on the root record (`RootAssemblyRecord`, serde default None). The root record is the authority while the execution lives.

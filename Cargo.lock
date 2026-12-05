@@ -8123,6 +8123,7 @@ dependencies = [
  "jsonschema",
  "keyring",
  "keyring-core",
+ "libc",
  "linkme",
  "parquet",
  "reqwest 0.13.5",

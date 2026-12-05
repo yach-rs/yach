@@ -1,7 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
 import {
-    UInteractiveBase,
-    UPopover,
     UText,
 } from "../../vendor/sleek-ui/widgets.slint";
 import { MobileTheme } from "../theme.slint";
@@ -13,15 +11,15 @@ import {
     PageDetail,
     Reason,
     StageItem,
+    StateMark,
 } from "../components/types.slint";
-import {
-    MobileBackButton,
-    MobileButton,
-    MobileIconButton,
-    MobileIcons,
-} from "../components/buttons.slint";
+import { MobileButton } from "../components/buttons.slint";
 import { StageStrip } from "../components/stages.slint";
-import { SectionHeading, SharedRow } from "../components/rows.slint";
+import {
+    DetailFields,
+    SectionHeading,
+    SharedRow,
+} from "../components/rows.slint";
 import {
     EmptyLine,
     ErrorLine,
@@ -49,7 +47,7 @@ export enum TicketActionKind {
     continue-in,
     archive,
     cancel }
-    export enum TicketSectionKind { tasks, reviews, workbook, locations }
+    export enum TicketSectionKind { tasks, reviews, workbook, builds }
 
 export struct TicketAction {
         kind: TicketActionKind,
@@ -66,37 +64,39 @@ export struct TicketRow {
 
 export struct TicketStage {
         stage: StageItem,
-        started: bool,
-        actions: [TicketAction],
         gate-decisions: [string],
         tasks: [TicketRow],
         reviews: [TicketRow],
         workbook: [TicketRow],
-        locations: [TicketRow],
         tasks-status: LoadStatus,
         reviews-status: LoadStatus,
         workbook-status: LoadStatus,
-        locations-status: LoadStatus,
         tasks-error: string,
         reviews-error: string,
         workbook-error: string,
-        locations-error: string,
     }
 
 export struct TicketViewModel {
         identity: string,
+        project-id: string,
         project: string,
         title: string,
+        mark: StateMark,
         tags: string,
         status: LoadStatus,
         error: string,
         reason: Reason,
         stages: [TicketStage],
+        builds: [TicketRow],
+        builds-status: LoadStatus,
         stage-track: [StageItem],
         current-index: int,
         rename-enabled: bool,
         rename-reason: string,
-        menu-actions: [TicketAction],
+        approve: TicketAction,
+        cancel: TicketAction,
+        vote-no: TicketAction,
+        override-gate: TicketAction,
         mutation-status: LoadStatus,
         mutation-error: string,
         mutation-reason: Reason,
@@ -114,6 +114,7 @@ component TicketSection inherits VerticalLayout {
         in property <LoadStatus> status;
         in property <string> error;
         in property <[TicketRow]> rows;
+        in property <bool> show-outcome-icons;
         callback opened(string);
         callback retry();
         spacing: 5px;
@@ -139,70 +140,46 @@ component TicketSection inherits VerticalLayout {
         for item in root.rows: VerticalLayout {
             if root.status == LoadStatus.populated: SharedRow {
                 item: item.row;
+                show-outcome-icons: root.show-outcome-icons;
                 opened => { root.opened(item.id); }
             }
         }
     }
 
-component TicketMenuAction inherits VerticalLayout {
-        in property <TicketAction> entry;
-        callback clicked();
-
-        UInteractiveBase {
-            min-height: MobileTheme.touch-target;
-            enabled: root.entry.enabled;
-            accessible-role: button;
-            accessible-label: root.entry.label;
-            accessible-description: root.entry.reason;
-            accessible-action-default => { if self.enabled { root.clicked(); } }
-            border-width: self.has-tab-focus ? 1px : 0px;
-            border-color: MobileTheme.blue;
-            clicked => { root.clicked(); }
-
-            UText {
-                x: 6px;
-                width: max(0px, parent.width - 12px);
-                text: root.entry.label;
-                vertical-alignment: center;
-                color: !root.entry.enabled ? MobileTheme.muted : root.entry.kind == TicketActionKind.archive || root.entry.kind == TicketActionKind.cancel ? MobileTheme.failed : MobileTheme.foreground;
-                font-family: MobileTheme.default-interface;
-                overflow: elide;
-            }
-        }
-
-        if !root.entry.enabled && root.entry.reason != "": EmptyLine {
-            message: root.entry.reason;
-        }
-    }
-
 export component TicketView inherits Rectangle {
         in property <TicketViewModel> model;
-        callback back();
-        callback open-project();
+        out property <length> graph-top: stage-graph.absolute-position.y;
+        out property <length> graph-bottom: root.graph-top + stage-graph.height;
+        out property <bool> graph-scrollable: stage-graph.visible && stage-graph.content-width > stage-graph.visible-width;
         callback selected-stage(int);
         callback action(TicketActionKind, int);
         callback rename(string);
         callback open-task(int, string);
         callback open-review(int, string);
         callback open-workbook(int, string);
+        callback open-link(string);
+        callback open-build(string);
         callback retry();
         callback retry-section(int, TicketSectionKind);
         callback retry-mutation();
-        callback back-detail();
         callback approve-setup();
         callback cancel-setup();
+        public function show-rename() { root.rename-value = root.model.title; root.rename-open = true; }
+        public function invoke-action(kind: TicketActionKind) {
+            if kind == TicketActionKind.cancel { root.confirm-open = true; }
+            else { root.action(kind, root.shown-stage-number); }
+        }
         private property <int> selected-index: -1;
         private property <int> shown-index: root.selected-index < 0 ? root.model.current-index : root.selected-index;
+        private property <int> shown-stage-number: root.shown-index >= 0 && root.shown-index < root.model.stages.length ? root.model.stages[root.shown-index].stage.number : 0;
         private property <bool> rename-open: false;
         private property <string> rename-value;
         private property <bool> confirm-open: false;
-        private property <TicketActionKind> confirm-kind;
         private property <string> previous-identity;
         changed model => {
             if root.previous-identity != root.model.identity {
                 root.previous-identity = root.model.identity;
                 root.selected-index = -1;
-                ticket-menu.close();
                 root.rename-open = false;
                 root.confirm-open = false;
             }
@@ -210,43 +187,8 @@ export component TicketView inherits Rectangle {
         background: MobileTheme.canvas;
 
         VerticalLayout {
-            padding: 16px;
+            padding: 12px;
             spacing: 12px;
-
-            header := HorizontalLayout {
-                height: back-button.height;
-                spacing: 8px;
-
-                back-button := MobileBackButton {
-                    clicked => { root.back(); }
-                }
-
-                MobileButton {
-                    label: root.model.project;
-                    max-width: 96px;
-                    clicked => { root.open-project(); }
-                }
-
-                UText {
-                    text: root.model.title;
-                    font-family: MobileTheme.default-heading;
-                    font-size: 20px;
-                    horizontal-stretch: 1;
-                    min-width: 0px;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-
-                VerticalLayout {
-                    alignment: center;
-
-                    MobileIconButton {
-                        label: MobileLabels.ticket-actions;
-                        icon: MobileIcons.more;
-                        clicked => { ticket-menu.show(); }
-                    }
-                }
-            }
 
             if root.model.status == LoadStatus.loading || root.model.status == LoadStatus.idle: LoadingLine {
                 message: MobileLabels.ticket-loading;
@@ -265,12 +207,15 @@ export component TicketView inherits Rectangle {
             if root.model.status == LoadStatus.populated && root.model.tags != "": EmptyLine {
                 message: root.model.tags;
             }
-            if root.model.status == LoadStatus.populated: StageStrip {
+            stage-graph := StageStrip {
+                visible: root.model.status == LoadStatus.populated;
+                height: self.visible ? 74px : 0px;
                 stages: root.model.stage-track;
                 navigator: true;
                 selected-index: root.shown-index;
                 selected(index, number) => { root.selected-index = index; root.selected-stage(number); }
             }
+
             if root.model.mutation-status == LoadStatus.error-with-retry || root.model.mutation-status == LoadStatus.unavailable: VerticalLayout {
                 ErrorLine {
                     message: root.model.mutation-error;
@@ -290,6 +235,7 @@ export component TicketView inherits Rectangle {
                 horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
                 content-width: self.visible-width;
                 content-height: detail-body.preferred-height;
+                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
 
                 detail-body := VerticalLayout {
                     width: detail-scroll.visible-width;
@@ -297,13 +243,7 @@ export component TicketView inherits Rectangle {
                     alignment: start;
                     spacing: 10px;
 
-                    MobileButton {
-                        label: MobileLabels.common-back;
-                        style: ButtonStyle.quiet;
-                        clicked => { root.back-detail(); }
-                    }
-
-                    SectionHeading {
+                    if root.model.detail.title != "": SectionHeading {
                         title: root.model.detail.title;
                     }
 
@@ -312,13 +252,9 @@ export component TicketView inherits Rectangle {
                         message: root.model.detail.error != "" ? root.model.detail.error : MobileLabels.common-loading-error;
                         retry => { root.retry(); }
                     }
-                    for item in root.model.detail.rows: VerticalLayout {
-                        if root.model.detail.status == LoadStatus.populated: SharedRow {
-                            item: { mark: item.mark, title: item.title, detail: item.detail, opens: false };
-                            wrap-text: root.model.detail.review;
-                            show-outcome-icons: root.model.detail.review;
-                            ring-failure: root.model.detail.review;
-                        }
+                    if root.model.detail.status == LoadStatus.populated: DetailFields {
+                        rows: root.model.detail.rows;
+                        open-link(link) => { root.open-link(link); }
                     }
                 }
             }
@@ -327,6 +263,7 @@ export component TicketView inherits Rectangle {
                 horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
                 content-width: self.visible-width;
                 content-height: stage-body.preferred-height;
+                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
 
                 stage-body := VerticalLayout {
                     width: stage-scroll.visible-width;
@@ -337,38 +274,24 @@ export component TicketView inherits Rectangle {
                         if index == root.shown-index: VerticalLayout {
                             spacing: 16px;
 
-                            HorizontalLayout {
-                                spacing: 8px;
-
-                                UText {
-                                    text: item.stage.name;
-                                    color: MobileTheme.foreground;
-                                    font-family: MobileTheme.default-heading;
-                                    font-size: 20px;
-                                    horizontal-stretch: 1;
-                                    min-width: 0px;
-                                    wrap: word-wrap;
-                                }
-
-                                for entry[action-index] in item.actions: VerticalLayout {
-                                    if item.started && action-index < 2: MobileButton {
-                                        label: entry.label;
-                                        enabled: entry.enabled;
-                                        reason: entry.reason;
-                                        style: entry.filled ? ButtonStyle.filled : ButtonStyle.outlined;
-                                        clicked => { root.action(entry.kind, item.stage.number); }
-                                    }
-                                }
-                            }
-
                             if item.gate-decisions.length > 0: VerticalLayout {
                                 SectionHeading {
                                     title: MobileLabels.ticket-gate-decisions;
                                 }
 
-                                for decision in item.gate-decisions: EmptyLine {
-                                    message: decision;
+                                for decision in item.gate-decisions: SharedRow {
+                                    item: { title: decision, opens: false };
                                 }
+                            }
+
+                            TicketSection {
+                                title: MobileLabels.ticket-workbooks;
+                                empty: MobileLabels.ticket-empty-workbook;
+                                status: item.workbook-status;
+                                error: item.workbook-error;
+                                rows: item.workbook;
+                                opened(id) => { root.open-workbook(item.stage.number, id); }
+                                retry => { root.retry-section(item.stage.number, TicketSectionKind.workbook); }
                             }
 
                             TicketSection {
@@ -392,75 +315,15 @@ export component TicketView inherits Rectangle {
                             }
 
                             TicketSection {
-                                title: MobileLabels.ticket-workbook;
-                                empty: MobileLabels.ticket-empty-workbook;
-                                status: item.workbook-status;
-                                error: item.workbook-error;
-                                rows: item.workbook;
-                                opened(id) => { root.open-workbook(item.stage.number, id); }
-                                retry => { root.retry-section(item.stage.number, TicketSectionKind.workbook); }
+                                title: MobileLabels.chat-builds;
+                                empty: MobileLabels.builds-empty;
+                                status: root.model.builds-status;
+                                error: MobileLabels.common-loading-error;
+                                rows: root.model.builds;
+                                show-outcome-icons: true;
+                                opened(id) => { root.open-build(id); }
+                                retry => { root.retry-section(item.stage.number, TicketSectionKind.builds); }
                             }
-
-                            TicketSection {
-                                title: MobileLabels.ticket-where-it-runs;
-                                empty: MobileLabels.ticket-empty-locations;
-                                status: item.locations-status;
-                                error: item.locations-error;
-                                rows: item.locations;
-                                retry => { root.retry-section(item.stage.number, TicketSectionKind.locations); }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        ticket-menu := UPopover {
-            x: root.width - self.width - 16px;
-            y: header.y + header.height + 4px;
-            width: min(248px, root.width - 32px);
-            height: min(menu.preferred-height, max(0px, root.height - self.y - 16px));
-            close-policy: close-on-click-outside;
-
-            menu-scroll := ScrollView {
-                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-                content-width: self.visible-width;
-                content-height: menu.preferred-height;
-
-                menu := VerticalLayout {
-                    width: menu-scroll.visible-width;
-                    height: self.preferred-height;
-                    alignment: start;
-                    padding: 8px;
-                    spacing: 3px;
-
-                    TicketMenuAction {
-                        entry: {
-                            label: MobileLabels.ticket-rename,
-                            enabled: root.model.rename-enabled,
-                            reason: root.model.rename-reason
-                        };
-                        clicked => { ticket-menu.close(); root.rename-value = root.model.title; root.rename-open = true; }
-                    }
-
-                    for stage[index] in root.model.stages: VerticalLayout {
-                        for entry[action-index] in stage.actions: VerticalLayout {
-                            if index == root.shown-index && stage.started && action-index >= 2: TicketMenuAction {
-                                entry: entry;
-                                clicked => {
-                                    ticket-menu.close();
-                                    if entry.kind == TicketActionKind.archive || entry.kind == TicketActionKind.cancel { root.confirm-kind = entry.kind; root.confirm-open = true; }
-                                    else { root.action(entry.kind, stage.stage.number); }
-                                }
-                            }
-                        }
-                    }
-                    for entry in root.model.menu-actions: TicketMenuAction {
-                        entry: entry;
-                        clicked => {
-                            ticket-menu.close();
-                            if entry.kind == TicketActionKind.archive || entry.kind == TicketActionKind.cancel { root.confirm-kind = entry.kind; root.confirm-open = true; }
-                            else { root.action(entry.kind, root.shown-index >= 0 && root.shown-index < root.model.stages.length ? root.model.stages[root.shown-index].stage.number : 0); }
                         }
                     }
                 }
@@ -524,9 +387,9 @@ export component TicketView inherits Rectangle {
             x: 16px;
             y: (parent.height - self.height) / 2;
             width: parent.width - 32px;
-            message: root.confirm-kind == TicketActionKind.cancel ? MobileLabels.ticket-cancel-confirm : MobileLabels.ticket-archive-confirm;
-            confirm-label: root.confirm-kind == TicketActionKind.cancel ? MobileLabels.ticket-cancel : MobileLabels.ticket-archive;
-            confirmed => { root.confirm-open = false; root.action(root.confirm-kind, root.shown-index >= 0 && root.shown-index < root.model.stages.length ? root.model.stages[root.shown-index].stage.number : 0); }
+            message: MobileLabels.ticket-cancel-confirm;
+            confirm-label: MobileLabels.ticket-cancel;
+            confirmed => { root.confirm-open = false; root.action(TicketActionKind.cancel, root.shown-stage-number); }
             cancelled => { root.confirm-open = false; }
         }
     }

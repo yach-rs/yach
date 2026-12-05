@@ -35,13 +35,13 @@ Eligibility is read from the stage's frozen landing identity. A Git-first identi
 
 1. **Release first.** Ticket asks Project to release the landed execution (`release_landed_execution`). `NotYetReleased` makes the attempt wait. A refusal moves the attempt to `failed-preserved` with its release refusal key. The phase branch is never touched before release completes.
 2. **Location.** Destination order is unchanged: pinned or override, then the previous context, then the recorded takeoff branch, then the checked-out branch.
-   - The destination is checked out in the user's checkout and that checkout is clean (no in-progress Git operation, no modified or staged files; untracked files do not block): the **primary checkout** is used.
+   - The destination is checked out in the user's checkout and that checkout is clean (no in-progress Git operation, no modified or staged files). Untracked files do not block by themselves; Git itself refuses a merge whose result would overwrite an untracked file. The **primary checkout** is used.
    - The destination is checked out there but the checkout is unsafe: refused as `checkout_dirty`.
    - Another branch, or a detached HEAD, is checked out there: Project creates a **managed linked worktree** at `<managed parent>/<worktree id>` (the id the ticket's merge-back reserved and kept across reruns) with `git worktree add`, and uses it for the direct merge and for any fallback. The primary checkout stays on its own branch. If creation fails before the location is pinned, only that owned, unpinned worktree is removed.
    - The worktree id, managed parent, path, destination, destination tip and phase tip are persisted on the attempt before the merge runs. A pinned location is never rolled back. Retries reuse it.
 3. **Direct merge.** Project reruns the checks: destination HEAD equals the pinned destination tip, the phase branch tip equals the pinned phase tip, the checkout is clean, and no Git operation is in progress. It then runs `git merge --no-overwrite-ignore -- <phase>` with `GIT_MERGE_AUTOEDIT=no`.
    - **Up to date:** when the destination already contains the phase tip, the merge is a no-op and counts as success.
-   - **Fast-forward:** when the destination is an ancestor of the phase tip, the merge fast-forwards. No merge commit is forced.
+   - **Fast-forward:** when the destination is an ancestor of the phase tip, Git may fast-forward. The command passes no fast-forward flag, so the user's Git configuration (for example `merge.ff`) applies. Yach does not force a merge commit.
    - **Diverged histories** get a merge commit with Git's default message. It goes through the same postconditions. If Git cannot complete the merge commit, the attempt refuses. Yach never pushes.
 4. **Postconditions.** Exit status alone is not success. After a zero exit, Project reopens the repository and requires: no Git operation in progress, a clean checkout, HEAD at the destination tip, the phase tip unchanged, and the phase tip an ancestor of the destination tip. A failed check is a refusal, not a success.
 5. **Conflict.** Unmerged paths make Project run `git merge --abort`. It then requires HEAD to be the original destination commit. The location is then handed to the recovery flow below, in that same location. The execution branch is never discarded.
@@ -52,7 +52,7 @@ Eligibility is read from the stage's frozen landing identity. A Git-first identi
 - Each `git` call has a 120-second per-command deadline. On Unix the child's process group is killed on timeout. On other platforms only the child process is killed. A timeout surfaces as an error, not as a recorded merge. Yach does not cancel the bus request at that point; the caller waits for the call to return. Apply-step errors that are not mapped refusals are returned to the caller and leave the attempt pending; they are never recorded as merged.
 - Cleanup removes the managed worktree only when the recorded phase tip is present and verified. A failed or unverified attempt keeps its worktree. The phase branch is deleted only when it has not moved and no worktree holds it.
 
-**Retry after a refused direct merge.** Rerun reserves a new attempt id and keeps the worktree id and path. Unpinned destination and tips are cleared. The direct step then needs those values again. Source reading shows no automatic resume: a rerun that reaches the retained worktree may stop with an ambiguous-launch error instead of continuing. This path has not been exercised.
+**Retry after a refused direct merge.** Rerun reserves a new attempt id and keeps the worktree id and path. Unpinned destination and tips are cleared, so the direct step needs them again and may stop with an ambiguous-launch error. If the retained worktree's HEAD is still on the phase branch, the apply refuses even when the destination and tips are pinned, because it requires HEAD on the destination. Source reading shows no automatic resume. This path has not been exercised.
 
 ## Security boundary
 
@@ -60,7 +60,7 @@ The merge-back worktree is a Yach-managed linked directory, not an operating-sys
 
 ## Status
 
-Not built or tested in this revision. Release verification is required before relying on it.
+The direct merge for eligible executions is implemented in source (`pkg/hades/src/project/workspace/merge_back.rs`, `pkg/hades/src/ticket/merge_back_compose.rs`). No release validation has been run. By rule no test spawns the system `git`, so the direct path is not exercised by tests. This checkout does not build: `pkg/migrations/0132_workspace_intent_phase_branch.sql` is missing (see the [takeoff concept](../concepts/takeoff-landing-jj-git-worktrees.md#git-first-takeoff-generated-phase-branch)). The legacy shell-command return is not verified here either. Release verification is required before relying on it.
 
 ## Configure (Workshop)
 

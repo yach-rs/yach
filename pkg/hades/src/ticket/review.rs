@@ -1184,6 +1184,7 @@ async fn launch_attempt(
             execution_id: run.execution_id,
             root_id: root_id.to_owned(),
         }),
+        phase_branch: None,
     };
     let prepared = async {
         project

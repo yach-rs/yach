@@ -634,7 +634,7 @@ impl WorkbooksRoom {
                     cx.notify();
                 }));
             let marked = Switch::new(("workbook-marked", index))
-                .label(crate::labels::documents::MARKED_ENTRY)
+                .label(labels::WORKBOOK_MARKED_ENTRY)
                 .checked(entry.marked)
                 .on_change(cx.listener(move |view, on: &bool, _, cx| {
                     if let Some(form) = &mut view.form {

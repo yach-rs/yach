@@ -345,7 +345,7 @@ mod tests {
     use crate::project::workspace::RootStore;
     use crate::project::workspace::hook_landing::build_capture_landing;
     use crate::project::workspace::jj::takeoff;
-    use crate::project::workspace::task_capture::{CaptureIdentity, capture_files};
+    use crate::project::workspace::task_capture::{CaptureIdentity, CaptureOutcome, capture_files};
     use crate::ticket::TicketId;
 
     use super::{BoundLanding, EntryKind, annotate, current_head, matching_lines, read_blob, unattributed_response};
@@ -418,7 +418,7 @@ mod tests {
         std::fs::write(mount.join("file"), "first\nbase\n").unwrap();
         let first_root = root.clone();
         let first_identity = identity(first_task.clone());
-        let first = tokio::task::spawn_blocking(move || {
+        let CaptureOutcome::Captured(first) = tokio::task::spawn_blocking(move || {
             capture_files(
                 &settings(),
                 &first_root,
@@ -429,11 +429,13 @@ mod tests {
         })
         .await
         .unwrap()
-        .unwrap();
+        .unwrap() else {
+            panic!("first edit should be captured");
+        };
         std::fs::write(mount.join("file"), "first\nsecond\n").unwrap();
         let second_root = root.clone();
         let second_identity = identity(second_task.clone());
-        let head = tokio::task::spawn_blocking(move || {
+        let CaptureOutcome::Captured(head) = tokio::task::spawn_blocking(move || {
             capture_files(
                 &settings(),
                 &second_root,
@@ -444,7 +446,9 @@ mod tests {
         })
         .await
         .unwrap()
-        .unwrap();
+        .unwrap() else {
+            panic!("second edit should be captured");
+        };
         let landing_mount = mount.clone();
         let landing_base = base.clone();
         let landing_head = head.clone();
@@ -466,7 +470,7 @@ mod tests {
             root: project,
             binding: LandedSnapshotBinding {
                 execution_id: execution,
-                landed_commit_id: landing.commit_id.hex(),
+                landed_commit_id: landing.commit_id().hex(),
             },
             head,
             base,

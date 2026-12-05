@@ -264,6 +264,7 @@ impl TrialRuntime for BusTrialRuntime {
                     }),
                     controller: None,
                     review_parent: None,
+                    phase_branch: None,
                 },
                 if_absent: false,
             })

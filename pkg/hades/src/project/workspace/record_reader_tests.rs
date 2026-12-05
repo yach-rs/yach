@@ -174,6 +174,7 @@ impl Fixture {
                 project_root: dir.path().join("project"),
                 mount_point: dir.path().join("execution"),
                 managed_parent: None,
+                phase_branch: None,
                 commit_id: "fixture-commit".into(),
                 scope: Vec::new(),
             },

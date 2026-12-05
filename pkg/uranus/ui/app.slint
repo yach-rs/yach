@@ -56,7 +56,12 @@ export component MobileApp inherits Window {
     callback retry();
     callback open-dashboard();
     callback back-availability-changed(bool);
-    private property <bool> can-go-back: stack.can-go-back || root.chat-file-link != "";
+    private property <bool> ticket-detail-open: stack.current-view == MobileView.chat
+        && (stack.current.chat-tab < 0 ? root.ticket-model.detail.id != ""
+            : stack.current.chat-tab == 2 ? root.page-task-detail.id != ""
+            : stack.current.chat-tab == 3 ? root.page-review-detail.id != ""
+            : stack.current.chat-tab == 4 && root.page-run-detail.id != "");
+    private property <bool> can-go-back: stack.can-go-back || root.chat-file-link != "" || root.ticket-detail-open;
     changed can-go-back => { root.back-availability-changed(root.can-go-back); }
     out property <MobileView> current-view: stack.current-view;
     out property <int> stack-entry-id: stack.entry-id;
@@ -90,20 +95,20 @@ export component MobileApp inherits Window {
     in property <FileViewerModel> chat-file-model;
     callback chat-open-link(string);
     in property <MeModel> me-model;
-    in property <LoadStatus> page-status;
+    in property <[LoadStatus]> page-statuses: [LoadStatus.loading, LoadStatus.loading, LoadStatus.loading, LoadStatus.loading];
     in property <string> page-error;
     in property <[WorkbookSlot]> page-slots;
     in property <[WorkbookGroup]> page-loaded-workbooks;
-    in property <[WorkbookGroup]> page-other-workbooks;
     in property <[ChatPageRow]> page-tasks-by-dependency;
     in property <[ChatPageRow]> page-tasks-by-title;
-    in property <string> page-task-progress;
     in property <[ChatPageRow]> page-reviews;
     in property <bool> page-can-create-review;
     in property <string> page-create-review-reason;
     in property <[BuildDefinition]> page-builds;
     in property <[ChatPageRow]> page-runs;
-    in property <PageDetail> page-detail;
+    in property <PageDetail> page-task-detail;
+    in property <PageDetail> page-review-detail;
+    in property <PageDetail> page-run-detail;
     in property <bool> page-can-cancel-run;
     in property <string> page-cancel-run-reason;
     in property <[OutputLine]> page-stdout-lines;
@@ -111,7 +116,6 @@ export component MobileApp inherits Window {
     in property <LoadStatus> page-mutation-status;
     in property <string> page-mutation-message;
     callback open-project(string);
-    callback open-ticket(string, string);
     callback open-chat(string, string, string);
     callback open-file(string, string);
     callback open-me();
@@ -138,7 +142,6 @@ export component MobileApp inherits Window {
     callback chat-approval-dismiss();
     callback chat-rename(string);
     callback chat-reset();
-    callback chat-remove();
     callback chat-load-earlier(string);
     callback chat-retry-transcript();
     callback chat-retry-action();
@@ -192,10 +195,20 @@ export component MobileApp inherits Window {
         stack.push({ view: MobileView.project, project-id: project });
     }
     public function navigate-ticket(project: string, ticket: string) {
-        stack.push({ view: MobileView.ticket, project-id: project, ticket-id: ticket });
+        stack.push({ view: MobileView.chat, project-id: project, ticket-id: ticket, chat-tab: -1 });
     }
     public function navigate-chat(project: string, ticket: string, chat: string) {
-        stack.push({ view: MobileView.chat, project-id: project, ticket-id: ticket, chat-id: chat });
+        if stack.current-view == MobileView.chat && ticket != "" && stack.current.ticket-id == ticket {
+            root.replace-chat(project, ticket, chat);
+        } else {
+            stack.push({ view: MobileView.chat, project-id: project, ticket-id: ticket, chat-id: chat });
+        }
+    }
+    public function attach-overview-chat(ticket: string, chat: string) {
+        if stack.current-view == MobileView.chat && stack.current.ticket-id == ticket && stack.current.chat-id != chat {
+            stack.current.chat-id = chat;
+            root.open-chat(stack.current.project-id, ticket, chat);
+        }
     }
     public function replace-chat(project: string, ticket: string, chat: string) {
         stack.current = { view: MobileView.chat, project-id: project, ticket-id: ticket, chat-id: chat };
@@ -218,6 +231,11 @@ export component MobileApp inherits Window {
     public function go-back() {
         if root.chat-file-link != "" {
             root.chat-file-link = "";
+            return;
+        }
+        if root.ticket-detail-open {
+            if stack.current.chat-tab < 0 { root.ticket-back-detail(); }
+            else { root.page-back-detail(); }
             return;
         }
         if root.can-go-back {
@@ -261,7 +279,6 @@ export component MobileApp inherits Window {
         clip: true;
         open-dashboard => { root.open-dashboard(); }
         open-project(id) => { root.open-project(id); }
-        open-ticket(project, ticket) => { root.open-ticket(project, ticket); }
         open-chat(project, ticket, chat) => { root.open-chat(project, ticket, chat); }
         open-file(project, file) => { root.open-file(project, file); }
         open-me => { root.open-me(); }
@@ -277,8 +294,7 @@ export component MobileApp inherits Window {
                 groups: root.dashboard-groups;
                 open-me => { stack.push({ view: MobileView.me }); }
                 open-project(id) => { stack.push({ view: MobileView.project, project-id: id }); }
-                open-ticket(project, ticket) => { stack.push({ view: MobileView.ticket, project-id: project, ticket-id: ticket }); }
-                open-chat(project, ticket, chat) => { stack.push({ view: MobileView.chat, project-id: project, ticket-id: ticket, chat-id: chat }); }
+                open-ticket(project, ticket) => { root.navigate-ticket(project, ticket); }
                 retry => { root.dashboard-retry(); }
                 refresh-host => { root.dashboard-refresh(); }
                 retry-group(id) => { root.dashboard-retry-group(id); }
@@ -287,28 +303,11 @@ export component MobileApp inherits Window {
             if stack.current-view == MobileView.project: ProjectView {
                 model: root.project-model;
                 back => { root.go-back(); }
-                open-ticket(id) => { stack.push({ view: MobileView.ticket, project-id: stack.current.project-id, ticket-id: id }); }
+                open-ticket(id) => { root.navigate-ticket(stack.current.project-id, id); }
                 open-chat(id) => { stack.push({ view: MobileView.chat, project-id: stack.current.project-id, chat-id: id }); }
                 retry(section) => { root.project-retry(section); }
                 new-ticket(title, instruction) => { root.new-ticket(title, instruction); }
                 row-visibility-changed(ticket, session, visible) => { if stack.current-view == MobileView.project { root.row-visibility-changed(ticket, session, visible); } }
-            }
-            if stack.current-view == MobileView.ticket: TicketView {
-                model: root.ticket-model;
-                back => { root.go-back(); }
-                open-project => { stack.push({ view: MobileView.project, project-id: stack.current.project-id }); }
-                selected-stage(stage) => { root.ticket-selected-stage(stage); }
-                action(kind, stage) => { root.ticket-action(kind, stage); }
-                rename(value) => { root.ticket-rename(value); }
-                open-task(stage, id) => { root.ticket-open-task(stage, id); }
-                open-review(stage, id) => { root.ticket-open-review(stage, id); }
-                open-workbook(stage, id) => { root.ticket-open-workbook(stage, id); }
-                retry => { root.ticket-retry(); }
-                retry-section(stage, section) => { root.ticket-retry-section(stage, section); }
-                retry-mutation => { root.ticket-retry-mutation(); }
-                back-detail => { root.ticket-back-detail(); }
-                approve-setup => { root.ticket-approve-setup(); }
-                cancel-setup => { root.ticket-cancel-setup(); }
             }
             if stack.current-view == MobileView.chat && root.chat-approval-waiting: VerticalLayout {
                 alignment: center;
@@ -325,21 +324,32 @@ export component MobileApp inherits Window {
                     clicked => { root.dismiss-chat-approval(); }
                 }
             }
-            if stack.current-view == MobileView.chat: ChatView {
+            if stack.current-view == MobileView.chat: chat-view := ChatView {
                 y: root.chat-approval-waiting ? root.content-height : 0px;
                 height: root.content-height;
                 animate y { duration: 180ms; easing: ease-out; }
                 draft <=> root.chat-draft;
                 model: root.chat-model;
                 current-tab: stack.current.chat-tab;
+                has-overview: stack.current.ticket-id != "";
+                overview-title: root.ticket-model.project == "" ? root.ticket-model.title : root.ticket-model.project + " · " + root.ticket-model.title;
+                overview-mark: root.ticket-model.mark;
+                overview-chat-empty: stack.current.ticket-id != "" && stack.current.chat-id == "";
+                overview: root.ticket-model;
+                overview-graph-top: overview-pane.graph-top;
+                overview-graph-bottom: overview-pane.graph-bottom;
+                overview-graph-scrollable: overview-pane.graph-scrollable;
+                can-create-review: root.page-can-create-review;
+                create-review-reason: root.page-create-review-reason;
+                rename-ticket => { overview-pane.show-rename(); }
+                ticket-action(kind) => { overview-pane.invoke-action(kind); }
+                new-review(value) => { root.page-new-review(value); }
                 tab-changed(tab) => { stack.current.chat-tab = tab; root.chat-tab-changed(tab); }
                 back => { root.go-back(); }
-                open-project => { stack.push({ view: MobileView.project, project-id: stack.current.project-id }); }
-                open-ticket => { stack.push({ view: MobileView.ticket, project-id: stack.current.project-id, ticket-id: stack.current.ticket-id }); }
+                open-project(id) => { stack.push({ view: MobileView.project, project-id: id }); }
                 approve => { root.chat-approve(); }
                 rename(value) => { root.chat-rename(value); }
                 reset => { root.chat-reset(); }
-                remove => { root.chat-remove(); }
                 load-earlier(cursor) => { root.chat-load-earlier(cursor); }
                 retry-transcript => { root.chat-retry-transcript(); }
                 retry-action => { root.chat-retry-action(); }
@@ -370,22 +380,46 @@ export component MobileApp inherits Window {
                 question-back(id) => { root.chat-question-back(id); }
                 question-decline(id) => { root.chat-question-decline(id); }
 
-                ChatPages {
-                    page: stack.current.chat-tab;
-                    status: root.page-status;
+                overview-pane := TicketView {
+                    x: chat-view.pane-x(-1);
+                    y: 0px;
+                    width: chat-view.pane-width;
+                    height: chat-view.pane-height;
+                    visible: chat-view.has-overview && self.x > -self.width && self.x < self.width;
+                    model: root.ticket-model;
+                    selected-stage(stage) => { root.ticket-selected-stage(stage); }
+                    action(kind, stage) => { root.ticket-action(kind, stage); }
+                    rename(value) => { root.ticket-rename(value); }
+                    open-task(stage, id) => { root.ticket-open-task(stage, id); }
+                    open-review(stage, id) => { root.ticket-open-review(stage, id); }
+                    open-workbook(stage, id) => { root.ticket-open-workbook(stage, id); }
+                    open-link(link) => { root.chat-open-link(link); }
+                    open-build(id) => { chat-view.open-builds(); root.page-select-run(id); }
+                    retry => { root.ticket-retry(); }
+                    retry-section(stage, section) => { root.ticket-retry-section(stage, section); }
+                    retry-mutation => { root.ticket-retry-mutation(); }
+                    approve-setup => { root.ticket-approve-setup(); }
+                    cancel-setup => { root.ticket-cancel-setup(); }
+                }
+
+                for page in [1, 2, 3, 4]: ChatPages {
+                    x: chat-view.pane-x(page);
+                    y: 0px;
+                    width: chat-view.pane-width;
+                    height: chat-view.pane-height;
+                    visible: self.x > -self.width && self.x < self.width;
+                    page: page;
+                    status: root.page-statuses[page - 1];
                     error: root.page-error;
                     slots: root.page-slots;
                     loaded-workbooks: root.page-loaded-workbooks;
-                    other-workbooks: root.page-other-workbooks;
                     tasks-by-dependency: root.page-tasks-by-dependency;
                     tasks-by-title: root.page-tasks-by-title;
-                    task-progress: root.page-task-progress;
                     reviews: root.page-reviews;
-                    can-create-review: root.page-can-create-review;
-                    create-review-reason: root.page-create-review-reason;
+                    by-title: chat-view.tasks-by-title;
                     builds: root.page-builds;
                     runs: root.page-runs;
-                    detail: root.page-detail;
+                    detail: page == 2 ? root.page-task-detail : page == 3 ? root.page-review-detail : page == 4 ? root.page-run-detail : {};
                     can-cancel-run: root.page-can-cancel-run;
                     cancel-run-reason: root.page-cancel-run-reason;
                     stdout-lines: root.page-stdout-lines;
@@ -393,14 +427,13 @@ export component MobileApp inherits Window {
                     mutation-status: root.page-mutation-status;
                     mutation-message: root.page-mutation-message;
                     open-document(id) => { stack.push({ view: MobileView.file-viewer, project-id: stack.current.project-id, ticket-id: stack.current.ticket-id, file-id: id }); }
+                    open-link(link) => { root.chat-open-link(link); }
                     open-task(id) => { root.page-open-task(id); }
                     open-review(id) => { root.page-open-review(id); }
-                    new-review(value) => { root.page-new-review(value); }
                     run-build(id) => { root.page-run-build(id); }
                     select-run(id) => { root.page-select-run(id); }
                     cancel-run(id) => { root.page-cancel-run(id); }
                     retry(page) => { root.page-retry(page); }
-                    back-detail => { root.page-back-detail(); }
                 }
             }
             if stack.current-view == MobileView.file-viewer: FileViewer {

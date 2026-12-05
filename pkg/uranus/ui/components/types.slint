@@ -1,75 +1,115 @@
 // The values and row shapes the views share; the Rust side of each screen fills them.
+import { MarkdownTableRow } from "markdown-table.slint";
+
+export enum FileHighlight {
+    plain,
+    comment,
+    keyword,
+    string,
+    number,
+    function,
+    type,
+    variable,
+    constant,
+    operator,
+    punctuation,
+    property,
+    attribute,
+    tag }
+    export struct FileSpan { text: string, highlight: FileHighlight }
+    export struct FileBlame { commit: string, author: string, detail: string }
+    export struct FileLine { number: int, spans: [FileSpan], blame: FileBlame }
+    export struct ChatMarkdownBlock {
+        table: [MarkdownTableRow],
+        prose: styled-text,
+        heading: int,
+        quote: bool,
+        marker: string,
+        code: bool,
+        language: string,
+        code-text: string,
+        lines: [FileLine],
+    }
+
 export enum ChatMark {
-    loading,
-    unavailable,
-    no-chat,
-    idle,
-    working,
-    build-running,
-    subagents-working,
-    needs-decision,
-}
+        loading,
+        unavailable,
+        no-chat,
+        idle,
+        working,
+        build-running,
+        subagents-working,
+        needs-decision,
+    }
 
 export enum LoadStatus { idle, loading, populated, unavailable, error-with-retry, outcome-unknown }
 
 export enum Reason {
-    add-host-unavailable,
-    os-notification-unavailable,
-    workspace-file-link-unavailable,
-    preferences-not-persisted,
-    blame-unavailable,
-    not-authorized,
-    host-error,
-    timed-out,
-    stale-generation,
-    transport-unavailable,
-    highlight-language-unknown,
-}
+        add-host-unavailable,
+        os-notification-unavailable,
+        workspace-file-link-unavailable,
+        preferences-not-persisted,
+        blame-unavailable,
+        not-authorized,
+        host-error,
+        timed-out,
+        stale-generation,
+        transport-unavailable,
+        highlight-language-unknown,
+    }
 
 export enum ButtonStyle { filled, outlined, quiet }
 
 export enum StateMark {
-    none,
-    waiting,
-    active,
-    approval,
-    decision,
-    passed,
-    failed,
-    warning,
-    upcoming,
-    delegated,
-    cancelled }
+        none,
+        waiting,
+        active,
+        approval,
+        decision,
+        passed,
+        failed,
+        warning,
+        upcoming,
+        delegated,
+        cancelled }
 
 export struct StageItem {
-        number: int,
-        name: string,
-        current: bool,
-        selected: bool,
-        publication: bool,
-        fact: string,
-        mark: StateMark,
-        gate-mark: StateMark,
-        reached: bool,
-    }
+            number: int,
+            name: string,
+            current: bool,
+            selected: bool,
+            publication: bool,
+            fact: string,
+            mark: StateMark,
+            gate-mark: StateMark,
+            reached: bool,
+        }
 
 export struct MobileRow { mark: StateMark, title: string, detail: string, opens: bool }
 
 // A row of a Chat tab or of a drill-in, and a drill-in as a titled list of rows.
+export struct DetailWorkbookFile { title: string, markdown: [ChatMarkdownBlock] }
+
 export struct ChatPageRow {
-        point-only: bool,
-        id: string,
-        title: string,
-        detail: string,
-        mark: StateMark,
-        depth: int,
-    }
+            detail-heading: bool,
+            markdown: [ChatMarkdownBlock],
+            link: string,
+            workbook-id: string,
+            workbook-files: [DetailWorkbookFile],
+            point-only: bool,
+            id: string,
+            title: string,
+            detail: string,
+            mark: StateMark,
+            depth: int,
+        }
+
 
 export struct PageDetail {
-        review: bool,
-        id: string,
-        title: string,
-        status: LoadStatus,
-        error: string,
-        rows: [ChatPageRow],
-    }
+            review: bool,
+            id: string,
+            title: string,
+            status: LoadStatus,
+            error: string,
+            rows: [ChatPageRow],
+        }

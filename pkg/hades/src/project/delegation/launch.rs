@@ -412,6 +412,7 @@ pub(crate) async fn prepare_workspace_intent(
         }),
         controller: Some(record.manifest.controller.to_string()),
         review_parent: None,
+        phase_branch: None,
     })
 }
 

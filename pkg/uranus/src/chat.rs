@@ -21,8 +21,9 @@ use crate::chat_questions::{decision, request_id};
 use crate::chat_transcript::{LiveTurns, Part, Role, Segment, Status, Turn, TurnId, saved_turn, segments};
 use crate::common::{
     Eligibility, HostStatus, Nested, Rows, cached, chat_mark, eligibility_reason, eligible, load_status, relative_time,
-    stage_line, status_reason,
+    status_reason,
 };
+use crate::file::{markdown_table_cells, markdown_table_model};
 use crate::me::Preferences;
 use crate::store;
 use crate::{ChatPickerKind, MobileApp};
@@ -55,7 +56,6 @@ pub(crate) struct OpenChat {
     /// How the last action on the conversation, and on its tabs, went.
     pub(crate) outcome: HostStatus,
     pub(crate) page_outcome: HostStatus,
-    pub(crate) detail: Option<Detail>,
     /// The step each open question card is on.
     pub(crate) steps: HashMap<String, usize>,
     pub(crate) shown_subagents: HashSet<String>,
@@ -91,7 +91,6 @@ impl OpenChat {
             submission: None,
             outcome: HostStatus::Idle,
             page_outcome: HostStatus::Idle,
-            detail: None,
             steps: HashMap::new(),
             shown_subagents: HashSet::new(),
             live: LiveTurns::default(),
@@ -103,7 +102,16 @@ impl OpenChat {
         let ticket = self.ticket.clone()?;
         let stage = match self.stage {
             Some(stage) => stage,
-            None => store.ticket(&ticket)?.view.ticket.current_stage,
+            None => {
+                store
+                    .ticket(&ticket)?
+                    .view
+                    .ticket
+                    .entries
+                    .iter()
+                    .find(|entry| entry.session_id == Some(self.session))?
+                    .stage_number
+            }
         };
         Some((ticket, stage))
     }
@@ -319,6 +327,9 @@ mod activity_tests {
 
 type MarkdownCache = HashMap<TurnId, (String, [slint::Color; 2], ModelRc<crate::ChatMarkdownBlock>)>;
 
+static REPLY_MARKER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\A\s*§\d+§[ \t]+").expect("valid chat marker pattern"));
+
 fn turn_row(app: &MobileApp, turn: &Turn, connected: bool, agent: &str, cache: &mut MarkdownCache) -> crate::ChatTurn {
     let labels = app.global::<crate::MobileLabels>();
     let text = turn
@@ -330,7 +341,6 @@ fn turn_row(app: &MobileApp, turn: &Turn, connected: bool, agent: &str, cache: &
         })
         .collect::<Vec<_>>()
         .join("\n");
-    static MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A§\d+§[ \t]+").expect("valid chat marker pattern"));
     let relay = match (turn.role, turn.parts.first()) {
         (Role::User, Some(Part::Text(first))) if hermes::split_session_message(first).is_some() => {
             hermes::split_session_message(&text)
@@ -338,7 +348,7 @@ fn turn_row(app: &MobileApp, turn: &Turn, connected: bool, agent: &str, cache: &
         _ => None,
     };
     let text = if turn.role == Role::Assistant {
-        MARKER.replace(&text, "")
+        REPLY_MARKER.replace(&text, "")
     } else {
         relay.map_or(text.as_str(), |(_, _, body)| body).into()
     };
@@ -392,7 +402,7 @@ fn turn_row(app: &MobileApp, turn: &Turn, connected: bool, agent: &str, cache: &
 }
 
 /// Preserve Markdown blocks so the transcript can space prose and highlight fenced code separately.
-fn chat_markdown(source: &str, strong: slint::Color, code: slint::Color) -> Vec<crate::ChatMarkdownBlock> {
+pub(crate) fn chat_markdown(source: &str, strong: slint::Color, code: slint::Color) -> Vec<crate::ChatMarkdownBlock> {
     let Ok(Node::Root(root)) = to_mdast(source, &ParseOptions::gfm()) else {
         return Vec::new();
     };
@@ -446,29 +456,11 @@ fn chat_markdown(source: &str, strong: slint::Color, code: slint::Color) -> Vec<
             Node::Definition(_) => {}
             Node::Code(code) => blocks.push(chat_code(code)),
             Node::Table(table) => {
-                let rows: Vec<_> = table
-                    .children
-                    .iter()
-                    .filter_map(|node| {
-                        let Node::TableRow(row) = node else { return None };
-                        let cells: Vec<_> = (0..table.align.len())
-                            .map(|index| {
-                                let text = match row.children.get(index) {
-                                    Some(Node::TableCell(cell)) => {
-                                        cell.children.iter().filter_map(styled).collect::<String>()
-                                    }
-                                    _ => String::new(),
-                                };
-                                prose(&text)
-                            })
-                            .collect();
-                        Some(crate::ChatTableRow {
-                            cells: ModelRc::new(VecModel::from(cells)),
-                        })
-                    })
-                    .collect();
+                let rows = markdown_table_cells(table, |nodes| {
+                    prose(&nodes.iter().filter_map(styled).collect::<String>())
+                });
                 blocks.push(crate::ChatMarkdownBlock {
-                    table: ModelRc::new(VecModel::from(rows)),
+                    table: markdown_table_model(rows),
                     ..Default::default()
                 });
             }
@@ -611,18 +603,23 @@ fn tool_line(part: &Part) -> Option<crate::ChatToolLine> {
     }
 }
 
+struct SegmentModels<'a> {
+    members: &'a Nested<crate::ChatActivityMember>,
+    markdown: &'a Nested<crate::ChatMarkdownBlock>,
+    peeks: &'a Nested<i32>,
+}
+
 fn segment_rows(
     app: &MobileApp,
     turn: &Turn,
     session: DiscussSessionId,
     preferences: &Preferences,
     show_subagents: bool,
-    member_models: &Nested<crate::ChatActivityMember>,
-    markdown_models: &Nested<crate::ChatMarkdownBlock>,
-    peek_models: &Nested<i32>,
+    models: &SegmentModels<'_>,
 ) -> Vec<crate::ChatSegment> {
     let labels = app.global::<crate::MobileLabels>();
     let theme = app.global::<crate::MobileTheme>();
+    let mut first_reply = turn.role == Role::Assistant;
     indexed_segments(turn, show_subagents)
         .map(|(index, segment)| {
             let key = [session.to_string(), turn.id.key(), index.to_string()].join(":");
@@ -634,10 +631,9 @@ fn segment_rows(
                         Part::Text(text) | Part::Code(text) | Part::Resource(text) => text.as_str(),
                         _ => "",
                     };
-                    static MARKER: LazyLock<Regex> =
-                        LazyLock::new(|| Regex::new(r"\A§\d+§[ \t]+").expect("valid chat marker pattern"));
-                    let text = if index == 0 && turn.role == Role::Assistant {
-                        MARKER.replace(raw, "").into_owned()
+                    let text = if first_reply && matches!(part, Part::Text(_)) && !raw.trim().is_empty() {
+                        first_reply = false;
+                        REPLY_MARKER.replace(raw, "").into_owned()
                     } else if index == 0 && turn.role == Role::User {
                         hermes::split_session_message(raw)
                             .map_or(raw, |(_, _, body)| body)
@@ -646,7 +642,7 @@ fn segment_rows(
                         raw.to_owned()
                     };
                     let markdown = cached(
-                        markdown_models,
+                        models.markdown,
                         &key,
                         chat_markdown(&text, theme.get_warning(), theme.get_highlight_string()),
                     );
@@ -699,6 +695,7 @@ fn segment_rows(
                 .filter_map(|part| match part {
                     Part::Thought(text) => Some(crate::ChatActivityMember {
                         thought: text.as_str().into(),
+                        thought_preview: text.split_whitespace().collect::<Vec<_>>().join(" ").into(),
                         is_thought: true,
                         ..Default::default()
                     }),
@@ -713,7 +710,7 @@ fn segment_rows(
                     _ => None,
                 })
                 .collect();
-            let peek = activity_peek(peek_models, &key);
+            let peek = activity_peek(models.peeks, &key);
             crate::ChatSegment {
                 activity,
                 standalone,
@@ -722,7 +719,7 @@ fn segment_rows(
                     .into(),
                 default_open: activity_default_open(parts, preferences, turn.status == Status::Streaming),
                 peek,
-                members: cached(member_models, &key, members),
+                members: cached(models.members, &key, members),
                 ..Default::default()
             }
         })
@@ -788,7 +785,6 @@ pub(crate) struct Chat {
     segment_peeks: Nested<i32>,
     queue: Rows<u64, crate::ChatQueueItem>,
     attachments: Rows<String, crate::ChatAttachment>,
-    stages: Nested<crate::StageItem>,
     decision_options: Nested<crate::ChatChoice>,
 }
 
@@ -820,17 +816,26 @@ impl Chat {
             return;
         };
         let connected = snapshot.connection == hermes::ConnectionPhase::ConnectedProof;
+        let read_only = open.ticket.is_some()
+            && !store.is_some_and(|store| {
+                open.ticket_stage(store).is_some_and(|(ticket, stage)| {
+                    store.ticket(&ticket).is_some_and(|held| {
+                        held.view.ticket.current_stage == stage
+                            && held.view.ticket.current_interactive_session() == Some(open.session)
+                    })
+                })
+            });
         let session = open.session;
         let live: ChatLive = client
             .map(|client| client.chat_live(session))
             .unwrap_or_default();
         let bridge = client.and_then(PipeClient::bridge);
-        let pending = bridge
+        let (pending, retained_events) = bridge
             .and_then(|bridge| {
                 bridge
                     .read_session(session, |held| {
                         open.live.follow(held);
-                        held.pending.clone()
+                        (held.pending.clone(), !held.events.is_empty())
                     })
                     .ok()
                     .flatten()
@@ -857,7 +862,7 @@ impl Chat {
             _ => Eligibility::Eligible,
         };
         let running = matches!(mark, ChatMark::Working);
-        let enabled = eligible(&ready, connected);
+        let enabled = !read_only && eligible(&ready, connected);
         let (state, state_reason, subagent_count) = chat_mark(&mark);
         let project = store
             .and_then(Store::projects)
@@ -870,8 +875,29 @@ impl Chat {
         let earlier = store
             .and_then(|store| open.before(store))
             .and_then(|cursor| serde_json::to_string(&cursor).ok());
+        let transcript_status = match (&saved, live.refused) {
+            _ if !connected => crate::LoadStatus::Unavailable,
+            (_, Some(_)) => crate::LoadStatus::ErrorWithRetry,
+            (None, _) if retained_events || !open.live.turns.is_empty() => crate::LoadStatus::Populated,
+            (None, _) if live.transcript_ready && store.is_some_and(|store| page.failed(store)) => {
+                crate::LoadStatus::ErrorWithRetry
+            }
+            (None, None) => crate::LoadStatus::Loading,
+            (Some(_), None) => crate::LoadStatus::Populated,
+        };
+        let reconnect_visible = matches!(
+            transcript_status,
+            crate::LoadStatus::Unavailable | crate::LoadStatus::ErrorWithRetry
+        );
         let mut view = crate::ChatViewModel {
             session_id: session.to_string().into(),
+            read_only,
+            project_id: open.project.clone().into(),
+            ticket_id: open
+                .ticket
+                .as_ref()
+                .map_or("", |ticket| ticket.0.as_str())
+                .into(),
             project: project
                 .map(|project| project.name)
                 .unwrap_or_default()
@@ -879,14 +905,7 @@ impl Chat {
             state,
             state_reason,
             subagent_count,
-            transcript_status: match (&saved, live.refused) {
-                (_, Some(_)) => crate::LoadStatus::ErrorWithRetry,
-                (None, _) if !open.live.turns.is_empty() => crate::LoadStatus::Populated,
-                (None, _) if store.is_some_and(|store| page.failed(store)) => crate::LoadStatus::ErrorWithRetry,
-                (None, None) if live.transcript_ready => crate::LoadStatus::Populated,
-                (None, None) => crate::LoadStatus::Loading,
-                (Some(_), None) => crate::LoadStatus::Populated,
-            },
+            transcript_status,
             tool_preference: preference(preferences.tool_calls),
             subagent_preference: preference(preferences.subagents),
             thinking_preference: preference(preferences.thinking),
@@ -936,8 +955,8 @@ impl Chat {
                 None => crate::LoadStatus::Loading,
             },
             turn_running: running,
-            reconnect_visible: connected && live.refused.is_some(),
-            send_enabled: enabled && !open.sending,
+            reconnect_visible,
+            send_enabled: enabled && !open.sending && transcript_status == crate::LoadStatus::Populated,
             sending: open.sending,
             attachments: self.attachments.set(
                 open.staged
@@ -963,31 +982,27 @@ impl Chat {
                 && pickers
                     .effort()
                     .is_some_and(|option| !option.options.is_empty()),
-            cancel_enabled: connected && running,
-            rename_enabled: connected,
-            reset_enabled: connected,
-            remove_enabled: connected,
+            cancel_enabled: !read_only && connected && running,
+            rename_enabled: !read_only && connected,
+            reset_enabled: !read_only && connected,
             action_status: load_status(&open.outcome),
             action_error: app.global::<crate::MobileLabels>().get_common_error(),
             action_reason: status_reason(&open.outcome).1,
             ..Default::default()
         };
-        if let Some((ticket, stage)) = store.and_then(|store| open.ticket_stage(store))
-            && let Some(held) = store.and_then(|store| store.ticket(&ticket))
+        if let Some(ticket) = &open.ticket
+            && let Some(held) = store.and_then(|store| store.ticket(ticket))
         {
             let approve = match store.and_then(|store| open.approval(store)) {
                 Some(_) => Eligibility::Eligible,
                 None => Eligibility::NotReady,
             };
+            view.project_id = held.view.ticket.project_id.0.clone().into();
+            view.project = held.view.project_name.clone().into();
             view.ticket = held.view.ticket.title.clone().into();
             view.ticket_context = true;
-            view.stages = cached(
-                &self.stages,
-                &["chat", &session.to_string()].join(":"),
-                stage_line(&held.view, stage),
-            );
-            view.approve_visible = true;
-            view.approve_enabled = eligible(&approve, connected)
+            view.approve_enabled = !read_only
+                && eligible(&approve, connected)
                 && !open.approving
                 && open.approved.is_none()
                 && !matches!(open.outcome, HostStatus::OutcomeUnknown);
@@ -1012,6 +1027,11 @@ impl Chat {
         prune_models(&self.segment_peeks, &child_keys);
         let current: HashSet<_> = turns.iter().map(|turn| &turn.id).collect();
         self.markdown.retain(|id, _| current.contains(id));
+        let segment_models = SegmentModels {
+            members: &self.segment_members,
+            markdown: &self.segment_markdown,
+            peeks: &self.segment_peeks,
+        };
         view.turns = self.turns.set(
             turns
                 .iter()
@@ -1025,16 +1045,7 @@ impl Chat {
                     row.segments = cached(
                         &self.segments,
                         &[session.to_string(), turn.id.key()].join(":"),
-                        segment_rows(
-                            app,
-                            turn,
-                            session,
-                            preferences,
-                            row.show_subagents,
-                            &self.segment_members,
-                            &self.segment_markdown,
-                            &self.segment_peeks,
-                        ),
+                        segment_rows(app, turn, session, preferences, row.show_subagents, &segment_models),
                     );
                     let saved = matches!(turn.id, TurnId::Saved { .. });
                     row.boundary = saved_above && !saved;
@@ -1075,14 +1086,14 @@ impl Chat {
                 crate::LoadStatus::Loading
             };
             let books = store
-                .and_then(|store| {
+                .map(|store| {
                     let scope = open.ticket_stage(store);
                     let held = scope.as_ref().and_then(|(ticket, _)| store.ticket(ticket));
                     let bundle = scope
                         .as_ref()
                         .and_then(|(ticket, _)| store::bundle(ticket).held(store));
                     let catalog = store::workbooks(&open.project).held(store);
-                    Some(hermes::workbook_candidates(
+                    hermes::workbook_candidates(
                         &open.project,
                         held.as_ref().map(|held| &held.view.ticket),
                         scope.map(|(_, stage)| stage),
@@ -1090,7 +1101,7 @@ impl Chat {
                         catalog
                             .as_ref()
                             .map_or(&[], |output| output.workbooks.as_slice()),
-                    ))
+                    )
                 })
                 .unwrap_or_default();
             view.picker_files_truncated = self.picker_files.truncated;

@@ -7,20 +7,22 @@ import {
 import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
 import {
-    ButtonStyle,
     ChatPageRow,
     LoadStatus,
     PageDetail,
 } from "../components/types.slint";
 import { MobileButton } from "../components/buttons.slint";
-import { SectionHeading, SharedRow } from "../components/rows.slint";
+import {
+    DetailFields,
+    SectionHeading,
+    SharedRow,
+} from "../components/rows.slint";
 import {
     EmptyLine,
     ErrorLine,
     LoadingLine,
     OutcomeUnknownLine,
 } from "../components/status.slint";
-import { PromptSheet } from "../components/sheets.slint";
 
 export struct WorkbookSlot {
     row: ChatPageRow,
@@ -61,13 +63,10 @@ export component ChatPages inherits Rectangle {
     in property <string> error;
     in property <[WorkbookSlot]> slots;
     in property <[WorkbookGroup]> loaded-workbooks;
-    in property <[WorkbookGroup]> other-workbooks;
     in property <[ChatPageRow]> tasks-by-dependency;
     in property <[ChatPageRow]> tasks-by-title;
-    in property <string> task-progress;
     in property <[ChatPageRow]> reviews;
-    in property <bool> can-create-review;
-    in property <string> create-review-reason;
+    in property <bool> by-title;
     in property <[BuildDefinition]> builds;
     in property <[ChatPageRow]> runs;
     in property <PageDetail> detail;
@@ -79,28 +78,29 @@ export component ChatPages inherits Rectangle {
     in property <string> mutation-message;
 
     callback open-document(string);
+    callback open-link(string);
     callback open-task(string);
     callback open-review(string);
-    callback new-review(string);
     callback run-build(string);
     callback select-run(string);
     callback cancel-run(string);
     callback retry(int);
-    callback back-detail();
 
-    private property <bool> by-title: false;
-    private property <bool> show-review-prompt: false;
-    private property <string> review-request;
     private property <bool> show-stderr: false;
     private property <string> expanded-workbook;
+    private property <string> detail-id: root.detail.id;
+    changed detail-id => { viewport.content-y = 0px; }
     background: MobileTheme.canvas;
 
     viewport := ScrollView {
+        x: 0px;
+        y: 0px;
         width: parent.width;
         height: parent.height;
         horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+        vertical-scrollbar-policy: ScrollBarPolicy.always-off;
         content-width: self.visible-width;
-        content-height: body.preferred-height;
+        content-height: max(self.visible-height, body.preferred-height);
 
         body := VerticalLayout {
             x: 0px;
@@ -129,13 +129,7 @@ export component ChatPages inherits Rectangle {
             if root.status == LoadStatus.populated && root.detail.id != "": VerticalLayout {
                 spacing: 10px;
 
-                MobileButton {
-                    label: MobileLabels.common-back;
-                    style: ButtonStyle.quiet;
-                    clicked => { root.back-detail(); }
-                }
-
-                SectionHeading {
+                if root.detail.title != "": SectionHeading {
                     title: root.detail.title;
                 }
 
@@ -147,7 +141,11 @@ export component ChatPages inherits Rectangle {
                 if root.detail.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
                 if root.detail.status == LoadStatus.populated: VerticalLayout {
                     spacing: 8px;
-                    for item in root.detail.rows: PageRow {
+                    if root.page != 4: DetailFields {
+                        rows: root.detail.rows;
+                        open-link(link) => { root.open-link(link); }
+                    }
+                    for item in root.page == 4 ? root.detail.rows : []: PageRow {
                         data: item;
                         ring-failure: root.page == 3;
                         wrap-text: root.detail.review;
@@ -193,10 +191,6 @@ export component ChatPages inherits Rectangle {
             if root.status == LoadStatus.populated && root.detail.id == "" && root.page == 1: VerticalLayout {
                 spacing: 8px;
 
-                SectionHeading {
-                    title: MobileLabels.workbooks-loaded;
-                }
-
                 if root.slots.length == 0 && root.loaded-workbooks.length == 0: EmptyLine {
                     message: MobileLabels.workbooks-empty;
                 }
@@ -226,47 +220,9 @@ export component ChatPages inherits Rectangle {
                         }
                     }
                 }
-                SectionHeading {
-                    title: MobileLabels.workbooks-other;
-                }
-
-                if root.other-workbooks.length == 0: EmptyLine {
-                    message: MobileLabels.workbooks-empty;
-                }
-                for workbook in root.other-workbooks: VerticalLayout {
-                    PageRow {
-                        data: workbook.row;
-                        opens: true;
-                        opened => { root.expanded-workbook = root.expanded-workbook == workbook.row.id ? "" : workbook.row.id; }
-                    }
-
-                    if root.expanded-workbook == workbook.row.id: VerticalLayout {
-                        for file in workbook.files: PageRow {
-                            data: file;
-                            opens: true;
-                            opened => { root.open-document(file.id); }
-                        }
-                    }
-                }
             }
             if root.status == LoadStatus.populated && root.detail.id == "" && root.page == 2: VerticalLayout {
                 spacing: 8px;
-
-                URadioButton {
-                    height: MobileTheme.touch-target;
-                    accessible-label: MobileLabels.tasks-sort;
-                    variant: primary;
-                    options: [
-                        { text: MobileLabels.tasks-by-dependency, value: "dependency", enabled: true },
-                        { text: MobileLabels.tasks-by-title, value: "title", enabled: true },
-                    ];
-                    selected-value: root.by-title ? "title" : "dependency";
-                    selected(value) => { root.by-title = value == "title"; }
-                }
-
-                SectionHeading {
-                    title: root.task-progress;
-                }
 
                 if root.tasks-by-dependency.length == 0: EmptyLine {
                     message: MobileLabels.tasks-empty;
@@ -288,20 +244,6 @@ export component ChatPages inherits Rectangle {
             if root.status == LoadStatus.populated && root.detail.id == "" && root.page == 3: VerticalLayout {
                 spacing: 8px;
 
-                MobileButton {
-                    label: MobileLabels.reviews-new;
-                    enabled: root.can-create-review;
-                    reason: root.create-review-reason;
-                    clicked => { root.review-request = ""; root.show-review-prompt = true; }
-                }
-
-                if root.show-review-prompt: PromptSheet {
-                    title: MobileLabels.reviews-new-prompt;
-                    value <=> root.review-request;
-                    can-submit: root.review-request != "";
-                    submit(value) => { root.show-review-prompt = false; root.new-review(value); }
-                    cancel => { root.show-review-prompt = false; }
-                }
                 if root.reviews.length == 0: EmptyLine {
                     message: MobileLabels.reviews-empty;
                 }

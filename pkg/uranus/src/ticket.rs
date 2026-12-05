@@ -32,6 +32,8 @@ pub(crate) struct OpenTicket {
     pub(crate) outcome: HostStatus,
     /// The task or review the user drilled into.
     pub(crate) detail: Option<Detail>,
+    pub(crate) task_detail: Option<Detail>,
+    pub(crate) review_detail: Option<Detail>,
     /// The host could not return the ticket.
     pub(crate) failed: bool,
     /// The setup approval sheet is open.
@@ -46,6 +48,8 @@ impl OpenTicket {
             stage: None,
             outcome: HostStatus::Idle,
             detail: None,
+            task_detail: None,
+            review_detail: None,
             failed: false,
             setup: false,
         }
@@ -215,8 +219,6 @@ pub(crate) struct Ticket {
     pub(crate) open: Option<OpenTicket>,
     stages: Rc<VecModel<crate::TicketStage>>,
     stage_track: Rc<VecModel<crate::StageItem>>,
-    menu: Rc<VecModel<crate::TicketAction>>,
-    actions: Nested<crate::TicketAction>,
     rows: Nested<crate::TicketRow>,
     detail: Nested<crate::ChatPageRow>,
     setup: Rc<VecModel<crate::MobileRow>>,
@@ -230,12 +232,12 @@ impl Ticket {
         let (mutation_status, mutation_reason) = status_reason(&open.outcome);
         let mut model = crate::TicketViewModel {
             identity: open.ticket.0.clone().into(),
+            project_id: open.project.clone().into(),
             status: crate::LoadStatus::Loading,
             rename_enabled: connected,
             rename_reason: eligibility_reason(app, &Eligibility::Eligible, connected),
             mutation_status,
             mutation_reason,
-            menu_actions: ModelRc::from(self.menu.clone()),
             stages: ModelRc::from(self.stages.clone()),
             stage_track: ModelRc::from(self.stage_track.clone()),
             ..Default::default()
@@ -243,7 +245,6 @@ impl Ticket {
         let Some(detail) = store.and_then(|store| held(store, &open.ticket)) else {
             self.stages.set_vec(Vec::new());
             self.stage_track.set_vec(Vec::new());
-            self.menu.set_vec(Vec::new());
             if open.failed
                 || store
                     .and_then(Store::tickets)
@@ -265,33 +266,54 @@ impl Ticket {
                 .map(|(item, entry)| {
                     let mut stage = crate::TicketStage {
                         stage: item.clone(),
-                        started: entry.execution_id.is_some(),
                         ..Default::default()
                     };
                     if let Some(store) = store.filter(|_| entry.stage_number == selected) {
-                        self.fill_stage(app, store, &detail, selected, connected, &mut stage);
+                        self.fill_stage(app, store, &detail, selected, &mut stage);
                     }
                     stage
                 })
                 .collect::<Vec<_>>(),
         );
-        // A started current stage lists the ticket's actions itself; otherwise the menu does.
-        let listed = selected == ticket.current_stage
-            && ticket
-                .entries
-                .iter()
-                .any(|entry| entry.stage_number == selected && entry.execution_id.is_some());
-        self.menu.set_vec(if listed {
-            Vec::new()
+        let menu = if selected == ticket.current_stage {
+            stage_actions(app, &detail, selected, connected)
         } else {
-            if selected == ticket.current_stage {
-                stage_actions(app, &detail, selected, connected)
-            } else {
-                ranked_actions(app, &hermes::ticket_actions(&detail.view), connected)
+            ranked_actions(app, &hermes::ticket_actions(&detail.view), connected)
+        };
+        for entry in menu {
+            match entry.kind {
+                TicketActionKind::Approve => model.approve = entry,
+                TicketActionKind::Cancel => model.cancel = entry,
+                TicketActionKind::VoteNo => model.vote_no = entry,
+                TicketActionKind::OverrideGate => model.override_gate = entry,
+                _ => {}
             }
-        });
+        }
         model.status = crate::LoadStatus::Populated;
         if let Some(store) = store {
+            let runs = store::build_runs(&open.ticket, None);
+            let held = runs.held(store);
+            model.builds_status = load_status(&read_status(&held, runs.failed(store)));
+            model.builds = cached(
+                &self.rows,
+                &[open.ticket.0.as_str(), "builds"].join(":"),
+                held.iter()
+                    .flat_map(|runs| runs.iter())
+                    .take(5)
+                    .map(|run| {
+                        let run = crate::chat_pages::run_row(app, run);
+                        crate::TicketRow {
+                            id: run.id,
+                            row: crate::MobileRow {
+                                mark: run.mark,
+                                title: run.title,
+                                detail: run.detail,
+                                opens: true,
+                            },
+                        }
+                    })
+                    .collect(),
+            );
             model.detail = page_detail(app, &self.detail, open.detail.as_ref(), store, &open.ticket);
         }
         if open.setup {
@@ -312,8 +334,13 @@ impl Ticket {
             model.setup_commands = ModelRc::from(self.setup.clone());
         }
         model.project = view.project_name.clone().into();
+        model.project_id = ticket.project_id.0.clone().into();
         model.title = ticket.title.clone().into();
         model.tags = ticket.tags.join(" · ").into();
+        model.mark = items
+            .iter()
+            .find(|item| item.current)
+            .map_or(crate::StateMark::None, |item| item.mark);
         model.current_index = items
             .iter()
             .position(|item| item.selected)
@@ -323,24 +350,19 @@ impl Ticket {
         model
     }
 
-    /// The selected stage's actions, tasks, reviews, workbook documents and where it runs.
+    /// The selected stage's tasks, reviews and workbook documents.
     fn fill_stage(
         &self,
         app: &MobileApp,
         store: &Store,
         detail: &TicketDetail,
         number: u32,
-        connected: bool,
         stage: &mut crate::TicketStage,
     ) {
         let id = &detail.view.ticket.id;
         let key = |section: &str| [section, &id.0, &number.to_string()].join(":");
-        stage.actions = cached(
-            &self.actions,
-            &key("actions"),
-            stage_actions(app, detail, number, connected),
-        );
         let labels = app.global::<crate::MobileLabels>();
+        let labels = &labels;
         let decisions = detail
             .view
             .ticket
@@ -353,20 +375,24 @@ impl Ticket {
             decisions
                 .into_iter()
                 .flat_map(|gate| {
-                    let decisions = gate.history.iter().map(|decision| match decision.kind {
-                        DecisionKind::Approval => labels.get_ticket_gate_approved(),
-                        DecisionKind::Decline => labels.get_ticket_gate_refused(),
-                        DecisionKind::Override => labels.get_ticket_gate_overridden(),
-                    });
+                    let decisions = gate.history.iter().map(|decision| &decision.kind);
                     let votes = gate
                         .progress
                         .iter()
                         .flat_map(|progress| &progress.votes)
                         .map(|vote| match vote.decision {
-                            VoteDecision::Yes => labels.get_ticket_gate_approved(),
-                            VoteDecision::No => labels.get_ticket_gate_refused(),
+                            VoteDecision::Yes => &DecisionKind::Approval,
+                            VoteDecision::No => &DecisionKind::Decline,
                         });
-                    decisions.chain(votes)
+                    let mut shown_approval = false;
+                    decisions
+                        .chain(votes)
+                        .filter_map(move |decision| match decision {
+                            DecisionKind::Approval if std::mem::replace(&mut shown_approval, true) => None,
+                            DecisionKind::Approval => Some(labels.get_ticket_gate_approved()),
+                            DecisionKind::Decline => Some(labels.get_ticket_gate_refused()),
+                            DecisionKind::Override => Some(labels.get_ticket_gate_overridden()),
+                        })
                 })
                 .collect::<Vec<_>>(),
         ));
@@ -410,31 +436,6 @@ impl Ticket {
                 .map(|(id, title, slot)| row(&id, title, slot))
                 .collect(),
         );
-        let placement = detail
-            .stages
-            .as_ref()
-            .and_then(|stages| stages.iter().find(|item| item.stage_number == number));
-        stage.locations_status = load_status(&match placement {
-            Some(_) => HostStatus::Populated,
-            None => HostStatus::Unavailable(HostReason::HostError),
-        });
-        stage.locations = cached(
-            &self.rows,
-            &key("locations"),
-            placement
-                .map(|item| crate::TicketRow {
-                    row: crate::MobileRow {
-                        title: match &item.placement_machine {
-                            Some(machine) => machine.to_string().into(),
-                            None => app.global::<crate::MobileLabels>().get_me_host(),
-                        },
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                })
-                .into_iter()
-                .collect(),
-        );
     }
 }
 
@@ -454,7 +455,28 @@ impl Interaction {
             with_ticket(&app, |open| {
                 open.stage = Some(stage);
                 open.detail = None;
+                open.task_detail = None;
+                open.review_detail = None;
             });
+            if let Some((id, session)) = host_store().and_then(|store| {
+                let id = open_ticket(|open| open.ticket.clone())?;
+                let detail = held(&store, &id)?;
+                let entry = detail
+                    .view
+                    .ticket
+                    .entries
+                    .iter()
+                    .find(|entry| entry.stage_number == stage)?;
+                Some((id, entry.session_id))
+            }) {
+                app.invoke_attach_overview_chat(
+                    id.0.into(),
+                    session
+                        .map(|session| session.to_string())
+                        .unwrap_or_default()
+                        .into(),
+                );
+            }
             this.refresh(&app);
         });
         // A task or review of the selected stage opens as a drill-in on the Ticket screen.

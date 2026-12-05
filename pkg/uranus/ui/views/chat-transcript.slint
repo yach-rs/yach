@@ -1,11 +1,15 @@
 import { MobileTheme } from "../theme.slint";
 import { UButton, UCard, UText } from "../../vendor/sleek-ui/widgets.slint";
+import {
+    UInteractiveBase,
+} from "../../vendor/sleek-ui/widgets/interactive-base.slint";
 import { MobileLabels } from "../labels.slint";
-import { StateMark } from "../components/types.slint";
+import { ChatMarkdownBlock, StateMark } from "../components/types.slint";
 import { StateDot } from "../components/status.slint";
 import { MobileIconButton, MobileIcons } from "../components/buttons.slint";
 import { SectionHeading } from "../components/rows.slint";
-import { FileLine, SourceSpan } from "file.slint";
+import { MarkdownTable } from "../components/markdown-table.slint";
+import { SourceSpan } from "file.slint";
 import { ScrollView } from "std-widgets.slint";
 
 export enum ChatTurnKind { user, agent, peer, tool, subagent, thinking }
@@ -21,22 +25,9 @@ export struct ChatToolLine {
     mark: StateMark,
 }
 
-export struct ChatTableRow {cells: [styled-text]}
-
-export struct ChatMarkdownBlock {
-    table: [ChatTableRow],
-    prose: styled-text,
-    heading: int,
-    quote: bool,
-    marker: string,
-    code: bool,
-    language: string,
-    code-text: string,
-    lines: [FileLine],
-}
-
 export struct ChatActivityMember {
     thought: string,
+    thought-preview: string,
     tool: ChatToolLine,
     is-thought: bool,
     delegation: bool,
@@ -80,6 +71,7 @@ component MessageAction inherits MobileIconButton {
 component ActivityDetails inherits UButton {
     text: MobileLabels.chat-details;
     variant: text;
+    height: 36px;
     horizontal-stretch: 0;
 }
 
@@ -101,74 +93,111 @@ component ActivityGroup inherits Rectangle {
         if root.segment.activity: HorizontalLayout {
             alignment: start;
 
-            UButton {
-                text: root.segment.summary;
-                icon: root.expanded ? @image-url("../../vendor/sleek-ui/assets/icons/chevron-down.svg") : @image-url("../../vendor/sleek-ui/assets/icons/chevron-right.svg");
-                icon-placement: start;
-                variant: text;
+            disclosure := UInteractiveBase {
+                height: 36px;
                 horizontal-stretch: 0;
+                border-width: self.has-tab-focus ? 1px : 0px;
+                border-color: MobileTheme.blue;
+                accessible-role: button;
                 accessible-label: root.segment.summary + " · " + (root.expanded ? MobileLabels.chat-activity-collapse : MobileLabels.chat-activity-expand);
+                accessible-action-default => { disclosure.clicked(); }
                 clicked => { root.segment.peek[0] = root.expanded ? 2 : 1; }
-            }
-        }
-        for member in root.segment.members: VerticalLayout {
-            if member.is-thought && root.expanded && root.visible-member(root.thinking-preference): UCard {
-                border-width: 1px;
-                border-color: MobileTheme.edge;
 
-                VerticalLayout {
-                    padding: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    cross-axis-alignment: center;
+
+                    Image {
+                        width: 16px;
+                        height: 16px;
+                        source: root.expanded ? @image-url("../../vendor/sleek-ui/assets/icons/chevron-down.svg") : @image-url("../../vendor/sleek-ui/assets/icons/chevron-right.svg");
+                        colorize: MobileTheme.foreground;
+                    }
 
                     UText {
-                        text: member.thought;
-                        wrap: word-wrap;
-                        font-family: MobileTheme.default-code;
-                        font-size: 12px;
+                        text: root.segment.summary;
+                        color: MobileTheme.foreground;
+                        font-size: 14px;
                     }
                 }
             }
-            if !member.is-thought && (root.segment.standalone || (root.expanded && root.visible-member(member.delegation ? root.subagent-preference : root.tool-preference))): UCard {
-                border-width: 1px;
-                border-color: MobileTheme.edge;
+        }
+        if root.expanded || root.segment.standalone: VerticalLayout {
+            for member[index] in root.segment.members: VerticalLayout {
+                if root.segment.standalone || root.visible-member(member.is-thought ? root.thinking-preference : member.delegation ? root.subagent-preference : root.tool-preference): VerticalLayout {
+                    padding-bottom: 4px;
 
-                VerticalLayout {
-                    padding: 8px;
-                    spacing: 6px;
+                    activity-card := UCard {
+                        border-width: 1px;
+                        border-color: MobileTheme.edge;
+                        property <string> detail-key: member.is-thought ? "thought-" + index : member.tool.id;
 
-                    HorizontalLayout {
-                        spacing: 6px;
+                        VerticalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
 
-                        UText {
-                            text: member.tool.title;
-                            font-family: MobileTheme.default-code;
-                            font-size: 12px;
-                            horizontal-stretch: 1;
-                        }
+                            activity-header := HorizontalLayout {
+                                private property <bool> has-location: !member.is-thought && member.tool.location != "" && member.tool.location != member.tool.title;
+                                height: 36px;
+                                spacing: 6px;
 
-                        if member.tool.mark != StateMark.none: StateDot {
-                            mark: member.tool.mark;
-                        }
-                        if member.tool.input != "" || member.tool.output != "" || member.tool.location != "" || member.tool.content != "": ActivityDetails {
-                            clicked => { root.open-tool = root.open-tool == member.tool.id ? "" : member.tool.id; }
-                        }
-                    }
+                                UText {
+                                    text: member.is-thought ? member.thought-preview : member.tool.title;
+                                    font-family: MobileTheme.default-code;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                    min-width: 0px;
+                                    max-width: activity-header.has-location ? activity-header.width / 3 : activity-header.width;
+                                    horizontal-stretch: activity-header.has-location ? 0 : 1;
+                                }
 
-                    if root.open-tool == member.tool.id: VerticalLayout {
-                        spacing: 6px;
-                        for section in [
-                            { title: MobileLabels.chat-tool-input, body: member.tool.input },
-                            { title: MobileLabels.chat-tool-output, body: member.tool.output },
-                            { title: MobileLabels.chat-tool-location, body: member.tool.location },
-                            { title: MobileLabels.chat-tool-content, body: member.tool.content },
-                        ]: VerticalLayout {
-                            if section.body != "": SectionHeading {
-                                title: section.title;
+                                if !member.is-thought && member.tool.location != "" && member.tool.location != member.tool.title: UText {
+                                    text: member.tool.location;
+                                    color: MobileTheme.muted;
+                                    font-size: 12px;
+                                    min-width: 0px;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                }
+                                if !member.is-thought && member.tool.mark != StateMark.none: VerticalLayout {
+                                    alignment: center;
+
+                                    StateDot {
+                                        mark: member.tool.mark;
+                                    }
+                                }
+                                if member.is-thought || member.tool.input != "" || member.tool.output != "" || member.tool.location != "" || member.tool.content != "": ActivityDetails {
+                                    clicked => { root.open-tool = root.open-tool == activity-card.detail-key ? "" : activity-card.detail-key; }
+                                }
                             }
-                            if section.body != "": UText {
-                                text: section.body;
-                                wrap: word-wrap;
-                                font-family: MobileTheme.default-code;
-                                font-size: 12px;
+
+                            if root.open-tool == activity-card.detail-key: VerticalLayout {
+                                spacing: 6px;
+                                padding-bottom: 8px;
+                                if member.is-thought: UText {
+                                    text: member.thought;
+                                    wrap: word-wrap;
+                                    font-family: MobileTheme.default-code;
+                                    font-size: 12px;
+                                }
+                                for section in (member.is-thought ? [] : [
+                                    { title: MobileLabels.chat-tool-input, body: member.tool.input },
+                                    { title: MobileLabels.chat-tool-output, body: member.tool.output },
+                                    { title: MobileLabels.chat-tool-location, body: member.tool.location },
+                                    { title: MobileLabels.chat-tool-content, body: member.tool.content },
+                                ]): VerticalLayout {
+                                    if section.body != "": SectionHeading {
+                                        title: section.title;
+                                    }
+                                    if section.body != "": UText {
+                                        text: section.body;
+                                        wrap: word-wrap;
+                                        font-family: MobileTheme.default-code;
+                                        font-size: 12px;
+                                    }
+                                }
                             }
                         }
                     }
@@ -309,65 +338,9 @@ export component TranscriptRow inherits Rectangle {
                                 link-clicked(link) => { root.open-link(link); }
                             }
                         }
-                        if block.table.length > 0: UCard {
-                            min-width: 0px;
-                            height: table-body.preferred-height + 2px;
-                            background: MobileTheme.inset;
-                            border-width: 1px;
-                            border-color: MobileTheme.edge;
-                            clip: true;
-
-                            table-scroll := ScrollView {
-                                x: 1px;
-                                y: 1px;
-                                width: parent.width - 2px;
-                                height: parent.height - 2px;
-                                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-                                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
-                                content-width: max(self.visible-width, block.table[0].cells.length * 120px);
-                                content-height: table-body.preferred-height;
-
-                                table-body := VerticalLayout {
-                                    width: table-scroll.content-width;
-                                    height: self.preferred-height;
-
-                                    for row[row-index] in block.table: Rectangle {
-                                        min-height: cells.preferred-height;
-                                        background: row-index == 0 ? MobileTheme.floating : transparent;
-
-                                        cells := HorizontalLayout {
-                                            for cell[column] in row.cells: Rectangle {
-                                                min-width: 120px;
-                                                preferred-width: 120px;
-                                                horizontal-stretch: 1;
-                                                min-height: cell-body.preferred-height;
-
-                                                if column > 0: Rectangle {
-                                                    width: 1px;
-                                                    background: MobileTheme.edge;
-                                                }
-                                                cell-body := VerticalLayout {
-                                                    padding: 8px;
-
-                                                    StyledText {
-                                                        text: cell;
-                                                        default-color: row-index == 0 ? MobileTheme.blue : MobileTheme.foreground;
-                                                        default-font-family: MobileTheme.default-prose;
-                                                        default-font-size: 14px;
-                                                        link-color: MobileTheme.active;
-                                                        link-clicked(link) => { root.open-link(link); }
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        if row-index > 0: Rectangle {
-                                            height: 1px;
-                                            background: MobileTheme.edge;
-                                        }
-                                    }
-                                }
-                            }
+                        if block.table.length > 0: MarkdownTable {
+                            rows: block.table;
+                            link-clicked(link) => { root.open-link(link); }
                         }
                         if block.code: UCard {
                             min-width: 0px;
@@ -404,6 +377,7 @@ export component TranscriptRow inherits Rectangle {
                             }
 
                             code-scroll := ScrollView {
+                                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
                                 y: 32px;
                                 height: parent.height - self.y;
                                 vertical-scrollbar-policy: ScrollBarPolicy.always-off;

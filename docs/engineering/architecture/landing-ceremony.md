@@ -1,7 +1,7 @@
 ---
 title: Landing Ceremony
 type: architecture
-updated: 2026-12-01
+updated: 2026-12-05
 references:
 - pkg/hades/src/project/workspace/hook.rs
 - pkg/hades/src/project/workspace/task_capture.rs
@@ -82,7 +82,7 @@ Captures are internal jj commits. They never enter normal Git history. The landi
 - **Close first.** Before any commit is built, the execution's close row is written first-wins (`task_capture_closes`). Its head is the last successful capture, or NULL for a closed execution with no captures. A restart reuses the recorded row. Captures queued after the close are discarded.
 - **One phase commit.** With a head, the landed commit's tree is the head's tree and its parent is the takeoff base. Its message is today's selection. Edits outside the captured files are not landed. With a NULL head, today's whole-workspace checkpoint runs unchanged.
 - **Delegated.** The executor closes its own execution and freezes the result with `task_capture` (ticket, stage, head). The controller checks that the head equals the result commit, closes its copy the same way, and builds from the imported head with the delegation's base. A capture still in flight at publication is excluded.
-- **Retention.** A head is retained as `refs/heads/yach/task-history/<ticket>/<stage>/<execution>`, create-only, never pushed. See [Workspace commit-back](workspace-commit-back.md#task-history-retention).
+- **Attribution.** The recorded capture head identifies existing jj capture commits. Missing capture history leaves lines unattributed. See [Workspace commit-back](workspace-commit-back.md#task-attribution).
 - **Association.** Every accepted local ticket-stage landing that freezes a stage ref upserts `task_capture_associations` for its (ticket, stage), captures or not: execution, landed commit, optional head, base. Released landed-file reads and blame require a head. A zero-capture association cannot serve either.
 
 ## Prepared commit messages
@@ -106,7 +106,7 @@ Captures are internal jj commits. They never enter normal Git history. The landi
 
 - Yach runs no Git subprocess. Project reads and writes Git in process with jj-lib and gix.
 - **Ordinary landing** writes objects into the project's `.git` through jj-lib and creates the create-only `yach/<ticket>/<stage>` ref through gix. It never writes the project's HEAD, index, Git config or working tree.
-- **Task history** adds one create-only `refs/heads/yach/task-history/...` ref per retained head, and attribution reads add additive `refs/jj/keep/*` refs for the chain head. Neither touches the checkout, index or config.
+- **Task attribution** creates no branches. The embedded jj view can add its own `refs/jj/keep/*` refs without touching the checkout, index or config.
 - **Merge-back** uses a separate detached linked worktree and does not write the user's checkout. Its Git writes are limited to: registering the linked worktree and initializing its detached checkout through gix; writing the context JSON and reading the result JSON in that worktree's Git admin directory; compare-and-deleting the exact phase ref during cleanup; and releasing the worktree directory.
 - Rebase, checkout, merge, the return itself and conflict handling belong to the user's configured shell commands, and to the recovery agent or interactive session the user works in. Yach does not implement them.
 

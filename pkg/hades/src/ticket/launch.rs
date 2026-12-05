@@ -279,7 +279,14 @@ async fn prepare_child(
     }
     project
         .save_workspace_intent(SaveWorkspaceIntentInput {
-            intent: workspace_intent(ProjectId(project_id), source, workspace_source, flow_id, definition),
+            intent: workspace_intent(
+                ProjectId(project_id),
+                source,
+                workspace_source,
+                flow_id,
+                definition,
+                Some(&stage),
+            ),
             if_absent: false,
         })
         .await
@@ -293,6 +300,7 @@ fn workspace_intent(
     workspace_source: WorkspaceIntentSource,
     flow_id: FlowId,
     definition: &SequenceDefinition,
+    stage: Option<&StageIdentity>,
 ) -> ProjectWorkspaceIntent {
     let agent_identity = match source {
         ChildSource::Agent { config } => Some(WorkspaceAgentIdentity {
@@ -312,6 +320,22 @@ fn workspace_intent(
         },
         ChildSource::Agent { .. } | ChildSource::Referenced { .. } | ChildSource::Pinned { .. } => None,
     };
+    let phase_branch = stage
+        .filter(|_| {
+            !matches!(
+                workspace_source,
+                WorkspaceIntentSource::UserFolder { .. } | WorkspaceIntentSource::TransferCommit { .. }
+            )
+        })
+        .map(|stage| {
+            [
+                "yach/",
+                stage.ticket_id.0.as_str(),
+                "/",
+                &stage.stage_number.to_string(),
+            ]
+            .concat()
+        });
     ProjectWorkspaceIntent {
         flow_id,
         project_id: Some(project_id),
@@ -330,6 +354,7 @@ fn workspace_intent(
         }),
         controller: None,
         review_parent: None,
+        phase_branch,
     }
 }
 
@@ -355,6 +380,7 @@ pub(super) async fn ensure_remote_workspace_intent(
                 },
                 flow_id,
                 &entry.definition,
+                None,
             ),
             if_absent: true,
         })
@@ -888,11 +914,22 @@ pub(super) async fn launch_current(
     let database = open_local_db(config_dir).await?;
     let connection = connect_database(&database).await?;
     let expected_takeoff = super::queries::get_takeoff(&connection, &ticket.id, entry.stage_number).await?;
+    let mut rows = connection
+        .query(GET_REOPEN_SOURCE, (ticket.id.0.as_str(), i64::from(entry.stage_number)))
+        .await?;
+    let reopen_source = if let Some(row) = rows.next().await? {
+        Some((row.get::<String>(0)?, row.get::<String>(1)?))
+    } else {
+        None
+    };
+    drop(rows);
     let returning = matches!(&entry.definition, SequenceDefinition::Stage { stage }
         if stage.merge_back.as_ref().is_some_and(|config| config.enabled) && !entry.definition.user_workspace());
     let override_record = expected_takeoff.as_ref().filter(|record| record.overridden);
-    let needs_source =
-        !entry.definition.user_workspace() && (override_record.is_some() || returned.is_some() || returning);
+    let (placement, base_commit) = read_placement(config_dir, &ticket.id, entry.stage_number).await?;
+    let eligible = placement.is_none() && !entry.definition.user_workspace();
+    let needs_source = !entry.definition.user_workspace()
+        && (eligible || override_record.is_some() || returned.is_some() || returning);
     let mut selected = None;
     let mut selected_root = None;
     if needs_source {
@@ -932,6 +969,12 @@ pub(super) async fn launch_current(
                 commit: record.returned_commit.clone(),
                 overridden: false,
             }
+        } else if let Some((_, commit)) = reopen_source.as_ref().filter(|_| eligible) {
+            StageTakeoffRecord {
+                branch: None,
+                commit: Some(commit.clone()),
+                overridden: false,
+            }
         } else if entry.stage_number == 1
             || ticket
                 .entries
@@ -948,12 +991,16 @@ pub(super) async fn launch_current(
             .await
             .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
             .history;
-            let branch = history
-                .checked_out
-                .ok_or(TicketError::TakeoffBranchMissing)?;
-            let commit = super::placement::local_branch_commit(path, branch.clone()).await?;
+            let branch = history.checked_out;
+            let commit = if let Some(branch) = &branch {
+                super::placement::local_branch_commit(path, branch.clone()).await?
+            } else if eligible {
+                committed_base(context, &ticket.project_id).await?
+            } else {
+                return Err(TicketError::TakeoffBranchMissing);
+            };
             StageTakeoffRecord {
-                branch: Some(branch),
+                branch,
                 commit: Some(commit),
                 overridden: false,
             }
@@ -979,8 +1026,7 @@ pub(super) async fn launch_current(
     }
     let recorded_takeoff = selected
         .as_ref()
-        .filter(|record| returning || record.overridden);
-    let (placement, base_commit) = read_placement(config_dir, &ticket.id, entry.stage_number).await?;
+        .filter(|record| eligible || returning || record.overridden);
     if let Some(executor) = placement {
         return launch_remote(
             config_dir,
@@ -1013,17 +1059,6 @@ pub(super) async fn launch_current(
         }
     }
     let child = entry.definition.child();
-    let database = open_local_db(config_dir).await?;
-    let connection = connect_database(&database).await?;
-    let mut rows = connection
-        .query(GET_REOPEN_SOURCE, (ticket.id.0.as_str(), i64::from(entry.stage_number)))
-        .await?;
-    let reopen_source = if let Some(row) = rows.next().await? {
-        Some((row.get::<String>(0)?, row.get::<String>(1)?))
-    } else {
-        None
-    };
-    drop(rows);
     let previous_unlanded = if reopen_source.is_none() && entry.stage_number > 1 {
         let previous = ticket
             .entries
@@ -1048,64 +1083,67 @@ pub(super) async fn launch_current(
         false
     };
     let user_workspace = entry.definition.user_workspace();
-    let workspace_source = if let (Some(record), Some(root)) = (selected.as_ref(), selected_root) {
-        WorkspaceIntentSource::GitCommit {
-            root,
-            commit_id: record.commit.clone().ok_or(TicketError::LandingRequired)?,
-        }
-    } else if let Some((root, commit_id)) = reopen_source.filter(|_| !user_workspace) {
-        WorkspaceIntentSource::GitCommit {
-            root: HandedOverProjectRoot::new(Path::new(&root))
-                .map_err(|error| TicketError::ProjectValidation(Box::new(error.into())))?,
-            commit_id,
-        }
-    } else if user_workspace || entry.stage_number == 1 || previous_unlanded {
-        let project = dispatch_get_project(
-            context,
-            GetProjectInput {
-                project_id: ticket.project_id.0.clone(),
-            },
-        )
-        .await
-        .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
-        .project;
-        let root = HandedOverProjectRoot::new(
-            project
-                .local_root()
-                .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?,
-        )
-        .map_err(|error| TicketError::ProjectValidation(Box::new(error.into())))?;
-        if user_workspace {
-            WorkspaceIntentSource::UserFolder { root }
-        } else {
-            WorkspaceIntentSource::Project { root }
-        }
-    } else {
-        let previous = ticket
-            .entries
-            .iter()
-            .find(|previous| previous.stage_number == entry.stage_number - 1)
-            .ok_or(TicketError::LandingRequired)?;
-        if !matches!(
-            previous.status,
-            EntryStatus::Finished {
-                outcome: FinishedStage::Completed | FinishedStage::OverrideSettled
+    let explicit_source = override_record.is_some() || returned.is_some() || returning;
+    let use_selected = explicit_source || (entry.stage_number == 1 && reopen_source.is_none()) || previous_unlanded;
+    let workspace_source =
+        if let (Some(record), Some(root)) = (selected.as_ref().filter(|_| use_selected), selected_root) {
+            WorkspaceIntentSource::GitCommit {
+                root,
+                commit_id: record.commit.clone().ok_or(TicketError::LandingRequired)?,
             }
-        ) {
-            return Err(TicketError::LandingRequired);
-        }
-        let flow_id = previous.child_flow_id.ok_or(TicketError::LandingRequired)?;
-        let execution_id = previous.execution_id.ok_or(TicketError::LandingRequired)?;
-        let landing = project_service
-            .read_stage_landing(ReadStageLandingInput { flow_id, execution_id })
+        } else if let Some((root, commit_id)) = reopen_source.filter(|_| !user_workspace) {
+            WorkspaceIntentSource::GitCommit {
+                root: HandedOverProjectRoot::new(Path::new(&root))
+                    .map_err(|error| TicketError::ProjectValidation(Box::new(error.into())))?,
+                commit_id,
+            }
+        } else if user_workspace || entry.stage_number == 1 || previous_unlanded {
+            let project = dispatch_get_project(
+                context,
+                GetProjectInput {
+                    project_id: ticket.project_id.0.clone(),
+                },
+            )
             .await
             .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
-            .state;
-        if !matches!(landing, ProjectLandingState::Landed { landing } if landing.work.is_some()) {
-            return Err(TicketError::LandingRequired);
-        }
-        WorkspaceIntentSource::RecordedLanding { flow_id, execution_id }
-    };
+            .project;
+            let root = HandedOverProjectRoot::new(
+                project
+                    .local_root()
+                    .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?,
+            )
+            .map_err(|error| TicketError::ProjectValidation(Box::new(error.into())))?;
+            if user_workspace {
+                WorkspaceIntentSource::UserFolder { root }
+            } else {
+                WorkspaceIntentSource::Project { root }
+            }
+        } else {
+            let previous = ticket
+                .entries
+                .iter()
+                .find(|previous| previous.stage_number == entry.stage_number - 1)
+                .ok_or(TicketError::LandingRequired)?;
+            if !matches!(
+                previous.status,
+                EntryStatus::Finished {
+                    outcome: FinishedStage::Completed | FinishedStage::OverrideSettled
+                }
+            ) {
+                return Err(TicketError::LandingRequired);
+            }
+            let flow_id = previous.child_flow_id.ok_or(TicketError::LandingRequired)?;
+            let execution_id = previous.execution_id.ok_or(TicketError::LandingRequired)?;
+            let landing = project_service
+                .read_stage_landing(ReadStageLandingInput { flow_id, execution_id })
+                .await
+                .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+                .state;
+            if !matches!(landing, ProjectLandingState::Landed { landing } if landing.work.is_some()) {
+                return Err(TicketError::LandingRequired);
+            }
+            WorkspaceIntentSource::RecordedLanding { flow_id, execution_id }
+        };
     if !user_workspace {
         require_setup_approved(context, &ticket.project_id).await?;
     }
@@ -1169,13 +1207,54 @@ fn delegated_interactive_config(
 
 #[cfg(test)]
 mod tests {
+    use crate::project::workspace::{HandedOverProjectRoot, WorkspaceIntentSource};
     use crate::project::{Project, ProjectMachineKind};
+    use crate::ticket::types::{ChildSource, SequenceDefinition, StageIdentity};
     use crate::ticket::{ProjectId, Ticket, TicketId, TicketState};
     use crate::user::SavedResponse;
+    use aves::flow::FlowId;
 
     use uuid::Uuid;
 
-    use super::{interactive_prompt, response_message, select_prompt};
+    use super::{interactive_prompt, response_message, select_prompt, workspace_intent};
+
+    #[test]
+    fn publication_marker_uses_entry_number_and_excludes_remote_and_user_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = HandedOverProjectRoot::new(dir.path()).unwrap();
+        let flow = FlowId(Uuid::new_v4());
+        let child = ChildSource::Referenced { flow_id: flow };
+        let definition = SequenceDefinition::Publication {
+            child: Box::new(child.clone()),
+            name: None,
+        };
+        let stage = StageIdentity {
+            ticket_id: TicketId("ticket-id".into()),
+            stage_number: 4,
+        };
+        let intent =
+            |source, identity| workspace_intent(ProjectId("p".into()), &child, source, flow, &definition, identity);
+        assert_eq!(
+            intent(WorkspaceIntentSource::Project { root: root.clone() }, Some(&stage))
+                .phase_branch
+                .as_deref(),
+            Some("yach/ticket-id/4")
+        );
+        assert_eq!(
+            intent(WorkspaceIntentSource::UserFolder { root }, Some(&stage)).phase_branch,
+            None
+        );
+        assert_eq!(
+            intent(
+                WorkspaceIntentSource::TransferCommit {
+                    commit_id: "commit".into()
+                },
+                None
+            )
+            .phase_branch,
+            None
+        );
+    }
 
     fn ticket(instruction: Option<&str>) -> Ticket {
         Ticket {

@@ -239,12 +239,19 @@ pub(crate) struct CaptureItem {
     pub(crate) identity: CaptureIdentity,
 }
 
+/// Whether an ordered capture produced a new commit.
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum CaptureOutcome {
+    NoCapture,
+    Captured(String),
+}
+
 /// Processes one ordered work item, discarding it when the execution is closed.
 pub(super) async fn process_capture(
     config_dir: &Path,
     settings: &UserSettings,
     item: CaptureItem,
-) -> Result<(), WorkspaceError> {
+) -> Result<CaptureOutcome, WorkspaceError> {
     let db = open_local_db(config_dir).await?;
     let connection = connect_database(&db).await?;
     let execution = item.execution_id.to_string();
@@ -253,13 +260,13 @@ pub(super) async fn process_capture(
         .map_err(capture_error)?
         .is_some()
     {
-        return Ok(());
+        return Ok(CaptureOutcome::NoCapture);
     }
     let Some(root) = RootStore::new(config_dir)
         .load_execution(item.flow_id, item.execution_id)
         .await?
     else {
-        return Ok(());
+        return Ok(CaptureOutcome::NoCapture);
     };
     let previous = read_head(&connection, &execution)
         .await
@@ -268,11 +275,14 @@ pub(super) async fn process_capture(
     let identity = item.identity;
     let capture_identity = identity.clone();
     let paths = item.paths;
-    let commit = tokio::task::spawn_blocking(move || {
+    let outcome = tokio::task::spawn_blocking(move || {
         capture_files(&settings, &root, previous.as_deref(), &paths, &capture_identity)
     })
     .await
     .map_err(WorkspaceError::JobRecordWorker)??;
+    let CaptureOutcome::Captured(commit) = outcome else {
+        return Ok(CaptureOutcome::NoCapture);
+    };
     let now: i64 = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(capture_error)?
@@ -293,7 +303,7 @@ pub(super) async fn process_capture(
         )
         .await
         .map_err(capture_error)?;
-    Ok(())
+    Ok(CaptureOutcome::Captured(commit))
 }
 
 /// Called on a blocking worker; never moves or snapshots the working copy.
@@ -303,7 +313,7 @@ pub(super) fn capture_files(
     previous: Option<&str>,
     paths: &[PathBuf],
     identity: &CaptureIdentity,
-) -> Result<String, WorkspaceError> {
+) -> Result<CaptureOutcome, WorkspaceError> {
     let runtime = Handle::try_current().map_err(capture_error)?;
     runtime.block_on(capture_files_async(settings, root, previous, paths, identity))
 }
@@ -314,7 +324,7 @@ async fn capture_files_async(
     previous: Option<&str>,
     paths: &[PathBuf],
     identity: &CaptureIdentity,
-) -> Result<String, WorkspaceError> {
+) -> Result<CaptureOutcome, WorkspaceError> {
     let parent_id =
         CommitId::try_from_hex(previous.unwrap_or(&root.commit_id)).ok_or(WorkspaceError::RootGitCommitKeyInvalid)?;
     let (_workspace, repo) = load_workspace_for_landing(settings, &root.mount_point).await?;
@@ -365,6 +375,9 @@ async fn capture_files_async(
         overlay.set_or_remove(repo_path, value);
     }
     let tree = overlay.write_tree().await.map_err(capture_error)?;
+    if root.phase_branch.is_some() && tree.tree_ids_and_labels() == parent.tree().tree_ids_and_labels() {
+        return Ok(CaptureOutcome::NoCapture);
+    }
     let description = capture_description(identity)?;
     let mut transaction = repo.start_transaction();
     let commit = transaction
@@ -383,7 +396,7 @@ async fn capture_files_async(
         .commit("task capture")
         .await
         .map_err(capture_error)?;
-    Ok(commit.id().hex())
+    Ok(CaptureOutcome::Captured(commit.id().hex()))
 }
 
 fn capture_description(identity: &CaptureIdentity) -> Result<String, WorkspaceError> {
@@ -496,7 +509,7 @@ pub(in crate::project) async fn write_close(
 #[cfg(test)]
 mod tests {
     use super::{CLOSE_GET, CLOSE_SET, INSERT, LAST, LIST, read_chain, read_close, read_head, write_close};
-    use super::{CaptureIdentity, capture_description, capture_files};
+    use super::{CaptureIdentity, CaptureOutcome, capture_description, capture_files};
     use super::{CaptureItem, process_capture};
     use crate::project::workspace::LandingWork;
     use crate::project::workspace::RootStore;
@@ -665,7 +678,7 @@ mod tests {
         fs::write(execution.join("unwanted"), b"unwanted").unwrap();
         fs::write(execution.join("outside"), b"changed outside").unwrap();
         let first_root = root.clone();
-        let first = tokio::task::spawn_blocking(move || {
+        let CaptureOutcome::Captured(first) = tokio::task::spawn_blocking(move || {
             capture_files(
                 &fixture_settings(),
                 &first_root,
@@ -676,11 +689,13 @@ mod tests {
         })
         .await
         .unwrap()
-        .unwrap();
+        .unwrap() else {
+            panic!("expected first capture")
+        };
         fs::write(execution.join("src/file"), b"second").unwrap();
         let second_root = root.clone();
         let parent_first = first.clone();
-        let second = tokio::task::spawn_blocking(move || {
+        let CaptureOutcome::Captured(second) = tokio::task::spawn_blocking(move || {
             capture_files(
                 &fixture_settings(),
                 &second_root,
@@ -691,11 +706,13 @@ mod tests {
         })
         .await
         .unwrap()
-        .unwrap();
+        .unwrap() else {
+            panic!("expected second capture")
+        };
         fs::remove_file(execution.join("src/file")).unwrap();
         let deleted_root = root.clone();
         let parent_second = second.clone();
-        let deleted = tokio::task::spawn_blocking(move || {
+        let CaptureOutcome::Captured(deleted) = tokio::task::spawn_blocking(move || {
             capture_files(
                 &fixture_settings(),
                 &deleted_root,
@@ -706,7 +723,9 @@ mod tests {
         })
         .await
         .unwrap()
-        .unwrap();
+        .unwrap() else {
+            panic!("expected deletion capture")
+        };
         let git = gix::open(&project).unwrap();
         let commit = |hex: &str| {
             git.find_commit(gix::ObjectId::from_hex(hex.as_bytes()).unwrap())
@@ -744,6 +763,152 @@ mod tests {
                 .lookup_entry_by_path("src/file")
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn eligible_unchanged_capture_preserves_chain_and_legacy_still_captures() {
+        use gix::object::tree::EntryKind;
+        let temp = tempfile::tempdir().unwrap();
+        apply_all_migrations(temp.path()).await.unwrap();
+        let project = temp.path().join("project");
+        let execution = temp.path().join("execution");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&execution).unwrap();
+        let git = gix::init(&project).unwrap();
+        let blob = git.write_blob(b"base").unwrap().detach();
+        let mut tree = git
+            .edit_tree(gix::ObjectId::empty_tree(git.object_hash()))
+            .unwrap();
+        tree.upsert("file", EntryKind::Blob, blob).unwrap();
+        let tree_id = tree.write().unwrap().detach();
+        let signature = gix::actor::SignatureRef {
+            name: "Fixture".into(),
+            email: "fixture@example.invalid".into(),
+            time: "1700000000 +0000",
+        };
+        let base = git
+            .commit_as(
+                signature,
+                signature,
+                "HEAD",
+                "base",
+                tree_id,
+                std::iter::empty::<gix::ObjectId>(),
+            )
+            .unwrap()
+            .detach()
+            .to_string();
+        let flow = FlowId(Uuid::new_v4());
+        let execution_id = FlowExecutionId(Uuid::new_v4());
+        let mut root = RootStore::record(flow, execution_id, &project, &execution, None, base.clone(), false).unwrap();
+        let setup = root.clone();
+        tokio::task::spawn_blocking(move || {
+            takeoff(
+                &fixture_settings(),
+                &setup.project_root,
+                &setup.mount_point,
+                CommitId::try_from_hex(&setup.commit_id).unwrap(),
+                &setup.scope,
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        let store = RootStore::new(temp.path());
+        root.phase_branch = Some("yach/ticket/1".into());
+        store.save(&root).await.unwrap();
+        let item = |task: &str, path: &str| CaptureItem {
+            flow_id: flow,
+            execution_id,
+            paths: vec![PathBuf::from(path)],
+            identity: fixture_identity(task),
+        };
+        let db = open_local_db(temp.path()).await.unwrap();
+        let connection = connect_database(&db).await.unwrap();
+        assert_eq!(
+            process_capture(temp.path(), &fixture_settings(), item("unchanged", "file"))
+                .await
+                .unwrap(),
+            CaptureOutcome::NoCapture
+        );
+        assert!(
+            read_chain(&connection, &execution_id.to_string())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            read_head(&connection, &execution_id.to_string())
+                .await
+                .unwrap(),
+            None
+        );
+        fs::write(execution.join("added"), b"added").unwrap();
+        let CaptureOutcome::Captured(first) = process_capture(temp.path(), &fixture_settings(), item("added", "added"))
+            .await
+            .unwrap()
+        else {
+            panic!("expected addition")
+        };
+        assert_eq!(
+            process_capture(temp.path(), &fixture_settings(), item("unchanged-again", "added"))
+                .await
+                .unwrap(),
+            CaptureOutcome::NoCapture
+        );
+        assert_eq!(
+            read_head(&connection, &execution_id.to_string())
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(first.as_str())
+        );
+        fs::write(execution.join("added"), b"changed").unwrap();
+        let CaptureOutcome::Captured(second) =
+            process_capture(temp.path(), &fixture_settings(), item("changed", "added"))
+                .await
+                .unwrap()
+        else {
+            panic!("expected change")
+        };
+        let commit = git
+            .find_commit(gix::ObjectId::from_hex(second.as_bytes()).unwrap())
+            .unwrap();
+        assert_eq!(commit.parent_ids().next().unwrap().to_string(), first);
+        assert_eq!(
+            read_chain(&connection, &execution_id.to_string())
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        fs::remove_file(execution.join("added")).unwrap();
+        let CaptureOutcome::Captured(deleted) =
+            process_capture(temp.path(), &fixture_settings(), item("deleted", "added"))
+                .await
+                .unwrap()
+        else {
+            panic!("expected deletion")
+        };
+        let commit = git
+            .find_commit(gix::ObjectId::from_hex(deleted.as_bytes()).unwrap())
+            .unwrap();
+        assert_eq!(commit.parent_ids().next().unwrap().to_string(), second);
+        root.phase_branch = None;
+        store.save(&root).await.unwrap();
+        assert!(matches!(
+            process_capture(temp.path(), &fixture_settings(), item("legacy", "added"))
+                .await
+                .unwrap(),
+            CaptureOutcome::Captured(_)
+        ));
+        assert_eq!(
+            read_chain(&connection, &execution_id.to_string())
+                .await
+                .unwrap()
+                .len(),
+            4
         );
     }
 

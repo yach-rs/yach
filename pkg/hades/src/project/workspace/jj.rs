@@ -44,11 +44,19 @@ pub(super) async fn recover_landing(
     .map_err(WorkspaceError::JobRecordWorker)?
 }
 
-/// Stable jj identity produced by the final execution snapshot.
+/// Stable identity produced by the final execution snapshot.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct JjLanding {
-    pub(super) change_id: ChangeId,
-    pub(super) commit_id: CommitId,
+pub(super) enum JjLanding {
+    Jj { change_id: ChangeId, commit_id: CommitId },
+    Git { commit_id: CommitId },
+}
+
+impl JjLanding {
+    pub(super) fn commit_id(&self) -> &CommitId {
+        match self {
+            Self::Jj { commit_id, .. } | Self::Git { commit_id } => commit_id,
+        }
+    }
 }
 
 /// Snapshots one application checkpoint and returns its committed identity; `message` becomes its description.
@@ -100,7 +108,7 @@ pub(super) async fn checkpoint(
             .finish(repo.op_id().clone())
             .await
             .map_err(jj_error)?;
-        return Ok(JjLanding {
+        return Ok(JjLanding::Jj {
             change_id: parent.change_id().clone(),
             commit_id: parent.id().clone(),
         });
@@ -132,7 +140,7 @@ pub(super) async fn checkpoint(
         .finish(new_repo.op_id().clone())
         .await
         .map_err(jj_error)?;
-    Ok(JjLanding {
+    Ok(JjLanding::Jj {
         change_id: commit.change_id().clone(),
         commit_id: commit.id().clone(),
     })
@@ -153,7 +161,7 @@ pub(super) async fn archive_landing(
     let archive = config_dir.join("work").join(execution_id);
     let metadata = archive.join("landing.json");
     let root = execution_root.to_path_buf();
-    let identity = LandingIdentity::from_ids(&identity.change_id, &identity.commit_id);
+    let identity = LandingIdentity::from_identity(identity);
     tokio::task::spawn_blocking(move || archive_metadata(&archive, &metadata, &root.join(".jj"), &identity))
         .await
         .map_err(WorkspaceError::JobRecordWorker)??;
@@ -186,25 +194,23 @@ pub(super) async fn load_workspace_for_landing(
 }
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
-pub(super) struct LandingIdentity {
-    change_id: String,
-    commit_id: String,
+#[serde(untagged)]
+pub(super) enum LandingIdentity {
+    Jj { change_id: String, commit_id: String },
+    Git { commit_id: String },
 }
 
 impl LandingIdentity {
-    fn from_ids(change_id: &ChangeId, commit_id: &CommitId) -> Self {
-        Self {
-            change_id: change_id.hex(),
-            commit_id: commit_id.hex(),
+    fn from_identity(identity: &JjLanding) -> Self {
+        match identity {
+            JjLanding::Jj { change_id, commit_id } => Self::Jj {
+                change_id: change_id.hex(),
+                commit_id: commit_id.hex(),
+            },
+            JjLanding::Git { commit_id } => Self::Git {
+                commit_id: commit_id.hex(),
+            },
         }
-    }
-
-    fn change_id(&self) -> Result<ChangeId, WorkspaceError> {
-        ChangeId::try_from_hex(&self.change_id).ok_or_else(invalid_landing_id)
-    }
-
-    fn commit_id(&self) -> Result<CommitId, WorkspaceError> {
-        CommitId::try_from_hex(&self.commit_id).ok_or_else(invalid_landing_id)
     }
 }
 
@@ -294,10 +300,15 @@ fn write_identity(path: &Path, identity: &LandingIdentity) -> Result<(), Workspa
 
 pub(super) fn load_landing(marker: &Path) -> Result<JjLanding, WorkspaceError> {
     let identity = read_landing(marker)?;
-    Ok(JjLanding {
-        change_id: identity.change_id()?,
-        commit_id: identity.commit_id()?,
-    })
+    match identity {
+        LandingIdentity::Jj { change_id, commit_id } => Ok(JjLanding::Jj {
+            change_id: ChangeId::try_from_hex(&change_id).ok_or_else(invalid_landing_id)?,
+            commit_id: CommitId::try_from_hex(&commit_id).ok_or_else(invalid_landing_id)?,
+        }),
+        LandingIdentity::Git { commit_id } => Ok(JjLanding::Git {
+            commit_id: CommitId::try_from_hex(&commit_id).ok_or_else(invalid_landing_id)?,
+        }),
+    }
 }
 
 fn read_landing(path: &Path) -> Result<LandingIdentity, WorkspaceError> {
@@ -472,8 +483,40 @@ mod tests {
     use jj_lib::settings::UserSettings;
     use tempfile::TempDir;
 
-    use super::{checkpoint, copy_archive_metadata, finish_archive_paths, takeoff, takeoff_from_source};
+    use super::{
+        JjLanding, archive_landing, checkpoint, copy_archive_metadata, finish_archive_paths, recover_landing, takeoff,
+        takeoff_from_source,
+    };
     use crate::project::workspace::WorkspaceSource;
+
+    #[tokio::test]
+    async fn git_archive_recovery_compares_commit_identity() {
+        let temp = TempDir::new().unwrap();
+        let execution = temp.path().join("execution");
+        fs::create_dir(&execution).unwrap();
+        let identity = JjLanding::Git {
+            commit_id: CommitId::try_from_hex("2222222222222222222222222222222222222222").unwrap(),
+        };
+        archive_landing(&execution, temp.path(), "one", &identity)
+            .await
+            .unwrap();
+        assert_eq!(
+            recover_landing(&execution, temp.path(), "one")
+                .await
+                .unwrap(),
+            Some(identity.clone())
+        );
+        archive_landing(&execution, temp.path(), "one", &identity)
+            .await
+            .unwrap();
+        let other = JjLanding::Git {
+            commit_id: CommitId::try_from_hex("3333333333333333333333333333333333333333").unwrap(),
+        };
+        assert!(matches!(
+            archive_landing(&execution, temp.path(), "one", &other).await,
+            Err(crate::project::workspace::WorkspaceError::CommitBackIdentityMismatch)
+        ));
+    }
 
     #[test]
     fn archive_copy_keeps_source_and_recovery_reuses_published_metadata() {
@@ -719,7 +762,7 @@ mod tests {
         let landed = checkpoint(&user_settings, &execution_root, None)
             .await
             .unwrap();
-        assert_landed_tree(&project_root, &landed.commit_id.hex(), &parent);
+        assert_landed_tree(&project_root, &landed.commit_id().hex(), &parent);
         let again = checkpoint(&user_settings, &execution_root, None)
             .await
             .unwrap();
@@ -779,7 +822,7 @@ mod tests {
             .await
             .unwrap();
         let repo = gix::open(&project_root).unwrap();
-        let id = gix::ObjectId::from_hex(landed.commit_id.hex().as_bytes()).unwrap();
+        let id = gix::ObjectId::from_hex(landed.commit_id().hex().as_bytes()).unwrap();
         let tree = repo.find_commit(id).unwrap().tree().unwrap();
         let source = tree
             .lookup_entry_by_path("src/main.rs")
@@ -824,7 +867,7 @@ mod tests {
         let second = checkpoint(&settings(), &execution_root, None)
             .await
             .unwrap();
-        assert_eq!(first.commit_id.hex(), parent);
+        assert_eq!(first.commit_id().hex(), parent);
         assert_eq!(second, first);
     }
 }

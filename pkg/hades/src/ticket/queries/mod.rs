@@ -319,6 +319,7 @@ pub(super) async fn reserve_merge_back_with_override(
 }
 
 /// Values validated by Project when it creates or resumes the owned worktree.
+/// All identities must be known before the preparation is persisted.
 pub(super) struct MergeBackPreparation<'a> {
     pub(super) worktree_path: &'a str,
     pub(super) managed_parent: &'a str,

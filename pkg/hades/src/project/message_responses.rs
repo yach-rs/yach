@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use aves::auth::MachineIssuerId;
 use aves::coordination::InvitationRecord;
-use aves::flow::FlowId;
+use aves::flow::{FlowExecutionId, FlowId};
 use aves::machine::ContentEnvelope;
 use corv::DiscussSessionId;
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,9 @@ use super::canvas::ProjectCanvasContext;
 use super::delegation::DelegationRecord;
 use super::doc_inspector::DocInspection;
 use super::instructions::{InstructionInventory, ProjectText};
-use super::messages::{ExecutorDelegation, SignedEffect, SonyaScopeSession};
+use super::messages::{
+    DirectMergeLocation, DirectMergeResult, ExecutorDelegation, LandedReleaseStatus, SignedEffect, SonyaScopeSession,
+};
 use super::records::{
     DelegatedExecutionRecord, ProjectExecutionRecord, PublicationSnapshot, SharedStory, SharedStoryDescriptor,
 };
@@ -340,6 +342,24 @@ pub enum ProjectResponse {
     StageCommittedBack {
         result: ProjectCommitBack,
     },
+    MergeBackEligibilityRead {
+        eligible: bool,
+        execution_id: Option<FlowExecutionId>,
+    },
+    LandedExecutionReleased {
+        status: LandedReleaseStatus,
+    },
+    DirectMergeLocationPrepared {
+        location: DirectMergeLocation,
+        destination: String,
+        destination_tip: String,
+        phase_ref_oid: String,
+        created: bool,
+    },
+    DirectMergeApplied {
+        result: DirectMergeResult,
+    },
+    UnpinnedMergeLocationRolledBack,
     MergeBackWorktreePrepared {
         worktree_path: PathBuf,
         managed_parent: PathBuf,

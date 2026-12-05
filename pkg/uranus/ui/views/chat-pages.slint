@@ -13,7 +13,7 @@ import {
     PageDetail,
 } from "../components/types.slint";
 import { MobileButton } from "../components/buttons.slint";
-import { DetailRow, SectionHeading, SharedRow } from "../components/rows.slint";
+import { SectionHeading, SharedRow } from "../components/rows.slint";
 import {
     EmptyLine,
     ErrorLine,
@@ -147,9 +147,10 @@ export component ChatPages inherits Rectangle {
                 if root.detail.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
                 if root.detail.status == LoadStatus.populated: VerticalLayout {
                     spacing: 8px;
-                    for item in root.detail.rows: DetailRow {
+                    for item in root.detail.rows: PageRow {
                         data: item;
-                        review: root.detail.review;
+                        ring-failure: root.page == 3;
+                        wrap-text: root.detail.review;
                     }
                     if root.page == 4: VerticalLayout {
                         spacing: 8px;

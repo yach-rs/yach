@@ -1,6 +1,8 @@
 pub(crate) const WORKBOOK_UNAVAILABLE: &str = "The workbook is unavailable.";
 pub(crate) const INVALID_ENTRY_KIND: &str = "The entry kind must contain only lowercase letters, digits and dashes.";
 pub(crate) const DUPLICATE_ENTRY_KIND: &str = "Entry kinds must be unique within a workbook.";
+pub(crate) const MULTIPLE_MARKED_ENTRIES: &str = "Only one entry kind can be marked in a workbook.";
+pub const MARKED_ENTRY: &str = "Use as the wrap-up message";
 pub(crate) const WORKBOOK_NAME_EMPTY: &str = "The workbook name cannot be empty.";
 pub(crate) const WORKBOOK_NAME_EXISTS: &str = "A workbook with this name already exists.";
 pub(crate) const TEMPLATE_PLANNING: &str = "Planning";

@@ -162,14 +162,7 @@ impl ChatPages {
         app.set_page_mutation_message(Default::default());
         self.show_workbooks(open, store, &ticket, stage);
         self.bind(app);
-        app.set_page_detail(page_detail(
-            app,
-            &self.nested,
-            open.detail.as_ref(),
-            store,
-            &ticket,
-            &open.project,
-        ));
+        app.set_page_detail(page_detail(app, &self.nested, open.detail.as_ref(), store, &ticket));
     }
 
     fn show_tasks(&mut self, app: &MobileApp, store: &Store, ticket: &TicketId, stage: u32) {
@@ -410,69 +403,17 @@ pub(crate) fn page_detail(
     detail: Option<&Detail>,
     store: &Store,
     ticket: &TicketId,
-    project: &str,
 ) -> crate::PageDetail {
     let (kind, id, shown) = match detail {
         Some(Detail::Task(id)) => {
             let question = store::stage_task(ticket, TaskId(*id));
             let shown = question.held(store).map(|output| {
                 let task = &output.detail.task;
-                let plan = store::stage_tasks(ticket, output.detail.stage_number).held(store);
-                let books = store::workbooks(project).held(store);
-                let mut rows = Vec::new();
-                for (name, value) in &task.payload {
-                    let references = plan.as_ref().is_some_and(|plan| {
-                        plan.tasks
-                            .fields_for(task.kind)
-                            .iter()
-                            .any(|field| field.name == *name && field.kind == hades::tasks::TaskFieldKind::Workbooks)
-                    });
-                    if references && let Some(ids) = value.as_array().filter(|ids| !ids.is_empty()) {
-                        for id in ids {
-                            let book = books
-                                .iter()
-                                .flat_map(|catalog| &catalog.workbooks)
-                                .find(|book| {
-                                    id.as_str().and_then(|id| uuid::Uuid::parse_str(id).ok()) == Some(book.id)
-                                });
-                            let Some(book) = book else {
-                                rows.push(row("", name, &field_text(id)));
-                                continue;
-                            };
-                            let mut entry = row("", &book.name, &book.description);
-                            entry.workbook_files = ModelRc::from(Rc::new(VecModel::from(
-                                book.files
-                                    .iter()
-                                    .map(|file| {
-                                        let text = output
-                                            .detail
-                                            .workbooks
-                                            .docs
-                                            .iter()
-                                            .chain(&output.detail.workbooks.exemplars)
-                                            .find(|resolved| resolved.file == file.file);
-                                        crate::MobileRow {
-                                            title: file.file.path.clone().into(),
-                                            detail: text
-                                                .map(|text| text.text.as_str())
-                                                .unwrap_or_default()
-                                                .into(),
-                                            mark: if text.is_none() {
-                                                StateMark::Warning
-                                            } else {
-                                                StateMark::None
-                                            },
-                                            ..Default::default()
-                                        }
-                                    })
-                                    .collect::<Vec<_>>(),
-                            )));
-                            rows.push(entry);
-                        }
-                    } else {
-                        rows.push(row("", name, &field_text(value)));
-                    }
-                }
+                let rows = task
+                    .payload
+                    .iter()
+                    .map(|(name, value)| row("", name, &value.to_string()))
+                    .collect();
                 (task.title.clone(), rows)
             });
             ("detail-task", id, shown.ok_or_else(|| question.failed(store)))
@@ -510,14 +451,6 @@ pub(crate) fn page_detail(
         rows: cached(nested, &[kind, id.as_str()].join(":"), rows),
         id: id.into(),
         ..Default::default()
-    }
-}
-
-fn field_text(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::String(text) => text.clone(),
-        serde_json::Value::Array(items) => items.iter().map(field_text).collect::<Vec<_>>().join("\n"),
-        other => other.to_string(),
     }
 }
 
@@ -647,10 +580,7 @@ impl Interaction {
             }
             match detail {
                 Some(Detail::Task(id)) => {
-                    let _ = tokio::join!(
-                        store::stage_task(&ticket, TaskId(id)).ask(&store),
-                        store::workbooks(&project).ask(&store)
-                    );
+                    let _ = store::stage_task(&ticket, TaskId(id)).ask(&store).await;
                 }
                 Some(Detail::Review(id)) => {
                     let _ = store::review(&ticket, ReviewId(id)).ask(&store).await;

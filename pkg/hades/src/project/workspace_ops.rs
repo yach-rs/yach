@@ -21,14 +21,20 @@ use super::workspace::{
 /// Executes a merge-back operation outside the Project mailbox.
 pub(super) async fn run_merge_back(
     root: std::path::PathBuf,
+    direct_parent: Option<std::path::PathBuf>,
     payload: ProjectRequestPayload,
 ) -> Result<ProjectResponse, ProjectError> {
-    let checked_out = if matches!(&payload, ProjectRequestPayload::PrepareMergeBackWorktree { .. }) {
+    let primary_prepare = matches!(
+        &payload,
+        ProjectRequestPayload::PrepareMergeBackWorktree { location: None, .. }
+    );
+    let checked_out = if primary_prepare || matches!(&payload, ProjectRequestPayload::PrepareDirectMergeLocation { .. })
+    {
         checked_out_branch(root.clone()).await?
     } else {
         None
     };
-    let clean = if matches!(&payload, ProjectRequestPayload::PrepareMergeBackWorktree { .. }) {
+    let clean = if primary_prepare {
         matches!(
             super::workspace::read_dirty_count(root.clone()).await?,
             super::workspace::ProjectDirtyCount::Available { files: 0 }
@@ -42,6 +48,227 @@ pub(super) async fn run_merge_back(
             source,
         })?;
         match payload {
+            ProjectRequestPayload::PrepareDirectMergeLocation {
+                worktree_id,
+                ticket_id,
+                stage_number,
+                destination,
+                destination_override,
+                recorded_takeoff_branch,
+                ..
+            } => {
+                let parent = direct_parent
+                    .as_deref()
+                    .ok_or(WorkspaceError::LandingHandoffUnavailable)?;
+                let (destination, destination_tip, phase_ref_oid) = merge_back::resolve_direct_inputs(
+                    &root,
+                    &ticket_id,
+                    stage_number,
+                    &destination,
+                    destination_override.as_deref(),
+                    recorded_takeoff_branch.as_deref(),
+                    checked_out.as_deref(),
+                )?;
+                let existed = parent.join(worktree_id.to_string()).exists();
+                let location = if existed {
+                    merge_back::reuse_merge_location(&root, parent, worktree_id, &destination)?
+                } else {
+                    merge_back::resolve_merge_location(&root, parent, worktree_id, &destination)?
+                };
+                let created = !existed && location.managed_parent != root;
+                let verified = merge_back::resolve_direct_inputs(
+                    &root,
+                    &ticket_id,
+                    stage_number,
+                    &destination,
+                    destination_override.as_deref(),
+                    recorded_takeoff_branch.as_deref(),
+                    checked_out.as_deref(),
+                )
+                .and_then(|(_, tip, phase)| {
+                    if tip != destination_tip || phase != phase_ref_oid {
+                        return Err(WorkspaceError::FallbackRefMoved.into());
+                    }
+                    Ok(())
+                });
+                if let Err(error) = verified {
+                    if created && let Err(cleanup_error) = merge_back::rollback_unpinned_creation(&root, &location) {
+                        tracing::warn!(%cleanup_error, "Unable to roll back unpinned merge location");
+                    }
+                    return Err(error);
+                }
+                Ok(ProjectResponse::DirectMergeLocationPrepared {
+                    destination,
+                    destination_tip,
+                    phase_ref_oid,
+                    created,
+                    location: super::messages::DirectMergeLocation {
+                        worktree_id: location.worktree_id,
+                        managed_parent: location.managed_parent,
+                        worktree_path: location.worktree_path,
+                    },
+                })
+            }
+            ProjectRequestPayload::ApplyDirectMerge {
+                location,
+                destination,
+                phase,
+                destination_tip: pinned_destination_tip,
+                phase_tip: pinned_phase_tip,
+                ..
+            } => {
+                let parent = direct_parent
+                    .as_deref()
+                    .ok_or(WorkspaceError::LandingHandoffUnavailable)?;
+                let result = (|| -> Result<_, ProjectError> {
+                    if location.managed_parent == root && location.worktree_path != root {
+                        return Err(WorkspaceError::JobRecordPathInvalid.into());
+                    } else if location.managed_parent != root {
+                        if location.managed_parent != parent {
+                            return Err(WorkspaceError::JobRecordPathInvalid.into());
+                        }
+                        let checked =
+                            merge_back::reuse_merge_location(&root, parent, location.worktree_id, &destination)?;
+                        if checked.worktree_path != location.worktree_path {
+                            return Err(WorkspaceError::JobRecordPathInvalid.into());
+                        }
+                    }
+                    let repo = gix::open::Options::isolated()
+                        .open(&location.worktree_path)
+                        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
+                        .to_thread_local();
+                    let tip = |branch: &str| -> Result<String, ProjectError> {
+                        let name = ["refs/heads/", branch].concat();
+                        Ok(repo
+                            .try_find_reference(name.as_str())
+                            .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
+                            .and_then(|reference| reference.try_id().map(|id| id.detach().to_string()))
+                            .ok_or(WorkspaceError::FallbackRefMoved)?)
+                    };
+                    let destination_tip = tip(&destination)?;
+                    let phase_tip = tip(&phase)?;
+                    if destination_tip != pinned_destination_tip || phase_tip != pinned_phase_tip {
+                        return Err(WorkspaceError::FallbackRefMoved.into());
+                    }
+                    let applied = merge_back::compute_and_apply_direct_merge(
+                        &location.worktree_path,
+                        &location.worktree_path,
+                        &destination,
+                        &phase,
+                        &pinned_destination_tip,
+                        &pinned_phase_tip,
+                    )?;
+                    Ok(match applied {
+                        merge_back::DirectMergeApplied::Merged(tip, fast_forward) => {
+                            super::messages::DirectMergeResult::Merged {
+                                tip: tip.to_string(),
+                                shape: if fast_forward {
+                                    super::messages::DirectMergeShape::FastForward
+                                } else {
+                                    super::messages::DirectMergeShape::Merge
+                                },
+                                location: location.clone(),
+                            }
+                        }
+                        merge_back::DirectMergeApplied::Conflict => {
+                            if tip(&destination)? != destination_tip || tip(&phase)? != phase_tip {
+                                return Err(WorkspaceError::FallbackRefMoved.into());
+                            }
+                            super::messages::DirectMergeResult::Conflict {
+                                location: location.clone(),
+                                destination_tip,
+                                phase_tip,
+                            }
+                        }
+                        merge_back::DirectMergeApplied::UpToDate => {
+                            let repo = gix::open::Options::isolated()
+                                .open(&location.worktree_path)
+                                .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
+                                .to_thread_local();
+                            let name = ["refs/heads/", &destination].concat();
+                            let tip = repo
+                                .try_find_reference(name.as_str())
+                                .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
+                                .and_then(|reference| reference.try_id().map(|id| id.detach()))
+                                .ok_or(WorkspaceError::MergeBackDestinationMissing)?;
+                            super::messages::DirectMergeResult::UpToDate {
+                                tip: tip.to_string(),
+                                location: location.clone(),
+                            }
+                        }
+                    })
+                })();
+                let result = match result {
+                    Ok(result) => result,
+                    Err(error) => {
+                        use super::messages::DirectMergeRefusal;
+                        let refusal = match &error {
+                            ProjectError::BranchDirty => DirectMergeRefusal::CheckoutDirty,
+                            ProjectError::Workspace(workspace) => match workspace.as_ref() {
+                                WorkspaceError::DirectMergeUnsafe => DirectMergeRefusal::Unsafe,
+                                WorkspaceError::MergeBackDestinationMoved | WorkspaceError::FallbackRefMoved => {
+                                    DirectMergeRefusal::RefMoved
+                                }
+                                WorkspaceError::FallbackStateUnknown => DirectMergeRefusal::StateUnknown,
+                                _ => return Err(error),
+                            },
+                            _ => return Err(error),
+                        };
+                        tracing::warn!(%error, "Direct merge refused");
+                        super::messages::DirectMergeResult::Refused { refusal, location }
+                    }
+                };
+                Ok(ProjectResponse::DirectMergeApplied { result })
+            }
+            ProjectRequestPayload::RollbackUnpinnedMergeLocation { location, .. } => {
+                let parent = direct_parent
+                    .as_deref()
+                    .ok_or(WorkspaceError::LandingHandoffUnavailable)?;
+                if location.managed_parent == root && location.worktree_path == root {
+                    return Ok(ProjectResponse::UnpinnedMergeLocationRolledBack);
+                }
+                if location.managed_parent != parent {
+                    return Err(WorkspaceError::JobRecordPathInvalid.into());
+                }
+                let creation = merge_back::MergeLocation {
+                    worktree_id: location.worktree_id,
+                    managed_parent: location.managed_parent,
+                    worktree_path: location.worktree_path,
+                };
+                merge_back::rollback_unpinned_creation(&root, &creation)?;
+                Ok(ProjectResponse::UnpinnedMergeLocationRolledBack)
+            }
+            ProjectRequestPayload::CleanupDirectMerge {
+                project_id,
+                ticket_id,
+                stage_number,
+                attempt_id,
+                worktree_id,
+                managed_parent,
+                recorded_phase_ref_oid,
+            } => {
+                let parent = direct_parent
+                    .as_deref()
+                    .ok_or(WorkspaceError::LandingHandoffUnavailable)?;
+                if managed_parent
+                    .as_deref()
+                    .is_none_or(|value| value != parent && value != root.as_path())
+                {
+                    return Err(WorkspaceError::JobRecordPathInvalid.into());
+                }
+                merge_back::cleanup_direct_merge(
+                    &root,
+                    CleanupMergeBackInput {
+                        project_id,
+                        ticket_id,
+                        stage_number,
+                        attempt_id,
+                        worktree_id,
+                        managed_parent,
+                        recorded_phase_ref_oid,
+                    },
+                )
+            }
             ProjectRequestPayload::PrepareMergeBackWorktree {
                 project_id,
                 ticket_id,
@@ -51,11 +278,11 @@ pub(super) async fn run_merge_back(
                 managed_parent,
                 destination_override,
                 recorded_takeoff_branch,
-            } => merge_back::prepare(
-                &root,
-                checked_out,
-                clean,
-                PrepareMergeBackWorktreeInput {
+                location,
+                pinned_destination_tip,
+                pinned_phase_tip,
+            } => {
+                let input = PrepareMergeBackWorktreeInput {
                     project_id,
                     ticket_id,
                     stage_number,
@@ -64,8 +291,19 @@ pub(super) async fn run_merge_back(
                     managed_parent,
                     destination_override,
                     recorded_takeoff_branch,
-                },
-            ),
+                    location,
+                    pinned_destination_tip,
+                    pinned_phase_tip,
+                };
+                if input.location.is_none() {
+                    merge_back::prepare(&root, checked_out, clean, input)
+                } else {
+                    let parent = direct_parent
+                        .as_deref()
+                        .ok_or(WorkspaceError::LandingHandoffUnavailable)?;
+                    merge_back::prepare_linked_fallback(&root, parent, input)
+                }
+            }
             ProjectRequestPayload::WriteMergeBackResult {
                 project_id,
                 ticket_id,
@@ -134,6 +372,19 @@ pub(super) async fn run_merge_back(
 }
 
 impl Actor {
+    pub(super) async fn read_merge_back_eligibility(
+        &self,
+        ticket_id: crate::ticket::TicketId,
+        stage_number: u32,
+    ) -> Result<ProjectResponse, ProjectError> {
+        let execution_id =
+            super::workspace::stage_merge_back_eligibility(&self.config_dir, &ticket_id, stage_number).await?;
+        Ok(ProjectResponse::MergeBackEligibilityRead {
+            eligible: execution_id.is_some(),
+            execution_id,
+        })
+    }
+
     /// Lists the project's workspace setup commands and whether each is approved; none while unbound.
     pub(super) async fn list_workspace_setup(&self, project_id: String) -> Result<ProjectResponse, ProjectError> {
         let project = self
@@ -238,6 +489,7 @@ impl Actor {
             owner: intent.owner,
             controller: intent.controller,
             review_parent: intent.review_parent,
+            phase_branch: intent.phase_branch,
         };
         if if_absent {
             WorkspaceIntent::ensure(&self.config_dir, intent).await?;

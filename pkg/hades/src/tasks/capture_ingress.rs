@@ -26,7 +26,6 @@ pub(super) async fn forward(
                     .resolve_session_identity(ResolveSessionIdentityInput {
                         issuer: projection.issuer,
                         subject: projection.sub,
-                        allow_provider_label: false,
                     })
                     .await
                     .ok()

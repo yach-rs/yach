@@ -402,7 +402,6 @@ pub(crate) fn activity_summary(thoughts: usize, tools: usize, subagents: usize) 
         .join(" · ")
 }
 pub(crate) const UNKNOWN_TOOL_TITLE: &str = "Tool call";
-pub(crate) const SUBAGENT_DELEGATION: &str = "Subagent delegation";
 /// Longest delegation description shown on a subagent row before it is cut with an ellipsis.
 const SUBAGENT_ROW_DESCRIPTION_LIMIT: usize = 120;
 

@@ -610,6 +610,16 @@ const MIGRATIONS: &[Migration] = &[
         name: "drop_legacy_permissions",
         sql: include_str!("../../../migrations/0130_drop_legacy_permissions.sql"),
     },
+    Migration {
+        version: 131,
+        name: "ticket_bundle_slot_marked",
+        sql: include_str!("../../../migrations/0131_ticket_bundle_slot_marked.sql"),
+    },
+    Migration {
+        version: 132,
+        name: "workspace_intent_phase_branch",
+        sql: include_str!("../../../migrations/0132_workspace_intent_phase_branch.sql"),
+    },
 ];
 
 pub(crate) async fn apply_all_migrations(config_dir: &Path) -> Result<(), DatabaseError> {

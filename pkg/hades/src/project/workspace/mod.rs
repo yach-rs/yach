@@ -20,6 +20,7 @@ mod intent;
 mod jj;
 mod landing;
 mod landing_record;
+pub(in crate::project) use landing_record::stage_merge_back_eligibility;
 mod landing_worker;
 pub(in crate::project) mod merge_back;
 mod publish;
@@ -81,6 +82,15 @@ pub(crate) const JOB_DESCRIPTOR_GET_SQL: &str = include_str!("queries/job_record
 /// A typed failure from a project workspace operation.
 #[derive(Debug, Error)]
 pub enum WorkspaceError {
+    /// Direct merge cannot safely alter the checkout.
+    #[error("The direct merge checkout is unsafe")]
+    DirectMergeUnsafe,
+    /// The recovery checkout does not match any safely resumable state.
+    #[error("The merge-back recovery workspace is in an unrecognized state")]
+    FallbackStateUnknown,
+    /// A branch changed since the merge attempt pinned its inputs.
+    #[error("A merge-back recovery branch moved after it was pinned")]
+    FallbackRefMoved,
     /// A workspace database operation failed.
     #[error(transparent)]
     Database(#[from] DatabaseError),
@@ -332,6 +342,9 @@ pub enum SetupCommandFailure {
 impl WorkspaceError {
     pub(crate) const fn rpc_code(&self) -> &'static str {
         match self {
+            Self::DirectMergeUnsafe => "direct_merge_unsafe",
+            Self::FallbackStateUnknown => "fallback_state_unknown",
+            Self::FallbackRefMoved => "fallback_ref_moved",
             Self::Database(_) => "database",
             Self::IntentNotFound => "intent_not_found",
             Self::TaskNotOwned => "task_not_owned",

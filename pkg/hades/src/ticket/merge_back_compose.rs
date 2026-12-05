@@ -4,8 +4,8 @@ use std::path::Path;
 
 use aves::bus::BusRpcContext;
 use aves::flow::{
-    BlackboardBinding, CreateFlowInput, FlowDefinition, FlowError, FlowExecutionId, FlowId, GetFlowInput, GraphNode,
-    RuntimeConstraints, dispatch_create_flow, dispatch_get_flow,
+    BlackboardBinding, CreateFlowInput, FlowDefinition, FlowError, FlowId, GetFlowInput, GraphNode, RuntimeConstraints,
+    dispatch_create_flow, dispatch_get_flow,
 };
 use aves::utils::database::connect_database;
 use serde_json::{Value, json};
@@ -15,8 +15,10 @@ use crate::project::workspace::{
     HandedOverProjectRoot, WorkspaceAgentIdentity, WorkspaceCancelMode, WorkspaceIntentSource,
 };
 use crate::project::{
-    PrepareMergeBackWorktreeInput, ProjectError, ProjectSudoService, ProjectWorkspaceIntent, SaveWorkspaceIntentInput,
-    WorkspaceError,
+    ApplyDirectMergeInput, DirectMergeLocation, DirectMergeRefusal, DirectMergeResult, LandedReleaseRefusal,
+    LandedReleaseStatus, PrepareDirectMergeLocationInput, PrepareMergeBackWorktreeInput, ProjectError,
+    ProjectSudoService, ProjectWorkspaceIntent, ReadMergeBackEligibilityInput, ReleaseLandedExecutionInput,
+    RollbackUnpinnedMergeLocationInput, SaveWorkspaceIntentInput, WorkspaceError,
 };
 use crate::utils::database::open_local_db;
 
@@ -25,9 +27,16 @@ use super::queries::{self, MergeBackPreparation};
 use super::storage_error::TicketStorageError;
 use super::types::CapabilitySubject;
 use super::types::{
-    ChildSource, InteractiveConfig, MergeBackConfig, MergeBackRefusal, MergeBackState, SequenceDefinition,
-    StageIdentity, Ticket, TicketError, TicketState,
+    ChildSource, InteractiveConfig, MergeBackConfig, MergeBackRecord, MergeBackRefusal, MergeBackState,
+    SequenceDefinition, StageIdentity, Ticket, TicketError, TicketState,
 };
+
+/// Outcome of starting or recovering a merge-back attempt.
+pub(super) enum MergeBackStart {
+    Flow,
+    Verified,
+    Waiting,
+}
 
 /// Reserve the next attempt, retaining its worktree and any pinned destination.
 pub(super) async fn restart_merge_back(
@@ -38,7 +47,7 @@ pub(super) async fn restart_merge_back(
     stage: &StageIdentity,
     config: &MergeBackConfig,
     replacement: Option<String>,
-) -> Result<FlowExecutionId, TicketError> {
+) -> Result<MergeBackStart, TicketError> {
     let current = super::shape::read_ticket(data_dir, &ticket.id, &Default::default()).await?;
     if current.state != TicketState::Active {
         return Err(TicketError::StageFrozen);
@@ -80,7 +89,7 @@ pub(super) async fn recover_merge_back(
     ticket: &Ticket,
     stage: &StageIdentity,
     config: &MergeBackConfig,
-) -> Result<FlowExecutionId, TicketError> {
+) -> Result<MergeBackStart, TicketError> {
     let _launch = MERGE_BACK_LAUNCH.lock().await;
     let current = super::shape::read_ticket(data_dir, &ticket.id, &Default::default()).await?;
     if current.state != TicketState::Active {
@@ -96,7 +105,63 @@ pub(super) async fn recover_merge_back(
         record = queries::get_merge_back(&conn, &ticket.id, stage.stage_number).await?;
     }
     let mut record = record.ok_or(TicketError::LaunchAmbiguous)?;
+    if record.state == MergeBackState::Verified {
+        super::merge_back_terminal::finish_verified(&mut conn, context, project, &current, record).await?;
+        return Ok(MergeBackStart::Verified);
+    }
     if record.state == MergeBackState::Pending {
+        let mut direct_location = None;
+        let eligibility = project
+            .read_merge_back_eligibility(ReadMergeBackEligibilityInput {
+                ticket_id: ticket.id.clone(),
+                stage_number: stage.stage_number,
+            })
+            .await
+            .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?;
+        if eligibility.eligible {
+            let execution_id = eligibility
+                .execution_id
+                .ok_or(TicketError::LaunchAmbiguous)?;
+            let flow_id = current
+                .entries
+                .iter()
+                .find(|entry| entry.stage_number == stage.stage_number)
+                .and_then(|entry| entry.child_flow_id)
+                .ok_or(TicketError::LaunchAmbiguous)?;
+            let release = project
+                .release_landed_execution(ReleaseLandedExecutionInput { flow_id, execution_id })
+                .await
+                .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?;
+            match release.status {
+                LandedReleaseStatus::NotYetReleased => return Ok(MergeBackStart::Waiting),
+                LandedReleaseStatus::Refused { reason } => {
+                    let (refusal, error) = release_refusal(reason);
+                    if !queries::transition_merge_back(
+                        &mut conn,
+                        &ticket.id,
+                        stage.stage_number,
+                        record.attempt_id,
+                        MergeBackState::Pending,
+                        MergeBackState::FailedPreserved,
+                        queries::TransitionEvidence {
+                            evidence: None,
+                            refusal: Some(refusal),
+                        },
+                    )
+                    .await?
+                    {
+                        return Err(TicketError::LaunchAmbiguous);
+                    }
+                    return Err(error);
+                }
+                LandedReleaseStatus::Released => {
+                    match direct_merge_eligible(&mut conn, context, project, &current, &mut record).await? {
+                        Some(location) => direct_location = Some(location),
+                        None => return Ok(MergeBackStart::Verified),
+                    }
+                }
+            }
+        }
         let approval = queries::get_approval(&conn, &ticket.id, stage.stage_number).await?;
         let takeoff = queries::get_takeoff(&conn, &ticket.id, stage.stage_number).await?;
         let prepared = project
@@ -113,6 +178,9 @@ pub(super) async fn recover_merge_back(
                     approval.and_then(|a| a.destination_override)
                 },
                 recorded_takeoff_branch: takeoff.and_then(|r| r.branch),
+                location: direct_location.clone(),
+                pinned_destination_tip: direct_location.as_ref().and(record.destination_tip.clone()),
+                pinned_phase_tip: direct_location.as_ref().and(record.phase_ref_oid.clone()),
             })
             .await;
         let prepared = match prepared {
@@ -260,6 +328,7 @@ pub(super) async fn recover_merge_back(
                         owner: None,
                         controller: None,
                         review_parent: None,
+                        phase_branch: None,
                     },
                     if_absent: false,
                 })
@@ -284,7 +353,219 @@ pub(super) async fn recover_merge_back(
     {
         return Err(TicketError::LaunchAmbiguous);
     }
-    Ok(execution)
+    Ok(MergeBackStart::Flow)
+}
+
+/// Preserve the release refusal in attempt evidence and the caller's typed error.
+pub(super) fn release_refusal(reason: LandedReleaseRefusal) -> (MergeBackRefusal, TicketError) {
+    match reason {
+        LandedReleaseRefusal::IdentityMismatch => (
+            MergeBackRefusal::ReleaseIdentityMismatch,
+            TicketError::ProjectValidation(Box::new(WorkspaceError::CommitBackIdentityMismatch.into())),
+        ),
+        LandedReleaseRefusal::IntentMissing => (
+            MergeBackRefusal::ReleaseIntentMissing,
+            TicketError::ProjectValidation(Box::new(WorkspaceError::IntentNotFound.into())),
+        ),
+        LandedReleaseRefusal::PhaseTipMoved => {
+            (MergeBackRefusal::ReleasePhaseTipMoved, TicketError::PhaseRefOidMismatch)
+        }
+    }
+}
+
+/// Pin the merge location before applying, then return a conflict location for recovery.
+async fn direct_merge_eligible(
+    conn: &mut turso::Connection,
+    context: &BusRpcContext,
+    project: &dyn ProjectSudoService,
+    ticket: &Ticket,
+    record: &mut MergeBackRecord,
+) -> Result<Option<DirectMergeLocation>, TicketError> {
+    let worktree_id = record.worktree_id.ok_or(TicketError::LaunchAmbiguous)?;
+    let location = if let Some(path) = &record.worktree_path {
+        DirectMergeLocation {
+            worktree_id,
+            managed_parent: record
+                .managed_parent
+                .clone()
+                .ok_or(TicketError::LaunchAmbiguous)?,
+            worktree_path: path.clone(),
+        }
+    } else {
+        let approval = queries::get_approval(conn, &ticket.id, record.stage_number).await?;
+        let takeoff = queries::get_takeoff(conn, &ticket.id, record.stage_number).await?;
+        let prepared = project
+            .prepare_direct_merge_location(PrepareDirectMergeLocationInput {
+                project_id: ticket.project_id.0.clone(),
+                ticket_id: ticket.id.0.clone(),
+                stage_number: record.stage_number,
+                worktree_id,
+                destination: record.destination.clone().unwrap_or_default(),
+                destination_override: approval.and_then(|value| value.destination_override),
+                recorded_takeoff_branch: takeoff.and_then(|value| value.branch),
+            })
+            .await;
+        let prepared = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                let refusal = match &error {
+                    ProjectError::BranchDirty => Some(MergeBackRefusal::CheckoutDirty),
+                    ProjectError::Workspace(source)
+                        if matches!(source.as_ref(), WorkspaceError::MergeBackOverrideMissing) =>
+                    {
+                        Some(MergeBackRefusal::OverrideMissing)
+                    }
+                    _ => None,
+                };
+                if let Some(refusal) = refusal
+                    && !queries::transition_merge_back(
+                        conn,
+                        &ticket.id,
+                        record.stage_number,
+                        record.attempt_id,
+                        MergeBackState::Pending,
+                        MergeBackState::FailedPreserved,
+                        queries::TransitionEvidence {
+                            evidence: None,
+                            refusal: Some(refusal),
+                        },
+                    )
+                    .await?
+                {
+                    return Err(TicketError::LaunchAmbiguous);
+                }
+                return Err(TicketError::ProjectValidation(Box::new(error)));
+            }
+        };
+        let persistence = async {
+            let path = prepared
+                .location
+                .worktree_path
+                .to_str()
+                .ok_or(TicketError::LaunchAmbiguous)?;
+            let parent = prepared
+                .location
+                .managed_parent
+                .to_str()
+                .ok_or(TicketError::LaunchAmbiguous)?;
+            if !queries::persist_prepare_result(
+                conn,
+                &ticket.id,
+                record.stage_number,
+                record.attempt_id,
+                &MergeBackPreparation {
+                    worktree_path: path,
+                    managed_parent: parent,
+                    destination: &prepared.destination,
+                    destination_tip: &prepared.destination_tip,
+                    phase_ref_oid: &prepared.phase_ref_oid,
+                },
+            )
+            .await?
+            {
+                return Err(TicketError::LaunchAmbiguous);
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(error) = persistence {
+            if prepared.created {
+                project
+                    .rollback_unpinned_merge_location(RollbackUnpinnedMergeLocationInput {
+                        project_id: ticket.project_id.0.clone(),
+                        location: prepared.location.clone(),
+                    })
+                    .await
+                    .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?;
+            }
+            return Err(error);
+        }
+        *record = queries::get_merge_back(conn, &ticket.id, record.stage_number)
+            .await?
+            .ok_or(TicketError::LaunchAmbiguous)?;
+        prepared.location
+    };
+    let destination = record
+        .destination
+        .clone()
+        .ok_or(TicketError::LaunchAmbiguous)?;
+    let phase = ["yach/", ticket.id.0.as_str(), "/", &record.stage_number.to_string()].concat();
+    let result = project
+        .apply_direct_merge(ApplyDirectMergeInput {
+            project_id: ticket.project_id.0.clone(),
+            location: location.clone(),
+            destination,
+            phase,
+            destination_tip: record
+                .destination_tip
+                .clone()
+                .ok_or(TicketError::LaunchAmbiguous)?,
+            phase_tip: record
+                .phase_ref_oid
+                .clone()
+                .ok_or(TicketError::LaunchAmbiguous)?,
+        })
+        .await
+        .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?;
+    match result.result {
+        DirectMergeResult::Merged { tip, .. } | DirectMergeResult::UpToDate { tip, .. } => {
+            if !queries::record_verified_result(
+                conn,
+                &ticket.id,
+                record.stage_number,
+                record.attempt_id,
+                MergeBackState::Pending,
+                &tip,
+                None,
+            )
+            .await?
+            {
+                return Err(TicketError::LaunchAmbiguous);
+            }
+            let verified = queries::get_merge_back(conn, &ticket.id, record.stage_number)
+                .await?
+                .ok_or(TicketError::LaunchAmbiguous)?;
+            super::merge_back_terminal::finish_verified(conn, context, project, ticket, verified).await?;
+            Ok(None)
+        }
+        DirectMergeResult::Conflict {
+            location,
+            destination_tip,
+            phase_tip,
+        } => {
+            if record.destination_tip.as_deref() != Some(destination_tip.as_str())
+                || record.phase_ref_oid.as_deref() != Some(phase_tip.as_str())
+            {
+                return Err(TicketError::LaunchAmbiguous);
+            }
+            Ok(Some(location))
+        }
+        DirectMergeResult::Refused { refusal, .. } => {
+            let refusal = match refusal {
+                DirectMergeRefusal::CheckoutDirty => MergeBackRefusal::CheckoutDirty,
+                DirectMergeRefusal::Unsafe => MergeBackRefusal::DirectMergeUnsafe,
+                DirectMergeRefusal::RefMoved => MergeBackRefusal::DirectMergeRefMoved,
+                DirectMergeRefusal::StateUnknown => MergeBackRefusal::DirectMergeStateUnknown,
+            };
+            if !queries::transition_merge_back(
+                conn,
+                &ticket.id,
+                record.stage_number,
+                record.attempt_id,
+                MergeBackState::Pending,
+                MergeBackState::FailedPreserved,
+                queries::TransitionEvidence {
+                    evidence: None,
+                    refusal: Some(refusal),
+                },
+            )
+            .await?
+            {
+                return Err(TicketError::LaunchAmbiguous);
+            }
+            Err(TicketError::LaunchBusy)
+        }
+    }
 }
 
 /// Compose the recovery tree with one shared, already prepared worktree.

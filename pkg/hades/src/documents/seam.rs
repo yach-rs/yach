@@ -77,7 +77,10 @@ pub(crate) async fn pin_ticket_bundle(
         ),
     )
     .await?;
+    let mut marked = false;
     for (position, entry) in entries.iter().enumerate() {
+        let slot_marked = entry.marked && !marked;
+        marked |= slot_marked;
         tx.execute(
             INSERT_SLOT,
             (
@@ -87,6 +90,7 @@ pub(crate) async fn pin_ticket_bundle(
                 entry.description.as_str(),
                 i64::from(entry.repeats),
                 position as i64,
+                i64::from(slot_marked),
             ),
         )
         .await?;

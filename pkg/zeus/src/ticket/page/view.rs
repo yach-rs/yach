@@ -254,6 +254,90 @@ impl TicketPage {
         }
     }
 
+    fn tags_section(&self, detail: &TicketDetail, cx: &mut Context<Self>) -> Div {
+        let tags = &detail.view.ticket.tags;
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(self.section(ui_labels::TAGS, cx));
+        if tags.is_empty() {
+            section = section.child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(ui_labels::TAGS_EMPTY),
+            );
+        }
+        let mut rows = div().flex().flex_wrap().gap_2();
+        for (index, tag) in tags.iter().enumerate() {
+            let value = tag.clone();
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .border_1()
+                .border_color(cx.theme().border)
+                .rounded(px(4.0))
+                .px_2()
+                .child(tag.clone());
+            if !detail.archived {
+                row = row.child(
+                    Button::new(("ticket-tag-remove", index))
+                        .ghost()
+                        .small()
+                        .label(ui_labels::TAG_REMOVE)
+                        .disabled(self.tag_pending)
+                        .on_click(cx.listener(move |page, _, _, cx| page.change_tag(value.clone(), false, cx))),
+                );
+            }
+            rows = rows.child(row);
+        }
+        section = section.child(rows);
+        if !detail.archived {
+            if let Some((input, _)) = &self.tag_input {
+                let input = input.clone();
+                section = section.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .w(px(240.0))
+                                .child(super::Input::new(&input).aria_label(ui_labels::TAG_ADD)),
+                        )
+                        .child(
+                            Button::new("ticket-tag-submit")
+                                .outline()
+                                .small()
+                                .label(ui_labels::TAG_ADD)
+                                .disabled(self.tag_pending)
+                                .on_click(cx.listener(move |page, _, _, cx| {
+                                    let tag = input.read(cx).value().to_string();
+                                    page.change_tag(tag, true, cx);
+                                })),
+                        ),
+                );
+            } else {
+                section = section.child(
+                    Button::new("ticket-tag-open")
+                        .outline()
+                        .small()
+                        .label(ui_labels::TAG_ADD)
+                        .disabled(self.tag_pending)
+                        .on_click(cx.listener(|page, _, window, cx| page.open_tag_input(window, cx))),
+                );
+            }
+        }
+        section.when(self.tag_error, |section| {
+            section.child(
+                div()
+                    .text_color(cx.theme().danger)
+                    .child(ui_labels::TAG_FAILED),
+            )
+        })
+    }
+
     /// The page's one bar: identity and title; Work and Context; Continue in and Share.
     fn page_bar(
         &mut self,
@@ -705,6 +789,7 @@ impl TicketPage {
             }
         });
         let decisions = self.gate_decisions(detail, cx);
+        let tags = self.tags_section(detail, cx);
         let merge_back = stage.and_then(|number| {
             let facts = detail
                 .stages
@@ -806,6 +891,7 @@ impl TicketPage {
             .gap(px(if page { 28.0 } else { 12.0 }))
             .child(self.measure(cx))
             .children(heading)
+            .child(tags)
             .children(setup_error.map(|error| div().text_color(cx.theme().danger).child(error)))
             .children(decisions)
             .children(merge_back)

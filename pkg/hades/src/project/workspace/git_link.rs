@@ -8,6 +8,7 @@ use gix::ObjectId;
 use gix::index::entry::Flags;
 use gix::open::Options as GitOpenOptions;
 use gix::progress::Discard;
+use gix::refs::transaction::PreviousValue;
 use gix::worktree::add::Head;
 use gix::worktree::remove::Error as RemoveWorktreeError;
 use gix::worktree::remove::Force;
@@ -15,6 +16,80 @@ use jj_lib::repo_path::RepoPathBuf;
 use jj_lib::settings::UserSettings;
 
 use super::WorkspaceError;
+use super::commit_back::validate_commit_back_ref;
+
+/// Validate the generated ticket/stage branch before it can be overwritten.
+fn phase_ref_name(branch: &str) -> Result<String, WorkspaceError> {
+    validate_commit_back_ref(branch)?;
+    Ok(["refs/heads/", branch].concat())
+}
+
+/// Create or replace only the generated phase ref at the pinned parent.
+pub(super) fn create_phase_ref(
+    root: &Path,
+    branch: &str,
+    parent: &str,
+    settings: &UserSettings,
+) -> Result<(), WorkspaceError> {
+    let name = phase_ref_name(branch)?;
+    let options = GitOpenOptions::default().config_overrides([
+        ["committer.name=", settings.user_name()].concat(),
+        ["committer.email=", settings.user_email()].concat(),
+    ]);
+    let repo = gix::open_opts(root, options).map_err(git_link_error)?;
+    let id = ObjectId::from_hex(parent.as_bytes()).map_err(git_link_error)?;
+    repo.find_commit(id).map_err(git_link_error)?;
+    let main = repo.main_repo().map_err(git_link_error)?;
+    if main
+        .head_name()
+        .map_err(git_link_error)?
+        .is_some_and(|head| head.as_bstr() == name.as_str())
+    {
+        return Err(WorkspaceError::CommitBackIdentityMismatch);
+    }
+    for worktree in repo.worktrees().map_err(git_link_error)? {
+        let head_path = worktree.git_dir().join("HEAD");
+        let head = std::fs::read(&head_path).map_err(|source| WorkspaceError::WorkspaceIo {
+            path: head_path,
+            source,
+        })?;
+        if head
+            .strip_prefix(b"ref: ")
+            .is_some_and(|value| value.strip_suffix(b"\n").unwrap_or(value) == name.as_bytes())
+        {
+            return Err(WorkspaceError::CommitBackIdentityMismatch);
+        }
+    }
+    repo.reference(name.as_str(), id, PreviousValue::Any, "initialize phase branch")
+        .map_err(git_link_error)?;
+    Ok(())
+}
+
+/// Verify the retained workspace still points at its recorded, resolvable branch.
+pub(super) fn verify_phase_worktree(root: &Path, destination: &Path, branch: &str) -> Result<(), WorkspaceError> {
+    let name = phase_ref_name(branch)?;
+    let repo = gix::open(root).map_err(git_link_error)?;
+    let reference = repo
+        .try_find_reference(name.as_str())
+        .map_err(git_link_error)?
+        .ok_or(WorkspaceError::CommitBackIdentityMismatch)?;
+    let id = reference
+        .try_id()
+        .ok_or(WorkspaceError::CommitBackIdentityMismatch)?
+        .detach();
+    repo.find_commit(id).map_err(git_link_error)?;
+    if !worktree_is_registered(root, destination)? {
+        return Err(WorkspaceError::CommitBackIdentityMismatch);
+    }
+    let worktree = gix::open(destination).map_err(git_link_error)?;
+    let head = std::fs::read(worktree.git_dir().join("HEAD")).map_err(git_link_error)?;
+    if head != ["ref: ", name.as_str(), "\n"].concat().as_bytes()
+        || worktree.head_id().map_err(git_link_error)?.detach() != id
+    {
+        return Err(WorkspaceError::CommitBackIdentityMismatch);
+    }
+    Ok(())
+}
 
 /// Registers an empty execution directory without checking out files or creating an index.
 pub(super) fn register_worktree(
@@ -32,6 +107,26 @@ pub(super) fn register_worktree(
     let repo = gix::open_opts(source_repo_root, options).map_err(git_link_error)?;
     let parent = ObjectId::from_hex(parent_commit_hex.as_bytes()).map_err(git_link_error)?;
     repo.prepare_add_worktree(execution_root, Head::Detached(parent), &AtomicBool::new(false))
+        .map_err(git_link_error)?
+        .persist()
+        .map_err(git_link_error)?;
+    Ok(())
+}
+
+/// Registers a merge location attached to an existing destination branch.
+pub(super) fn register_branch_worktree(
+    source_repo_root: &Path,
+    execution_root: &Path,
+    branch: &str,
+) -> Result<(), WorkspaceError> {
+    let options = GitOpenOptions::isolated().config_overrides([
+        "committer.name=Yach",
+        "committer.email=yach@localhost",
+        "worktree.useRelativePaths=false",
+    ]);
+    let repo = gix::open_opts(source_repo_root, options).map_err(git_link_error)?;
+    let name = gix::refs::FullName::try_from(["refs/heads/", branch].concat()).map_err(git_link_error)?;
+    repo.prepare_add_worktree(execution_root, Head::Attached(name), &AtomicBool::new(false))
         .map_err(git_link_error)?
         .persist()
         .map_err(git_link_error)?;

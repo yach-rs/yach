@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use uuid::Uuid;
 
-use super::super::hook_release::{remove_execution_root, validate_release_root};
+use super::super::hook_release::{remove_execution_root, validate_release_root, verify_phase_tip};
 use super::super::landing_worker;
 use super::super::record::DESCRIPTOR_FORMAT_VERSION;
 use super::super::roots::RootStore;
@@ -277,6 +277,448 @@ fn project(root: &Path) -> String {
     id
 }
 
+#[test]
+fn phase_ref_creation_replaces_only_the_generated_ref() {
+    use super::super::git_link::create_phase_ref;
+
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("project");
+    fs::create_dir(&root).unwrap();
+    let parent = project(&root);
+    let repo = gix::open(&root).unwrap();
+    let original = repo.head_id().unwrap().detach();
+    create_phase_ref(&root, "yach/ticket-1/1", &parent, &settings()).unwrap();
+    assert_eq!(
+        repo.find_reference("refs/heads/yach/ticket-1/1")
+            .unwrap()
+            .id()
+            .detach(),
+        original
+    );
+    assert!(create_phase_ref(&root, "yach/../main", &parent, &settings()).is_err());
+    assert_eq!(repo.head_id().unwrap().detach(), original);
+}
+
+#[tokio::test]
+async fn legacy_record_does_not_gain_a_resaved_phase_marker() {
+    let (temp, _project, context, hook, _) = workspace_fixture().await;
+    let mut intent = WorkspaceIntent::load(temp.path(), context.flow_id)
+        .await
+        .unwrap()
+        .unwrap();
+    intent.phase_branch = Some("yach/ticket-1/1".into());
+    WorkspaceIntent::save(temp.path(), intent).await.unwrap();
+    let previous = RootStore::new(temp.path())
+        .load_execution(context.flow_id, context.execution_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let record = hook
+        .takeoff_record(
+            &context,
+            &previous.project_root,
+            &previous.scope,
+            previous.commit_id.clone(),
+            false,
+            Some(previous.clone()),
+        )
+        .unwrap();
+    assert_eq!(record.phase_branch, None);
+    assert_eq!(record.root_id, previous.root_id);
+}
+
+#[tokio::test]
+async fn marked_root_missing_jj_fails_without_creating_branch() {
+    let (temp, project_root, context, hook, _) = workspace_fixture().await;
+    let store = RootStore::new(temp.path());
+    let mut root = store
+        .load_execution(context.flow_id, context.execution_id)
+        .await
+        .unwrap()
+        .unwrap();
+    root.phase_branch = Some("yach/ticket-1/1".into());
+    store.save(&root).await.unwrap();
+    fs::remove_dir_all(context.execution_root.join(".jj")).unwrap();
+    assert!(matches!(
+        hook.takeoff_inner(context).await,
+        Err(WorkspaceError::CommitBackIdentityMismatch)
+    ));
+    assert!(
+        gix::open(project_root)
+            .unwrap()
+            .try_find_reference("refs/heads/yach/ticket-1/1")
+            .unwrap()
+            .is_none()
+    );
+}
+
+async fn unstarted_phase_fixture() -> (TempDir, PathBuf, FlowAppHookContext, YachWorkspaceHook, String) {
+    let (temp, project_root, context, hook, parent) = workspace_fixture().await;
+    super::super::git_link::remove_worktree(&project_root, &context.execution_root).unwrap();
+    if context.execution_root.exists() {
+        fs::remove_dir_all(&context.execution_root).unwrap();
+    }
+    fs::create_dir(&context.execution_root).unwrap();
+    RootStore::new(temp.path())
+        .release_execution(context.execution_id)
+        .await
+        .unwrap();
+    let mut intent = WorkspaceIntent::load(temp.path(), context.flow_id)
+        .await
+        .unwrap()
+        .unwrap();
+    intent.phase_branch = Some("yach/ticket-1/1".into());
+    WorkspaceIntent::save(temp.path(), intent).await.unwrap();
+    (temp, project_root, context, hook, parent)
+}
+
+#[tokio::test]
+async fn first_phase_takeoff_attaches_branch_at_parent() {
+    let (temp, project_root, context, hook, parent) = unstarted_phase_fixture().await;
+    hook.takeoff_inner(context.clone()).await.unwrap();
+    let root = RootStore::new(temp.path())
+        .load_execution(context.flow_id, context.execution_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(root.phase_branch.as_deref(), Some("yach/ticket-1/1"));
+    let repo = gix::open(&context.execution_root).unwrap();
+    assert_eq!(repo.head_id().unwrap().to_string(), parent);
+    assert_eq!(
+        fs::read(repo.git_dir().join("HEAD")).unwrap(),
+        b"ref: refs/heads/yach/ticket-1/1\n"
+    );
+    assert!(repo.git_dir().join("index").is_file());
+    assert_eq!(git_head(&project_root).unwrap(), parent);
+}
+
+async fn occupied_phase_fixture() -> (
+    TempDir,
+    PathBuf,
+    FlowAppHookContext,
+    YachWorkspaceHook,
+    String,
+    gix::ObjectId,
+) {
+    let (temp, root, context, hook, parent) = unstarted_phase_fixture().await;
+    let repo = gix::open(&root).unwrap();
+    let old = gix::ObjectId::from_hex(parent.as_bytes()).unwrap();
+    let tree = repo.find_commit(old).unwrap().tree_id().unwrap().detach();
+    let signature = gix::actor::SignatureRef {
+        name: "Fixture".into(),
+        email: "fixture@example.invalid".into(),
+        time: "1700000001 +0000",
+    };
+    let tip = repo
+        .commit_as(
+            signature,
+            signature,
+            "refs/heads/yach/ticket-1/1",
+            "occupied",
+            tree,
+            [old],
+        )
+        .unwrap()
+        .detach();
+    let mut intent = WorkspaceIntent::load(temp.path(), context.flow_id)
+        .await
+        .unwrap()
+        .unwrap();
+    intent.source = WorkspaceIntentSource::GitCommit {
+        root: HandedOverProjectRoot::new(&root).unwrap(),
+        commit_id: parent.clone(),
+    };
+    WorkspaceIntent::save(temp.path(), intent).await.unwrap();
+    (temp, root, context, hook, parent, tip)
+}
+
+#[tokio::test]
+async fn first_phase_replaces_unheld_ref() {
+    let (_temp, root, context, hook, parent, tip) = occupied_phase_fixture().await;
+    hook.takeoff_inner(context).await.unwrap();
+    let repo = gix::open(root).unwrap();
+    let actual = repo
+        .find_reference("refs/heads/yach/ticket-1/1")
+        .unwrap()
+        .id()
+        .detach();
+    assert_ne!(actual, tip);
+    assert_eq!(actual.to_string(), parent);
+}
+
+#[tokio::test]
+async fn first_phase_refuses_primary_checkout_holding_ref() {
+    let (_temp, root, context, hook, _parent, tip) = occupied_phase_fixture().await;
+    let repo = gix::open(&root).unwrap();
+    fs::write(repo.git_dir().join("HEAD"), b"ref: refs/heads/yach/ticket-1/1\n").unwrap();
+    fs::write(root.join("src/main.rs"), b"local changes\n").unwrap();
+    let head = fs::read(repo.git_dir().join("HEAD")).unwrap();
+    let index = fs::read(repo.git_dir().join("index")).unwrap();
+    let mut files = Vec::new();
+    worktree_files(&root, &root, &mut files);
+    assert!(hook.takeoff_inner(context.clone()).await.is_err());
+    assert_eq!(
+        repo.find_reference("refs/heads/yach/ticket-1/1")
+            .unwrap()
+            .id()
+            .detach(),
+        tip
+    );
+    assert_eq!(fs::read(repo.git_dir().join("HEAD")).unwrap(), head);
+    assert_eq!(fs::read(repo.git_dir().join("index")).unwrap(), index);
+    let mut after = Vec::new();
+    worktree_files(&root, &root, &mut after);
+    assert_eq!(after, files);
+    assert!(!super::super::git_link::worktree_is_registered(&root, &context.execution_root).unwrap());
+}
+
+#[tokio::test]
+async fn first_phase_refuses_linked_checkout_holding_ref() {
+    let (temp, root, context, hook, _parent, tip) = occupied_phase_fixture().await;
+    let linked = temp.path().join("existing-worktree");
+    super::super::git_link::register_branch_worktree(&root, &linked, "yach/ticket-1/1").unwrap();
+    super::super::git_link::initialize_worktree_index(&linked, &tip.to_string(), &[]).unwrap();
+    fs::write(linked.join("local.txt"), b"local changes").unwrap();
+    let repo = gix::open(&root).unwrap();
+    let linked_repo = gix::open(&linked).unwrap();
+    let primary_head = fs::read(repo.git_dir().join("HEAD")).unwrap();
+    let primary_index = fs::read(repo.git_dir().join("index")).unwrap();
+    let head = fs::read(linked_repo.git_dir().join("HEAD")).unwrap();
+    let index = fs::read(linked_repo.git_dir().join("index")).unwrap();
+    let mut files = Vec::new();
+    worktree_files(&linked, &linked, &mut files);
+    assert!(hook.takeoff_inner(context.clone()).await.is_err());
+    assert_eq!(
+        repo.find_reference("refs/heads/yach/ticket-1/1")
+            .unwrap()
+            .id()
+            .detach(),
+        tip
+    );
+    assert_eq!(fs::read(repo.git_dir().join("HEAD")).unwrap(), primary_head);
+    assert_eq!(fs::read(repo.git_dir().join("index")).unwrap(), primary_index);
+    assert_eq!(fs::read(linked_repo.git_dir().join("HEAD")).unwrap(), head);
+    assert_eq!(fs::read(linked_repo.git_dir().join("index")).unwrap(), index);
+    let mut after = Vec::new();
+    worktree_files(&linked, &linked, &mut after);
+    assert_eq!(after, files);
+    assert!(super::super::git_link::worktree_is_registered(&root, &linked).unwrap());
+    assert!(!super::super::git_link::worktree_is_registered(&root, &context.execution_root).unwrap());
+}
+
+#[tokio::test]
+async fn marked_retry_preserves_branch_tip_and_workspace() {
+    let (temp, project_root, context, hook, parent) = unstarted_phase_fixture().await;
+    hook.takeoff_inner(context.clone()).await.unwrap();
+    let repo = gix::open(&project_root).unwrap();
+    let old = gix::ObjectId::from_hex(parent.as_bytes()).unwrap();
+    let tree = repo.find_commit(old).unwrap().tree_id().unwrap().detach();
+    let signature = gix::actor::SignatureRef {
+        name: "Fixture".into(),
+        email: "fixture@example.invalid".into(),
+        time: "1700000001 +0000",
+    };
+    let tip = repo
+        .commit_as(signature, signature, "refs/heads/yach/ticket-1/1", "agent", tree, [old])
+        .unwrap()
+        .detach();
+    fs::write(context.execution_root.join("agent.txt"), b"uncommitted").unwrap();
+    hook.takeoff_inner(context.clone()).await.unwrap();
+    assert_eq!(
+        repo.find_reference("refs/heads/yach/ticket-1/1")
+            .unwrap()
+            .id()
+            .detach(),
+        tip
+    );
+    assert_eq!(
+        fs::read(context.execution_root.join("agent.txt")).unwrap(),
+        b"uncommitted"
+    );
+    assert_eq!(
+        RootStore::new(temp.path())
+            .load_execution(context.flow_id, context.execution_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .phase_branch
+            .as_deref(),
+        Some("yach/ticket-1/1")
+    );
+}
+
+#[tokio::test]
+async fn marked_retry_rejects_missing_branch() {
+    let (_temp, project_root, context, hook, _) = unstarted_phase_fixture().await;
+    hook.takeoff_inner(context.clone()).await.unwrap();
+    fs::remove_file(project_root.join(".git/refs/heads/yach/ticket-1/1")).unwrap();
+    assert!(matches!(
+        hook.takeoff_inner(context).await,
+        Err(WorkspaceError::CommitBackIdentityMismatch)
+    ));
+}
+
+#[tokio::test]
+async fn first_phase_rejects_occupied_destination() {
+    let (_temp, project_root, context, hook, _) = unstarted_phase_fixture().await;
+    fs::write(context.execution_root.join("occupied"), b"keep").unwrap();
+    assert!(matches!(
+        hook.takeoff_inner(context.clone()).await,
+        Err(WorkspaceError::CommitBackIdentityMismatch)
+    ));
+    assert_eq!(fs::read(context.execution_root.join("occupied")).unwrap(), b"keep");
+    assert!(
+        gix::open(project_root)
+            .unwrap()
+            .try_find_reference("refs/heads/yach/ticket-1/1")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn legacy_missing_jj_still_rebuilds_fresh_workspace() {
+    let (temp, _project_root, context, hook, _) = workspace_fixture().await;
+    fs::remove_dir_all(context.execution_root.join(".jj")).unwrap();
+    hook.takeoff_inner(context.clone()).await.unwrap();
+    assert!(context.execution_root.join(".jj").is_dir());
+    assert_eq!(
+        RootStore::new(temp.path())
+            .load_execution(context.flow_id, context.execution_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .phase_branch,
+        None
+    );
+}
+
+#[tokio::test]
+async fn phase_release_guard_rejects_missing_or_moved_ref() {
+    use super::super::roots::{RootAssemblyRecord, RootKind};
+
+    let temp = TempDir::new().unwrap();
+    let project_root = temp.path().join("project");
+    fs::create_dir(&project_root).unwrap();
+    let tip = project(&project_root);
+    let mut repo = gix::open(&project_root).unwrap();
+    {
+        let mut config = repo.config_snapshot_mut();
+        config.set_value(&Committer::NAME, "Fixture").unwrap();
+        config
+            .set_value(&Committer::EMAIL, "fixture@example.invalid")
+            .unwrap();
+        config.commit().unwrap();
+    }
+    let oid = gix::ObjectId::from_hex(tip.as_bytes()).unwrap();
+    repo.reference("refs/heads/yach/phase", oid, PreviousValue::MustNotExist, "fixture")
+        .unwrap();
+    let root = RootAssemblyRecord {
+        root_id: "root".into(),
+        execution_id: FlowExecutionId(Uuid::new_v4()),
+        flow_id: FlowId(Uuid::new_v4()),
+        kind: RootKind::FreshCheckout,
+        project_root,
+        mount_point: temp.path().join("execution"),
+        managed_parent: None,
+        commit_id: tip.clone(),
+        scope: Vec::new(),
+        phase_branch: Some("yach/phase".into()),
+    };
+    assert!(verify_phase_tip(&root, &tip).await.is_ok());
+    assert!(matches!(
+        verify_phase_tip(&root, &"0".repeat(40)).await,
+        Err(WorkspaceError::CommitBackIdentityMismatch)
+    ));
+    let mut missing = root;
+    missing.phase_branch = Some("yach/missing".into());
+    assert!(matches!(
+        verify_phase_tip(&missing, &tip).await,
+        Err(WorkspaceError::CommitBackIdentityMismatch)
+    ));
+}
+
+async fn release_ticket_fixture() -> (TempDir, PathBuf, FlowAppHookContext, YachWorkspaceHook, String) {
+    use super::super::jj::JjLanding;
+    use super::super::landing;
+    use jj_lib::backend::CommitId;
+
+    let (temp, project_root, context, hook, tip) = unstarted_phase_fixture().await;
+    hook.takeoff_inner(context.clone()).await.unwrap();
+    landing::begin(temp.path(), context.flow_id, context.execution_id)
+        .await
+        .unwrap();
+    landing::decide(temp.path(), context.execution_id, LandingOutcome::Accepted, None)
+        .await
+        .unwrap();
+    landing::set_identity(
+        temp.path(),
+        context.execution_id,
+        &JjLanding::Git {
+            commit_id: CommitId::try_from_hex(&tip).unwrap(),
+        },
+    )
+    .await
+    .unwrap();
+    let db = open_local_db(temp.path()).await.unwrap();
+    connect_database(&db)
+        .await
+        .unwrap()
+        .execute(
+            "UPDATE job_records SET landing_phase = 'done' WHERE execution_id = ?1",
+            (context.execution_id.to_string(),),
+        )
+        .await
+        .unwrap();
+    (temp, project_root, context, hook, tip)
+}
+
+#[tokio::test]
+async fn ticket_release_distinguishes_moved_frozen_tip() {
+    use crate::project::{LandedReleaseRefusal, LandedReleaseStatus};
+    let (_temp, project_root, context, hook, tip) = release_ticket_fixture().await;
+    let repo = gix::open(&project_root).unwrap();
+    let signature = gix::actor::SignatureRef {
+        name: "Fixture".into(),
+        email: "fixture@example.invalid".into(),
+        time: "1700000000 +0000",
+    };
+    repo.commit_as(
+        signature,
+        signature,
+        "refs/heads/yach/ticket-1/1",
+        "moved",
+        gix::ObjectId::empty_tree(repo.object_hash()),
+        [gix::ObjectId::from_hex(tip.as_bytes()).unwrap()],
+    )
+    .unwrap();
+    assert!(matches!(
+        hook.release_landed_for_ticket(context.flow_id, context.execution_id)
+            .await
+            .unwrap(),
+        LandedReleaseStatus::Refused {
+            reason: LandedReleaseRefusal::PhaseTipMoved
+        }
+    ));
+    assert!(context.execution_root.exists());
+}
+
+#[tokio::test]
+async fn ticket_release_preserves_unexpected_error_source() {
+    use std::error::Error;
+    let (_temp, project_root, context, hook, _) = release_ticket_fixture().await;
+    fs::rename(project_root.join(".git"), project_root.join("git-hidden")).unwrap();
+    let error = hook
+        .release_landed_for_ticket(context.flow_id, context.execution_id)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, WorkspaceError::RootRecord(_)));
+    assert!(error.source().is_some());
+    let error: crate::project::ProjectError = error.into();
+    assert!(matches!(error, crate::project::ProjectError::Workspace(_)));
+    assert!(error.source().is_some());
+}
+
 fn worktree_files(root: &Path, current: &Path, output: &mut Vec<(std::path::PathBuf, Vec<u8>)>) {
     for item in fs::read_dir(current).unwrap() {
         let item = item.unwrap();
@@ -455,6 +897,7 @@ async fn landing_refuses_a_recorded_project_root_before_discard() {
             owner: None,
             controller: None,
             review_parent: None,
+            phase_branch: None,
         },
     )
     .await
@@ -470,6 +913,7 @@ async fn landing_refuses_a_recorded_project_root_before_discard() {
             managed_parent: None,
             commit_id: "commit".into(),
             scope: Vec::new(),
+            phase_branch: None,
         })
         .await
         .unwrap();
@@ -516,12 +960,91 @@ async fn landing_message_override_and_mechanical_format() {
     let execution = FlowExecutionId(Uuid::new_v4());
     let message = "Edited subject\n\nBody\n".to_owned();
     assert_eq!(
-        hook.commit_message(flow, execution, Some(message.clone()))
+        hook.commit_message(flow, execution, Some(message.clone()), true)
             .await,
         Some(message)
     );
-    assert_eq!(hook.commit_message(flow, execution, None).await, None);
+    assert_eq!(hook.commit_message(flow, execution, None, true).await, None);
     assert_eq!(super::mechanical_commit_message("Ticket", "Phase"), "Ticket | Phase");
+}
+
+#[tokio::test]
+async fn git_landing_message_uses_verbatim_workbook_or_falls_back() {
+    use crate::ticket::{TicketError, TicketRequestPayload, TicketResponse, test_service_channel};
+    use aves::runtime::ServiceReader;
+
+    let temp = TempDir::new().unwrap();
+    let hook = YachWorkspaceHook::new(temp.path().to_path_buf(), settings());
+    let (service, mut requests) = test_service_channel();
+    hook.set_ticket_reader(ServiceReader::from_published_test_service(service));
+    let flow = FlowId(Uuid::new_v4());
+    let execution = FlowExecutionId(Uuid::new_v4());
+    for message in [Some("  Subject\n\nBody\n"), Some(" \n"), None] {
+        let read = hook.commit_message(flow, execution, None, true);
+        let respond = async {
+            let request = requests.recv().await.unwrap();
+            assert!(
+                matches!(request.payload, TicketRequestPayload::ReadWorkbookMessage { flow_id, execution_id } if flow_id == flow && execution_id == execution)
+            );
+            request
+                .reply_to
+                .send(Ok(TicketResponse::WorkbookMessageRead {
+                    message: message.map(str::to_owned),
+                }))
+                .unwrap();
+            if message != Some("  Subject\n\nBody\n") {
+                let request = requests.recv().await.unwrap();
+                assert!(matches!(request.payload, TicketRequestPayload::CaptureLanding { .. }));
+                request
+                    .reply_to
+                    .send(Ok(TicketResponse::LandingCaptured { capture: None }))
+                    .unwrap();
+            }
+        };
+        let (result, ()) = tokio::join!(read, respond);
+        assert_eq!(result.as_deref(), message.filter(|value| !value.trim().is_empty()));
+    }
+    let read = hook.commit_message(flow, execution, None, true);
+    let respond = async {
+        requests
+            .recv()
+            .await
+            .unwrap()
+            .reply_to
+            .send(Err(TicketError::ChannelSend {
+                target_domain: "ticket".into(),
+                operation: "read workbook message".into(),
+                cause: "fixture failure".into(),
+            }))
+            .unwrap();
+        requests
+            .recv()
+            .await
+            .unwrap()
+            .reply_to
+            .send(Ok(TicketResponse::LandingCaptured { capture: None }))
+            .unwrap();
+    };
+    let (result, ()) = tokio::join!(read, respond);
+    assert_eq!(result, None);
+    assert_eq!(
+        hook.commit_message(flow, execution, Some("override".into()), true)
+            .await
+            .as_deref(),
+        Some("override")
+    );
+    assert!(requests.try_recv().is_err());
+    let read = hook.commit_message(flow, execution, None, false);
+    let respond = async {
+        let request = requests.recv().await.unwrap();
+        assert!(matches!(request.payload, TicketRequestPayload::CaptureLanding { .. }));
+        request
+            .reply_to
+            .send(Ok(TicketResponse::LandingCaptured { capture: None }))
+            .unwrap();
+    };
+    let (result, ()) = tokio::join!(read, respond);
+    assert_eq!(result, None);
 }
 
 async fn discarded_landing_fixture() -> (TempDir, FlowId, FlowExecutionId, PathBuf) {
@@ -555,6 +1078,7 @@ async fn discarded_landing_fixture() -> (TempDir, FlowId, FlowExecutionId, PathB
             owner: None,
             controller: None,
             review_parent: None,
+            phase_branch: None,
         },
     )
     .await
@@ -570,6 +1094,7 @@ async fn discarded_landing_fixture() -> (TempDir, FlowId, FlowExecutionId, PathB
             managed_parent: Some(execution_root.parent().unwrap().canonicalize().unwrap()),
             commit_id: "commit".into(),
             scope: Vec::new(),
+            phase_branch: None,
         })
         .await
         .unwrap();
@@ -928,6 +1453,7 @@ async fn accepted_worker_creates_stage_ref_after_publication_retry_and_successor
             owner: None,
             controller: None,
             review_parent: None,
+            phase_branch: None,
         },
     )
     .await
@@ -1124,6 +1650,7 @@ async fn workspace_fixture() -> (TempDir, PathBuf, FlowAppHookContext, YachWorks
             owner: None,
             controller: None,
             review_parent: None,
+            phase_branch: None,
         },
     )
     .await
@@ -1288,6 +1815,7 @@ async fn trait_selects_and_reuses_confined_root_from_empty_context() {
             owner: None,
             controller: None,
             review_parent: None,
+            phase_branch: None,
         },
     )
     .await
@@ -1353,6 +1881,7 @@ async fn selected_root_rejects_symlinked_execution_parent() {
             owner: None,
             controller: None,
             review_parent: None,
+            phase_branch: None,
         },
     )
     .await
@@ -1389,6 +1918,7 @@ async fn landing_notifies_project_only_after_record_is_durable() {
             owner: None,
             controller: None,
             review_parent: None,
+            phase_branch: None,
         },
     )
     .await
@@ -1484,6 +2014,7 @@ async fn takeoff_notifies_project_after_root_is_durable() {
             owner: None,
             controller: None,
             review_parent: None,
+            phase_branch: None,
         },
     )
     .await
@@ -1592,6 +2123,7 @@ async fn release_after_landing_is_repeatable_and_removes_archive_record_and_root
             owner: None,
             controller: None,
             review_parent: None,
+            phase_branch: None,
         },
     )
     .await
@@ -2370,7 +2902,7 @@ async fn success_landing_records_last_checkpoint_without_extra_commit() {
         .join("work")
         .join(context.execution_id.to_string());
     let landing = super::super::jj::load_landing(&archive.join("landing.json")).unwrap();
-    assert_eq!(landing.commit_id.hex(), checkpoint_id);
+    assert_eq!(landing.commit_id().hex(), checkpoint_id);
     let record = temp.path().join("job_records").join(
         [
             super::super::record::hex_id(&context.execution_id.to_string()).as_str(),
@@ -2644,6 +3176,7 @@ async fn own_execution(
             owner: Some(owner),
             controller: None,
             review_parent: None,
+            phase_branch: None,
         },
     )
     .await

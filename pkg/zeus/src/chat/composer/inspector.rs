@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use corv::{
-    DiscussConfigOption, DiscussError, DiscussSessionId, DiscussStreamEvent, DiscussSubagentRecord,
-    DiscussUtilityPayload, InspectorBinding,
+    DiscussConfigOption, DiscussSessionId, DiscussStreamEvent, DiscussSubagentRecord, DiscussUtilityPayload,
+    InspectorBinding,
 };
 use gpui::{
     Context, Entity, EventEmitter, IntoElement, ParentElement as _, Pixels, Render, Subscription, Task, Window, div,
@@ -42,10 +42,6 @@ pub(super) fn retry_inspector_disposal(bridge: DiscussBridge, runtime: Handle, v
 }
 
 impl Composer {
-    pub(in crate::chat) fn inspector_unsupported(&self) -> bool {
-        self.inspector_unsupported
-    }
-
     pub(super) fn open_inspector(&mut self, subagent: DiscussSubagentRecord, cx: &mut Context<Self>) {
         if self.retire_after_disposal || self.inspector_opening || subagent.child_session_id.is_none() {
             return;
@@ -111,15 +107,6 @@ impl Composer {
                     Ok(binding) if stale => this.dispose_late_binding(binding, subagent, cx),
                     Ok(binding) => this.install_inspector(binding, subagent, cx),
                     Err(_) if stale => this.finish_pending_action(cx),
-                    Err(BridgeError::Discuss(DiscussError::InspectorUnavailable { .. })) => {
-                        this.inspector_unsupported = true;
-                        this.finish_pending_action(cx);
-                        cx.emit(ComposerEvent::InspectorUnavailable(
-                            parent_session_id,
-                            subagent.capture_id,
-                        ));
-                        cx.notify();
-                    }
                     Err(_) => {
                         this.inspector_error = true;
                         this.finish_pending_action(cx);

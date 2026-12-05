@@ -25,6 +25,9 @@ pub(super) fn validate_schema(name: &str, entries: &[WorkbookEntry]) -> Result<(
     if name.trim().is_empty() {
         return Err(DocumentsError::WorkbookNameEmpty);
     }
+    if entries.iter().filter(|entry| entry.marked).count() > 1 {
+        return Err(DocumentsError::MultipleMarkedEntries);
+    }
     let mut kinds = HashSet::new();
     for entry in entries {
         if entry.kind.is_empty()

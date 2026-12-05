@@ -454,13 +454,9 @@ impl TranscriptView<'_> {
     ) -> AnyElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
+        let (tone, word) = tool_status(tool.status);
         // A delegation names its agent and task; other calls keep the provider's title.
         let delegate = self.subagents.iter().find(|record| tool.launched(record));
-        let (tone, word) = if tool.is_session_delegation() {
-            delegate.map_or_else(|| tool_status(None), |record| subagent_status(record.surface_state))
-        } else {
-            tool_status(tool.status)
-        };
         let title = match delegate {
             Some(record) => labels::subagent_row_title(
                 tool.input_text(&["agent", "subagent_type"])
@@ -600,9 +596,7 @@ impl TranscriptView<'_> {
                     facts = facts.child(code_text(labels::tool_line(u64::from(line))));
                 }
             }
-            if let Some(id) = &tool.id
-                && !tool.is_session_delegation()
-            {
+            if let Some(id) = &tool.id {
                 facts = facts.child(code_text(labels::tool_reported_id(id)));
             }
             row = row.child(facts);
@@ -618,17 +612,6 @@ pub(super) fn tool_status(status: Option<ToolCallStatus>) -> (Tone, &'static str
         Some(ToolCallStatus::Completed) => (Tone::Passed, labels::TOOL_STATUS_COMPLETED),
         Some(ToolCallStatus::Failed) => (Tone::Failed, labels::TOOL_STATUS_FAILED),
         _ => (Tone::Plain, labels::UNKNOWN_TOOL_STATUS),
-    }
-}
-
-pub(super) fn subagent_status(state: corv::DiscussSubagentSurfaceState) -> (Tone, &'static str) {
-    use corv::DiscussSubagentSurfaceState::{Done, Error, Live, Loading};
-
-    match state {
-        Loading => tool_status(Some(ToolCallStatus::Pending)),
-        Live => tool_status(Some(ToolCallStatus::InProgress)),
-        Done => tool_status(Some(ToolCallStatus::Completed)),
-        Error => tool_status(Some(ToolCallStatus::Failed)),
     }
 }
 

@@ -115,7 +115,6 @@ pub(super) async fn verify_submitter(
         .resolve_session_identity(ResolveSessionIdentityInput {
             issuer: projection.issuer,
             subject: projection.sub,
-            allow_provider_label: false,
         })
         .await?;
     let session_id = resolved.discuss_session_id.to_string();

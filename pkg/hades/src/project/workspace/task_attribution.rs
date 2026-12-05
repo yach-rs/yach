@@ -209,19 +209,6 @@ async fn annotate(
 ) -> Option<Vec<LandedLineAttribution>> {
     let landed = read_blob(&bound.root, &bound.binding.landed_commit_id, path)?;
     let git_repo = gix::open(&bound.root).ok()?;
-    let reference = [
-        "refs/heads/yach/task-history/",
-        &ticket.0,
-        "/",
-        &stage.to_string(),
-        "/",
-        &bound.binding.execution_id.to_string(),
-    ]
-    .concat();
-    let retained = git_repo.try_find_reference(reference.as_str()).ok()??;
-    if retained.try_id()?.detach() != gix::ObjectId::from_hex(bound.head.as_bytes()).ok()? {
-        return None;
-    }
     let head = CommitId::try_from_hex(&bound.head)?;
     let base = CommitId::try_from_hex(&bound.base)?;
     let (_directory, repo, head_commit) = annotation_repo(settings, cache, git_repo.path(), &head).await?;
@@ -356,7 +343,6 @@ mod tests {
 
     use crate::project::types::LandedSnapshotBinding;
     use crate::project::workspace::RootStore;
-    use crate::project::workspace::commit_back::retain_task_history;
     use crate::project::workspace::hook_landing::build_capture_landing;
     use crate::project::workspace::jj::takeoff;
     use crate::project::workspace::task_capture::{CaptureIdentity, capture_files};
@@ -376,7 +362,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retained_capture_history_attributes_after_release() {
+    async fn capture_history_attributes_after_release_without_a_task_history_branch() {
         let temp = tempfile::tempdir().unwrap();
         let project = temp.path().join("project");
         let mount = temp.path().join("execution");
@@ -475,9 +461,6 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
-        retain_task_history(&settings(), &project, &ticket.0, 1, execution, &head)
-            .await
-            .unwrap();
         std::fs::remove_dir_all(&mount).unwrap();
         let bound = BoundLanding {
             root: project,

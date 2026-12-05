@@ -17,7 +17,7 @@ use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
 use super::hook::{YachWorkspaceHook, canonical_execution_blob_uri, evidence_error};
-use super::hook_release::{cleanup_execution_workspace, validate_release_root};
+use super::hook_release::{cleanup_execution_workspace, validate_release_root, verify_phase_tip};
 use super::jj::{JjLanding, load_workspace_for_landing};
 use super::landing_worker::LandingWork;
 use super::record::{CaptureAbsentReason, DESCRIPTOR_FORMAT_VERSION, ExecutionEffectKind, LandingCapture, hex_id};
@@ -333,11 +333,15 @@ impl YachWorkspaceHook {
                         .filter(|_| remote_capture.is_some())
                         .map_or_else(|| root.commit_id.clone(), |record| record.manifest.base_commit.clone());
                     let message = self
-                        .commit_message(flow_id, execution_id, commit_message)
+                        .commit_message(flow_id, execution_id, commit_message, root.phase_branch.is_some())
                         .await;
                     let runtime = Handle::current();
+                    let git_root = root.clone();
                     let identity = tokio::task::spawn_blocking(move || {
                         runtime.block_on(async {
+                            if git_root.phase_branch.is_some() {
+                                return git_landing(&git_root, &settings, message.as_deref());
+                            }
                             match head {
                                 Some(head) => {
                                     build_capture_landing(&settings, &mount, &base, &head, message.as_deref()).await
@@ -421,7 +425,7 @@ impl YachWorkspaceHook {
             let db = open_local_db(self.config_dir()).await?;
             connect_database(&db)
                 .await?
-                .execute(SET_KNOWN_BASE_SQL, (project_id.0.as_str(), identity.commit_id.hex()))
+                .execute(SET_KNOWN_BASE_SQL, (project_id.0.as_str(), identity.commit_id().hex()))
                 .await
                 .map_err(|error| WorkspaceError::RootRecord(Box::new(error)))?;
         }
@@ -511,6 +515,17 @@ impl YachWorkspaceHook {
     ) -> Result<(), WorkspaceError> {
         match decision {
             LandingOutcome::Accepted => {
+                if root.phase_branch.is_some() {
+                    let identity = super::landing::read_row(self.config_dir(), execution_id)
+                        .await?
+                        .and_then(|row| row.identity)
+                        .ok_or(WorkspaceError::LandingIncomplete)?;
+                    let identity = super::landing::decode_identity(&identity)?;
+                    if !matches!(identity, JjLanding::Git { .. }) {
+                        return Err(WorkspaceError::CommitBackIdentityMismatch);
+                    }
+                    verify_phase_tip(root, &identity.commit_id().hex()).await?;
+                }
                 let transfer_store = tokio::fs::canonicalize(crate::project::transfer::store_path(self.config_dir()))
                     .await
                     .ok();
@@ -524,14 +539,16 @@ impl YachWorkspaceHook {
                             stage_number,
                             ..
                         }) => {
-                            commit_back(
-                                self.config_dir(),
-                                self.settings(),
-                                &root.project_root,
-                                &[execution_id],
-                                Some(&stage_ref),
-                            )
-                            .await?;
+                            if root.phase_branch.is_none() {
+                                commit_back(
+                                    self.config_dir(),
+                                    self.settings(),
+                                    &root.project_root,
+                                    &[execution_id],
+                                    Some(&stage_ref),
+                                )
+                                .await?;
+                            }
                             if let (Some(ticket_id), Some(stage_number)) = (ticket_id, stage_number) {
                                 let db = open_local_db(self.config_dir()).await?;
                                 let connection = connect_database(&db).await?;
@@ -553,17 +570,6 @@ impl YachWorkspaceHook {
                                             .ok_or(WorkspaceError::LandingIncomplete)?
                                     }
                                 };
-                                if let Some(head) = &head {
-                                    super::commit_back::retain_task_history(
-                                        self.settings(),
-                                        &root.project_root,
-                                        &ticket_id,
-                                        stage_number,
-                                        execution_id,
-                                        head,
-                                    )
-                                    .await?;
-                                }
                                 let identity = super::landing::read_row(self.config_dir(), execution_id)
                                     .await?
                                     .and_then(|row| row.identity)
@@ -594,7 +600,7 @@ impl YachWorkspaceHook {
                                     &ticket_id,
                                     stage_number,
                                     execution_id,
-                                    &identity.commit_id.hex(),
+                                    &identity.commit_id().hex(),
                                     head.as_deref(),
                                     &base,
                                 )
@@ -603,14 +609,16 @@ impl YachWorkspaceHook {
                         }
                         _ if ticket_stage => return Err(WorkspaceError::LandingIncomplete),
                         _ => {
-                            commit_back(
-                                self.config_dir(),
-                                self.settings(),
-                                &root.project_root,
-                                &[execution_id],
-                                None,
-                            )
-                            .await?;
+                            if root.phase_branch.is_none() {
+                                commit_back(
+                                    self.config_dir(),
+                                    self.settings(),
+                                    &root.project_root,
+                                    &[execution_id],
+                                    None,
+                                )
+                                .await?;
+                            }
                         }
                     }
                 }
@@ -742,8 +750,11 @@ impl YachWorkspaceHook {
             })
             .unwrap_or_default();
         let work = identity.map(|identity| WorkIdentity {
-            logical: identity.change_id.hex(),
-            state: identity.commit_id.hex(),
+            logical: match identity {
+                JjLanding::Jj { change_id, .. } => change_id.hex(),
+                JjLanding::Git { commit_id } => commit_id.hex(),
+            },
+            state: identity.commit_id().hex(),
             physical: execution_id.to_string(),
         });
         Ok(JobRecord {
@@ -759,6 +770,151 @@ impl YachWorkspaceHook {
             capture,
         })
     }
+}
+
+/// Capture eligible working-tree changes on top of the execution branch's current tip.
+fn git_landing(
+    root: &RootAssemblyRecord,
+    settings: &UserSettings,
+    message: Option<&str>,
+) -> Result<JjLanding, WorkspaceError> {
+    use gix::config::tree::Committer;
+    use gix::index::entry::Flags;
+    use gix::object::tree::EntryKind;
+    use gix::refs::{Target, transaction::PreviousValue};
+
+    let mut repo = gix::open(&root.mount_point).map_err(evidence_error)?;
+    {
+        let mut config = repo.config_snapshot_mut();
+        config
+            .set_value(&Committer::NAME, settings.user_name())
+            .map_err(evidence_error)?;
+        config
+            .set_value(&Committer::EMAIL, settings.user_email())
+            .map_err(evidence_error)?;
+        config.commit().map_err(evidence_error)?;
+    }
+    let name = [
+        "refs/heads/",
+        root.phase_branch
+            .as_deref()
+            .ok_or(WorkspaceError::LandingIncomplete)?,
+    ]
+    .concat();
+    if repo
+        .head_name()
+        .map_err(evidence_error)?
+        .is_none_or(|head| head.as_bstr() != name.as_str())
+    {
+        return Err(WorkspaceError::CommitBackIdentityMismatch);
+    }
+    let reference = repo.find_reference(name.as_str()).map_err(evidence_error)?;
+    let tip = reference
+        .try_id()
+        .ok_or(WorkspaceError::LandingIncomplete)?
+        .detach();
+    if repo.head_id().map_err(evidence_error)?.detach() != tip {
+        return Err(WorkspaceError::CommitBackIdentityMismatch);
+    }
+    let index = repo.index().map_err(evidence_error)?;
+    let status = repo
+        .status(gix::progress::Discard)
+        .map_err(evidence_error)?
+        .untracked_files(gix::status::UntrackedFiles::Files)
+        .index_worktree_submodules(None)
+        .into_iter(Vec::new())
+        .map_err(evidence_error)?;
+    let tip_tree = repo
+        .find_commit(tip)
+        .map_err(evidence_error)?
+        .tree_id()
+        .map_err(evidence_error)?
+        .detach();
+    let mut tree = repo.edit_tree(tip_tree).map_err(evidence_error)?;
+    for item in status {
+        let item = item.map_err(evidence_error)?;
+        let bytes: &[u8] = item.location().as_ref();
+        let path = std::str::from_utf8(bytes).map_err(evidence_error)?;
+        let relative = Path::new(path);
+        if relative
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+            || (!root.scope.is_empty() && !root.scope.iter().any(|scope| relative.starts_with(scope)))
+            || index.entries().iter().any(|entry| {
+                let indexed_path: &[u8] = entry.path(&index).as_ref();
+                indexed_path == bytes && entry.flags.contains(Flags::SKIP_WORKTREE)
+            })
+        {
+            continue;
+        }
+        let full = root.mount_point.join(relative);
+        if let Some(parent) = full.parent() {
+            match std::fs::canonicalize(parent) {
+                Ok(parent) if parent.starts_with(&root.mount_point) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return Err(WorkspaceError::JobRecordPathInvalid),
+            }
+        }
+        match std::fs::symlink_metadata(&full) {
+            #[cfg(unix)]
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                use std::os::unix::ffi::OsStrExt;
+                let target = std::fs::read_link(&full).map_err(evidence_error)?;
+                let blob = repo
+                    .write_blob(target.as_os_str().as_bytes())
+                    .map_err(evidence_error)?
+                    .detach();
+                tree.upsert(path, EntryKind::Link, blob)
+                    .map_err(evidence_error)?;
+            }
+            Ok(metadata) if metadata.is_file() => {
+                let data = std::fs::read(&full).map_err(evidence_error)?;
+                let blob = repo.write_blob(data).map_err(evidence_error)?.detach();
+                #[cfg(unix)]
+                let executable = {
+                    use std::os::unix::fs::PermissionsExt;
+                    metadata.permissions().mode() & 0o111 != 0
+                };
+                #[cfg(not(unix))]
+                let executable = false;
+                let kind = if executable {
+                    EntryKind::BlobExecutable
+                } else {
+                    EntryKind::Blob
+                };
+                tree.upsert(path, kind, blob).map_err(evidence_error)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                tree.remove_leaf(path).map_err(evidence_error)?;
+            }
+            Ok(_) => return Err(WorkspaceError::LandingIncomplete),
+            Err(error) => return Err(evidence_error(error)),
+        }
+    }
+    let tree_id = tree.write().map_err(evidence_error)?.detach();
+    let tip = if tree_id == tip_tree {
+        tip
+    } else {
+        let signature = repo
+            .committer()
+            .ok_or(WorkspaceError::LandingIncomplete)?
+            .map_err(evidence_error)?;
+        let commit = repo
+            .new_commit_as(signature, signature, message.unwrap_or_default(), tree_id, [tip])
+            .map_err(evidence_error)?
+            .id;
+        repo.reference(
+            name.as_str(),
+            commit,
+            PreviousValue::MustExistAndMatch(Target::Object(tip)),
+            "landing",
+        )
+        .map_err(evidence_error)?;
+        commit
+    };
+    Ok(JjLanding::Git {
+        commit_id: CommitId::try_from_hex(tip.to_string()).ok_or(WorkspaceError::RootGitCommitKeyInvalid)?,
+    })
 }
 
 async fn close_capture(config_dir: &Path, execution_id: FlowExecutionId) -> Result<Option<String>, WorkspaceError> {
@@ -844,7 +1000,7 @@ pub(super) async fn build_capture_landing(
     tx.commit("build task capture landing")
         .await
         .map_err(evidence_error)?;
-    Ok(JjLanding {
+    Ok(JjLanding::Jj {
         change_id: commit.change_id().clone(),
         commit_id: commit.id().clone(),
     })
@@ -860,11 +1016,137 @@ mod capture_landing_tests {
     use jj_lib::settings::UserSettings;
     use uuid::Uuid;
 
-    use super::{build_capture_landing, close_capture, close_delegated_capture};
+    use super::{build_capture_landing, close_capture, close_delegated_capture, git_landing};
     use crate::project::workspace::RootStore;
     use crate::project::workspace::jj::takeoff;
     use crate::project::workspace::task_capture::{CaptureIdentity, capture_files, write_close};
     use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
+
+    #[test]
+    fn git_landing_preserves_parent_and_excludes_outside_scope() {
+        use gix::object::tree::EntryKind;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = gix::init(dir.path()).unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/file"), b"base").unwrap();
+        std::fs::write(dir.path().join("src/skipped"), b"base").unwrap();
+        std::fs::write(dir.path().join("outside"), b"base").unwrap();
+        let blob = repo.write_blob(b"base").unwrap().detach();
+        let mut tree = repo
+            .edit_tree(gix::ObjectId::empty_tree(repo.object_hash()))
+            .unwrap();
+        tree.upsert("src/file", EntryKind::Blob, blob).unwrap();
+        tree.upsert("src/skipped", EntryKind::Blob, blob).unwrap();
+        tree.upsert("outside", EntryKind::Blob, blob).unwrap();
+        let tree = tree.write().unwrap().detach();
+        let signature = gix::actor::SignatureRef {
+            name: "Fixture".into(),
+            email: "fixture@example.invalid".into(),
+            time: "1700000000 +0000",
+        };
+        let base = repo
+            .commit_as(
+                signature,
+                signature,
+                "HEAD",
+                "base",
+                tree,
+                std::iter::empty::<gix::ObjectId>(),
+            )
+            .unwrap()
+            .detach();
+        let mut index = repo.index_from_tree(&tree).unwrap();
+        for (entry, path) in index.entries_mut_with_paths() {
+            let path: &[u8] = path.as_ref();
+            if path == b"src/skipped" {
+                entry
+                    .flags
+                    .insert(gix::index::entry::Flags::EXTENDED | gix::index::entry::Flags::SKIP_WORKTREE);
+            }
+        }
+        index.write(Default::default()).unwrap();
+        let branch = repo
+            .head_name()
+            .unwrap()
+            .unwrap()
+            .as_bstr()
+            .to_string()
+            .strip_prefix("refs/heads/")
+            .unwrap()
+            .to_owned();
+        let mut root = RootStore::record(
+            aves::flow::FlowId(Uuid::new_v4()),
+            FlowExecutionId(Uuid::new_v4()),
+            dir.path(),
+            dir.path(),
+            None,
+            base.to_string(),
+            false,
+        )
+        .unwrap();
+        root.phase_branch = Some(branch);
+        root.scope = vec!["src".into()];
+        let mut config = StackedConfig::with_defaults();
+        let mut user = ConfigLayer::empty(ConfigSource::User);
+        user.set_value("user.name", "Fixture").unwrap();
+        user.set_value("user.email", "fixture@example.invalid")
+            .unwrap();
+        config.add_layer(user);
+        let settings = UserSettings::from_config_and_home_dir(config, None).unwrap();
+        assert_eq!(
+            git_landing(&root, &settings, Some("unused"))
+                .unwrap()
+                .commit_id()
+                .hex(),
+            base.to_string()
+        );
+        let intermediate = repo
+            .commit_as(signature, signature, "HEAD", "intermediate", tree, [base])
+            .unwrap()
+            .detach();
+        std::fs::write(dir.path().join("src/file"), b"landed").unwrap();
+        std::fs::write(dir.path().join("src/skipped"), b"excluded").unwrap();
+        std::fs::write(dir.path().join("outside"), b"excluded").unwrap();
+        let landed = git_landing(&root, &settings, Some("wrap up")).unwrap();
+        let id = gix::ObjectId::from_hex(landed.commit_id().hex().as_bytes()).unwrap();
+        let commit = repo.find_commit(id).unwrap();
+        assert_eq!(
+            commit
+                .parent_ids()
+                .map(|id| id.detach())
+                .collect::<Vec<_>>(),
+            [intermediate]
+        );
+        let tree = commit.tree().unwrap();
+        assert_eq!(
+            tree.lookup_entry_by_path("src/file")
+                .unwrap()
+                .unwrap()
+                .object()
+                .unwrap()
+                .data,
+            b"landed"
+        );
+        assert_eq!(
+            tree.lookup_entry_by_path("outside")
+                .unwrap()
+                .unwrap()
+                .object()
+                .unwrap()
+                .data,
+            b"base"
+        );
+        assert_eq!(
+            tree.lookup_entry_by_path("src/skipped")
+                .unwrap()
+                .unwrap()
+                .object()
+                .unwrap()
+                .data,
+            b"base"
+        );
+        assert_eq!(git_landing(&root, &settings, Some("again")).unwrap(), landed);
+    }
 
     #[tokio::test]
     async fn retry_reuses_the_persisted_close() {
@@ -981,7 +1263,7 @@ mod capture_landing_tests {
         std::fs::write(mount.join("unwanted"), b"excluded").unwrap();
         let capture_root = root.clone();
         let capture_settings = settings.clone();
-        let head = tokio::task::spawn_blocking(move || {
+        let super::super::task_capture::CaptureOutcome::Captured(head) = tokio::task::spawn_blocking(move || {
             capture_files(
                 &capture_settings,
                 &capture_root,
@@ -999,7 +1281,9 @@ mod capture_landing_tests {
         })
         .await
         .unwrap()
-        .unwrap();
+        .unwrap() else {
+            panic!("expected capture")
+        };
         let landing_mount = mount.clone();
         let landing_base = base.clone();
         let landing_head = head.clone();
@@ -1045,7 +1329,7 @@ mod capture_landing_tests {
         .unwrap()
         .unwrap();
         let git = gix::open(&project).unwrap();
-        let landed_id = gix::ObjectId::from_hex(landed.commit_id.hex().as_bytes()).unwrap();
+        let landed_id = gix::ObjectId::from_hex(landed.commit_id().hex().as_bytes()).unwrap();
         let head_id = gix::ObjectId::from_hex(head.as_bytes()).unwrap();
         let commit = git.find_commit(landed_id).unwrap();
         assert_eq!(commit.parent_ids().next().unwrap().to_string(), base);

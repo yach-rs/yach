@@ -76,6 +76,9 @@ pub(crate) struct RootAssemblyRecord {
     pub(crate) managed_parent: Option<PathBuf>,
     pub(crate) commit_id: String,
     pub(crate) scope: Vec<PathBuf>,
+    /// Generated branch recorded at takeoff, absent for legacy roots.
+    #[serde(default)]
+    pub(crate) phase_branch: Option<String>,
 }
 
 pub(crate) struct RootStore {
@@ -122,6 +125,7 @@ impl RootStore {
             managed_parent: None,
             commit_id,
             scope,
+            phase_branch: None,
         })
     }
 
@@ -216,4 +220,35 @@ impl RootStore {
 
 fn root_record_error(error: impl StdError + Send + Sync + 'static) -> WorkspaceError {
     WorkspaceError::RootRecord(Box::new(error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RootAssemblyRecord, RootKind};
+    use aves::flow::{FlowExecutionId, FlowId};
+    use uuid::Uuid;
+
+    #[test]
+    fn root_phase_branch_round_trips_and_legacy_json_defaults_to_none() {
+        let record = RootAssemblyRecord {
+            root_id: "root".into(),
+            execution_id: FlowExecutionId(Uuid::new_v4()),
+            flow_id: FlowId(Uuid::new_v4()),
+            kind: RootKind::FreshCheckout,
+            project_root: "/project".into(),
+            mount_point: "/execution".into(),
+            managed_parent: None,
+            commit_id: "commit".into(),
+            scope: Vec::new(),
+            phase_branch: Some("yach/ticket/1".into()),
+        };
+        let mut json = serde_json::to_value(&record).unwrap();
+        assert_eq!(
+            serde_json::from_value::<RootAssemblyRecord>(json.clone()).unwrap(),
+            record
+        );
+        json.as_object_mut().unwrap().remove("phase_branch");
+        let legacy: RootAssemblyRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(legacy.phase_branch, None);
+    }
 }

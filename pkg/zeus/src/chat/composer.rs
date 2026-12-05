@@ -13,7 +13,6 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Selectable as _,
     input::{InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState},
     popover::Popover,
-    spinner::Spinner,
 };
 use hades::ticket::{ProjectId, TicketId};
 use tokio::runtime::Handle;
@@ -59,7 +58,6 @@ pub(super) enum ComposerEvent {
     TimingStart(TimingStart),
     TimingDiscard(DiscussSessionId, u64, u64),
     SaveResponse(TurnIdentity, String),
-    InspectorUnavailable(DiscussSessionId, String),
     /// The composer crossed the width below which footer controls show icons only.
     Compact(bool),
 }
@@ -76,7 +74,6 @@ pub(super) struct Composer {
     project_id: Option<ProjectId>,
     stage_number: Option<u32>,
     read_only: bool,
-    options_loading: bool,
     agent_admission: Option<Option<u64>>,
     disconnected: bool,
     bridge: DiscussBridge,
@@ -102,7 +99,6 @@ pub(super) struct Composer {
     inspector_opening: bool,
     pending_inspector: Option<DiscussSubagentRecord>,
     inspector_error: bool,
-    inspector_unsupported: bool,
     /// Each opened subagent's own model and effort, by capture identity.
     subagent_models: HashMap<String, String>,
     retire_after_disposal: bool,
@@ -213,7 +209,6 @@ impl Composer {
             project_id: None,
             stage_number: None,
             read_only: false,
-            options_loading: false,
             agent_admission: None,
             disconnected: false,
             bridge,
@@ -239,7 +234,6 @@ impl Composer {
             inspector_opening: false,
             pending_inspector: None,
             inspector_error: false,
-            inspector_unsupported: false,
             subagent_models: HashMap::new(),
             retire_after_disposal: false,
             commands_open: false,
@@ -346,7 +340,6 @@ impl Composer {
                 if self.read_only {
                     return;
                 }
-                // Choose or submit here, never in key capture as well. Choosing closes the picker.
                 if picker_key(self.mention_is_open(cx), "enter") == PickerKey::Choose {
                     self.choose_mention(window, cx);
                 } else if self.commands_open || self.slash_query.is_some() {
@@ -483,13 +476,6 @@ impl Composer {
         }
     }
 
-    pub(super) fn set_options_loading(&mut self, loading: bool, cx: &mut Context<Self>) {
-        if self.options_loading != loading {
-            self.options_loading = loading;
-            cx.notify();
-        }
-    }
-
     /// Hold an existing conversation until its agent is reconciled for this connection.
     pub(super) fn hold_agent_admission(&mut self) {
         let _ = self.bridge.hold_agent_admission(self.session_id);
@@ -592,11 +578,15 @@ impl Composer {
         }
     }
 
-    fn handle_key_down(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn handle_key_down(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.modifiers.modified() {
             return;
         }
         match event.keystroke.key.as_str() {
+            "enter" if picker_key(self.mention_is_open(cx), "enter") == PickerKey::Choose => {
+                self.choose_mention(window, cx);
+                cx.stop_propagation();
+            }
             "escape" if picker_key(self.mention_is_open(cx), "escape") == PickerKey::Dismiss => {
                 self.dismiss_mentions(cx);
                 cx.stop_propagation();
@@ -691,18 +681,7 @@ impl Render for Composer {
         } else {
             self.input.read(cx).focus_handle(cx)
         };
-        let utilities = div().flex().items_center();
-        let utilities = if self.options_loading {
-            utilities.child(
-                Button::new("chat-options-loading")
-                    .outline()
-                    .disabled(true)
-                    .accessibility_label(labels::OPTIONS_LOADING)
-                    .child(Spinner::new()),
-            )
-        } else {
-            utilities.children(self.leading.clone())
-        };
+        let utilities = div().flex().items_center().children(self.leading.clone());
         let command_picker = Popover::new("chat-commands-menu")
             .anchor(Anchor::BottomLeft)
             .open(show_commands)

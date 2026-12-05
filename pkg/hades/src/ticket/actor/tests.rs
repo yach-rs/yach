@@ -1,6 +1,38 @@
 use super::TicketRequestPayload;
 
 #[test]
+fn release_refusals_keep_distinct_attempt_evidence_and_errors() {
+    use crate::project::LandedReleaseRefusal;
+    use crate::ticket::merge_back_compose::release_refusal;
+    use crate::ticket::types::MergeBackRefusal;
+
+    for (reason, key) in [
+        (LandedReleaseRefusal::IdentityMismatch, "release_identity_mismatch"),
+        (LandedReleaseRefusal::IntentMissing, "release_intent_missing"),
+        (LandedReleaseRefusal::PhaseTipMoved, "release_phase_tip_moved"),
+    ] {
+        let (refusal, error) = release_refusal(reason);
+        assert_eq!(refusal.key(), key);
+        assert_eq!(MergeBackRefusal::from_db_str(key).key(), key);
+        match reason {
+            LandedReleaseRefusal::PhaseTipMoved => {
+                assert!(matches!(error, crate::ticket::TicketError::PhaseRefOidMismatch))
+            }
+            LandedReleaseRefusal::IntentMissing => {
+                assert!(matches!(error, crate::ticket::TicketError::ProjectValidation(source)
+                if matches!(source.as_ref(), crate::project::ProjectError::Workspace(inner)
+                    if matches!(inner.as_ref(), crate::project::WorkspaceError::IntentNotFound))))
+            }
+            LandedReleaseRefusal::IdentityMismatch => {
+                assert!(matches!(error, crate::ticket::TicketError::ProjectValidation(source)
+                if matches!(source.as_ref(), crate::project::ProjectError::Workspace(inner)
+                    if matches!(inner.as_ref(), crate::project::WorkspaceError::CommitBackIdentityMismatch))))
+            }
+        }
+    }
+}
+
+#[test]
 fn ambiguous_build_names_include_every_candidate_in_client_errors() {
     use crate::project::ProjectError;
     use crate::ticket::{BuildNameMatch, TicketError};
@@ -47,6 +79,86 @@ use uuid::Uuid;
 
 const SEED_ACTIVE_TICKET: &str = "INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES ('ticket-1', 'project-1', 'ticket', '\"active\"', 1, '')";
 
+#[test]
+fn workbook_read_error_preserves_documents_source() {
+    use std::error::Error;
+
+    use crate::documents::DocumentsError;
+
+    let error = super::Actor::documents_read_error(DocumentsError::DocumentNotFound);
+    let source = error
+        .source()
+        .and_then(|source| source.downcast_ref::<Box<DocumentsError>>());
+    assert!(matches!(
+        source,
+        Some(boxed) if matches!(**boxed, DocumentsError::DocumentNotFound)
+    ));
+    assert_eq!(error.rpc_code(), "infrastructure");
+}
+
+#[test]
+fn marked_workbook_selects_latest_document_deterministically() {
+    use crate::documents::TicketBundle;
+    let mut bundle: TicketBundle = serde_json::from_value(serde_json::json!({
+        "workbookId": null, "pinState": "pinned", "estimatedTotal": 0,
+        "slots": [{"slot": {"kind": "message", "enabled": true, "description": "", "repeats": true, "marked": true},
+            "documents": [
+                {"documentId": "00000000-0000-0000-0000-000000000003", "title": "old", "currentVersion": 4, "excerpt": "", "filerAgent": "a", "filerProvider": "p", "stageNumber": 1, "updatedAt": 9, "sizeEstimate": 0},
+                {"documentId": "00000000-0000-0000-0000-000000000002", "title": "chosen", "currentVersion": 7, "excerpt": "", "filerAgent": "a", "filerProvider": "p", "stageNumber": 1, "updatedAt": 10, "sizeEstimate": 0},
+                {"documentId": "00000000-0000-0000-0000-000000000001", "title": "tie", "currentVersion": 8, "excerpt": "", "filerAgent": "a", "filerProvider": "p", "stageNumber": 1, "updatedAt": 10, "sizeEstimate": 0}
+            ]}], "other": []
+    })).unwrap();
+    let chosen = super::Actor::latest_workbook_document(&bundle).unwrap();
+    assert_eq!(chosen.title, "chosen");
+    assert_eq!(chosen.current_version, 7);
+    bundle.slots[0].documents.reverse();
+    assert_eq!(
+        super::Actor::latest_workbook_document(&bundle)
+            .unwrap()
+            .title,
+        "chosen"
+    );
+    bundle.slots[0].slot.marked = false;
+    assert!(super::Actor::latest_workbook_document(&bundle).is_none());
+    bundle.slots[0].slot.marked = true;
+    bundle.slots[0].documents.clear();
+    assert!(super::Actor::latest_workbook_document(&bundle).is_none());
+}
+
+#[test]
+fn workbook_message_expands_context_and_preserves_nonblank_text() {
+    use crate::project::{Project, ProjectMachineKind};
+    use crate::ticket::{ProjectId, Ticket};
+    let ticket = Ticket {
+        id: TicketId("t".into()),
+        project_id: ProjectId("p".into()),
+        title: "Title".into(),
+        work_instruction: None,
+        tags: vec![],
+        state: TicketState::Active,
+        current_stage: 1,
+        entries: vec![],
+        closed_at: None,
+    };
+    let project = Project {
+        id: "p".into(),
+        name: "Project".into(),
+        local_binding: None,
+        created_at: 0,
+        machine_kind: ProjectMachineKind::UserRepository,
+        build_log_dir: None,
+    };
+    assert_eq!(
+        super::Actor::render_workbook_message(" {{ticket.name}} / {{project.name}} / {{unknown}} ", &ticket, &project),
+        Some(" Title / Project / {{unknown}} ".into())
+    );
+    assert_eq!(super::Actor::render_workbook_message(" \n\t", &ticket, &project), None);
+    assert_eq!(
+        super::Actor::render_workbook_message("{{ticket.tags}}", &ticket, &project),
+        None
+    );
+}
+
 async fn send_tag(actor: &super::Actor, ticket_id: &TicketId, tag: &str) {
     let (reply_to, reply) = tokio::sync::oneshot::channel();
     let mut operations = tokio::task::JoinSet::new();
@@ -84,6 +196,108 @@ async fn adding_tag_broadcasts_one_ticket_change() {
         events.try_recv(),
         Err(tokio::sync::mpsc::error::TryRecvError::Empty)
     ));
+}
+
+#[tokio::test]
+async fn removing_tag_persists_and_broadcasts_only_on_change() {
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let db = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection.execute(SEED_ACTIVE_TICKET, ()).await.unwrap();
+    let mut actor = task_test_actor(dir.path());
+    let (sender, mut events) = tokio::sync::mpsc::channel(4);
+    actor.broadcasts = sender;
+    let id = TicketId("ticket-1".into());
+    send_tag(&actor, &id, "Pub").await;
+    send_tag(&actor, &id, "pub").await;
+    events.try_recv().unwrap();
+    events.try_recv().unwrap();
+    for (tag, changed) in [(" Pub ", true), ("Pub", false)] {
+        let (reply_to, reply) = tokio::sync::oneshot::channel();
+        let mut operations = tokio::task::JoinSet::new();
+        actor.start_tag_write(
+            super::TicketRequest {
+                payload: TicketRequestPayload::RemoveTicketTag {
+                    ticket_id: id.clone(),
+                    tag: tag.into(),
+                },
+                reply_to,
+            },
+            &mut operations,
+        );
+        assert!(matches!(
+            reply.await.unwrap(),
+            Ok(super::TicketResponse::TicketTagRemoved)
+        ));
+        operations.join_next().await.unwrap().unwrap();
+        if changed {
+            assert!(
+                matches!(events.try_recv(), Ok(super::TicketBroadcast::TicketChanged { ticket_id }) if ticket_id == id)
+            );
+        } else {
+            assert!(matches!(
+                events.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ));
+        }
+    }
+    let mut rows = connection
+        .query("SELECT tags_json FROM tickets WHERE id = ?1", (id.0.as_str(),))
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap(),
+        r#"["pub"]"#
+    );
+}
+
+#[tokio::test]
+async fn removing_tag_rejects_invalid_missing_and_archived_tickets() {
+    use crate::ticket::{tags, types::TicketError};
+
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let db = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection.execute(SEED_ACTIVE_TICKET, ()).await.unwrap();
+    let id = TicketId("ticket-1".into());
+    for invalid in [" ", "a\nb", &"x".repeat(65)] {
+        assert!(matches!(
+            tags::remove(dir.path(), &id, invalid).await,
+            Err(TicketError::InvalidTag)
+        ));
+    }
+    assert!(matches!(
+        tags::remove(dir.path(), &TicketId("missing".into()), "tag").await,
+        Err(TicketError::NotFound)
+    ));
+    connection
+        .execute("INSERT INTO ticket_archives (ticket_id) VALUES ('ticket-1')", ())
+        .await
+        .unwrap();
+    assert!(matches!(
+        tags::remove(dir.path(), &id, "tag").await,
+        Err(TicketError::NotFound)
+    ));
+}
+
+#[test]
+fn remove_tag_request_round_trips() {
+    let payload = TicketRequestPayload::RemoveTicketTag {
+        ticket_id: TicketId("ticket-1".into()),
+        tag: "Pub".into(),
+    };
+    let json = serde_json::to_string(&payload).unwrap();
+    let decoded: TicketRequestPayload = serde_json::from_str(&json).unwrap();
+    assert!(
+        matches!(decoded, TicketRequestPayload::RemoveTicketTag { ticket_id, tag } if ticket_id.0 == "ticket-1" && tag == "Pub")
+    );
 }
 
 #[tokio::test]

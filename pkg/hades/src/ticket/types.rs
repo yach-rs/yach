@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::build_grants::BuildGrantDeny;
 use super::storage_error::TicketStorageError;
-use crate::documents::{StageWorkbook, UnresolvedSessionClass};
+use crate::documents::{DocumentsError, StageWorkbook, UnresolvedSessionClass};
 use crate::gate::GateError;
 use crate::gate::GatePolicySelection;
 use crate::labels::builds as labels;
@@ -409,6 +409,10 @@ pub(super) enum MergeBackCleanupStatus {
 #[serde(rename_all = "snake_case")]
 pub(super) enum MergeBackRefusal {
     CheckoutDirty,
+    DirectMergeUnsafe,
+    DirectMergeRefMoved,
+    DirectMergeStateUnknown,
+    ReleaseRefused,
     ResultMissing,
     ResultInvalid,
     StaleAttempt,
@@ -421,12 +425,22 @@ pub(super) enum MergeBackRefusal {
     FlowFailed,
     FlowAborted,
     Unknown,
+    ReleaseIdentityMismatch,
+    ReleaseIntentMissing,
+    ReleasePhaseTipMoved,
 }
 
 impl MergeBackRefusal {
     pub(super) fn key(self) -> &'static str {
         match self {
             Self::CheckoutDirty => "checkout_dirty",
+            Self::DirectMergeUnsafe => "direct_merge_unsafe",
+            Self::DirectMergeRefMoved => "direct_merge_ref_moved",
+            Self::DirectMergeStateUnknown => "direct_merge_state_unknown",
+            Self::ReleaseRefused => "release_refused",
+            Self::ReleaseIdentityMismatch => "release_identity_mismatch",
+            Self::ReleaseIntentMissing => "release_intent_missing",
+            Self::ReleasePhaseTipMoved => "release_phase_tip_moved",
             Self::ResultMissing => "result_missing",
             Self::ResultInvalid => "result_invalid",
             Self::StaleAttempt => "stale_attempt",
@@ -445,6 +459,13 @@ impl MergeBackRefusal {
     pub(super) fn from_db_str(value: &str) -> Self {
         match value {
             "checkout_dirty" => Self::CheckoutDirty,
+            "direct_merge_unsafe" => Self::DirectMergeUnsafe,
+            "direct_merge_ref_moved" => Self::DirectMergeRefMoved,
+            "direct_merge_state_unknown" => Self::DirectMergeStateUnknown,
+            "release_refused" => Self::ReleaseRefused,
+            "release_identity_mismatch" => Self::ReleaseIdentityMismatch,
+            "release_intent_missing" => Self::ReleaseIntentMissing,
+            "release_phase_tip_moved" => Self::ReleasePhaseTipMoved,
             "result_missing" => Self::ResultMissing,
             "result_invalid" => Self::ResultInvalid,
             "stale_attempt" => Self::StaleAttempt,
@@ -463,6 +484,13 @@ impl MergeBackRefusal {
     pub(super) fn display(self) -> &'static str {
         match self {
             Self::CheckoutDirty => ticket_labels::MERGE_BACK_CHECKOUT_DIRTY,
+            Self::DirectMergeUnsafe => ticket_labels::MERGE_BACK_CHECKOUT_DIRTY,
+            Self::DirectMergeRefMoved => ticket_labels::DESTINATION_MOVED,
+            Self::DirectMergeStateUnknown
+            | Self::ReleaseRefused
+            | Self::ReleaseIdentityMismatch
+            | Self::ReleaseIntentMissing
+            | Self::ReleasePhaseTipMoved => ticket_labels::UNKNOWN,
             Self::ResultMissing => ticket_labels::RESULT_MISSING,
             Self::ResultInvalid => ticket_labels::RESULT_INVALID,
             Self::StaleAttempt => ticket_labels::STALE_ATTEMPT,
@@ -1094,6 +1122,10 @@ pub enum TicketError {
         operation: String,
         cause: String,
     },
+    /// Reading the ticket workbook failed.
+    #[error("{}", ticket_labels::WORKBOOK_READ_FAILED)]
+    #[specta(skip)]
+    DocumentsRead(#[source] Box<DocumentsError>),
     #[error("A ticket requires at least one phase.")]
     StageRequired,
     #[error("Publication may appear only once, after all phases.")]
@@ -1279,9 +1311,11 @@ impl TicketError {
             Self::PublicationExecutionMismatch => "publication_execution_mismatch",
             Self::PublicationPreviousUnsettled => "publication_previous_unsettled",
             Self::Database(_) | Self::Query(_) => "database",
-            Self::DispatchContext(_) | Self::Auth(_) | Self::ChannelSend { .. } | Self::ChannelRecv { .. } => {
-                "infrastructure"
-            }
+            Self::DispatchContext(_)
+            | Self::Auth(_)
+            | Self::ChannelSend { .. }
+            | Self::ChannelRecv { .. }
+            | Self::DocumentsRead(_) => "infrastructure",
             Self::StageRequired => "stage_required",
             Self::PublicationPositionInvalid => "publication_position_invalid",
             Self::InstructionIneligible => "instruction_ineligible",

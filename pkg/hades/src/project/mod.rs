@@ -123,6 +123,10 @@ pub use messages::ReplaceMissingResearcherSessionInput;
 pub(crate) use messages::ResolveTicketCommitInput;
 pub use messages::StagePairingAdoptionInput;
 pub(crate) use messages::{AcknowledgeDelegatedTrialInput, ReadDelegatedTrialInput};
+pub(crate) use messages::{
+    ApplyDirectMergeInput, CleanupDirectMergeInput, DirectMergeLocation, DirectMergeRefusal, DirectMergeResult,
+    PrepareDirectMergeLocationInput, RollbackUnpinnedMergeLocationInput,
+};
 pub(crate) use messages::{ApplyTaskRevisionInput, RestoreTaskRevisionInput};
 pub use messages::{
     ApproveWorkspaceSetupCommandInput, ListWorkspaceSetupInput, WorkspaceSetupListedOutput,
@@ -173,6 +177,9 @@ pub use messages::{
     dispatch_list_project_instructions, dispatch_read_project_instruction,
 };
 pub(crate) use messages::{InterruptDelegatedStageInput, LandDelegatedStageInput};
+pub(crate) use messages::{
+    LandedReleaseRefusal, LandedReleaseStatus, ReadMergeBackEligibilityInput, ReleaseLandedExecutionInput,
+};
 pub use messages::{
     ListExecutionRecordsInput, OpenExecutionRecordInput, dispatch_list_execution_records,
     dispatch_open_execution_record,

@@ -1,5 +1,5 @@
 import { MobileTheme } from "../theme.slint";
-import { ChatPageRow, MobileRow, StateMark } from "types.slint";
+import { MobileRow, StateMark } from "types.slint";
 import { MobileButton } from "buttons.slint";
 import { StateDot } from "status.slint";
 import {
@@ -154,25 +154,6 @@ export component SharedRow inherits Rectangle {
                 button-height: root.action-height;
                 clicked => { root.action-clicked(); }
             }
-        }
-    }
-}
-
-export component DetailRow inherits VerticalLayout {
-    in property <ChatPageRow> data;
-    in property <bool> review;
-    private property <bool> expanded;
-    SharedRow {
-        item: { mark: root.data.mark, title: root.data.title, detail: root.data.detail, opens: root.data.workbook-files.length > 0 };
-        wrap-text: true;
-        show-outcome-icons: root.review;
-        ring-failure: root.review;
-        opened => { root.expanded = !root.expanded; }
-    }
-    if root.expanded: VerticalLayout {
-        for file in root.data.workbook-files: SharedRow {
-            item: file;
-            wrap-text: true;
         }
     }
 }

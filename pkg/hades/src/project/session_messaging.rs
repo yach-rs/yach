@@ -106,7 +106,7 @@ impl SessionMessaging {
         enqueue: &dyn SessionEnqueue,
     ) -> SessionMessageReply {
         let local = projection.issuer.clone();
-        let identity = match resolve_verified_identity(projection, &self.identity, true).await {
+        let identity = match resolve_verified_identity(projection, &self.identity).await {
             Ok(identity) => identity,
             Err(SessionBindingError::Resolver(_)) => return refused(SessionMessageRefusal::ResolverFailed),
             Err(_) => return refused(SessionMessageRefusal::SenderUnresolved),

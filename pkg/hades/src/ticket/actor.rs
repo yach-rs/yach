@@ -14,11 +14,15 @@ use tokio::task::{JoinError, JoinSet};
 use uuid::Uuid;
 
 use crate::app::ProfileRoots;
-use crate::documents::pin_ticket_bundle;
+use crate::documents::{
+    DocumentSummary, GetTicketBundleInput, ReadTicketDocumentVersionsInput, TicketBundle, dispatch_get_ticket_bundle,
+    dispatch_read_ticket_document_versions, pin_ticket_bundle,
+};
 use crate::gate::{GateError, GateSudoService};
-use crate::project::{GetProjectInput, ProjectError, ProjectSudoService, dispatch_get_project};
+use crate::project::{GetProjectInput, Project, ProjectError, ProjectSudoService, dispatch_get_project};
 use crate::tasks::attach_stage_tasks;
 use crate::utils::database::open_local_db;
+use crate::utils::response_template::{ResponseContext, expand};
 use crate::workshop::{
     GetJustDoItSetInput, JUST_DO_IT_SET, ListLinkedStageDefinitionsInput, dispatch_get_just_do_it_set,
     dispatch_list_linked_stage_definitions,
@@ -134,6 +138,7 @@ const STAGE_BY_CHILD: &str = include_str!("queries/stage_by_child.sql");
 const PUBLICATION_LAUNCH_BY_FLOW: &str = include_str!("queries/publication_launch_by_flow.sql");
 const HUMAN_REVIEW_OWNER: &str = include_str!("queries/human_review_owner.sql");
 const CURRENT_GATE_TARGET: &str = include_str!("queries/current_gate_target.sql");
+const LANDING_ASSOCIATION: &str = include_str!("queries/landing_capture_by_flow.sql");
 
 pub(super) struct Actor {
     pub(super) config_dir: PathBuf,
@@ -244,9 +249,14 @@ impl Actor {
                     self.start_value_write(request, &mut work.operations);
                     return;
                 }
-                TicketRequestPayload::AddTicketTag { ticket_id, .. } => {
+                TicketRequestPayload::AddTicketTag { ticket_id, .. }
+                | TicketRequestPayload::RemoveTicketTag { ticket_id, .. } => {
                     work.track_ticket(ticket_id.clone());
                     self.start_tag_write(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::ReadWorkbookMessage { .. } => {
+                    self.start_workbook_message(request, &mut work.operations);
                     return;
                 }
                 TicketRequestPayload::RetryReview { ticket_id, .. } => {
@@ -395,6 +405,7 @@ impl Actor {
                 TicketRequestPayload::CaptureLanding { flow_id, execution_id } => Ok(TicketResponse::LandingCaptured {
                     capture: capture::landing_capture(&self.config_dir, flow_id, execution_id).await?,
                 }),
+                TicketRequestPayload::ReadWorkbookMessage { .. } => unreachable!(),
                 TicketRequestPayload::ReadPublicationContext { flow_id, execution_id } => {
                     Ok(TicketResponse::PublicationContextRead {
                         context: self.read_publication_context(flow_id, execution_id).await?,
@@ -485,7 +496,9 @@ impl Actor {
                 TicketRequestPayload::AwaitBuildResult { .. } => Err(TicketError::BuildAttributionDenied),
                 TicketRequestPayload::AttributedAwaitBuildResult { .. } => unreachable!(),
                 TicketRequestPayload::AttributedMyWork { .. } => unreachable!(),
-                TicketRequestPayload::UpsertTicketValue { .. } | TicketRequestPayload::AddTicketTag { .. } => {
+                TicketRequestPayload::UpsertTicketValue { .. }
+                | TicketRequestPayload::AddTicketTag { .. }
+                | TicketRequestPayload::RemoveTicketTag { .. } => {
                     unreachable!()
                 }
                 TicketRequestPayload::RetryReview { .. } => unreachable!(),
@@ -1345,14 +1358,124 @@ impl Actor {
         });
     }
 
+    fn start_workbook_message(&self, request: TicketRequest, operations: &mut JoinSet<OperationCompletion>) {
+        let config_dir = self.config_dir.clone();
+        let context = self.bus_context.clone();
+        let ready_sessions = self.ready_sessions.clone();
+        operations.spawn(async move {
+            let TicketRequestPayload::ReadWorkbookMessage { flow_id, execution_id } = request.payload else {
+                unreachable!();
+            };
+            let result = Self::workbook_message(&config_dir, &context, &ready_sessions, flow_id, execution_id)
+                .await
+                .map(|message| TicketResponse::WorkbookMessageRead { message });
+            let _ = request.reply_to.send(result);
+            OperationCompletion::Complete
+        });
+    }
+
+    async fn workbook_message(
+        config_dir: &Path,
+        context: &BusRpcContext,
+        ready_sessions: &HashSet<DiscussSessionId>,
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+    ) -> Result<Option<String>, TicketError> {
+        let database = open_local_db(config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut rows = connection
+            .query(LANDING_ASSOCIATION, (flow_id.to_string(), execution_id.to_string()))
+            .await?;
+        let Some(row) = rows.next().await? else { return Ok(None) };
+        let ticket_id = TicketId(row.get(0)?);
+        let project_id: String = row.get(1)?;
+        let stage_number = u32::try_from(row.get::<i64>(2)?).map_err(|_| TicketError::LaunchAmbiguous)?;
+        if rows.next().await?.is_some() {
+            return Err(TicketError::LaunchAmbiguous);
+        }
+        drop(rows);
+        let ticket = shape::read_ticket(config_dir, &ticket_id, ready_sessions).await?;
+        if ticket.project_id.0 != project_id
+            || !ticket.entries.iter().any(|entry| {
+                entry.stage_number == stage_number
+                    && entry.child_flow_id == Some(flow_id)
+                    && entry.execution_id.is_none_or(|id| id == execution_id)
+            })
+        {
+            return Err(TicketError::LaunchAmbiguous);
+        }
+        let bundle = dispatch_get_ticket_bundle(
+            context,
+            GetTicketBundleInput {
+                ticket_id: ticket_id.clone(),
+            },
+        )
+        .await
+        .map_err(Self::documents_read_error)?
+        .bundle;
+        let Some(document) = Self::latest_workbook_document(&bundle) else {
+            return Ok(None);
+        };
+        let text = dispatch_read_ticket_document_versions(
+            context,
+            ReadTicketDocumentVersionsInput {
+                ticket_id,
+                document_id: document.document_id,
+                version: document.current_version,
+                compare_with: None,
+            },
+        )
+        .await
+        .map_err(Self::documents_read_error)?
+        .version
+        .content;
+        let project = dispatch_get_project(context, GetProjectInput { project_id })
+            .await
+            .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+            .project;
+        Ok(Self::render_workbook_message(&text, &ticket, &project))
+    }
+
+    fn documents_read_error(error: crate::documents::DocumentsError) -> TicketError {
+        TicketError::DocumentsRead(Box::new(error))
+    }
+
+    fn latest_workbook_document(bundle: &TicketBundle) -> Option<&DocumentSummary> {
+        bundle
+            .slots
+            .iter()
+            .find(|entry| entry.slot.marked)?
+            .documents
+            .iter()
+            .max_by_key(|document| (document.updated_at, document.document_id.0))
+    }
+
+    fn render_workbook_message(text: &str, ticket: &Ticket, project: &Project) -> Option<String> {
+        let rendered = expand(
+            text,
+            &ResponseContext {
+                ticket: Some(ticket),
+                project: Some(project),
+            },
+        );
+        (!rendered.trim().is_empty()).then_some(rendered)
+    }
+
     fn start_tag_write(&self, request: TicketRequest, operations: &mut JoinSet<OperationCompletion>) {
         let config_dir = self.config_dir.clone();
         let broadcasts = self.broadcasts.clone();
         operations.spawn(async move {
-            let TicketRequestPayload::AddTicketTag { ticket_id, tag } = request.payload else {
-                unreachable!()
+            let (ticket_id, result, response) = match request.payload {
+                TicketRequestPayload::AddTicketTag { ticket_id, tag } => {
+                    let result = super::tags::add(&config_dir, &ticket_id, &tag).await;
+                    (ticket_id, result, TicketResponse::TicketTagAdded)
+                }
+                TicketRequestPayload::RemoveTicketTag { ticket_id, tag } => {
+                    let result = super::tags::remove(&config_dir, &ticket_id, &tag).await;
+                    (ticket_id, result, TicketResponse::TicketTagRemoved)
+                }
+                _ => unreachable!(),
             };
-            let result = super::tags::add(&config_dir, &ticket_id, &tag).await;
             if matches!(result, Ok(true)) {
                 let _ = broadcasts
                     .send(TicketBroadcast::TicketChanged {
@@ -1360,9 +1483,7 @@ impl Actor {
                     })
                     .await;
             }
-            let _ = request
-                .reply_to
-                .send(result.map(|_| TicketResponse::TicketTagAdded));
+            let _ = request.reply_to.send(result.map(|_| response));
             OperationCompletion::Ticket(ticket_id)
         });
     }

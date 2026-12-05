@@ -37,7 +37,6 @@ export struct ChatMarkdownBlock {
 
 export struct ChatActivityMember {
     thought: string,
-    thought-preview: string,
     tool: ChatToolLine,
     is-thought: bool,
     delegation: bool,
@@ -84,35 +83,6 @@ component ActivityDetails inherits UButton {
     horizontal-stretch: 0;
 }
 
-component ActivityRowHeader inherits HorizontalLayout {
-    in property <string> summary;
-    in property <StateMark> mark: StateMark.none;
-    callback details();
-    height: 36px;
-    spacing: 6px;
-
-    UText {
-        text: root.summary;
-        min-width: 0px;
-        horizontal-stretch: 1;
-        wrap: no-wrap;
-        overflow: elide;
-        vertical-alignment: center;
-        font-family: MobileTheme.default-code;
-        font-size: 12px;
-    }
-    if root.mark != StateMark.none: Rectangle {
-        width: 10px;
-        StateDot {
-            y: (parent.height - self.height) / 2;
-            mark: root.mark;
-        }
-    }
-    ActivityDetails {
-        clicked => { root.details(); }
-    }
-}
-
 component ActivityGroup inherits Rectangle {
     in-out property <ChatSegment> segment;
     in property <ChatDisplayPreference> thinking-preference;
@@ -140,20 +110,15 @@ component ActivityGroup inherits Rectangle {
                 clicked => { root.segment.peek[0] = root.expanded ? 2 : 1; }
             }
         }
-        for member in (root.expanded || root.segment.standalone ? root.segment.members : []): VerticalLayout {
-            if member.is-thought && root.expanded && root.visible-member(root.thinking-preference): thought-card := UCard {
-                private property <bool> show-thought;
+        for member in root.segment.members: VerticalLayout {
+            if member.is-thought && root.expanded && root.visible-member(root.thinking-preference): UCard {
                 border-width: 1px;
                 border-color: MobileTheme.edge;
 
                 VerticalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    ActivityRowHeader {
-                        summary: member.thought-preview;
-                        details => { thought-card.show-thought = !thought-card.show-thought; }
-                    }
-                    if thought-card.show-thought: UText {
+                    padding: 8px;
+
+                    UText {
                         text: member.thought;
                         wrap: word-wrap;
                         font-family: MobileTheme.default-code;
@@ -166,24 +131,29 @@ component ActivityGroup inherits Rectangle {
                 border-color: MobileTheme.edge;
 
                 VerticalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
+                    padding: 8px;
                     spacing: 6px;
 
-                    ActivityRowHeader {
-                        summary: member.tool.location == "" ? member.tool.title : member.tool.title + " · " + member.tool.location;
-                        mark: member.tool.mark;
-                        details => { root.open-tool = root.open-tool == member.tool.id ? "" : member.tool.id; }
+                    HorizontalLayout {
+                        spacing: 6px;
+
+                        UText {
+                            text: member.tool.title;
+                            font-family: MobileTheme.default-code;
+                            font-size: 12px;
+                            horizontal-stretch: 1;
+                        }
+
+                        if member.tool.mark != StateMark.none: StateDot {
+                            mark: member.tool.mark;
+                        }
+                        if member.tool.input != "" || member.tool.output != "" || member.tool.location != "" || member.tool.content != "": ActivityDetails {
+                            clicked => { root.open-tool = root.open-tool == member.tool.id ? "" : member.tool.id; }
+                        }
                     }
 
                     if root.open-tool == member.tool.id: VerticalLayout {
                         spacing: 6px;
-                        UText {
-                            text: member.tool.title;
-                            wrap: word-wrap;
-                            font-family: MobileTheme.default-code;
-                            font-size: 12px;
-                        }
                         for section in [
                             { title: MobileLabels.chat-tool-input, body: member.tool.input },
                             { title: MobileLabels.chat-tool-output, body: member.tool.output },

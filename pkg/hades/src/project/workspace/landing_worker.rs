@@ -4,13 +4,14 @@ use std::time::Instant;
 
 use aves::bus::BusRpcContext;
 use aves::flow::{
-    FlowId, ListFlowTriggersInput, UpdateFlowTriggerInput, dispatch_list_flow_triggers, dispatch_update_flow_trigger,
+    FlowExecutionId, FlowId, ListFlowTriggersInput, UpdateFlowTriggerInput, dispatch_list_flow_triggers,
+    dispatch_update_flow_trigger,
 };
 use tokio::sync::mpsc;
 
 use super::hook::YachWorkspaceHook;
 use super::hook_landing::ExecutionLandingRequest;
-use super::task_capture::{CaptureItem, process_capture};
+use super::task_capture::{CaptureItem, CaptureOutcome, process_capture};
 use crate::project::delegation::launch::publish_terminal_result;
 use crate::project::delegation::{authorized_controllers, terminal_pending};
 
@@ -18,6 +19,12 @@ use crate::project::delegation::{authorized_controllers, terminal_pending};
 pub(crate) enum LandingWork {
     Capture(CaptureItem),
     Landing(ExecutionLandingRequest),
+    Release {
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+        reply:
+            tokio::sync::oneshot::Sender<Result<crate::project::messages::LandedReleaseStatus, super::WorkspaceError>>,
+    },
     Publication(uuid::Uuid),
 }
 
@@ -106,9 +113,14 @@ pub(crate) async fn run_landing_worker_with_results(
                 let Some(request) = request else { break };
                 let request = match request {
                     LandingWork::Landing(request) => request,
+                    LandingWork::Release { flow_id, execution_id, reply } => {
+                        let _ = reply.send(hook.release_landed_for_ticket(flow_id, execution_id).await);
+                        continue;
+                    }
                     LandingWork::Capture(item) => {
-                        if let Err(error) = process_capture(&config_dir, hook.settings(), item).await {
-                            tracing::debug!(%error, "task capture skipped");
+                        match process_capture(&config_dir, hook.settings(), item).await {
+                            Ok(CaptureOutcome::NoCapture | CaptureOutcome::Captured(_)) => {}
+                            Err(error) => tracing::debug!(%error, "task capture skipped"),
                         }
                         continue;
                     }

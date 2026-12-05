@@ -408,6 +408,20 @@ impl Actor {
                 self.commit_back_stage(project_id, ticket_id, stage_number, flow_id, execution_id)
                     .await
             }
+            ProjectRequestPayload::ReadMergeBackEligibility {
+                ticket_id,
+                stage_number,
+            } => {
+                self.read_merge_back_eligibility(ticket_id, stage_number)
+                    .await
+            }
+            ProjectRequestPayload::ReleaseLandedExecution { .. } => {
+                Err(WorkspaceError::LandingHandoffUnavailable.into())
+            }
+            ProjectRequestPayload::PrepareDirectMergeLocation { .. }
+            | ProjectRequestPayload::ApplyDirectMerge { .. }
+            | ProjectRequestPayload::RollbackUnpinnedMergeLocation { .. }
+            | ProjectRequestPayload::CleanupDirectMerge { .. } => Err(WorkspaceError::LandingHandoffUnavailable.into()),
             ProjectRequestPayload::PrepareMergeBackWorktree { .. }
             | ProjectRequestPayload::WriteMergeBackResult { .. }
             | ProjectRequestPayload::VerifyMergeBackResult { .. }

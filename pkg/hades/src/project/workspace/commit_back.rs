@@ -112,7 +112,7 @@ impl WorkspaceService {
     }
 }
 
-fn validate_commit_back_ref(name: &str) -> Result<RefNameBuf, WorkspaceError> {
+pub(super) fn validate_commit_back_ref(name: &str) -> Result<RefNameBuf, WorkspaceError> {
     let valid = name.starts_with("yach/")
         && !name.ends_with('/')
         && !name.contains("//")
@@ -131,64 +131,6 @@ fn validate_commit_back_ref(name: &str) -> Result<RefNameBuf, WorkspaceError> {
     } else {
         Err(WorkspaceError::CommitBackRefInvalid)
     }
-}
-
-/// Retains one execution's capture chain without changing any existing ref.
-pub(super) async fn retain_task_history(
-    settings: &UserSettings,
-    project: &Path,
-    ticket: &str,
-    stage: u32,
-    execution: FlowExecutionId,
-    head: &str,
-) -> Result<(), WorkspaceError> {
-    let name = [
-        "yach/task-history/",
-        ticket,
-        "/",
-        &stage.to_string(),
-        "/",
-        &execution.to_string(),
-    ]
-    .concat();
-    let local_ref = validate_commit_back_ref(&name)?;
-    let project = project.to_path_buf();
-    let head = head.to_owned();
-    let settings = settings.clone();
-    tokio::task::spawn_blocking(move || {
-        let mut repo = gix::open(&project).map_err(commit_back_error)?;
-        {
-            let mut config = repo.config_snapshot_mut();
-            config
-                .set_value(&Committer::NAME, settings.user_name())
-                .map_err(commit_back_error)?;
-            config
-                .set_value(&Committer::EMAIL, settings.user_email())
-                .map_err(commit_back_error)?;
-            config.commit().map_err(commit_back_error)?;
-        }
-        let commit = ObjectId::from_hex(head.as_bytes()).map_err(commit_back_error)?;
-        repo.find_commit(commit).map_err(commit_back_error)?;
-        let name = ["refs/heads/", local_ref.as_str()].concat();
-        match repo.reference(
-            name.as_str(),
-            commit,
-            PreviousValue::MustNotExist,
-            "retain task history",
-        ) {
-            Ok(_) => Ok(()),
-            Err(error) => match repo
-                .try_find_reference(name.as_str())
-                .map_err(commit_back_error)?
-            {
-                Some(reference) if reference.try_id().is_some_and(|id| id.detach() == commit) => Ok(()),
-                Some(_) => Err(WorkspaceError::CommitBackRefOccupied),
-                None => Err(commit_back_error(error)),
-            },
-        }
-    })
-    .await
-    .map_err(WorkspaceError::JobRecordWorker)?
 }
 
 async fn publish_staged_ref(
@@ -343,7 +285,9 @@ async fn load_jobs(
                 execution_id: execution_text,
             });
         }
-        let JjLanding { change_id, commit_id } = load_landing(&archive.join("landing.json"))?;
+        let JjLanding::Jj { change_id, commit_id } = load_landing(&archive.join("landing.json"))? else {
+            return Err(WorkspaceError::CommitBackIdentityMismatch);
+        };
         if commit_id.hex() != record_column(&batch, "work_state_id")?
             || change_id.hex() != record_column(&batch, "work_logical_id")?
             || execution_text != record_column(&batch, "work_physical_id")?

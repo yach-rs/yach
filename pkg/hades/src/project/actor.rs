@@ -232,7 +232,11 @@ impl Actor {
             ProjectRequestPayload::PrepareMergeBackWorktree { project_id, .. }
             | ProjectRequestPayload::WriteMergeBackResult { project_id, .. }
             | ProjectRequestPayload::VerifyMergeBackResult { project_id, .. }
-            | ProjectRequestPayload::CleanupMergeBack { project_id, .. } => Some(project_id.clone()),
+            | ProjectRequestPayload::CleanupMergeBack { project_id, .. }
+            | ProjectRequestPayload::PrepareDirectMergeLocation { project_id, .. }
+            | ProjectRequestPayload::ApplyDirectMerge { project_id, .. }
+            | ProjectRequestPayload::RollbackUnpinnedMergeLocation { project_id, .. }
+            | ProjectRequestPayload::CleanupDirectMerge { project_id, .. } => Some(project_id.clone()),
             _ => None,
         };
         if let Some(project_id) = merge_project {
@@ -241,13 +245,30 @@ impl Actor {
                     .load_project(&project_id)
                     .await?
                     .ok_or(ProjectError::NotFound)?;
-                Ok::<_, ProjectError>(project.local_root()?.to_path_buf())
+                let parent = if matches!(
+                    &request.payload,
+                    ProjectRequestPayload::PrepareDirectMergeLocation { .. }
+                        | ProjectRequestPayload::ApplyDirectMerge { .. }
+                        | ProjectRequestPayload::RollbackUnpinnedMergeLocation { .. }
+                        | ProjectRequestPayload::CleanupDirectMerge { .. }
+                        | ProjectRequestPayload::PrepareMergeBackWorktree { location: Some(_), .. }
+                ) {
+                    Some(
+                        self.workspace_hook
+                            .as_ref()
+                            .ok_or(WorkspaceError::LandingHandoffUnavailable)?
+                            .managed_parent()?,
+                    )
+                } else {
+                    None
+                };
+                Ok::<_, ProjectError>((project.local_root()?.to_path_buf(), parent))
             }
             .await;
             match prepared {
-                Ok(root) => {
+                Ok((root, parent)) => {
                     reads.spawn(async move {
-                        let result = super::workspace_ops::run_merge_back(root, request.payload).await;
+                        let result = super::workspace_ops::run_merge_back(root, parent, request.payload).await;
                         let _ = request.reply_to.send(result);
                     });
                 }
@@ -255,6 +276,30 @@ impl Actor {
                     let _ = request.reply_to.send(Err(error));
                 }
             }
+            return;
+        }
+        if let ProjectRequestPayload::ReleaseLandedExecution { flow_id, execution_id } = &request.payload {
+            let (flow_id, execution_id) = (*flow_id, *execution_id);
+            let sender = self.landing.clone();
+            reads.spawn(async move {
+                let result = async {
+                    let sender = sender.ok_or(WorkspaceError::LandingHandoffUnavailable)?;
+                    let (reply, response) = oneshot::channel();
+                    sender
+                        .send(LandingWork::Release {
+                            flow_id,
+                            execution_id,
+                            reply,
+                        })
+                        .map_err(|_| WorkspaceError::LandingHandoffUnavailable)?;
+                    let status = response
+                        .await
+                        .map_err(|_| WorkspaceError::LandingHandoffUnavailable)??;
+                    Ok(ProjectResponse::LandedExecutionReleased { status })
+                }
+                .await;
+                let _ = request.reply_to.send(result);
+            });
             return;
         }
         if let ProjectRequestPayload::EnsureSonyaScopeSession {

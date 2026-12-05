@@ -8,7 +8,8 @@ use aves::utils::database::connect_database;
 use corv::{DiscussError, RemoveSessionInput, dispatch_remove_session};
 
 use crate::project::{
-    CleanupMergeBackInput, ProjectError, ProjectSudoService, VerifyMergeBackResultInput, WorkspaceError,
+    CleanupDirectMergeInput, CleanupMergeBackInput, ProjectError, ProjectSudoService, ReadMergeBackEligibilityInput,
+    VerifyMergeBackResultInput, WorkspaceError,
 };
 use crate::utils::database::open_local_db;
 
@@ -240,19 +241,47 @@ pub(super) async fn cleanup_attempt(
     record: &super::types::MergeBackRecord,
     phase_ref_oid: Option<String>,
 ) -> Result<(), TicketError> {
-    let cleanup = project
-        .cleanup_merge_back(CleanupMergeBackInput {
-            project_id: ticket.project_id.0.clone(),
-            ticket_id: record.ticket_id.0.clone(),
+    let eligible = project
+        .read_merge_back_eligibility(ReadMergeBackEligibilityInput {
+            ticket_id: record.ticket_id.clone(),
             stage_number: record.stage_number,
-            attempt_id: record.attempt_id,
-            worktree_id: record.worktree_id.ok_or(TicketError::LaunchAmbiguous)?,
-            managed_parent: record.managed_parent.clone(),
-            recorded_phase_ref_oid: phase_ref_oid,
         })
         .await
-        .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?;
-    if cleanup.phase_ref_moved {
+        .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+        .eligible;
+    if eligible && record.worktree_path.is_none() {
+        return Ok(());
+    }
+    let phase_ref_moved = if eligible {
+        project
+            .cleanup_direct_merge(CleanupDirectMergeInput {
+                project_id: ticket.project_id.0.clone(),
+                ticket_id: record.ticket_id.0.clone(),
+                stage_number: record.stage_number,
+                attempt_id: record.attempt_id,
+                worktree_id: record.worktree_id.ok_or(TicketError::LaunchAmbiguous)?,
+                managed_parent: record.managed_parent.clone(),
+                recorded_phase_ref_oid: phase_ref_oid,
+            })
+            .await
+            .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+            .phase_ref_moved
+    } else {
+        project
+            .cleanup_merge_back(CleanupMergeBackInput {
+                project_id: ticket.project_id.0.clone(),
+                ticket_id: record.ticket_id.0.clone(),
+                stage_number: record.stage_number,
+                attempt_id: record.attempt_id,
+                worktree_id: record.worktree_id.ok_or(TicketError::LaunchAmbiguous)?,
+                managed_parent: record.managed_parent.clone(),
+                recorded_phase_ref_oid: phase_ref_oid,
+            })
+            .await
+            .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+            .phase_ref_moved
+    };
+    if phase_ref_moved {
         tracing::warn!(ticket_id = %record.ticket_id.0, stage_number = record.stage_number, "Merge-back phase ref moved before cleanup");
     }
     Ok(())

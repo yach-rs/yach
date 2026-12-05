@@ -131,44 +131,14 @@ pub(crate) struct ToolCall {
 }
 
 impl ToolCall {
-    /// Native delegation messages reuse the activity row but aren't tool calls.
-    pub(super) fn is_session_delegation(&self) -> bool {
-        self.id.as_deref().is_some_and(|id| id.starts_with("session-message:"))
-    }
-
     /// Whether this tool call launched the subagent in `record`: the provider keys the record by this
     /// call's ID, or the call reports the record's child session.
     pub(crate) fn launched(&self, record: &corv::DiscussSubagentRecord) -> bool {
         self.id.as_deref() == Some(record.capture_id.as_str())
-            || self.reported_delegation() == Some(record.capture_id.as_str())
-            || self.input.as_ref().is_some_and(|input| {
-                let id = Some(record.capture_id.as_str());
-                (input.0.get("activityKind").and_then(Value::as_str) == Some("started")
-                    && input.0.get("agentThreadId").and_then(Value::as_str) == id)
-                    || (self.title.as_deref() == Some("spawnAgent")
-                        && input.0.get("receiverThreadIds").and_then(Value::as_array).is_some_and(|threads| {
-                            threads.iter().any(|thread| thread.as_str() == id)
-                        }))
-            })
             || record
                 .child_session_id
                 .as_deref()
                 .is_some_and(|child| self.reported_session() == Some(child))
-    }
-
-    fn reported_delegation(&self) -> Option<&str> {
-        let output = &self.output.as_ref()?.0;
-        match output.get("type")?.as_str()? {
-            "SubagentCompleted" => output.get("subagent_id")?.as_str(),
-            "Text" => {
-                let mut lines = output.get("text")?.as_str()?.lines();
-                if lines.next()? != "Subagent started in background." {
-                    return None;
-                }
-                lines.next()?.strip_prefix("subagent_id: ")
-            }
-            _ => None,
-        }
     }
 
     /// A string field of the call's input, such as the delegated `agent` or its `description`.
@@ -439,10 +409,6 @@ pub(crate) fn decode_event(event: &DiscussStreamEvent) -> Option<DispatchProject
         AcpAgentMessagePayload::StopReason { stop_reason, .. } => {
             DispatchProjection::StopReason(serde_json::to_value(stop_reason).ok()?.as_str()?.to_owned())
         }
-        AcpAgentMessagePayload::Dispatch {
-            dispatch: AcpDispatchPayload::Notification { method, .. },
-            ..
-        } if GROK_INFORMATIONAL_NOTIFICATIONS.contains(&method.as_str()) => return None,
         AcpAgentMessagePayload::Dispatch { dispatch, .. } => decode_dispatch(dispatch),
     })
 }
@@ -462,17 +428,7 @@ fn decode_dispatch(dispatch: &AcpDispatchPayload) -> DispatchProjection {
 }
 
 /// Provider notifications that report subagents outside `session/update` (OpenCode, Grok Build).
-const SUBAGENT_METHODS: [&str; 3] = ["opencode/session/child_update", "x.ai/session_notification", "x.ai/session/update"];
-
-// Grok telemetry isn't a transcript problem or a source of turn/queue state.
-const GROK_INFORMATIONAL_NOTIFICATIONS: &[&str] = &[
-    "_x.ai/session/setup",
-    "_x.ai/mcp/init_progress",
-    "_x.ai/mcp/server_status",
-    "_x.ai/mcp_initialized",
-    "_x.ai/queue/changed",
-    "_x.ai/session/prompt_complete",
-];
+const SUBAGENT_METHODS: [&str; 2] = ["opencode/session/child_update", "x.ai/session_notification"];
 const KNOWN_SESSION_UPDATES: &[&str] = &[
     "user_message_chunk",
     "agent_message_chunk",
@@ -591,15 +547,9 @@ fn decode_method(method: &str, params: &Value) -> DispatchProjection {
                         used: usage.used,
                         size: usage.size,
                     }),
-                    SessionUpdate::SessionMessage(_) => params
-                        .get("sessionId")
-                        .and_then(Value::as_str)
-                        .zip(params.get("update"))
-                        .and_then(|(session, update)| session_delegation(session, update))
-                        .unwrap_or(DispatchProjection::SubagentActivity),
-                    SessionUpdate::SubagentUpdate(_) | SessionUpdate::SessionMessageChunk(_) => {
-                        DispatchProjection::SubagentActivity
-                    }
+                    SessionUpdate::SubagentUpdate(_)
+                    | SessionUpdate::SessionMessage(_)
+                    | SessionUpdate::SessionMessageChunk(_) => DispatchProjection::SubagentActivity,
                     _ => DispatchProjection::Unknown {
                         method: params
                             .get("update")
@@ -667,39 +617,6 @@ fn config_option(option: SessionConfigOption) -> Option<ConfigOption> {
                 label: value.name,
             })
             .collect(),
-    })
-}
-
-/// Give an outbound delegation the same transcript entry point as a tool-based spawn.
-fn session_delegation(session: &str, update: &Value) -> Option<DispatchProjection> {
-    if update.get("senderSessionId")?.as_str()? != session {
-        return None;
-    }
-    let child = update.get("recipientSessionId")?.as_str()?;
-    if child.is_empty() || child == session {
-        return None;
-    }
-    let id = update.get("messageId")?.as_str()?;
-    let description = update.get("content").and_then(Value::as_array).and_then(|blocks| {
-        blocks
-            .iter()
-            .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
-            .find_map(|block| block.get("text").and_then(Value::as_str))
-    });
-    Some(DispatchProjection::Parts {
-        speaker: Speaker::Assistant,
-        parts: vec![MessagePart::ToolCall(Box::new(ToolCall {
-            id: Some(["session-message", id].join(":")),
-            title: Some(labels::SUBAGENT_DELEGATION.to_owned()),
-            kind: None,
-            status: None,
-            locations: Vec::new(),
-            input: description.map(|text| StructuredPayload::new(serde_json::json!({"description": text}))),
-            output: Some(StructuredPayload::new(serde_json::json!({"sessionId": child}))),
-            content: Vec::new(),
-            locations_present: false,
-            content_present: false,
-        }))],
     })
 }
 
@@ -2741,49 +2658,6 @@ mod tests {
             decode_event(&malformed),
             Some(DispatchProjection::Malformed { .. })
         ));
-    }
-
-    #[test]
-    fn grok_telemetry_is_ignored_without_hiding_unrecognized_notifications() {
-        let session = DiscussSessionId::new();
-        for method in super::GROK_INFORMATIONAL_NOTIFICATIONS {
-            let notification = event_with_params(session, method, serde_json::json!({}));
-            assert!(decode_event(&notification).is_none());
-        }
-        let unrecognized = event_with_params(session, "_x.ai/future_update", serde_json::json!({}));
-        assert!(matches!(decode_event(&unrecognized), Some(DispatchProjection::Unknown { .. })));
-    }
-
-    #[test]
-    fn native_outgoing_delegation_has_a_child_link_without_a_spawn_tool() {
-        let session = DiscussSessionId::new();
-        let outgoing = event(
-            session,
-            "session/update",
-            serde_json::json!({
-                "sessionUpdate": "session_message", "messageId": "delegate:to:worker",
-                "senderSessionId": "provider-session", "recipientSessionId": "child-thread",
-                "content": [{"type": "text", "text": "Check the tests"}]
-            }),
-        );
-        let Some(DispatchProjection::Parts { parts, .. }) = decode_event(&outgoing) else {
-            panic!("expected a transcript entry for the outgoing delegation");
-        };
-        let [MessagePart::ToolCall(delegation)] = parts.as_slice() else {
-            panic!("expected one delegation row");
-        };
-        assert_eq!(delegation.reported_session(), Some("child-thread"));
-        assert_eq!(delegation.input_text(&["description"]), Some("Check the tests"));
-
-        let incoming = event(
-            session,
-            "session/update",
-            serde_json::json!({
-                "sessionUpdate": "session_message", "messageId": "reply",
-                "senderSessionId": "child-thread", "recipientSessionId": "provider-session"
-            }),
-        );
-        assert!(matches!(decode_event(&incoming), Some(DispatchProjection::SubagentActivity)));
     }
 
     #[test]

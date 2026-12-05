@@ -292,14 +292,7 @@ impl Ticket {
         });
         model.status = crate::LoadStatus::Populated;
         if let Some(store) = store {
-            model.detail = page_detail(
-                app,
-                &self.detail,
-                open.detail.as_ref(),
-                store,
-                &open.ticket,
-                &open.project,
-            );
+            model.detail = page_detail(app, &self.detail, open.detail.as_ref(), store, &open.ticket);
         }
         if open.setup {
             let question = store::workspace_setup(&open.project);
@@ -320,6 +313,7 @@ impl Ticket {
         }
         model.project = view.project_name.clone().into();
         model.title = ticket.title.clone().into();
+        model.tags = ticket.tags.join(" · ").into();
         model.current_index = items
             .iter()
             .position(|item| item.selected)

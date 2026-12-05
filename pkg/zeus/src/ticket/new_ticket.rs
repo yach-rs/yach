@@ -6,11 +6,12 @@ use gpui::{
     Window, div, prelude::*, px,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, button::ButtonVariants as _,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
+    button::ButtonVariants as _,
+    input::{Textarea, TextareaState},
 };
 
 use crate::application::shell::services::stored_linked_sets;
-use hades::project::{ProjectDirtyCount, ReadProjectDirtyCountInput, dispatch_read_project_dirty_count};
 use hades::ticket::{
     CreateTicketInput, LaunchCurrentStageInput, ProjectId, SequenceDefinition, TicketId, dispatch_create_ticket,
     dispatch_launch_current_stage,
@@ -43,12 +44,11 @@ pub(crate) struct NewTicket {
     project_id: ProjectId,
     domains: DomainServices,
     title: Entity<InputState>,
+    instruction: Entity<TextareaState>,
     /// The project's linked phase sets, without Just do it, which has its own button.
     flows: Flows,
     /// The chosen set's work item; the only set is chosen without asking.
     selected: Option<String>,
-    /// Uncommitted changes in the project folder, which the ticket's phases will not see.
-    dirty: Option<ProjectDirtyCount>,
     busy: bool,
     error: Option<String>,
     _title_input: Subscription,
@@ -102,19 +102,26 @@ pub(crate) fn open(project_id: ProjectId, domains: DomainServices, window: &mut 
 impl NewTicket {
     fn new(project_id: ProjectId, domains: DomainServices, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let title = cx.new(|cx| InputState::new(window, cx).placeholder(labels::NEW_TICKET_TITLE_HINT));
-        let title_input = cx.subscribe(&title, |dialog: &mut Self, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
+        let instruction = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .rows(4)
+                .submit_on_enter(false)
+        });
+        let title_input = cx.subscribe(&title, |dialog: &mut Self, _, event: &InputEvent, cx| match event {
+            InputEvent::Change => {
                 dialog.error = None;
                 cx.notify();
             }
+            InputEvent::PressEnter { .. } => dialog.create(cx),
+            _ => {}
         });
         let mut dialog = Self {
             project_id,
             domains,
             title,
+            instruction,
             flows: Flows::Loading,
             selected: None,
-            dirty: None,
             busy: false,
             error: None,
             _title_input: title_input,
@@ -125,33 +132,25 @@ impl NewTicket {
 
     fn load(&mut self, cx: &mut Context<Self>) {
         self.flows = Flows::Loading;
-        let requests = self.domains.requests.clone();
         let store = self.domains.store.clone();
         let project_id = self.project_id.0.clone();
         let task = self.domains.runtime.spawn(async move {
-            let flows = stored_linked_sets(&store, &project_id).await.map(|sets| {
+            stored_linked_sets(&store, &project_id).await.map(|sets| {
                 sets.into_iter()
                     .filter(|set| set.work_item_id != JUST_DO_IT_SET.to_string())
                     .collect::<Vec<_>>()
-            });
-            // A fresh read: uncommitted changes live on disk and are never announced.
-            let dirty = dispatch_read_project_dirty_count(&requests, ReadProjectDirtyCountInput { project_id })
-                .await
-                .ok()
-                .map(|output| output.count);
-            (flows, dirty)
+            })
         });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |dialog, cx| {
                 match result {
-                    Ok((flows, dirty)) => {
+                    Ok(flows) => {
                         // With one set there is nothing to choose.
                         if let Ok([only]) = flows.as_deref() {
                             dialog.selected = Some(only.work_item_id.clone());
                         }
                         dialog.flows = flows.map_or(Flows::Failed, Flows::Ready);
-                        dialog.dirty = dirty;
                     }
                     Err(_) => dialog.flows = Flows::Failed,
                 }
@@ -183,6 +182,8 @@ impl NewTicket {
             .map(|stage| SequenceDefinition::Stage { stage: Box::new(stage) })
             .chain(set.publication.clone())
             .collect();
+        let instruction = self.instruction.read(cx).value().to_string();
+        let work_instruction = (!instruction.trim().is_empty()).then_some(instruction);
         self.busy = true;
         self.error = None;
         let requests = self.domains.requests.clone();
@@ -195,7 +196,7 @@ impl NewTicket {
                     title,
                     entries,
                     creation_key: None,
-                    work_instruction: None,
+                    work_instruction,
                 },
             )
             .await?
@@ -334,22 +335,6 @@ impl NewTicket {
                 .into_any_element(),
         )
     }
-
-    /// Says that uncommitted changes stay out of the ticket; quiet when the tree is clean or unreadable.
-    fn dirty_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let text = match self.dirty.as_ref()? {
-            ProjectDirtyCount::Available { files: 0 } | ProjectDirtyCount::Unavailable => return None,
-            ProjectDirtyCount::Available { files } => labels::new_ticket_uncommitted(*files),
-            ProjectDirtyCount::Truncated { at_least } => labels::new_ticket_uncommitted_at_least(*at_least),
-        };
-        Some(
-            div()
-                .text_size(px(12.0))
-                .text_color(cx.theme().warning)
-                .child(text)
-                .into_any_element(),
-        )
-    }
 }
 
 impl Render for NewTicket {
@@ -412,7 +397,32 @@ impl Render for NewTicket {
                     .disabled(self.busy),
             ))
             .children(self.stages(cx))
-            .children(self.dirty_notice(cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(label(labels::NEW_TICKET_WORK))
+                    .child(
+                        div()
+                            .capture_key_down(cx.listener(|_, event: &gpui::KeyDownEvent, window, cx| {
+                                if event.keystroke.key == "tab" {
+                                    if event.keystroke.modifiers.shift {
+                                        window.focus_prev(cx);
+                                    } else {
+                                        window.focus_next(cx);
+                                    }
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .child(
+                                Textarea::new(&self.instruction)
+                                    .aria_label(labels::NEW_TICKET_WORK)
+                                    .disabled(self.busy)
+                                    .w_full(),
+                            ),
+                    ),
+            )
             .child(footer)
     }
 }

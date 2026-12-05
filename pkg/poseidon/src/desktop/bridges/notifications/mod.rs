@@ -246,15 +246,15 @@ impl Notifier {
                             .map(|option| option.option_id.to_string())
                     })
                 };
-                let title = payload.tool_call.fields.title.as_deref();
-                let preview = title.filter(|title| {
-                    title.chars().take(121).count() <= 120 && !title.chars().any(char::is_control)
-                });
-                // A command we cannot show in full must be reviewed in Chat before allowing it.
-                let allow = preview.and_then(|_| option(&[PermissionOptionKind::AllowOnce]));
+                let allow = option(&[PermissionOptionKind::AllowOnce]);
                 let reject = option(&[PermissionOptionKind::RejectOnce, PermissionOptionKind::RejectAlways]);
-                let detail = preview.unwrap_or(labels::PERMISSION_DESCRIPTION);
-                let body = labels::session_body(&self.session_name(*discuss_session_id).await, detail);
+                let detail = payload
+                    .tool_call
+                    .fields
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| labels::PERMISSION_DESCRIPTION.to_owned());
+                let body = labels::session_body(&self.session_name(*discuss_session_id).await, &detail);
                 let mut follow = vec![(
                     OPEN,
                     labels::ACTION_OPEN,

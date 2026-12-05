@@ -25,7 +25,10 @@ use jj_lib::settings::UserSettings;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
-use super::git_link::{initialize_worktree_index, register_worktree, remove_worktree, worktree_is_registered};
+use super::git_link::{
+    create_phase_ref, initialize_worktree_index, register_branch_worktree, register_worktree, remove_worktree,
+    verify_phase_worktree, worktree_is_registered,
+};
 use super::hook_release::{cleanup_execution_workspace, remove_execution_root};
 use super::jj::{JjLanding, load_workspace_for_landing, sparse_keep_paths, takeoff_from_source};
 use super::landing_worker::LandingWork;
@@ -37,7 +40,7 @@ use super::{
 };
 use crate::enclave::EnclaveManagementService;
 use crate::project::{GET_PROJECT_SQL, ProjectBroadcast};
-use crate::ticket::{CaptureLandingInput, TicketSudoService};
+use crate::ticket::{CaptureLandingInput, ReadWorkbookMessageInput, TicketSudoService};
 use crate::utils::database::open_local_db;
 
 const TASK_PLACEMENT_SQL: &str = include_str!("queries/routine_placement_by_flow.sql");
@@ -321,17 +324,26 @@ impl YachWorkspaceHook {
         }
     }
 
-    /// `<ticket title> | <phase name>` for a ticket phase's execution, from Ticket's landing lookup by Flow.
+    /// Resolves a landing override, Git-first workbook message, or mechanical ticket-phase message.
     pub(super) async fn commit_message(
         &self,
         flow_id: FlowId,
         execution_id: FlowExecutionId,
         override_message: Option<String>,
+        git_first: bool,
     ) -> Option<String> {
         if override_message.is_some() {
             return override_message;
         }
         let service = self.tickets()?.get()?;
+        if git_first
+            && let Ok(output) = service
+                .read_workbook_message(ReadWorkbookMessageInput { flow_id, execution_id })
+                .await
+            && let Some(message) = output.message.filter(|message| !message.trim().is_empty())
+        {
+            return Some(message);
+        }
         let capture = service
             .capture_landing(CaptureLandingInput { flow_id, execution_id })
             .await
@@ -448,7 +460,15 @@ impl YachWorkspaceHook {
             kind,
         )?;
         record.managed_parent = if let Some(existing) = previous {
+            if existing.phase_branch.is_some() {
+                if existing.project_root != record.project_root || existing.mount_point != record.mount_point {
+                    return Err(WorkspaceError::CommitBackIdentityMismatch);
+                }
+                record.commit_id = existing.commit_id;
+                record.scope = existing.scope;
+            }
             record.root_id = existing.root_id;
+            record.phase_branch = existing.phase_branch;
             existing.managed_parent
         } else {
             let parent = self.managed_parent()?;
@@ -480,6 +500,17 @@ impl YachWorkspaceHook {
             .load_execution(context.flow_id, context.execution_id)
             .await?;
         let fresh = previous.is_none() || !context.execution_root.join(".jj").exists();
+        let first_phase = previous.is_none()
+            && intent.phase_branch.is_some()
+            && intent.controller.is_none()
+            && !matches!(intent.source, WorkspaceIntentSource::TransferCommit { .. });
+        if previous
+            .as_ref()
+            .is_some_and(|root| root.phase_branch.is_some())
+            && fresh
+        {
+            return Err(WorkspaceError::CommitBackIdentityMismatch);
+        }
         let (project_root, commit_hex, scope, kind) = match intent.source {
             WorkspaceIntentSource::Project { root } => {
                 let path = root.as_path().to_path_buf();
@@ -593,7 +624,10 @@ impl YachWorkspaceHook {
         self.prepare_takeoff_root(&context, &project_root, previous.as_ref())
             .await?;
         let commit = CommitId::try_from_hex(&commit_hex).ok_or(WorkspaceError::RootGitCommitKeyInvalid)?;
-        let record = self.takeoff_record(&context, &project_root, &scope, commit_hex, kind, previous)?;
+        let mut record = self.takeoff_record(&context, &project_root, &scope, commit_hex, kind, previous)?;
+        if first_phase {
+            record.phase_branch = intent.phase_branch.clone();
+        }
         let settings = self.settings.clone();
         let destination = context.execution_root.clone();
         let scope_for_jj = scope.clone();
@@ -607,13 +641,50 @@ impl YachWorkspaceHook {
             WorkspaceSource::HandedOver(root) => root.clone(),
             WorkspaceSource::TransferStore => crate::project::transfer::store_path(&config),
         };
+        if fresh && first_phase {
+            let source = source_root.clone();
+            let root = context.execution_root.clone();
+            if tokio::task::spawn_blocking(move || worktree_is_registered(&source, &root))
+                .await
+                .map_err(WorkspaceError::JobRecordWorker)??
+            {
+                return Err(WorkspaceError::CommitBackIdentityMismatch);
+            }
+            let mut entries = tokio::fs::read_dir(&context.execution_root)
+                .await
+                .map_err(|source| WorkspaceError::WorkspaceIo {
+                    path: context.execution_root.clone(),
+                    source,
+                })?;
+            if entries
+                .next_entry()
+                .await
+                .map_err(|source| WorkspaceError::WorkspaceIo {
+                    path: context.execution_root.clone(),
+                    source,
+                })?
+                .is_some()
+            {
+                return Err(WorkspaceError::CommitBackIdentityMismatch);
+            }
+        }
         if fresh {
             self.prepare_fresh_takeoff(&context, &record.project_root, &source_root)
                 .await?;
         }
         let parent_hex = record.commit_id.clone();
+        let branch = record.phase_branch.clone();
         tokio::task::spawn_blocking(move || {
-            if fresh {
+            if let Some(branch) = branch.as_deref() {
+                if first_phase {
+                    create_phase_ref(&source_root, branch, &parent_hex, &settings)?;
+                    register_branch_worktree(&source_root, &destination, branch)?;
+                } else {
+                    verify_phase_worktree(&source_root, &destination, branch)?;
+                    return Ok(());
+                }
+            }
+            if fresh && branch.is_none() {
                 register_worktree(&source_root, &destination, &parent_hex, &settings)?;
             }
             takeoff_from_source(&settings, &source, &config, &destination, commit, &scope_for_jj)?;
@@ -825,23 +896,22 @@ impl YachWorkspaceHook {
         let settings = self.settings.clone();
         let root = context.execution_root.clone();
         let message = self
-            .commit_message(context.flow_id, context.execution_id, None)
+            .commit_message(context.flow_id, context.execution_id, None, false)
             .await;
         let runtime = Handle::current();
         let identity =
             tokio::task::spawn_blocking(move || runtime.block_on(checkpoint_jj(&settings, &root, message.as_deref())))
                 .await
                 .map_err(WorkspaceError::JobRecordWorker)??;
+        let JjLanding::Jj { change_id, commit_id } = identity else {
+            return Err(WorkspaceError::CommitBackIdentityMismatch);
+        };
         let db = open_local_db(&self.config_dir).await?;
         connect_database(&db)
             .await?
             .execute(
                 SAVE_CHECKPOINT_SQL,
-                (
-                    context.execution_id.to_string(),
-                    identity.change_id.hex(),
-                    identity.commit_id.hex(),
-                ),
+                (context.execution_id.to_string(), change_id.hex(), commit_id.hex()),
             )
             .await
             .map_err(|error| WorkspaceError::RootRecord(Box::new(error)))?;
@@ -899,7 +969,7 @@ impl YachWorkspaceHook {
         let root = load_execution_root(&self.config_dir, context.execution_id).await?;
         let commit = load_checkpoint(&self.config_dir, context.execution_id)
             .await?
-            .map(|id| id.commit_id.hex())
+            .map(|id| id.commit_id().hex())
             .unwrap_or(root.commit_id);
         let parent = CommitId::try_from_hex(&commit).ok_or(WorkspaceError::RootGitCommitKeyInvalid)?;
         let scope = intent.scope.unwrap_or(root.scope);
@@ -938,7 +1008,7 @@ async fn load_checkpoint(
         .map_err(|error| WorkspaceError::RootRecord(Box::new(error)))?;
     let change_id = ChangeId::try_from_hex(&change).ok_or(WorkspaceError::RootGitCommitKeyInvalid)?;
     let commit_id = CommitId::try_from_hex(&commit).ok_or(WorkspaceError::RootGitCommitKeyInvalid)?;
-    Ok(Some(JjLanding { change_id, commit_id }))
+    Ok(Some(JjLanding::Jj { change_id, commit_id }))
 }
 
 fn hook_error(error: WorkspaceError) -> FlowAppHookError {

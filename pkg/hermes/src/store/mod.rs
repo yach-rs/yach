@@ -20,7 +20,9 @@ pub use host::{Operations, RemoteHost};
 pub use models::ModelCatalog;
 pub use queries::{Held, WorkbookCandidate, shared, workbook_candidates};
 pub use reads::merge_ticket_order;
-pub use recipients::{MessageRecipient, MessageRecipientAddress, file_reference_token, rank_mention_matches, workbook_reference_token};
+pub use recipients::{
+    MessageRecipient, MessageRecipientAddress, file_reference_token, rank_mention_matches, workbook_reference_token,
+};
 pub use tickets::{Approval, TicketAction, approvable, approval, stage_run, stage_session, ticket_actions};
 pub use types::{
     CanvasContext, FLOWS_KEY, GlobalUnit, Landings, ProjectFacts, ProjectList, Scope, Store, StoreChange, Stored,

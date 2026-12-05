@@ -298,7 +298,10 @@ impl TranscriptControls {
                     return false;
                 };
                 turn.identity == selected.turn
-                    && matches!(turn.parts.get(selected.part_index).map(|part| &**part), Some(MessagePart::ToolCall(_)))
+                    && matches!(
+                        turn.parts.get(selected.part_index).map(|part| &**part),
+                        Some(MessagePart::ToolCall(_))
+                    )
                     && activity_rows(turn, self, settings, subagents).contains(&ItemRow::Part(selected.part_index))
             })
             .then_some(selected)
@@ -1633,7 +1636,10 @@ mod tests {
         };
         controls.select_tool(selected.clone());
         let items = VecDeque::from([TranscriptItem::Turn(turn.clone())]);
-        assert_eq!(controls.visible_selected_tool(&items, &settings, &subagents), Some(&selected));
+        assert_eq!(
+            controls.visible_selected_tool(&items, &settings, &subagents),
+            Some(&selected)
+        );
         controls.toggle_subagents(turn.identity.clone());
         assert_eq!(controls.visible_selected_tool(&items, &settings, &subagents), None);
         assert_eq!(

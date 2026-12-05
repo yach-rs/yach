@@ -38,7 +38,12 @@ pub fn workbook_candidates(
 ) -> Vec<WorkbookCandidate> {
     let ticket = ticket.filter(|ticket| ticket.project_id.0 == project_id);
     let definition = ticket
-        .and_then(|ticket| ticket.entries.iter().find(|entry| Some(entry.stage_number) == stage_number))
+        .and_then(|ticket| {
+            ticket
+                .entries
+                .iter()
+                .find(|entry| Some(entry.stage_number) == stage_number)
+        })
         .and_then(|entry| match &entry.definition {
             SequenceDefinition::Stage { stage } => Some(stage),
             SequenceDefinition::Publication { .. } => None,

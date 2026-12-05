@@ -16,13 +16,43 @@ references:
 - pkg/zeus/src/ticket/page/view.rs
 - pkg/migrations/0122_merge_back.sql
 - pkg/migrations/0123_project_commit_instructions.sql
-updated: 2026-11-30
+updated: 2026-12-05
 type: guide
 title: Merge-back
 ---
-Return an accepted, landed phase to the user's chosen branch by running the user's own Git commands. Yach runs no Git itself. The return, and any recovery, is the user's configured shell commands, recovery agent and session.
+Return an accepted, landed phase to the user's chosen branch. Two paths exist:
+
+- **Direct merge (eligible executions).** An execution that landed on a Git-first generated phase branch first gets one direct merge by the user's own `git` CLI, run by Project. Only a confirmed conflict falls through to recovery. An unsafe direct merge refuses instead.
+- **Legacy.** Every other execution keeps the shell-command return. Project makes its in-process checkout and ref changes. The return and any recovery are the user's configured shell commands, recovery agent and session.
+
+No path pushes, fetches or publishes.
 
 Read [Landing ceremony](../architecture/landing-ceremony.md) first for the gate, ordinary landing and prepared commit messages.
+
+## Direct merge first (eligible executions)
+
+Eligibility is read from the stage's frozen landing identity. A Git-first identity makes the execution eligible. Released root records are not consulted. Ineligible attempts run today's path unchanged.
+
+1. **Release first.** Ticket asks Project to release the landed execution (`release_landed_execution`). `NotYetReleased` makes the attempt wait. A refusal moves the attempt to `failed-preserved` with its release refusal key. The phase branch is never touched before release completes.
+2. **Location.** Destination order is unchanged: pinned or override, then the previous context, then the recorded takeoff branch, then the checked-out branch.
+   - The destination is checked out in the user's checkout and that checkout is clean (no in-progress Git operation, no modified or staged files; untracked files do not block): the **primary checkout** is used.
+   - The destination is checked out there but the checkout is unsafe: refused as `checkout_dirty`.
+   - Another branch, or a detached HEAD, is checked out there: Project creates a **managed linked worktree** at `<managed parent>/<worktree id>` (the id the ticket's merge-back reserved and kept across reruns) with `git worktree add`, and uses it for the direct merge and for any fallback. The primary checkout stays on its own branch. If creation fails before the location is pinned, only that owned, unpinned worktree is removed.
+   - The worktree id, managed parent, path, destination, destination tip and phase tip are persisted on the attempt before the merge runs. A pinned location is never rolled back. Retries reuse it.
+3. **Direct merge.** Project reruns the checks: destination HEAD equals the pinned destination tip, the phase branch tip equals the pinned phase tip, the checkout is clean, and no Git operation is in progress. It then runs `git merge --no-overwrite-ignore -- <phase>` with `GIT_MERGE_AUTOEDIT=no`.
+   - **Up to date:** when the destination already contains the phase tip, the merge is a no-op and counts as success.
+   - **Fast-forward:** when the destination is an ancestor of the phase tip, the merge fast-forwards. No merge commit is forced.
+   - **Diverged histories** get a merge commit with Git's default message. It goes through the same postconditions. If Git cannot complete the merge commit, the attempt refuses. Yach never pushes.
+4. **Postconditions.** Exit status alone is not success. After a zero exit, Project reopens the repository and requires: no Git operation in progress, a clean checkout, HEAD at the destination tip, the phase tip unchanged, and the phase tip an ancestor of the destination tip. A failed check is a refusal, not a success.
+5. **Conflict.** Unmerged paths make Project run `git merge --abort`. It then requires HEAD to be the original destination commit. The location is then handed to the recovery flow below, in that same location. The execution branch is never discarded.
+6. **Success.** The verified tip is recorded and the attempt finishes through the normal verified path. Recovery does not run.
+
+**Limits of this path**
+
+- Each `git` call has a 120-second per-command deadline. On Unix the child's process group is killed on timeout. On other platforms only the child process is killed. A timeout surfaces as an error, not as a recorded merge. Yach does not cancel the bus request at that point; the caller waits for the call to return. Apply-step errors that are not mapped refusals are returned to the caller and leave the attempt pending; they are never recorded as merged.
+- Cleanup removes the managed worktree only when the recorded phase tip is present and verified. A failed or unverified attempt keeps its worktree. The phase branch is deleted only when it has not moved and no worktree holds it.
+
+**Retry after a refused direct merge.** Rerun reserves a new attempt id and keeps the worktree id and path. Unpinned destination and tips are cleared. The direct step then needs those values again. Source reading shows no automatic resume: a rerun that reaches the retained worktree may stop with an ambiguous-launch error instead of continuing. This path has not been exercised.
 
 ## Security boundary
 
@@ -46,7 +76,7 @@ Saving is refused for user-folder stages (including Just do it), empty commands,
 
 ## Context and result files
 
-Both files live in the worktree's Git admin directory. Get its path with `git rev-parse --git-dir`.
+Both files live in the worktree's Git admin directory. Get its path with `git rev-parse --git-dir`. Yach writes the context on the legacy path and on the eligible recovery fallback. The direct merge itself writes no context file.
 
 Context, written by Yach before every attempt (`yach-merge-back.json`):
 
@@ -109,7 +139,7 @@ An explicit override that is missing at launch is not replaced with a default. T
 
 ## Refusal keys
 
-`result_missing`, `result_invalid`, `stale_attempt`, `object_missing`, `destination_moved`, `destination_missing`, `override_missing`, `session_failed`, `cancelled`, `flow_failed`, `flow_aborted`, `unknown`.
+`result_missing`, `result_invalid`, `stale_attempt`, `object_missing`, `destination_moved`, `destination_missing`, `override_missing`, `session_failed`, `cancelled`, `flow_failed`, `flow_aborted`, `unknown`. Direct-merge path: `checkout_dirty`, `direct_merge_unsafe`, `direct_merge_ref_moved`, `direct_merge_state_unknown`. Release refusals: `release_identity_mismatch`, `release_intent_missing`, `release_phase_tip_moved`.
 
 ## Recovery and cancel
 
@@ -120,6 +150,7 @@ An explicit override that is missing at launch is not replaced with a default. T
 ## Accepted limitations
 
 - The context file is writable by your command, and Yach uses its `destination_branch` for verification and for rerun. A command that rewrites it can change what is verified.
+- A direct-merge attempt refused and left `failed-preserved` does not resume automatically on rerun (see above). Recovery through a new attempt is not verified.
 - Some incomplete launches need a backend restart before they resume.
 - If the recorded takeoff branch is gone and no branch is checked out, the attempt can stay pending instead of failing. Rerun applies only to failed attempts. Source-inferred; not exercised.
 - Cancelling an accepted, opted-in phase whose message is not ready can leave its landing pending, by design.

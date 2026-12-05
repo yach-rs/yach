@@ -22,11 +22,11 @@ zeus = { path = "pkg/zeus" }
 uranus = { path = "pkg/uranus" }
 
 # framework
-aves = { package = "aves", version = "=0.35.0" }
-corv = { package = "aves-corv", version = "=0.35.0" }
-kea = { package = "aves-kea", version = "=0.35.0" }
-tyto = { package = "aves-tyto", version = "=0.35.0" }
-aves-utils = { git = "https://github.com/aves-rs/aves", tag = "v0.34.0" }
+aves = { package = "aves", version = "=0.36.0" }
+corv = { package = "aves-corv", version = "=0.36.0" }
+kea = { package = "aves-kea", version = "=0.36.0" }
+tyto = { package = "aves-tyto", version = "=0.36.0" }
+aves-utils = { git = "https://github.com/aves-rs/aves", tag = "v0.36.0" }
 
 # external
 agent-client-protocol = { version = "=5.6.1", features = ["process", "schemars", "unstable_mcp_over_acp"] }

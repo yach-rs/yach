@@ -183,7 +183,10 @@ fn walk_workspace_files(root: &Path, folder: &Path, bounded: bool) -> Result<Wor
             return Ok(skip_workspace_entry(is_dir));
         }
         let parent = entry.path.parent().unwrap_or(Path::new(""));
-        while rules.last().is_some_and(|(base, _)| !parent.starts_with(base)) {
+        while rules
+            .last()
+            .is_some_and(|(base, _)| !parent.starts_with(base))
+        {
             rules.pop();
         }
         if rules.last().is_none_or(|(base, _)| base != parent) {
@@ -193,7 +196,11 @@ fn walk_workspace_files(root: &Path, folder: &Path, bounded: bool) -> Result<Wor
             .iter()
             .rev()
             .filter_map(|(base, matcher)| {
-                entry.path.strip_prefix(base).ok().map(|path| matcher.matched(path, is_dir))
+                entry
+                    .path
+                    .strip_prefix(base)
+                    .ok()
+                    .map(|path| matcher.matched(path, is_dir))
             })
             .find(|matched| !matched.is_none())
             .is_some_and(|matched| matched.is_ignore())
@@ -217,7 +224,12 @@ fn walk_workspace_files(root: &Path, folder: &Path, bounded: bool) -> Result<Wor
         Err(WorkspaceWalkError::Limit) => result.truncated = true,
         Err(WorkspaceWalkError::Io(error)) => return Err(error.into()),
     }
-    result.paths.sort_by(|a, b| a.components().count().cmp(&b.components().count()).then_with(|| a.cmp(b)));
+    result.paths.sort_by(|a, b| {
+        a.components()
+            .count()
+            .cmp(&b.components().count())
+            .then_with(|| a.cmp(b))
+    });
     Ok(result)
 }
 
@@ -245,7 +257,10 @@ fn workspace_ignore(dir: &Dir) -> io::Result<Gitignore> {
     let mut builder = GitignoreBuilder::new("");
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No).nonblock(true);
-    if dir.symlink_metadata(".gitignore").is_ok_and(|metadata| metadata.is_file()) {
+    if dir
+        .symlink_metadata(".gitignore")
+        .is_ok_and(|metadata| metadata.is_file())
+    {
         let file = dir.open_with(".gitignore", &options)?;
         if file.metadata()?.is_file() {
             for line in BufReader::new(file).lines() {
@@ -487,13 +502,25 @@ mod tests {
         fs::create_dir(root.path().join("generated")).unwrap();
         fs::write(root.path().join(".gitignore"), b"/generated/\n*.log\n").unwrap();
         fs::write(root.path().join("src/.gitignore"), b"!keep.log\n/local.rs\n").unwrap();
-        for path in ["root.rs", "root.log", "src/keep.log", "src/drop.log", "src/local.rs", "generated/code.rs"] {
+        for path in [
+            "root.rs",
+            "root.log",
+            "src/keep.log",
+            "src/drop.log",
+            "src/local.rs",
+            "generated/code.rs",
+        ] {
             fs::write(root.path().join(path), b"").unwrap();
         }
 
         let expected = [PathBuf::from("root.rs"), PathBuf::from("src/keep.log")];
         assert_eq!(index_workspace_files(root.path()).unwrap().paths, expected);
-        assert_eq!(list_workspace_files(root.path(), Path::new("")).unwrap().paths, expected);
+        assert_eq!(
+            list_workspace_files(root.path(), Path::new(""))
+                .unwrap()
+                .paths,
+            expected
+        );
     }
 
     #[test]

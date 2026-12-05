@@ -2,9 +2,15 @@
 title: Context Bundles
 description: How agents file ticket planning documents with fileTicketDocument, how the Ticket Context, Project Context (Agent load) and Workshop Vault surfaces show them, how task injection differs from what the pages show, and what is not built yet.
 type: guide
-updated: 2026-12-01
+updated: 2026-12-05
 references:
   - pkg/hades/src/documents/messages.rs
+  - pkg/hades/src/documents/catalog.rs
+  - pkg/hades/src/documents/reads.rs
+  - pkg/hades/src/ticket/actor.rs
+  - pkg/migrations/0131_ticket_bundle_slot_marked.sql
+  - pkg/zeus/src/workshop/workbooks_room.rs
+  - pkg/zeus/src/ticket/context_reader.rs
   - pkg/hades/src/documents/filing.rs
   - pkg/hades/src/documents/gallery.rs
   - pkg/hades/src/documents/seam.rs
@@ -94,11 +100,33 @@ A phase with Gallery Reads or Writes can use `exportTicketGalleryImage` with `im
 | `NoWorkbookEntries`, `WorkbookUnavailable` | No pinned workbook, or pinned workbook unavailable |
 | `StageUnresolved` | Caller is not a recorded stage session (e.g. a Flow node or reviewer flow agent) |
 
+## Marked wrap-up entry
+
+One entry kind per schema can be **marked** in Workshop → Phases → Workbooks, on the schema editor's entry form. Its text becomes the wrap-up commit message of a Git-first stage. A schema may mark at most one kind (`MultipleMarkedEntries`). The built-in templates mark none.
+
+- **Pin.** The mark is copied when a ticket is pinned (`ticket_bundle_slots.marked`, migration 0131, default unmarked). Existing tickets are not re-read against the live schema, so they never gain a mark. When phases combine several schemas, only the earliest marked slot keeps its mark.
+- **Selection.** At landing, the marked slot's document with the greatest `updated_at` is chosen, ties broken by document id. Its current version is used, even when the kind repeats.
+- **Rendering.** The text is rendered mechanically with the Saved Response resolver (`expand`) using the ticket and project. Unknown spans stay verbatim. The agent never rewrites it.
+- **Precedence.** An explicit landing override wins. Then a non-blank rendered marked text. Then the mechanical `<title> | <phase>` message. A blank or absent marked text creates no commit for itself. The message is the wrap-up commit only, never the merge-back merge commit.
+
+Example. Mark a `commit` kind in the schema, then file one document of that kind:
+
+```text
+kind: commit
+title: Wrap-up message
+content_type: Markdown
+content: "Implement {{ticket.name}}"
+```
+
+If the ticket is named `Improve tickets`, the landed commit's message is `Implement Improve tickets`. The span resolver is the one Saved Response uses.
+
 ## Surfaces
 
 Everything below is informational; none of it changes gate or flow behavior.
 
-**Ticket Context** (native, not a canvas): a slot wall on the full page and compact rows in the flyover. Empty slots name what belongs there. Filled slots show version, excerpt, filer, timestamp and estimated size. The reader (`context_reader.rs`) shows location, version navigation and comparison.
+**Ticket Context** (native, not a canvas): a slot wall on the full page and compact rows in the flyover. Empty slots name what belongs there. Filled slots show version, excerpt, filer, timestamp and estimated size.
+
+The page's reader is **read-only**. It renders the open version as Markdown; its card menu offers **Compare** with the previous version. Flyover rows open the document in the shared file viewer as a generic `FileSource::Document` at its current version. Neither surface has Saved Response affordances, and the marked wrap-up entry gets no special preview. Edits go through filing, not the reader.
 
 **Project Context, "Agent load"** (`pkg/zeus/src/project/context/agent_load.rs`) shows what an agent in the project loads. It has no sidebar and no switch:
 

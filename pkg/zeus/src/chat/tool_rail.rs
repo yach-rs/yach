@@ -7,15 +7,27 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::ButtonVariants
 
 use gpui_kit::assets::IconName;
 use {
-    crate::application::theme::mono_text, crate::application::theme::section_heading,
-    crate::application::theme::ticket_heading, crate::chat::transcript::LUCIDE_BOT_SVG,
-    crate::chat::transcript::element_key, crate::chat::transcript_rows::status_chip,
-    crate::chat::transcript_rows::tool_kind_icon, crate::chat::transcript_rows::tool_kind_text,
-    crate::chat::transcript_rows::tool_status, crate::chat::view_model::ToolCall,
-    crate::chat::view_model::ToolIdentity, crate::chat::view_model::pretty_json, crate::components::Button,
-    crate::components::Icon, crate::components::markdown::code_block_markdown, crate::components::markdown::markdown,
-    crate::components::rail::rail_header, crate::components::rail::rail_section, crate::components::rail::rail_switch,
-    crate::components::rail::{PanelFollow, scroll_panel_follow}, crate::labels::chat as labels,
+    crate::application::theme::mono_text,
+    crate::application::theme::section_heading,
+    crate::application::theme::ticket_heading,
+    crate::chat::transcript::LUCIDE_BOT_SVG,
+    crate::chat::transcript::element_key,
+    crate::chat::transcript_rows::status_chip,
+    crate::chat::transcript_rows::tool_kind_icon,
+    crate::chat::transcript_rows::tool_kind_text,
+    crate::chat::transcript_rows::tool_status,
+    crate::chat::view_model::ToolCall,
+    crate::chat::view_model::ToolIdentity,
+    crate::chat::view_model::pretty_json,
+    crate::components::Button,
+    crate::components::Icon,
+    crate::components::markdown::code_block_markdown,
+    crate::components::markdown::markdown,
+    crate::components::rail::rail_header,
+    crate::components::rail::rail_section,
+    crate::components::rail::rail_switch,
+    crate::components::rail::{PanelFollow, scroll_panel_follow},
+    crate::labels::chat as labels,
 };
 
 /// A click action on the supplemental panel.

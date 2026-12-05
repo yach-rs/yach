@@ -1078,7 +1078,9 @@ impl Chat {
                 .and_then(|store| {
                     let scope = open.ticket_stage(store);
                     let held = scope.as_ref().and_then(|(ticket, _)| store.ticket(ticket));
-                    let bundle = scope.as_ref().and_then(|(ticket, _)| store::bundle(ticket).held(store));
+                    let bundle = scope
+                        .as_ref()
+                        .and_then(|(ticket, _)| store::bundle(ticket).held(store));
                     let catalog = store::workbooks(&open.project).held(store);
                     Some(hermes::workbook_candidates(
                         &open.project,
@@ -1211,7 +1213,10 @@ fn mention_choices(
 }
 
 fn matching_choices(
-    choices: Vec<crate::ChatChoice>, query: &str, session_count: usize, first_book: usize,
+    choices: Vec<crate::ChatChoice>,
+    query: &str,
+    session_count: usize,
+    first_book: usize,
 ) -> Vec<crate::ChatChoice> {
     let mut matches = hermes::rank_mention_matches(&choices, query, |choice| {
         [
@@ -1221,9 +1226,18 @@ fn matching_choices(
         ]
     });
     matches.sort_by_key(|&index| {
-        if index < session_count { 0 } else if index >= first_book { 1 } else { 2 }
+        if index < session_count {
+            0
+        } else if index >= first_book {
+            1
+        } else {
+            2
+        }
     });
-    matches.into_iter().map(|index| choices[index].clone()).collect()
+    matches
+        .into_iter()
+        .map(|index| choices[index].clone())
+        .collect()
 }
 
 #[cfg(test)]

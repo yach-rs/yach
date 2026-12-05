@@ -16,7 +16,7 @@ references:
   - pkg/hades/src/project/actor.rs
 ---
 
-Commit-back converts a sequence of archived job executions into a new Git ref in the project's own repository. It writes no push, no fetch, no temporary remote, and no second Git repository. The project worktree, index, HEAD, and Git config are never touched.
+Commit-back converts a sequence of archived job executions into a new Git ref in the project's own repository. It writes no push, no fetch, no temporary remote, and no second Git repository. The project worktree, index, HEAD, and Git config are never touched. Commit-back does not run for Git-first roots: such a root (a generated `yach/<ticket>/<stage>` phase branch, see [takeoff, landing and the linked worktree](../concepts/takeoff-landing-jj-git-worktrees.md#git-first-takeoff-generated-phase-branch)) skips it, and its branch already lives in the project's refs.
 
 ## Entry point
 
@@ -68,7 +68,7 @@ repo.reference(
 )
 ```
 
-`PreviousValue::MustNotExist` makes the ref **create-only**. If the ref already exists, gix returns an error; commit-back then checks the existing ref — a ref already pointing at the same commit is idempotent and reported as `already_done`, a ref pointing elsewhere is refused with `CommitBackRefOccupied`. An occupied ref is never overwritten.
+`PreviousValue::MustNotExist` makes the ref **create-only**. If the ref already exists, gix returns an error; commit-back then checks the existing ref — a ref already pointing at the same commit is idempotent and reported as `already_done`, a ref pointing elsewhere is refused with `CommitBackRefOccupied`. An occupied ref is never overwritten by commit-back. The one replacement in Project is the generated phase ref at a first Git-first takeoff, which uses a separate, non-commit-back path.
 
 The ref name defaults to `yach/commit-back/<id>`, where `<id>` is the ASCII-hex encoding of `execution_id.to_string()`; a caller-supplied name must start with `yach/`, contain no empty or dot-leading segments, contain no `..` or `//`, and each segment may contain only ASCII alphanumerics, `-`, `_` and `.`.
 

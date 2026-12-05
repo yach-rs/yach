@@ -21,7 +21,7 @@ mod tests {
     #[test]
     fn ranks_tiers_stably_and_uses_the_best_key() {
         let items = [
-                vec!["a-b-c"],
+            vec!["a-b-c"],
             vec!["zabc"],
             vec!["abcde"],
             vec!["ABC"],

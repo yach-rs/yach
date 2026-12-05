@@ -251,36 +251,35 @@ impl Composer {
                 stage,
             )
             .await;
-            let books =
-                if let Some(project) = project.as_ref() {
-                    let (bundle, workbooks) = tokio::join!(
-                        async {
-                            match ticket.as_ref() {
-                                Some(id) => stored_bundle(&domains.store, id).await,
-                                None => None,
-                            }
-                        },
-                        stored_workbooks(&domains.store, &project.0),
-                    );
-                    let tickets = domains
-                        .store
-                        .tickets()
-                        .and_then(Result::ok)
-                        .unwrap_or_default();
-                    let ticket = tickets
-                        .iter()
-                        .find(|item| Some(&item.view.ticket.id) == ticket.as_ref())
-                        .map(|item| &item.view.ticket);
-                    workbook_candidates(
-                        &project.0,
-                        ticket,
-                        stage,
-                        bundle.as_ref(),
-                        &workbooks.unwrap_or_default(),
-                    )
-                } else {
-                    Vec::new()
-                };
+            let books = if let Some(project) = project.as_ref() {
+                let (bundle, workbooks) = tokio::join!(
+                    async {
+                        match ticket.as_ref() {
+                            Some(id) => stored_bundle(&domains.store, id).await,
+                            None => None,
+                        }
+                    },
+                    stored_workbooks(&domains.store, &project.0),
+                );
+                let tickets = domains
+                    .store
+                    .tickets()
+                    .and_then(Result::ok)
+                    .unwrap_or_default();
+                let ticket = tickets
+                    .iter()
+                    .find(|item| Some(&item.view.ticket.id) == ticket.as_ref())
+                    .map(|item| &item.view.ticket);
+                workbook_candidates(
+                    &project.0,
+                    ticket,
+                    stage,
+                    bundle.as_ref(),
+                    &workbooks.unwrap_or_default(),
+                )
+            } else {
+                Vec::new()
+            };
             (files, books)
         });
         cx.spawn(async move |weak, cx| {
@@ -508,14 +507,23 @@ fn load_is_current(
 
 fn matching_rows(rows: &[MentionRow], query: &str) -> Vec<MentionRow> {
     let mut matches = rank_mention_matches(rows, query, |row| {
-        [Some(row.label()), match row { MentionRow::File { path, .. } => Some(path.as_str()), _ => None }]
+        [
+            Some(row.label()),
+            match row {
+                MentionRow::File { path, .. } => Some(path.as_str()),
+                _ => None,
+            },
+        ]
     });
     matches.sort_by_key(|&index| match &rows[index] {
         MentionRow::Recipient(_) => 0,
         MentionRow::Workbook(_) => 1,
         MentionRow::File { .. } => 2,
     });
-    matches.into_iter().map(|index| rows[index].clone()).collect()
+    matches
+        .into_iter()
+        .map(|index| rows[index].clone())
+        .collect()
 }
 
 fn file_rows(files: &ChatWorkspaceFiles) -> Vec<MentionRow> {
@@ -606,7 +614,10 @@ mod tests {
             "see @plan.rs [path=src/plan.rs]"
         );
         assert_eq!(matching_rows(&rows, "src/").len(), 1);
-        assert_eq!(matching_rows(&rows, ""), [rows[0].clone(), rows[1].clone(), rows[3].clone(), rows[2].clone()]);
+        assert_eq!(
+            matching_rows(&rows, ""),
+            [rows[0].clone(), rows[1].clone(), rows[3].clone(), rows[2].clone()]
+        );
     }
 
     #[test]
@@ -669,7 +680,10 @@ mod tests {
     #[test]
     fn matches_sessions_before_workbooks_before_files() {
         let rows = [
-            MentionRow::File { name: "1028".into(), path: "docs/1028".into() },
+            MentionRow::File {
+                name: "1028".into(),
+                path: "docs/1028".into(),
+            },
             MentionRow::Workbook(WorkbookCandidate {
                 id: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
                 name: "1028 Workbook".into(),
@@ -677,7 +691,10 @@ mod tests {
             }),
             MentionRow::Recipient(ticket()),
         ];
-        assert_eq!(matching_rows(&rows, "1028"), [rows[2].clone(), rows[1].clone(), rows[0].clone()]);
+        assert_eq!(
+            matching_rows(&rows, "1028"),
+            [rows[2].clone(), rows[1].clone(), rows[0].clone()]
+        );
     }
 
     #[test]

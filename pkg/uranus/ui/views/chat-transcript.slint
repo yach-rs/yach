@@ -100,6 +100,7 @@ component ActivityGroup inherits Rectangle {
         spacing: 6px;
         if root.segment.activity: HorizontalLayout {
             alignment: start;
+
             UButton {
                 text: root.segment.summary;
                 icon: root.expanded ? @image-url("../../vendor/sleek-ui/assets/icons/chevron-down.svg") : @image-url("../../vendor/sleek-ui/assets/icons/chevron-right.svg");

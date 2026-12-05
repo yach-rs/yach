@@ -1,4 +1,5 @@
 pub(crate) const SERVICES_UNAVAILABLE: &str = "Ticket services unavailable";
+pub(crate) const WORKBOOK_READ_FAILED: &str = "Could not read the ticket workbook.";
 pub(crate) const SESSION_PROVIDER_REQUIRED: &str = "An interactive session needs a provider.";
 pub(crate) const SESSION_FAILED: &str = "The merge-back session failed.";
 pub(crate) const SESSION_UNAVAILABLE: &str = "The merge-back session is unavailable.";

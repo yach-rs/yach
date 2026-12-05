@@ -2,43 +2,6 @@
 
 use std::ops::Range;
 
-/// Returns matching item indices in stable best-match order.
-pub(super) fn rank_matches<T>(items: &[T], query: &str, keys: impl Fn(&T) -> Vec<String>) -> Vec<usize> {
-    if query.is_empty() {
-        return (0..items.len()).collect();
-    }
-    let query = query.to_lowercase();
-    let mut matches: Vec<_> = items
-        .iter()
-        .enumerate()
-        .filter_map(|(index, item)| {
-            keys(item)
-                .iter()
-                .filter_map(|key| match_tier(&key.to_lowercase(), &query))
-                .min()
-                .map(|tier| (tier, index))
-        })
-        .collect();
-    matches.sort_by_key(|(tier, _)| *tier);
-    matches.into_iter().map(|(_, index)| index).collect()
-}
-
-fn match_tier(key: &str, query: &str) -> Option<u8> {
-    if key == query {
-        Some(0)
-    } else if key.starts_with(query) {
-        Some(1)
-    } else if key.contains(query) {
-        Some(2)
-    } else {
-        let mut chars = key.chars();
-        query
-            .chars()
-            .all(|wanted| chars.by_ref().any(|ch| ch == wanted))
-            .then_some(3)
-    }
-}
-
 /// Finds a mention token ending at the byte-offset caret.
 pub(super) fn mention_query(draft: &str, caret: usize) -> Option<(Range<usize>, String)> {
     let before = draft.get(..caret)?;
@@ -52,7 +15,8 @@ pub(super) fn mention_query(draft: &str, caret: usize) -> Option<(Range<usize>, 
 
 #[cfg(test)]
 mod tests {
-    use super::{mention_query, rank_matches};
+    use super::mention_query;
+    use hermes::rank_mention_matches;
 
     #[test]
     fn ranks_tiers_stably_and_uses_the_best_key() {
@@ -66,7 +30,7 @@ mod tests {
             vec!["nothing"],
         ];
         assert_eq!(
-            rank_matches(&items, "AbC", |item| item.iter().map(ToString::to_string).collect()),
+            rank_mention_matches(&items, "AbC", |item| [item.first().copied(), item.get(1).copied()]),
             vec![3, 5, 2, 4, 1, 0]
         );
     }
@@ -74,9 +38,8 @@ mod tests {
     #[test]
     fn matches_subsequence_across_spaces_and_empty_query_returns_all() {
         let items = ["PRD 1028", "different"];
-        let keys = |item: &&str| vec![(*item).to_owned()];
-        assert_eq!(rank_matches(&items, "PRD1028", keys), vec![0]);
-        assert_eq!(rank_matches(&items, "", keys), vec![0, 1]);
+        assert_eq!(rank_mention_matches(&items, "PRD1028", |item| [Some(*item)]), vec![0]);
+        assert_eq!(rank_mention_matches(&items, "", |item| [Some(*item)]), vec![0, 1]);
     }
 
     #[test]

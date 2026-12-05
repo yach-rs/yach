@@ -368,6 +368,9 @@ impl AgentMenu {
 
 impl Render for AgentMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.agent_owned && self.option.is_none() {
+            return div().into_any_element();
+        }
         if self.search.is_none() || self.search_lists_providers != self.agent_owned {
             let placeholder = if self.agent_owned {
                 labels::PROVIDER_SEARCH
@@ -398,7 +401,7 @@ impl Render for AgentMenu {
         if let Some(focus) = focus {
             popover = popover.track_focus(&focus);
         }
-        popover
+        let popover = popover
             .on_open_change(move |open, _, cx| {
                 if !*open {
                     let _ = close.update(cx, |this, cx| {
@@ -460,7 +463,7 @@ impl Render for AgentMenu {
             .content(move |_, _, cx| {
                 menu.update(cx, |this, cx| this.picker(cx))
                     .unwrap_or_else(|_| div().into_any_element())
-            })
-            .into_any_element()
+            });
+        div().mr_2().child(popover).into_any_element()
     }
 }

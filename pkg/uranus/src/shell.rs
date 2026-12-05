@@ -263,14 +263,15 @@ impl Interaction {
     /// Installs every view callback and keeps the views following the state.
     pub fn bind(&self, app: &MobileApp, platform: Platform) {
         self.follow_state(app);
-        app.on_dashboard_refresh(move || (platform.reconnect_host)());
+        let reconnect_host = platform.reconnect_host.clone();
+        app.on_dashboard_refresh(move || reconnect_host());
         self.bind_me(
             app,
             platform.refresh_facts,
             platform.notifications,
             platform.save_chat_viewing,
         );
-        self.bind_navigation(app);
+        self.bind_navigation(app, platform.reconnect_host);
         self.bind_project(app);
         self.bind_ticket(app);
         self.bind_chat(app);
@@ -421,29 +422,31 @@ impl Interaction {
         }
         match view {
             MobileView::Chat => {
-                return self.open_chat(
-                    app,
-                    project.as_str(),
-                    ticket.as_str(),
-                    app.get_current_chat_id().as_str(),
-                );
-            }
-            MobileView::Dashboard => self.close_chat(),
-            MobileView::Project => {
-                self.close_chat();
-                SCREENS.with(|screens| screens.borrow_mut().project.open = Some(project.to_string()));
-            }
-            MobileView::Ticket => {
-                self.close_chat();
                 SCREENS.with(|screens| {
                     let open = &mut screens.borrow_mut().ticket.open;
-                    if open
+                    if ticket.is_empty() {
+                        *open = None;
+                    } else if open
                         .as_ref()
                         .is_none_or(|open| open.ticket.0 != ticket.as_str())
                     {
                         *open = Some(OpenTicket::new(project.to_string(), TicketId(ticket.to_string())));
                     }
                 });
+                let session = app.get_current_chat_id();
+                if session.is_empty() {
+                    self.close_chat();
+                } else {
+                    self.open_chat(app, project.as_str(), ticket.as_str(), session.as_str());
+                    if app.get_current_chat_tab() >= 0 {
+                        return;
+                    }
+                }
+            }
+            MobileView::Dashboard => self.close_chat(),
+            MobileView::Project => {
+                self.close_chat();
+                SCREENS.with(|screens| screens.borrow_mut().project.open = Some(project.to_string()));
             }
             MobileView::FileViewer => {
                 let document = app
@@ -465,7 +468,7 @@ impl Interaction {
     /// The store holds each answer, so asking again reads only what changed.
     pub(crate) fn refresh(&self, app: &MobileApp) {
         let view = app.get_current_view();
-        if view == MobileView::Chat {
+        if view == MobileView::Chat && app.get_current_chat_tab() >= 0 {
             return self.refresh_chat(app.get_current_chat_tab());
         }
         let (ticket, file) = SCREENS.with(|screens| {
@@ -488,7 +491,7 @@ impl Interaction {
                 (MobileView::Project, ..) => {
                     let _ = tokio::join!(store::scopes().ask(&store), store::sessions().ask(&store),);
                 }
-                (MobileView::Ticket, Some((ticket, stage, drilled, setup)), _) => {
+                (MobileView::Chat, Some((ticket, stage, drilled, setup)), _) => {
                     if let Some(project) = setup {
                         let _ = store::workspace_setup(&project).ask(&store).await;
                     }
@@ -503,14 +506,41 @@ impl Interaction {
                     });
                     if let Ok(detail) = detail {
                         let stage = stage.unwrap_or(detail.view.ticket.current_stage);
+                        let session = detail
+                            .view
+                            .ticket
+                            .entries
+                            .iter()
+                            .find(|entry| entry.stage_number == stage)
+                            .and_then(|entry| entry.session_id);
+                        let id = ticket.clone();
+                        let current = detail.view.ticket.current_stage;
+                        let _ = weak.upgrade_in_event_loop(move |app| {
+                            if app.get_current_chat_tab() < 0
+                                && open_ticket(|open| open.ticket == id && open.stage.unwrap_or(current) == stage)
+                                    == Some(true)
+                            {
+                                app.invoke_attach_overview_chat(
+                                    id.0.into(),
+                                    session
+                                        .map(|session| session.to_string())
+                                        .unwrap_or_default()
+                                        .into(),
+                                );
+                            }
+                        });
                         let _ = tokio::join!(
                             store::stage_tasks(&ticket, stage).ask(&store),
                             store::reviews(&ticket).ask(&store),
                             store::bundle(&ticket).ask(&store),
+                            store::build_runs(&ticket, Some(&client)).ask(&store),
                         );
                         match drilled {
                             Some(Detail::Task(id)) => {
-                                let _ = store::stage_task(&ticket, TaskId(id)).ask(&store).await;
+                                let _ = tokio::join!(
+                                    store::stage_task(&ticket, TaskId(id)).ask(&store),
+                                    store::workbooks(&detail.view.ticket.project_id.0).ask(&store),
+                                );
                             }
                             Some(Detail::Review(id)) => {
                                 let _ = store::review(&ticket, ReviewId(id)).ask(&store).await;
@@ -537,7 +567,7 @@ impl Interaction {
         });
     }
 
-    fn bind_navigation(&self, app: &MobileApp) {
+    fn bind_navigation(&self, app: &MobileApp, reconnect_host: Rc<dyn Fn()>) {
         let (this, weak) = (self.clone(), app.as_weak());
         let opened = move || {
             if let Some(app) = weak.upgrade() {
@@ -552,10 +582,6 @@ impl Interaction {
         app.on_open_project({
             let opened = opened.clone();
             move |_| opened()
-        });
-        app.on_open_ticket({
-            let opened = opened.clone();
-            move |_, _| opened()
         });
         app.on_open_chat({
             let opened = opened.clone();
@@ -584,17 +610,22 @@ impl Interaction {
             }
         });
         let this = self.clone();
-        let weak = app.as_weak();
         app.on_chat_retry_transcript(move || {
-            let Some(app) = weak.upgrade() else { return };
-            if let Some(session) = chat(|open| open.session) {
-                // Let go and follow again, so a refused feed is asked for anew.
-                this.run(|client| async move {
+            let Some(session) = chat(|open| open.session) else {
+                return;
+            };
+            if this.state.snapshot().connection != hermes::ConnectionPhase::ConnectedProof {
+                reconnect_host();
+                return;
+            }
+            this.run(|client| async move {
+                if client.chat_live(session).refused.is_some() {
                     client.unfollow_chat().await;
                     client.follow_chat(session).await;
-                });
-            }
-            this.refresh_chat(app.get_current_chat_tab());
+                } else if let Some(store) = client.store() {
+                    store.invalidate(hermes::Scope::Transcript, &session.to_string());
+                }
+            });
         });
     }
 }
@@ -612,7 +643,7 @@ pub(crate) struct Screens {
     pub(crate) project: project::Project,
     pub(crate) ticket: ticket::Ticket,
     pub(crate) chat: chat::Chat,
-    chat_pages: chat_pages::ChatPages,
+    pub(super) chat_pages: chat_pages::ChatPages,
     pub(crate) file: file::File,
     pub(crate) me: me::Me,
     /// The machines this phone may select as its host, as the platform shell last listed them.
@@ -636,8 +667,14 @@ impl Screens {
         app.set_me_model(self.me.model(app, &snapshot, held, &self.hosts));
         self.chat
             .show(app, &snapshot, &self.me.preferences, held, client.as_ref());
-        self.chat_pages
-            .show(app, self.chat.open.as_ref(), held, client.as_ref(), connected);
+        self.chat_pages.show(
+            app,
+            self.chat.open.as_ref(),
+            self.ticket.open.as_ref(),
+            held,
+            client.as_ref(),
+            connected,
+        );
         app.set_file_model(match self.file.open.clone() {
             Some((ticket, document)) => {
                 let shown = file::filed(held, &ticket, document);

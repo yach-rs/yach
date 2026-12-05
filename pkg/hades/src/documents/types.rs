@@ -60,6 +60,8 @@ pub struct WorkbookEntry {
     pub enabled: bool,
     pub description: String,
     pub repeats: bool,
+    #[serde(default)]
+    pub marked: bool,
 }
 
 /// Current workbook schema metadata: the entry kinds a ticket workbook holds.
@@ -244,6 +246,9 @@ pub enum DocumentsError {
     /// An entry kind appears more than once.
     #[error("{}", labels::DUPLICATE_ENTRY_KIND)]
     DuplicateEntryKind,
+    /// More than one entry is marked in a workbook schema.
+    #[error("{}", labels::MULTIPLE_MARKED_ENTRIES)]
+    MultipleMarkedEntries,
     /// The workbook name is empty.
     #[error("{}", labels::WORKBOOK_NAME_EMPTY)]
     WorkbookNameEmpty,
@@ -365,6 +370,7 @@ impl DocumentsError {
             Self::IdentityResolution(_) | Self::Ticket(_) => "infrastructure",
             Self::InvalidEntryKind => "invalid_entry_kind",
             Self::DuplicateEntryKind => "duplicate_entry_kind",
+            Self::MultipleMarkedEntries => "multiple_marked_entries",
             Self::WorkbookNameEmpty => "workbook_name_empty",
             Self::WorkbookNameExists => "workbook_name_exists",
             Self::Json(_) => "database",

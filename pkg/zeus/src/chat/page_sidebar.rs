@@ -489,8 +489,8 @@ impl ChatPage {
                 PanelNav {
                     back: detail_back(rail, cx),
                     full: self.full_toggle(cx),
-                    scope: None,
-                    identity: None,
+                    follow: Some(rail.read(cx).log_follow()),
+                    ..PanelNav::default()
                 },
                 None,
                 None,
@@ -515,7 +515,7 @@ impl ChatPage {
                     back: detail_back(rail, cx),
                     full: self.full_toggle(cx),
                     scope: phase_scope(self.surface.tasks_stage.get(&id), cx),
-                    identity: None,
+                    ..PanelNav::default()
                 },
                 None,
                 None,
@@ -538,8 +538,7 @@ impl ChatPage {
                 PanelNav {
                     back: None,
                     full: self.full_toggle(cx),
-                    scope: None,
-                    identity: None,
+                    ..PanelNav::default()
                 },
                 None,
                 None,
@@ -564,7 +563,7 @@ impl ChatPage {
                     back: detail_back(rail, cx),
                     full: self.full_toggle(cx),
                     scope: phase_scope(self.surface.reviews_stage.get(&id), cx),
-                    identity: None,
+                    ..PanelNav::default()
                 },
                 None,
                 None,
@@ -620,6 +619,7 @@ impl ChatPage {
                     back: None,
                     full: self.full_toggle(cx),
                     scope: None,
+                    follow: None,
                     identity: None,
                 },
                 launcher,
@@ -652,6 +652,7 @@ impl ChatPage {
                     back: None,
                     full: self.full_toggle(cx),
                     scope: None,
+                    follow: None,
                     identity: None,
                 },
                 Some(tool),
@@ -702,6 +703,7 @@ impl ChatPage {
                         full: self.full_toggle(cx),
                         scope: None,
                         identity: Some(identity),
+                        follow: None,
                     },
                     None,
                     None,
@@ -737,6 +739,7 @@ impl ChatPage {
                         full: self.full_toggle(cx),
                         scope: None,
                         identity: Some(identity),
+                        follow: None,
                     },
                     None,
                     None,

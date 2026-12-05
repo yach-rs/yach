@@ -3878,6 +3878,7 @@ async fn publication_records_read_returns_unattested_then_attested() {
             }),
             controller: None,
             review_parent: None,
+            phase_branch: None,
         },
     )
     .await
@@ -4129,6 +4130,7 @@ async fn publication_context_checks_owner_project_binding_and_mount() {
         }),
         controller: None,
         review_parent: None,
+        phase_branch: None,
     };
     WorkspaceIntent::save(temp.path(), intent.clone())
         .await

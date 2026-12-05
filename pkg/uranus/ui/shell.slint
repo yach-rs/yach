@@ -1,6 +1,6 @@
 // The host owns the snapshots; stack entries retain the identity and chat tab
 // needed to return to the exact origin without requesting it again.
-export enum MobileView { dashboard, project, ticket, chat, file-viewer, me }
+export enum MobileView { dashboard, project, chat, file-viewer, me }
 
 export struct ViewOrigin {
     view: MobileView,
@@ -23,7 +23,6 @@ export component ViewStack inherits Rectangle {
 
     callback open-dashboard();
     callback open-project(string);
-    callback open-ticket(string, string);
     callback open-chat(string, string, string);
     callback open-file(string, string);
     callback open-me();
@@ -56,7 +55,6 @@ export component ViewStack inherits Rectangle {
             root.current = next;
             if (next.view == MobileView.dashboard) { root.open-dashboard(); }
             if (next.view == MobileView.project) { root.open-project(next.project-id); }
-            if (next.view == MobileView.ticket) { root.open-ticket(next.project-id, next.ticket-id); }
             if (next.view == MobileView.chat) { root.open-chat(next.project-id, next.ticket-id, next.chat-id); }
             if (next.view == MobileView.file-viewer) { root.open-file(next.project-id, next.file-id); }
             if (next.view == MobileView.me) { root.open-me(); }

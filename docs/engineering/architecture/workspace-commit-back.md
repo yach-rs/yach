@@ -2,7 +2,7 @@
 title: Workspace Commit-Back
 description: Validation, staging, and create-only ref publication for archived executions, without changing the project's working tree or Git configuration.
 type: architecture
-updated: 2026-12-01
+updated: 2026-12-05
 references:
   - pkg/hades/src/project/workspace/commit_back.rs
   - pkg/hades/src/project/workspace/task_attribution.rs
@@ -16,7 +16,7 @@ references:
   - pkg/hades/src/project/actor.rs
 ---
 
-Commit-back converts a sequence of archived job executions into a new Git ref in the project's own repository. It writes no push, no fetch, no temporary remote, and no second Git repository. The project worktree, index, HEAD, and Git config are never touched.
+Commit-back converts a sequence of archived job executions into a new Git ref in the project's own repository. It writes no push, no fetch, no temporary remote, and no second Git repository. The project worktree, index, HEAD, and Git config are never touched. Commit-back does not run for Git-first roots: such a root (a generated `yach/<ticket>/<stage>` phase branch, see [takeoff, landing and the linked worktree](../concepts/takeoff-landing-jj-git-worktrees.md#git-first-takeoff-generated-phase-branch)) skips it, and its branch already lives in the project's refs.
 
 ## Entry point
 
@@ -68,7 +68,7 @@ repo.reference(
 )
 ```
 
-`PreviousValue::MustNotExist` makes the ref **create-only**. If the ref already exists, gix returns an error; commit-back then checks the existing ref — a ref already pointing at the same commit is idempotent and reported as `already_done`, a ref pointing elsewhere is refused with `CommitBackRefOccupied`. An occupied ref is never overwritten.
+`PreviousValue::MustNotExist` makes the ref **create-only**. If the ref already exists, gix returns an error; commit-back then checks the existing ref — a ref already pointing at the same commit is idempotent and reported as `already_done`, a ref pointing elsewhere is refused with `CommitBackRefOccupied`. An occupied ref is never overwritten by commit-back. The one replacement in Project is the generated phase ref at a first Git-first takeoff, which uses a separate, non-commit-back path.
 
 The ref name defaults to `yach/commit-back/<id>`, where `<id>` is the ASCII-hex encoding of `execution_id.to_string()`; a caller-supplied name must start with `yach/`, contain no empty or dot-leading segments, contain no `..` or `//`, and each segment may contain only ASCII alphanumerics, `-`, `_` and `.`.
 
@@ -92,14 +92,9 @@ Commit-back is possible only while the archive directory under `<data_dir>/work/
 
 Commit-back is reachable from production: the workspace hook's accepted-landing path commits back the landed execution, and the privileged `CommitBackStage` operation commits back a single landed stage. Both use the same validation, staging, and publication code; the actor's operation requires the execution's landing state to be `Landed` and refuses a released record with `CommitBackReleased`.
 
-## Task-history retention
+## Task attribution
 
-`commit_back.rs::retain_task_history` retains one execution's closed capture head without changing the commit-back series or the `yach/<ticket>/<stage>` ref.
-
-- Ref: `refs/heads/yach/task-history/<ticket>/<stage>/<execution-id>`. The execution id is in the name, so a reopened stage gets its own ref.
-- Create-only: `PreviousValue::MustNotExist`. The same commit is tolerated; a different commit returns `CommitBackRefOccupied`.
-- Not published: no push, no publishing provider reads it.
-- Maintenance coupling: the writer builds the name `yach/task-history/…` and validates it, and `task_attribution.rs::annotate` reads `refs/heads/yach/task-history/` plus the same suffix. Change both together. Deleting a retained ref makes blame fail soft (every line unattributed). It does not affect released landed-file reads: those read the landed commit's blob and need only the association's head, the current execution, and the landed work identity. They keep working while the landed blob and those bindings exist.
+Task attribution uses the execution's recorded capture head and reads existing jj capture commits from the shared Git object store. It creates no Git branch. If the capture history is unavailable, lines have no task attribution; ordinary Git blame and landed-file reads still work independently.
 
 ## Related
 

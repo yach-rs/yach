@@ -44,6 +44,7 @@ use super::messages::{
 use super::messages::{
     PublicationContextReadOutput, ReadPublicationContextInput, TicketPrivilegedReadPublicationContext,
 };
+use super::messages::{ReadWorkbookMessageInput, TicketPrivilegedReadWorkbookMessage, WorkbookMessageReadOutput};
 use super::types::TicketError;
 use crate::gate::GateSudoService;
 use corv::{DiscussIdentityService, DiscussStreamingService};
@@ -86,6 +87,7 @@ aves::domain! {
         GetRecordedSessionRoot => RecordedSessionRootFound,
         CaptureTicketValues => TicketValuesCaptured,
         CaptureLanding => LandingCaptured,
+        ReadWorkbookMessage => WorkbookMessageRead,
         RecoverMissingStage => StageLaunched,
         ApproveStage => StageApproved,
         CancelTicket => TicketCancellationRequested,

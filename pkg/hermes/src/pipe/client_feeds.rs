@@ -566,7 +566,7 @@ impl PipeClient {
                     .ok()
                     .flatten();
                 let start = (start.epoch, start.offset);
-                let empty = held.is_none() && events.is_empty() && !chat.live.transcript_ready;
+                let empty = replace && events.is_empty() && !chat.live.transcript_ready;
                 chat.live.transcript_ready = true;
                 // A suffix that does not continue what the bridge holds starts the session over.
                 let _ = current

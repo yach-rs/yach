@@ -163,12 +163,22 @@ pub enum TicketRequestPayload {
     /// Add a tag to a ticket; an existing tag is unchanged.
     #[operation(name = "addTicketTag", kind = "mutation", response = TicketTagAddedOutput, response_variant = "TicketTagAdded")]
     AddTicketTag { ticket_id: TicketId, tag: String },
+    /// Remove a tag from a ticket; an absent tag is unchanged.
+    #[operation(name = "removeTicketTag", kind = "mutation", response = TicketTagRemovedOutput, response_variant = "TicketTagRemoved")]
+    RemoveTicketTag { ticket_id: TicketId, tag: String },
     #[privileged(reason = "Project captures durable ticket values for landing and canvas checks")]
     #[serde(skip)]
     CaptureTicketValues { ticket_id: TicketId },
     #[privileged(reason = "Project captures a child landing through the Ticket owner")]
     #[serde(skip)]
     CaptureLanding {
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+    },
+    /// Read the marked workbook message for a workspace landing.
+    #[privileged(reason = "Project reads the workbook message for a workspace landing")]
+    #[serde(skip)]
+    ReadWorkbookMessage {
         flow_id: FlowId,
         execution_id: FlowExecutionId,
     },
@@ -407,6 +417,7 @@ mod responses {
         },
         TicketValueUpserted,
         TicketTagAdded,
+        TicketTagRemoved,
         StagePlacementSet,
         StageRenamed,
         TicketRenamed {
@@ -426,6 +437,9 @@ mod responses {
         },
         LandingCaptured {
             capture: Option<TicketLandingCapture>,
+        },
+        WorkbookMessageRead {
+            message: Option<String>,
         },
         StageLaunched {
             launch: StageLaunch,
@@ -530,8 +544,8 @@ pub use responses::{
     StagePlacementSetOutput, StageRenamedOutput, TakeoffOverrideSetOutput, TicketArchiveRequestedOutput,
     TicketCancellationRequestedOutput, TicketCreatedOutput, TicketDetailFoundOutput, TicketFoundOutput,
     TicketRecordFoundOutput, TicketRenamedOutput, TicketResponse, TicketSessionsListedOutput, TicketTagAddedOutput,
-    TicketValueUpsertedOutput, TicketValuesCapturedOutput, TicketViewsListedOutput, TicketsListedOutput,
-    UpcomingStagesSetOutput,
+    TicketTagRemovedOutput, TicketValueUpsertedOutput, TicketValuesCapturedOutput, TicketViewsListedOutput,
+    TicketsListedOutput, UpcomingStagesSetOutput, WorkbookMessageReadOutput,
 };
 
 /// Changes to ticket records.

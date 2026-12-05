@@ -317,6 +317,11 @@ impl BuildsRail {
         facts.join(labels::BUILD_SEPARATOR)
     }
 
+    /// The panel and live output feed share this follow state.
+    pub(super) fn log_follow(&self) -> PanelFollow {
+        self.follow.clone()
+    }
+
     fn render_builds(&self, cx: &mut Context<Self>) -> gpui::Div {
         let mut list = div()
             .flex()

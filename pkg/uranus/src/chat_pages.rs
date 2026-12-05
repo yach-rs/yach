@@ -9,13 +9,15 @@ use hades::tasks::{TaskId, TaskProgress};
 use hades::ticket::{BuildRun, BuildRunState, SequenceDefinition, TicketId};
 use hermes::{Call, Held, PipeClient, Store};
 use slint::{ComponentHandle, ModelRc, VecModel, Weak};
+use uuid::Uuid;
 
 use crate::chat::{Detail, OpenChat};
 use crate::common::{
     Eligibility, HostStatus, Nested, Rows, cached, eligibility_reason, eligible, load_status, relative_time, wire,
 };
-use crate::shell::{Interaction, SCREENS, chat, host_store, with_chat};
+use crate::shell::{Interaction, SCREENS, chat, host_store, open_ticket, with_ticket};
 use crate::store;
+use crate::ticket::OpenTicket;
 use crate::{ChatPageRow, LoadStatus, MobileApp, StateMark};
 
 fn row(id: &str, title: &str, detail: &str) -> ChatPageRow {
@@ -35,9 +37,9 @@ fn review_mark(result: ReviewResult) -> StateMark {
     }
 }
 
-fn run_row(app: &MobileApp, run: &BuildRun) -> ChatPageRow {
+pub(crate) fn run_row(app: &MobileApp, run: &BuildRun) -> ChatPageRow {
     let state = wire(serde_json::to_value(run.state));
-    let time = relative_time(app, run.started_at);
+    let time = relative_time(app, run.started_at.saturating_mul(1_000));
     let detail = if time.is_empty() {
         state
     } else {
@@ -67,7 +69,6 @@ fn status<T: Send + Sync + 'static, E: 'static>(question: &Held<T, E>, store: &S
 pub(crate) struct ChatPages {
     slots: Rc<VecModel<crate::WorkbookSlot>>,
     loaded: Rc<VecModel<crate::WorkbookGroup>>,
-    other: Rc<VecModel<crate::WorkbookGroup>>,
     reviews: Rc<VecModel<ChatPageRow>>,
     builds: Rc<VecModel<crate::BuildDefinition>>,
     tasks_by_dependency: Rows<String, ChatPageRow>,
@@ -76,6 +77,7 @@ pub(crate) struct ChatPages {
     stdout: Rows<String, crate::OutputLine>,
     stderr: Rows<String, crate::OutputLine>,
     nested: Nested<ChatPageRow>,
+    selected_run: Option<(TicketId, Uuid)>,
 }
 
 impl ChatPages {
@@ -88,12 +90,13 @@ impl ChatPages {
         app.set_page_stderr_lines(self.stderr.set(Vec::new()));
         self.slots.set_vec(Vec::new());
         self.loaded.set_vec(Vec::new());
-        self.other.set_vec(Vec::new());
         self.reviews.set_vec(Vec::new());
         self.builds.set_vec(Vec::new());
         self.bind(app);
-        app.set_page_detail(Default::default());
-        app.set_page_status(LoadStatus::Idle);
+        app.set_page_task_detail(Default::default());
+        app.set_page_review_detail(Default::default());
+        app.set_page_run_detail(Default::default());
+        app.set_page_statuses(ModelRc::new(VecModel::from(vec![LoadStatus::Idle; 4])));
         app.set_page_can_create_review(false);
         app.set_page_can_cancel_run(false);
     }
@@ -101,7 +104,6 @@ impl ChatPages {
     fn bind(&self, app: &MobileApp) {
         app.set_page_slots(ModelRc::from(self.slots.clone()));
         app.set_page_loaded_workbooks(ModelRc::from(self.loaded.clone()));
-        app.set_page_other_workbooks(ModelRc::from(self.other.clone()));
         app.set_page_reviews(ModelRc::from(self.reviews.clone()));
         app.set_page_builds(ModelRc::from(self.builds.clone()));
     }
@@ -110,27 +112,39 @@ impl ChatPages {
         &mut self,
         app: &MobileApp,
         open: Option<&OpenChat>,
+        overview: Option<&OpenTicket>,
         store: Option<&Store>,
         client: Option<&PipeClient>,
         connected: bool,
     ) {
-        let context = open
-            .zip(store)
-            .and_then(|(open, store)| Some((open, store, open.ticket_stage(store)?)));
-        let Some((open, store, (ticket, stage))) = context else {
+        let context = store.and_then(|store| {
+            let overview = overview?;
+            let detail = crate::ticket::held(store, &overview.ticket)?;
+            let stage = overview
+                .stage
+                .or_else(|| open?.ticket_stage(store).map(|(_, stage)| stage))
+                .unwrap_or(detail.view.ticket.current_stage);
+            Some((
+                store,
+                &overview.project,
+                &overview.ticket,
+                stage,
+                stage == detail.view.ticket.current_stage,
+            ))
+        });
+        let Some((store, project, ticket, stage, current)) = context else {
             self.clear(app);
             return;
         };
-        app.set_page_status(match app.get_current_chat_tab() {
-            1 => status(&store::bundle(&ticket), store),
-            2 => status(&store::stage_tasks(&ticket, stage), store),
-            3 => status(&store::reviews(&ticket), store),
-            4 => status(&store::build_runs(&ticket, None), store),
-            _ => LoadStatus::Populated,
-        });
-        self.show_tasks(app, store, &ticket, stage);
+        app.set_page_statuses(ModelRc::new(VecModel::from(vec![
+            status(&store::bundle(ticket), store),
+            status(&store::stage_tasks(ticket, stage), store),
+            status(&store::reviews(ticket), store),
+            status(&store::build_runs(ticket, None), store),
+        ])));
+        self.show_tasks(app, store, ticket, stage);
         self.reviews.set_vec(
-            store::reviews(&ticket)
+            store::reviews(ticket)
                 .held(store)
                 .iter()
                 .flat_map(|output| &output.reviews)
@@ -155,14 +169,44 @@ impl ChatPages {
                 })
                 .collect::<Vec<_>>(),
         );
-        app.set_page_can_create_review(connected);
-        app.set_page_create_review_reason(eligibility_reason(app, &Eligibility::Eligible, connected));
-        self.show_builds(app, open, store, client, &ticket, connected);
-        app.set_page_mutation_status(load_status(&open.page_outcome));
+        let can_mutate = connected && current && open.is_some();
+        app.set_page_can_create_review(can_mutate);
+        app.set_page_create_review_reason(eligibility_reason(
+            app,
+            if current {
+                &Eligibility::Eligible
+            } else {
+                &Eligibility::NotReady
+            },
+            connected,
+        ));
+        self.show_builds(app, open, store, client, (project, ticket, stage), can_mutate);
+        app.set_page_mutation_status(open.map_or(LoadStatus::Idle, |open| load_status(&open.page_outcome)));
         app.set_page_mutation_message(Default::default());
-        self.show_workbooks(open, store, &ticket, stage);
+        self.show_workbooks(project, store, ticket, stage);
         self.bind(app);
-        app.set_page_detail(page_detail(app, &self.nested, open.detail.as_ref(), store, &ticket));
+        let run_detail = self.run_detail(ticket);
+        app.set_page_task_detail(page_detail(
+            app,
+            &self.nested,
+            overview.and_then(|open| open.task_detail.as_ref()),
+            store,
+            ticket,
+        ));
+        app.set_page_review_detail(page_detail(
+            app,
+            &self.nested,
+            overview.and_then(|open| open.review_detail.as_ref()),
+            store,
+            ticket,
+        ));
+        app.set_page_run_detail(page_detail(app, &self.nested, run_detail.as_ref(), store, ticket));
+    }
+
+    fn run_detail(&self, ticket: &TicketId) -> Option<Detail> {
+        self.selected_run
+            .as_ref()
+            .and_then(|(owner, run)| (owner == ticket).then_some(Detail::Run(*run)))
     }
 
     fn show_tasks(&mut self, app: &MobileApp, store: &Store, ticket: &TicketId, stage: u32) {
@@ -192,34 +236,32 @@ impl ChatPages {
     fn show_builds(
         &mut self,
         app: &MobileApp,
-        open: &OpenChat,
+        open: Option<&OpenChat>,
         store: &Store,
         client: Option<&PipeClient>,
-        ticket: &TicketId,
+        scope: (&str, &TicketId, u32),
         connected: bool,
     ) {
-        let run = if matches!(open.page_outcome, HostStatus::Loading) {
+        let (project, ticket, stage) = scope;
+        let starting = open.is_some_and(|open| matches!(open.page_outcome, HostStatus::Loading));
+        let run = if starting {
             Eligibility::NotReady
         } else {
             Eligibility::Eligible
         };
         self.builds.set_vec(
-            store::builds(&open.project)
+            store::builds(project)
                 .held(store)
                 .iter()
                 .flat_map(|output| &output.builds)
-                .map(|build| {
-                    let commands = build
-                        .steps
-                        .iter()
-                        .map(|step| step.command.as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    crate::BuildDefinition {
-                        row: row(&build.work_item_id, &build.name, &commands),
-                        can_run: eligible(&run, connected),
-                        reason: eligibility_reason(app, &run, connected),
-                    }
+                .map(|build| crate::BuildDefinition {
+                    row: row(&build.work_item_id, &build.name, ""),
+                    can_run: eligible(&run, connected),
+                    reason: if starting {
+                        Default::default()
+                    } else {
+                        eligibility_reason(app, &run, connected)
+                    },
                 })
                 .collect::<Vec<_>>(),
         );
@@ -229,14 +271,15 @@ impl ChatPages {
                     .held(store)
                     .iter()
                     .flat_map(|runs| runs.iter())
+                    .filter(|run| run.stage_number == Some(stage))
                     .map(|run| (run.run_id.to_string(), run_row(app, run)))
                     .collect(),
             ),
         );
-        let selected = match &open.detail {
-            Some(Detail::Run(id)) => store::build_run(ticket, *id, None)
+        let selected = match self.run_detail(ticket) {
+            Some(Detail::Run(id)) => store::build_run(ticket, id, None)
                 .held(store)
-                .map(|run| (*id, run)),
+                .map(|run| (id, run)),
             _ => None,
         };
         let output = selected
@@ -273,8 +316,8 @@ impl ChatPages {
         });
     }
 
-    /// The stage's document slots, the workbooks loaded for it, and the project's other workbooks.
-    fn show_workbooks(&self, open: &OpenChat, store: &Store, ticket: &TicketId, stage: u32) {
+    /// The stage's document slots and the workbooks loaded for it.
+    fn show_workbooks(&self, project: &str, store: &Store, ticket: &TicketId, stage: u32) {
         let detail = store.ticket(ticket).and_then(|held| held.detail);
         let definition = detail.as_ref().and_then(|detail| {
             let entries = &detail.view.ticket.entries;
@@ -326,7 +369,7 @@ impl ChatPages {
                         row: slot,
                         documents: cached(
                             &self.nested,
-                            &["slot", &open.session.to_string(), kind].join(":"),
+                            &["slot", &ticket.0, &stage.to_string(), kind].join(":"),
                             documents,
                         ),
                     }
@@ -355,15 +398,15 @@ impl ChatPages {
                 }
             }
         }
-        let catalog = store::workbooks(&open.project).held(store);
-        let (mut loaded, mut other) = (Vec::new(), Vec::new());
+        let catalog = store::workbooks(project).held(store);
+        let mut loaded = Vec::new();
         for book in catalog.iter().flat_map(|output| &output.workbooks) {
             let id = book.id.to_string();
-            let own = book.level == hades::project::WorkbookLevel::Project
-                && book.project_id.as_deref() == Some(open.project.as_str());
+            let own =
+                book.level == hades::project::WorkbookLevel::Project && book.project_id.as_deref() == Some(project);
             let is_loaded = definition.is_some_and(|stage| stage.global_workbooks.contains(&book.id))
                 || (own && named.contains(id.as_str()));
-            if !is_loaded && !own {
+            if !is_loaded {
                 continue;
             }
             let files = book
@@ -381,18 +424,12 @@ impl ChatPages {
                     item
                 })
                 .collect();
-            let group = crate::WorkbookGroup {
+            loaded.push(crate::WorkbookGroup {
                 row: row(&id, &book.name, &book.description),
                 files: cached(&self.nested, &["workbook", &id].join(":"), files),
-            };
-            if is_loaded {
-                loaded.push(group);
-            } else {
-                other.push(group);
-            }
+            });
         }
         self.loaded.set_vec(loaded);
-        self.other.set_vec(other);
     }
 }
 
@@ -409,10 +446,59 @@ pub(crate) fn page_detail(
             let question = store::stage_task(ticket, TaskId(*id));
             let shown = question.held(store).map(|output| {
                 let task = &output.detail.task;
+                let stage_tasks = store::stage_tasks(ticket, output.detail.stage_number).held(store);
+                let catalog = store
+                    .ticket(ticket)
+                    .and_then(|held| store::workbooks(&held.view.ticket.project_id.0).held(store));
                 let rows = task
                     .payload
                     .iter()
-                    .map(|(name, value)| row("", name, &value.to_string()))
+                    .flat_map(|(name, value)| {
+                        let kind = stage_tasks.as_ref().and_then(|output| {
+                            output
+                                .tasks
+                                .fields_for(task.kind)
+                                .iter()
+                                .find(|field| &field.name == name)
+                                .map(|field| field.kind)
+                        });
+                        if let (Some(hades::tasks::TaskFieldKind::FileList), Some(paths)) = (kind, value.as_array()) {
+                            return paths
+                                .iter()
+                                .filter_map(serde_json::Value::as_str)
+                                .enumerate()
+                                .map(|(index, path)| {
+                                    let label = if index == 0 { field_label(name) } else { String::new() };
+                                    file_detail_row(&label, path)
+                                })
+                                .collect::<Vec<_>>();
+                        }
+                        if let (Some(hades::tasks::TaskFieldKind::Workbooks), Some(ids)) = (kind, value.as_array()) {
+                            return ids
+                                .iter()
+                                .filter_map(|id| id.as_str()?.trim().parse::<Uuid>().ok())
+                                .enumerate()
+                                .map(|(index, id)| {
+                                    let label = if index == 0 { field_label(name) } else { String::new() };
+                                    task_workbook_row(
+                                        app,
+                                        store,
+                                        &output.detail,
+                                        catalog
+                                            .as_deref()
+                                            .map(|catalog| catalog.workbooks.as_slice()),
+                                        &label,
+                                        id,
+                                    )
+                                })
+                                .collect();
+                        }
+                        let text = detail_value(value);
+                        (!text.trim().is_empty())
+                            .then(|| row("", &field_label(name), &text))
+                            .into_iter()
+                            .collect()
+                    })
                     .collect();
                 (task.title.clone(), rows)
             });
@@ -439,11 +525,23 @@ pub(crate) fn page_detail(
         None => return crate::PageDetail::default(),
     };
     let id = id.to_string();
-    let (title, status, rows) = match shown {
+    let (title, status, mut rows) = match shown {
         Ok((title, rows)) => (title, LoadStatus::Populated, rows),
         Err(true) => (String::new(), LoadStatus::ErrorWithRetry, Vec::new()),
         Err(false) => (String::new(), LoadStatus::Loading, Vec::new()),
     };
+    if kind != "detail-run" {
+        let theme = app.global::<crate::MobileTheme>();
+        for item in &mut rows {
+            if item.link.is_empty() && item.workbook_id.is_empty() && !item.detail.is_empty() {
+                item.markdown = ModelRc::new(VecModel::from(crate::chat::chat_markdown(
+                    item.detail.as_str(),
+                    theme.get_warning(),
+                    theme.get_highlight_string(),
+                )));
+            }
+        }
+    }
     crate::PageDetail {
         review: kind == "detail-review",
         title: title.into(),
@@ -454,37 +552,141 @@ pub(crate) fn page_detail(
     }
 }
 
+fn file_detail_row(label: &str, path: &str) -> ChatPageRow {
+    ChatPageRow {
+        link: path.into(),
+        ..row("", label, path)
+    }
+}
+
+fn task_workbook_row(
+    app: &MobileApp,
+    store: &Store,
+    task: &hades::tasks::StageTaskDetail,
+    catalog: Option<&[hades::project::Workbook]>,
+    label: &str,
+    id: Uuid,
+) -> ChatPageRow {
+    let labels = app.global::<crate::MobileLabels>();
+    let theme = app.global::<crate::MobileTheme>();
+    let file = |title: &str, text: &str| crate::DetailWorkbookFile {
+        title: title.into(),
+        markdown: ModelRc::new(VecModel::from(crate::chat::chat_markdown(
+            text,
+            theme.get_warning(),
+            theme.get_highlight_string(),
+        ))),
+    };
+    let bundle = store::bundle(&task.ticket_id).held(store);
+    let project = store
+        .ticket(&task.ticket_id)
+        .map(|held| held.view.ticket.project_id.0.clone());
+    let (name, files): (slint::SharedString, Vec<crate::DetailWorkbookFile>) =
+        if bundle.is_some_and(|output| output.bundle.workbook_id == Some(id)) {
+            (
+                labels.get_workbooks_ticket(),
+                task.filed
+                    .iter()
+                    .map(|doc| file(&doc.title, &doc.content))
+                    .collect(),
+            )
+        } else if let Some(book) = catalog.into_iter().flatten().find(|book| {
+            book.id == id
+                && (book.level == hades::project::WorkbookLevel::Global
+                    || (project.is_some() && book.project_id == project))
+        }) {
+            let contents = task.workbooks.docs.iter().chain(&task.workbooks.exemplars);
+            let files = book
+                .files
+                .iter()
+                .filter_map(|entry| {
+                    contents
+                        .clone()
+                        .find(|text| text.file == entry.file)
+                        .map(|text| file(&text.file.path, &text.text))
+                })
+                .collect();
+            (book.name.as_str().into(), files)
+        } else {
+            return row("", label, labels.get_workbooks_unavailable().as_str());
+        };
+    ChatPageRow {
+        workbook_id: id.to_string().into(),
+        workbook_files: ModelRc::new(VecModel::from(files)),
+        ..row("", label, name.as_str())
+    }
+}
+
+fn field_label(name: &str) -> String {
+    let name = name.replace('_', " ");
+    let mut chars = name.chars();
+    chars
+        .next()
+        .map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+}
+
+fn detail_value(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Null => String::new(),
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .map(detail_value)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        value => serde_json::to_string_pretty(value).unwrap_or_default(),
+    }
+}
+
 fn review_rows(labels: &crate::MobileLabels<'_>, review: &ReviewDetail) -> Vec<ChatPageRow> {
-    let mut verdict = row("", &wire(serde_json::to_value(review.result)), "");
+    let mut verdict = row("", &field_label(&wire(serde_json::to_value(review.result))), "");
     verdict.mark = review_mark(review.result);
     let mut rows = vec![verdict, row("", &labels.get_reviews_request(), &review.request)];
     if review.findings.is_empty() {
         rows.push(row("", &labels.get_reviews_no_findings(), ""));
     }
-    for item in &review.findings {
+    for (index, item) in review.findings.iter().enumerate() {
         let finding = &item.finding;
-        rows.push(row("", &finding.title, &wire(serde_json::to_value(finding.effective))));
-        for (label, value) in [
-            (labels.get_reviews_expected(), &finding.expected),
-            (labels.get_reviews_actual(), &finding.actual),
-            (labels.get_reviews_impact(), &finding.impact),
-            (labels.get_reviews_risk(), &finding.risk),
-            (labels.get_reviews_evidence(), &finding.evidence),
-        ] {
+        let number = index + 1;
+        let prefix = if number < 10 { "0" } else { "" };
+        let title = [labels.get_reviews_finding().as_str(), " ", prefix, &number.to_string()].concat();
+        let mut heading = row("", &title, "");
+        heading.detail_heading = true;
+        rows.push(heading);
+        let decision = field_label(&wire(serde_json::to_value(finding.effective)));
+        rows.push(row("", &decision, &finding.title));
+        let standard_fields = [
+            ("expected", labels.get_reviews_expected(), &finding.expected),
+            ("actual", labels.get_reviews_actual(), &finding.actual),
+            ("impact", labels.get_reviews_impact(), &finding.impact),
+            ("risk", labels.get_reviews_risk(), &finding.risk),
+            ("evidence", labels.get_reviews_evidence(), &finding.evidence),
+        ];
+        for (_, label, value) in &standard_fields {
             if !value.is_empty() {
-                rows.push(row("", &label, value));
+                rows.push(row("", label, value));
             }
         }
         for (name, value) in &finding.fields {
             match value {
-                ReviewFieldValue::Text(value) if !value.is_empty() => rows.push(row("", name, value)),
+                ReviewFieldValue::Text(value)
+                    if !value.is_empty()
+                        && !standard_fields
+                            .iter()
+                            .any(|(key, _, standard)| name.eq_ignore_ascii_case(key) && value == *standard) =>
+                {
+                    rows.push(row("", &field_label(name), value));
+                }
                 ReviewFieldValue::Locations(locations) => {
                     for location in locations {
                         let line = location
                             .start_line
-                            .map(|line| [":", &line.to_string()].concat())
+                            .map(|line| ["#L", &line.to_string()].concat())
                             .unwrap_or_default();
-                        rows.push(row("", name, &[location.path.as_str(), &line].concat()));
+                        rows.push(file_detail_row(
+                            &field_label(name),
+                            &[location.path.as_str(), &line].concat(),
+                        ));
                     }
                 }
                 _ => {}
@@ -500,13 +702,24 @@ impl Interaction {
     pub(crate) fn refresh_chat(&self, tab: i32) {
         let open = SCREENS.with(|screens| {
             let screens = screens.borrow();
-            let open = screens.chat.open.as_ref()?;
+            let open = screens.chat.open.as_ref();
+            let overview = screens.ticket.open.as_ref();
+            let project = open
+                .map(|open| &open.project)
+                .or_else(|| overview.map(|open| &open.project))?;
             Some((
-                open.session,
-                open.project.clone(),
-                open.ticket.clone(),
-                open.stage,
-                open.detail.clone(),
+                open.map(|open| open.session),
+                project.clone(),
+                overview.map(|open| open.ticket.clone()),
+                overview
+                    .and_then(|open| open.stage)
+                    .or_else(|| open.and_then(|open| open.stage)),
+                overview.and_then(|open| match tab {
+                    2 => open.task_detail.clone(),
+                    3 => open.review_detail.clone(),
+                    4 => screens.chat_pages.run_detail(&open.ticket),
+                    _ => None,
+                }),
             ))
         });
         let (Some((session, project, ticket, stage, detail)), Some(client)) = (open, self.client()) else {
@@ -515,28 +728,43 @@ impl Interaction {
         let state = self.state.clone();
         self.runtime.spawn(async move {
             let Some(store) = client.store() else { return };
-            // A cold conversation may never deliver live history. Do not wait for the feed before
-            // asking for its saved page; a retained live conversation already has what it needs.
-            let has_live_history = client.bridge().is_some_and(|bridge| {
-                bridge
-                    .read_session(session, |held| held.is_ready() || !held.events.is_empty())
-                    .is_ok_and(|live| live == Some(true))
-            });
-            if !has_live_history {
-                let _ = store::session_page(session, None).ask(&store).await;
+            // Let the host feed answer first. Loading saved history while the feed is attaching
+            // can replay the live provider's transcript on both screens.
+            if let Some(session) = session {
+                let has_live_history = client.bridge().is_some_and(|bridge| {
+                    bridge
+                        .read_session(session, |held| !held.events.is_empty())
+                        .is_ok_and(|live| live == Some(true))
+                });
+                let live = client.chat_live(session);
+                if live.transcript_ready && live.refused.is_none() && !has_live_history {
+                    let _ = store::session_page(session, None).ask(&store).await;
+                    state.touch();
+                }
+                let _ = tokio::join!(
+                    store::config_options(session).ask(&store),
+                    store::session_modes(session).ask(&store),
+                    store::team_catalog().ask(&store),
+                );
                 state.touch();
             }
-            let _ = tokio::join!(
-                store::config_options(session).ask(&store),
-                store::session_modes(session).ask(&store),
-                store::team_catalog().ask(&store),
-            );
-            state.touch();
+            if tab == 1 && ticket.is_none() && !project.is_empty() {
+                let _ = store::workbooks(&project).ask(&store).await;
+            }
             let Some(ticket) = ticket else { return };
             let Ok(held) = store.ticket_detail(&ticket).await else {
                 return;
             };
-            let stage = stage.unwrap_or(held.view.ticket.current_stage);
+            let stage = stage
+                .or_else(|| {
+                    held.view
+                        .ticket
+                        .entries
+                        .iter()
+                        .find(|entry| session.is_some() && entry.session_id == session)
+                        .map(|entry| entry.stage_number)
+                })
+                .unwrap_or(held.view.ticket.current_stage);
             match tab {
                 1 => {
                     let schema = held
@@ -577,7 +805,11 @@ impl Interaction {
             }
             match detail {
                 Some(Detail::Task(id)) => {
-                    let _ = store::stage_task(&ticket, TaskId(id)).ask(&store).await;
+                    let _ = tokio::join!(
+                        store::stage_task(&ticket, TaskId(id)).ask(&store),
+                        store::workbooks(&project).ask(&store),
+                        store::bundle(&ticket).ask(&store),
+                    );
                 }
                 Some(Detail::Review(id)) => {
                     let _ = store::review(&ticket, ReviewId(id)).ask(&store).await;
@@ -594,46 +826,76 @@ impl Interaction {
     }
 
     /// Opens a drill-in on the current Chat tab and asks the host for it.
-    fn open_detail(&self, app: &Weak<MobileApp>, detail: Option<Detail>) {
+    fn open_detail(&self, app: &Weak<MobileApp>, tab: i32, detail: Option<Detail>) {
         if let Some(app) = app.upgrade() {
-            with_chat(&app, |open| open.detail = detail);
-            self.refresh_chat(app.get_current_chat_tab());
+            with_ticket(&app, |open| match tab {
+                2 => open.task_detail = detail,
+                3 => open.review_detail = detail,
+                _ => {}
+            });
+            self.refresh_chat(tab);
         }
     }
 
     /// Sends one pipe call for the ticket stage the open conversation belongs to.
     fn page_call(&self, app: &Weak<MobileApp>, call: impl FnOnce(TicketId, u32) -> Call) {
-        let target = host_store().and_then(|store| chat(|open| open.ticket_stage(&store)).flatten());
+        let target = host_store().and_then(|store| {
+            let (ticket, stage) = chat(|open| open.ticket_stage(&store)).flatten()?;
+            (store.ticket(&ticket)?.view.ticket.current_stage == stage).then_some((ticket, stage))
+        });
         self.call(app, true, |_| target.map(|(ticket, stage)| call(ticket, stage)));
     }
 
     pub(crate) fn bind_pages(&self, app: &MobileApp) {
         let this = self.clone();
-        app.on_chat_tab_changed(move |page| this.refresh_chat(page));
+        let weak = app.as_weak();
+        app.on_chat_tab_changed(move |_| {
+            if let Some(app) = weak.upgrade() {
+                this.refresh(&app);
+            }
+        });
         let this = self.clone();
         app.on_page_retry(move |page| this.refresh_chat(page));
         let (this, weak) = (self.clone(), app.as_weak());
         app.on_page_open_task(move |id| {
             if let Ok(id) = id.parse() {
-                this.open_detail(&weak, Some(Detail::Task(id)));
+                this.open_detail(&weak, 2, Some(Detail::Task(id)));
             }
         });
         let (this, weak) = (self.clone(), app.as_weak());
         app.on_page_open_review(move |id| {
             if let Ok(id) = id.parse() {
-                this.open_detail(&weak, Some(Detail::Review(id)));
+                this.open_detail(&weak, 3, Some(Detail::Review(id)));
             }
         });
         let (this, weak) = (self.clone(), app.as_weak());
         app.on_page_select_run(move |id| {
             let Ok(run) = id.parse() else { return };
-            if let Some(ticket) = chat(|open| open.ticket.clone()).flatten() {
+            if let Some(ticket) = open_ticket(|open| open.ticket.clone()) {
+                SCREENS.with(|screens| {
+                    let mut screens = screens.borrow_mut();
+                    screens.chat_pages.selected_run = Some((ticket.clone(), run));
+                    if let Some(app) = weak.upgrade() {
+                        screens.reshow(&app);
+                    }
+                });
                 this.run(|client| async move { client.follow_build(ticket, run).await });
-                this.open_detail(&weak, Some(Detail::Run(run)));
+                this.refresh_chat(4);
             }
         });
         let (this, weak) = (self.clone(), app.as_weak());
-        app.on_page_back_detail(move || this.open_detail(&weak, None));
+        app.on_page_back_detail(move || {
+            let Some(app) = weak.upgrade() else { return };
+            if app.get_current_chat_tab() == 4 {
+                SCREENS.with(|screens| {
+                    let mut screens = screens.borrow_mut();
+                    screens.chat_pages.selected_run = None;
+                    screens.reshow(&app);
+                });
+            } else {
+                this.open_detail(&weak, app.get_current_chat_tab(), None);
+            }
+        });
         let (this, weak) = (self.clone(), app.as_weak());
         app.on_page_new_review(move |request| {
             let request = request.to_string();

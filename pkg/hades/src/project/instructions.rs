@@ -1,10 +1,15 @@
-use std::collections::VecDeque;
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, BufRead, BufReader, Read};
+use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
 
-use cap_fs_ext::DirExt as _;
-use cap_std::{ambient_authority, fs::Dir};
+use cap_fs_ext::{DirExt as _, FollowSymlinks, OpenOptionsFollowExt as _, OpenOptionsSyncExt as _};
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, OpenOptions},
+};
+use cap_std_ext::dirext::{CapStdExtDirExt as _, WalkConfiguration};
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::fs;
@@ -151,7 +156,6 @@ fn walk_workspace_files(root: &Path, folder: &Path, bounded: bool) -> Result<Wor
                 .map_err(|_| ProjectError::InvalidContextPath)?;
         }
     }
-    drop(dir);
     let folder: PathBuf = folder
         .components()
         .filter_map(|part| match part {
@@ -159,57 +163,112 @@ fn walk_workspace_files(root: &Path, folder: &Path, bounded: bool) -> Result<Wor
             _ => None,
         })
         .collect();
-    let mut queue = VecDeque::from([(folder, folder_depth)]);
     let mut result = WorkspaceFiles {
         paths: Vec::new(),
         truncated: false,
     };
     let mut visited = 0;
-    while let Some((parent, depth)) = queue.pop_front() {
-        let mut dir = root_dir.try_clone()?;
-        for part in parent.components() {
-            if let Component::Normal(name) = part {
-                dir = dir.open_dir_nofollow(name)?;
+    let mut rules: Vec<(PathBuf, Gitignore)> = Vec::new();
+    let config = WalkConfiguration::default().path_base(&folder);
+    let config = if bounded { config.sort_by_file_name() } else { config };
+    let walked = dir.walk(&config, |entry| {
+        if bounded {
+            if visited == 4000 {
+                return Err(WorkspaceWalkError::Limit);
             }
+            visited += 1;
         }
-        let mut entries = Vec::new();
-        let mut iter = dir.entries()?;
-        loop {
-            if bounded && visited == 4000 {
-                result.truncated = true;
-                break;
-            }
-            let Some(entry) = iter.next() else { break };
-            if bounded {
-                visited += 1;
-            }
-            entries.push(entry?);
+        let is_dir = entry.file_type.is_dir();
+        if entry.filename.to_string_lossy().starts_with('.') || entry.file_type.is_symlink() {
+            return Ok(skip_workspace_entry(is_dir));
         }
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries {
-            let name = entry.file_name();
-            if name.to_string_lossy().starts_with('.') {
-                continue;
-            }
-            let kind = entry.file_type()?;
-            let path = parent.join(&name);
-            if kind.is_file() {
-                if bounded && result.paths.len() == 1000 {
-                    result.truncated = true;
-                    return Ok(result);
-                }
-                result.paths.push(path);
-            } else if kind.is_dir() && (!bounded || depth + 1 < 8) {
-                queue.push_back((path, depth + 1));
-            } else if kind.is_dir() {
-                result.truncated = true;
-            }
+        let parent = entry.path.parent().unwrap_or(Path::new(""));
+        while rules
+            .last()
+            .is_some_and(|(base, _)| !parent.starts_with(base))
+        {
+            rules.pop();
         }
-        if result.truncated && visited == 4000 {
-            break;
+        if rules.last().is_none_or(|(base, _)| base != parent) {
+            rules.push((parent.to_path_buf(), workspace_ignore(entry.dir)?));
+        }
+        if rules
+            .iter()
+            .rev()
+            .filter_map(|(base, matcher)| {
+                entry
+                    .path
+                    .strip_prefix(base)
+                    .ok()
+                    .map(|path| matcher.matched(path, is_dir))
+            })
+            .find(|matched| !matched.is_none())
+            .is_some_and(|matched| matched.is_ignore())
+        {
+            return Ok(skip_workspace_entry(is_dir));
+        }
+        if bounded && is_dir && entry.path.components().count() >= 8 {
+            result.truncated = true;
+            return Ok(ControlFlow::Break(()));
+        }
+        if entry.file_type.is_file() {
+            if bounded && result.paths.len() == 1000 {
+                return Err(WorkspaceWalkError::Limit);
+            }
+            result.paths.push(entry.path.to_path_buf());
+        }
+        Ok(ControlFlow::Continue(()))
+    });
+    match walked {
+        Ok(()) => {}
+        Err(WorkspaceWalkError::Limit) => result.truncated = true,
+        Err(WorkspaceWalkError::Io(error)) => return Err(error.into()),
+    }
+    result.paths.sort_by(|a, b| {
+        a.components()
+            .count()
+            .cmp(&b.components().count())
+            .then_with(|| a.cmp(b))
+    });
+    Ok(result)
+}
+
+enum WorkspaceWalkError {
+    Limit,
+    Io(io::Error),
+}
+
+impl From<io::Error> for WorkspaceWalkError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+fn skip_workspace_entry(is_dir: bool) -> ControlFlow<()> {
+    if is_dir {
+        ControlFlow::Break(())
+    } else {
+        ControlFlow::Continue(())
+    }
+}
+
+/// Read ignore rules through the same directory handle as the walk.
+fn workspace_ignore(dir: &Dir) -> io::Result<Gitignore> {
+    let mut builder = GitignoreBuilder::new("");
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No).nonblock(true);
+    if dir
+        .symlink_metadata(".gitignore")
+        .is_ok_and(|metadata| metadata.is_file())
+    {
+        let file = dir.open_with(".gitignore", &options)?;
+        if file.metadata()?.is_file() {
+            for line in BufReader::new(file).lines() {
+                let _ = builder.add_line(None, &line?);
+            }
         }
     }
-    Ok(result)
+    builder.build().map_err(io::Error::other)
 }
 
 pub(super) fn read_text(root: &Path, path: &Path) -> Result<ProjectText, ProjectError> {
@@ -434,6 +493,34 @@ mod tests {
         assert_eq!(result.paths.len(), 4002);
         assert_eq!(result.paths.last(), Some(&target));
         assert!(!result.truncated);
+    }
+
+    #[test]
+    fn workspace_index_respects_nested_gitignore_and_negation() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("src")).unwrap();
+        fs::create_dir(root.path().join("generated")).unwrap();
+        fs::write(root.path().join(".gitignore"), b"/generated/\n*.log\n").unwrap();
+        fs::write(root.path().join("src/.gitignore"), b"!keep.log\n/local.rs\n").unwrap();
+        for path in [
+            "root.rs",
+            "root.log",
+            "src/keep.log",
+            "src/drop.log",
+            "src/local.rs",
+            "generated/code.rs",
+        ] {
+            fs::write(root.path().join(path), b"").unwrap();
+        }
+
+        let expected = [PathBuf::from("root.rs"), PathBuf::from("src/keep.log")];
+        assert_eq!(index_workspace_files(root.path()).unwrap().paths, expected);
+        assert_eq!(
+            list_workspace_files(root.path(), Path::new(""))
+                .unwrap()
+                .paths,
+            expected
+        );
     }
 
     #[test]

@@ -39,7 +39,7 @@ No intent row means no takeoff, no checkpoint, no restore, no landing, no releas
 
 1. Load the intent. `Project { root }` reads the project's current HEAD; `RecordedRoot` loads a prior root and checks scope narrowing. `RecordedLanding`, `GitCommit`, and `TransferCommit` supply other recorded or explicit commit sources.
 2. Build a `RootAssemblyRecord` (uuid root id, flow and execution ids, project root, mount point, commit id, scope, kind).
-3. On a fresh takeoff, register the empty directory as a Git linked worktree (`register_worktree`) before any jj work. Its detached HEAD is the takeoff parent.
+3. On a fresh takeoff, register the empty directory as a Git linked worktree (`register_worktree`) before any jj work. Its HEAD is the takeoff parent, detached. On the Git-first path it is instead the generated `yach/<ticket>/<stage>` phase branch, created at that parent on the first takeoff (see [takeoff, landing and the linked worktree](../concepts/takeoff-landing-jj-git-worktrees.md#git-first-takeoff-generated-phase-branch)).
 4. Run `jj::takeoff` inside `spawn_blocking`. It calls `Workspace::init_external_git(settings, execution_root, source_repo.path())`, imports the parent commit, writes a new working-copy commit on top of the parent tree, then — if the scope is non-empty — sets sparse patterns. The sparse set includes every scope path, the root `.gitignore`, and each scope ancestor's `.gitignore`.
 5. On a fresh takeoff, build the Git index once from the parent's tree (`initialize_worktree_index`). Paths outside the keep set are marked skip-worktree.
 6. Save the root record.
@@ -72,7 +72,7 @@ Restore is effectively a fresh takeoff against the last known commit.
 
 ## Landing
 
-`FlowAppWorkspaceHook::landing` records terminal evidence and begins the durable landing row. Ticket decides gated stage disposition; ungated publication and task outcomes are handed to Project from the hook. Project snapshots and archives Accepted work or discards the workspace, writes and publishes the record, and completes the ceremony. Aborted status alone does not determine the decision. See [Landing ceremony](landing-ceremony.md).
+`FlowAppWorkspaceHook::landing` records terminal evidence and begins the durable landing row. Ticket decides gated stage disposition; ungated publication and task outcomes are handed to Project from the hook. Project snapshots and archives Accepted work or discards the workspace, writes and publishes the record, and completes the ceremony. On the Git-first path, Accepted work is instead committed on the phase branch (at most one wrap-up commit) and verified against the branch tip; the record and ceremony are unchanged. Aborted status alone does not determine the decision. See [Landing ceremony](landing-ceremony.md).
 
 A **gate-review intent** never lands: the reviewer is not landing the stage's work, so the hook returns without recording or disposing anything.
 

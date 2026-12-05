@@ -1,6 +1,11 @@
 pub(crate) const DASHBOARD: &str = "Dashboard";
 pub(crate) const PROJECT_PAGE: &str = "Project";
 pub(crate) const RENAME_TICKET: &str = "Rename ticket";
+pub(crate) const TAGS: &str = "Tags";
+pub(crate) const TAGS_EMPTY: &str = "No tags yet.";
+pub(crate) const TAG_ADD: &str = "Add tag";
+pub(crate) const TAG_REMOVE: &str = "Remove tag";
+pub(crate) const TAG_FAILED: &str = "The tag could not be changed. Tags must be 1–64 characters, contain no control characters, and are limited to 32 per ticket.";
 pub(crate) const RENAME_STAGE: &str = "Rename flow";
 pub(crate) const STAGE_RENAME_FAILED: &str = "Could not rename the flow. Try again.";
 pub(crate) const CHANGES: &str = "Work";

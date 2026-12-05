@@ -4,6 +4,7 @@ use std::path::Path;
 use aves::flow::{FlowAppHookContext, FlowExecutionId, FlowId};
 use aves::machine::messages::{UnpinContentInput, dispatch_unpin_content};
 use aves::utils::database::connect_database;
+use jj_lib::object_id::ObjectId as _;
 
 use super::git_link::remove_worktree;
 use super::hook::YachWorkspaceHook;
@@ -52,6 +53,61 @@ async fn landed_unreleased(
 }
 
 impl YachWorkspaceHook {
+    /// Drives the same release used by the landing worker, observing durable completion.
+    pub(in crate::project) async fn release_landed_for_ticket(
+        &self,
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+    ) -> Result<crate::project::messages::LandedReleaseStatus, WorkspaceError> {
+        use crate::project::messages::{LandedReleaseRefusal, LandedReleaseStatus};
+        let Some(row) = super::landing::read_row(self.config_dir(), execution_id).await? else {
+            return Ok(LandedReleaseStatus::NotYetReleased);
+        };
+        if row.flow_id != flow_id.to_string() || row.decision != Some(crate::project::LandingOutcome::Accepted) {
+            return Ok(LandedReleaseStatus::Refused {
+                reason: LandedReleaseRefusal::IdentityMismatch,
+            });
+        }
+        if row.phase != "done" {
+            return Ok(LandedReleaseStatus::NotYetReleased);
+        }
+        let Some(identity) = row.identity.as_deref() else {
+            return Ok(LandedReleaseStatus::NotYetReleased);
+        };
+        if let Err(error) = super::landing_record::frozen_git_identity(identity) {
+            return match error {
+                WorkspaceError::CommitBackIdentityMismatch => Ok(LandedReleaseStatus::Refused {
+                    reason: LandedReleaseRefusal::IdentityMismatch,
+                }),
+                error => Err(error),
+            };
+        }
+        let Some(intent) = WorkspaceIntent::load(self.config_dir(), flow_id).await? else {
+            return Ok(LandedReleaseStatus::Refused {
+                reason: LandedReleaseRefusal::IntentMissing,
+            });
+        };
+        if intent.controller.is_some() || intent.user_folder().is_some() || intent.is_gate_review() {
+            return Ok(LandedReleaseStatus::Refused {
+                reason: LandedReleaseRefusal::IdentityMismatch,
+            });
+        }
+        let roots = RootStore::new(self.config_dir());
+        let Some(root) = roots.load_execution(flow_id, execution_id).await? else {
+            return Ok(LandedReleaseStatus::Released);
+        };
+        match self
+            .release_execution(flow_id, execution_id, &root.mount_point)
+            .await
+        {
+            Ok(()) if roots.load_execution(flow_id, execution_id).await?.is_none() => Ok(LandedReleaseStatus::Released),
+            Ok(()) => Ok(LandedReleaseStatus::NotYetReleased),
+            Err(WorkspaceError::CommitBackIdentityMismatch) => Ok(LandedReleaseStatus::Refused {
+                reason: LandedReleaseRefusal::PhaseTipMoved,
+            }),
+            Err(error) => Err(error),
+        }
+    }
     pub(super) async fn release_inner(&self, context: FlowAppHookContext) -> Result<(), WorkspaceError> {
         self.release_execution(context.flow_id, context.execution_id, &context.execution_root)
             .await
@@ -104,6 +160,22 @@ impl YachWorkspaceHook {
             .await?;
         if let Some(root) = &root {
             validate_release_root(&context.execution_root, root).await?;
+            if root.phase_branch.is_some() {
+                let row = super::landing::read_row(self.config_dir(), context.execution_id)
+                    .await?
+                    .ok_or(WorkspaceError::LandingNotBegun)?;
+                if row.flow_id != context.flow_id.to_string() || row.phase != "done" {
+                    return Err(WorkspaceError::LandingIncomplete);
+                }
+                if row.decision == Some(crate::project::LandingOutcome::Accepted) {
+                    let identity = super::landing_record::frozen_git_identity(
+                        row.identity
+                            .as_deref()
+                            .ok_or(WorkspaceError::LandingIncomplete)?,
+                    )?;
+                    verify_phase_tip(root, &identity.commit_id().hex()).await?;
+                }
+            }
         } else {
             match tokio::fs::symlink_metadata(&context.execution_root).await {
                 Err(error) if error.kind() == ErrorKind::NotFound => {}
@@ -158,17 +230,53 @@ impl YachWorkspaceHook {
             .execute(DELETE_CHECKPOINT_SQL, (context.execution_id.to_string(),))
             .await
             .map_err(|error| WorkspaceError::RootRecord(Box::new(error)))?;
-        roots.release_execution(context.execution_id).await?;
+        let git_first = root
+            .as_ref()
+            .is_some_and(|root| root.phase_branch.is_some());
+        if !git_first {
+            roots.release_execution(context.execution_id).await?;
+        }
         let archive = self
             .config_dir()
             .join("work")
             .join(context.execution_id.to_string());
         match tokio::fs::remove_dir_all(&archive).await {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            Err(source) => Err(WorkspaceError::WorkspaceIo { path: archive, source }),
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(source) => return Err(WorkspaceError::WorkspaceIo { path: archive, source }),
         }
+        if git_first {
+            roots.release_execution(context.execution_id).await?;
+        }
+        Ok(())
     }
+}
+
+/// Refuse release while the recorded execution branch no longer names the landed commit.
+pub(super) async fn verify_phase_tip(root: &RootAssemblyRecord, expected: &str) -> Result<(), WorkspaceError> {
+    let branch = root
+        .phase_branch
+        .clone()
+        .ok_or(WorkspaceError::LandingIncomplete)?;
+    let project = root.project_root.clone();
+    let expected = expected.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let repo = gix::open(project).map_err(|error| WorkspaceError::RootRecord(Box::new(error)))?;
+        let name = ["refs/heads/", &branch].concat();
+        let reference = repo
+            .try_find_reference(name.as_str())
+            .map_err(|error| WorkspaceError::RootRecord(Box::new(error)))?;
+        if reference
+            .and_then(|reference| reference.try_id().map(|id| id.detach().to_string()))
+            .as_deref()
+            != Some(expected.as_str())
+        {
+            return Err(WorkspaceError::CommitBackIdentityMismatch);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(WorkspaceError::JobRecordWorker)?
 }
 
 /// Deregisters the worktree and attempts both cleanup fallbacks even after an error.

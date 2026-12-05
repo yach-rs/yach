@@ -1,0 +1,1 @@
+ALTER TABLE ticket_bundle_slots ADD COLUMN marked INTEGER NOT NULL DEFAULT 0;

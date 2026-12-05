@@ -1,7 +1,17 @@
 import { MobileTheme } from "../theme.slint";
-import { MobileRow, StateMark } from "types.slint";
+import { MobileLabels } from "../labels.slint";
+import {
+    ChatMarkdownBlock,
+    ChatPageRow,
+    MobileRow,
+    StateMark,
+} from "types.slint";
+import { ScrollView } from "std-widgets.slint";
+import { MarkdownTable } from "markdown-table.slint";
+import { SourceSpan } from "../views/file.slint";
 import { MobileButton } from "buttons.slint";
 import { StateDot } from "status.slint";
+
 import {
     UDivider,
     UIcon,
@@ -181,6 +191,163 @@ export component SectionHeading inherits HorizontalLayout {
         RowDivider {
             y: (parent.height - self.thickness) / 2;
             width: parent.width;
+        }
+    }
+}
+
+export component DetailMarkdown inherits VerticalLayout {
+    in property <[ChatMarkdownBlock]> blocks;
+    callback open-link(string);
+    spacing: 8px;
+    for block in root.blocks: VerticalLayout {
+        if !block.code && block.table.length == 0: HorizontalLayout {
+            spacing: 8px;
+            if block.quote: Rectangle {
+                width: 1px;
+                background: MobileTheme.edge;
+            }
+            if block.marker != "": UText {
+                text: block.marker;
+                color: MobileTheme.highlight-number;
+            }
+            StyledText {
+                text: block.prose;
+                default-color: block.heading > 0 ? MobileTheme.blue : block.quote ? MobileTheme.muted : MobileTheme.foreground;
+                default-font-family: block.heading > 0 ? MobileTheme.default-heading : MobileTheme.default-prose;
+                default-font-size: block.heading == 1 ? 23px : block.heading == 2 ? 20px : block.heading > 0 ? 17px : 15px;
+                link-color: MobileTheme.active;
+                horizontal-stretch: 1;
+                link-clicked(link) => { root.open-link(link); }
+            }
+        }
+        if block.table.length > 0: MarkdownTable {
+            rows: block.table;
+            link-clicked(link) => { root.open-link(link); }
+        }
+        if block.code: Rectangle {
+            height: code-lines.preferred-height;
+            background: MobileTheme.inset;
+            border-width: 1px;
+            border-color: MobileTheme.edge;
+
+            code-scroll := ScrollView {
+                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                content-width: max(self.visible-width, code-lines.preferred-width);
+                content-height: code-lines.preferred-height;
+
+                code-lines := VerticalLayout {
+                    width: code-scroll.content-width;
+                    height: self.preferred-height;
+                    padding: 8px;
+                    for line in block.lines: HorizontalLayout {
+                        min-height: 18px;
+                        alignment: start;
+                        for run in line.spans: SourceSpan {
+                            span: run;
+                            family: MobileTheme.default-code;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component DetailFields inherits VerticalLayout {
+    in property <[ChatPageRow]> rows;
+    callback open-link(string);
+    spacing: 12px;
+
+    for field in root.rows: field-layout := VerticalLayout {
+        private property <string> workbook-id: field.workbook-id;
+        private property <bool> expanded: false;
+        changed workbook-id => { self.expanded = false; }
+        spacing: 3px;
+        if field.detail-heading: SectionHeading {
+            title: field.title;
+        }
+        if field.mark != StateMark.none: SharedRow {
+            item: { title: field.title, detail: field.detail, mark: field.mark };
+            wrap-text: true;
+            show-outcome-icons: true;
+            ring-failure: true;
+        }
+        if !field.detail-heading && field.mark == StateMark.none: VerticalLayout {
+            spacing: 3px;
+            if field.title != "": UText {
+                text: field.title;
+                color: MobileTheme.muted;
+                font-family: MobileTheme.default-interface;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            if field.link != "" || field.workbook-id != "": file-link := UInteractiveBase {
+                min-height: 36px;
+                horizontal-stretch: 1;
+                accessible-role: button;
+                accessible-label: field.detail;
+                accessible-action-default => { self.clicked(); }
+                border-width: self.has-tab-focus ? 1px : 0px;
+                border-color: MobileTheme.blue;
+                clicked => {
+                    if field.workbook-id != "" { field-layout.expanded = !field-layout.expanded; }
+                    else { root.open-link(field.link); }
+                }
+
+                UText {
+                    x: 0px;
+                    y: 0px;
+                    width: file-link.width - (field.workbook-id == "" ? 0px : 24px);
+                    height: file-link.height;
+                    text: field.detail;
+                    color: MobileTheme.active;
+                    font-family: field.workbook-id == "" ? MobileTheme.default-code : MobileTheme.default-interface;
+                    horizontal-alignment: left;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+
+                if field.workbook-id != "": UIcon {
+                    x: file-link.width - self.width;
+                    y: (file-link.height - self.height) / 2;
+                    size: 16px;
+                    source: field-layout.expanded
+                        ? @image-url("../../vendor/sleek-ui/assets/icons/chevron-down.svg")
+                        : @image-url("../../vendor/sleek-ui/assets/icons/chevron-right.svg");
+                    colorize: MobileTheme.muted;
+                }
+            }
+            if field-layout.expanded: VerticalLayout {
+                padding-left: 12px;
+                spacing: 8px;
+                if field.workbook-files.length == 0: UText {
+                    text: MobileLabels.workbooks-no-readable-files;
+                    color: MobileTheme.muted;
+                    wrap: word-wrap;
+                }
+                for file in field.workbook-files: VerticalLayout {
+                    spacing: 4px;
+
+                    SectionHeading {
+                        title: file.title;
+                    }
+
+                    DetailMarkdown {
+                        blocks: file.markdown;
+                    }
+                }
+            }
+            if field.markdown.length > 0: DetailMarkdown {
+                blocks: field.markdown;
+                open-link(link) => { root.open-link(link); }
+            }
+            if field.detail != "" && field.link == "" && field.workbook-id == "" && field.markdown.length == 0: UText {
+                text: field.detail;
+                color: MobileTheme.foreground;
+                font-family: MobileTheme.default-interface;
+                wrap: word-wrap;
+            }
         }
     }
 }

@@ -2,9 +2,14 @@
 title: Ticket Domain
 description: Bus domain owning the durable ordered ticket sequence, its per-run child Flow identity, stage launch, gate review dispatch, and the settle/landing chain that hands finished work to Project.
 type: architecture
-updated: 2026-11-30
+updated: 2026-12-05
 references:
   - pkg/hades/src/ticket/domain.rs
+  - pkg/hades/src/ticket/tags.rs
+  - pkg/hades/src/ticket/merge_back_compose.rs
+  - pkg/zeus/src/ticket/new_ticket.rs
+  - pkg/zeus/src/ticket/page.rs
+  - pkg/uranus/src/ticket.rs
   - pkg/hades/src/ticket/handle.rs
   - pkg/hades/src/ticket/messages.rs
   - pkg/hades/src/ticket/types.rs
@@ -160,6 +165,28 @@ Readers merge on read: stored ids first in stored position, then group members a
 - **Eligibility** (`instruction_eligibility` in `compose.rs`) applies to configured-flow children only. Eligible shapes: a root `AgentNode`, or a root `Sequence` whose first entered child, descending through nested `Sequence`s, is an `AgentNode`. Every other shape is `Ineligible`. `Interactive` children are excluded by construction and receive their first turn through the delivery paths below.
 - Refusals are typed: `InstructionIneligible` at create and launch, and `InstructionIneligibleAtComposition` when a mutable `Referenced` child fails the re-check.
 - **Compose injection**: `compose_child` writes the instruction into the composed child's blackboard and its `AgentNode` input binding. The authored source flow is never mutated.
+- **New Ticket dialog**: the optional multiline **Work to do** saves its original bytes through `work_instruction`. A blank field saves none. The instruction never gates Create, which keeps its title and set validation. Enter in the title submits through the same `create()` path as the Create button. The passive uncommitted-changes notice is removed; real creation errors remain.
+- **Default Response**: the phase set's saved Response is unchanged. The dialog adds no command setting. Interactive first turns still compose it with the instruction through `compose_first_turn` (see below).
+
+## Git-first stages
+
+A locally launched, non-delegated stage or publication with a ticket-owned workspace takes off onto the generated phase branch `yach/<ticket>/<stage>`. Its `StageTakeoffRecord` keeps the source branch and exact commit. For an eligible stage on a detached checkout the branch is `None` and the commit is still recorded. Merge-back eligibility is read from the stage's frozen landing identity, and an eligible stage's release completes before any merge-back touches the branch. See the [takeoff, landing and linked-worktree concept](../concepts/takeoff-landing-jj-git-worktrees.md#git-first-takeoff-generated-phase-branch), the [landing ceremony](landing-ceremony.md#git-first-landing) and the [merge-back guide](../guides/merge-back.md#direct-merge-first-eligible-executions).
+
+## Tags
+
+Tags are a list on the ticket (`tags.rs`), changed through `AddTicketTag` and `RemoveTicketTag` (`messages.rs`). Both run under one `IMMEDIATE` transaction that checks the ticket is not archived and reads it, then validate and write:
+
+- A tag is trimmed. It must be non-empty, at most 64 characters, and free of control characters (`InvalidTag`). A ticket holds at most 32 tags (`TooManyTags`).
+- Adding a tag already present, or removing one absent, returns `false` with no write and no broadcast. Any change broadcasts `TicketChanged`.
+Usage. Each call replies `TicketTagAdded` or `TicketTagRemoved`. The internal result tells whether a write (and broadcast) happened:
+
+```text
+AddTicketTag    { ticket_id, tag: "release-blocker" }   -> written   (added)
+AddTicketTag    { ticket_id, tag: "release-blocker" }   -> no write   (already present)
+RemoveTicketTag { ticket_id, tag: "release-blocker" }   -> written   (removed)
+```
+
+- The desktop ticket page (`pkg/zeus/src/ticket/page.rs`) shows the saved tags and adds or removes them. Mobile (`pkg/uranus/src/ticket.rs`) shows them read-only, joined with ` · `. There is no tag catalogue, rename, filter or tag display on ticket rows.
 
 **Known gap (review-01 F1, declined by the user):** `SetUpcomingStages` replacements are not re-validated for instruction eligibility. `shape::replace` checks policies only, so an ineligible replacement can run on an instructed ticket. No fix is scheduled.
 

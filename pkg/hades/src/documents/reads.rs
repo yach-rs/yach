@@ -184,6 +184,7 @@ impl DocumentsActor {
                         enabled: row.get::<i64>(1)? != 0,
                         description: row.get(2)?,
                         repeats: row.get::<i64>(3)? != 0,
+                        marked: row.get::<i64>(4)? != 0,
                     },
                     documents: Vec::new(),
                 });

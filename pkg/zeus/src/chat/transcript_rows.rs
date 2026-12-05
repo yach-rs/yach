@@ -425,7 +425,7 @@ impl TranscriptView<'_> {
         let expanded = self
             .controls
             .group_expanded(turn, start, end, self.settings, self.subagents);
-        let (thoughts, tools) = activity_counts(turn, start, end);
+        let (thoughts, tools, subagents) = activity_counts(turn, start, end, self.subagents);
         let on_action = Arc::clone(self.on_action);
         let button = Button::new(element_key("chat-activity-group", &turn.identity, start))
             .text()
@@ -434,7 +434,7 @@ impl TranscriptView<'_> {
             } else {
                 IconName::ChevronRight
             })
-            .label(labels::activity_summary(thoughts, tools))
+            .label(labels::activity_summary(thoughts, tools, subagents))
             .on_click(move |_, _, app| {
                 on_action(
                     TranscriptUiAction::Action(TranscriptAction::ToggleGroup(identity.clone(), expanded)),

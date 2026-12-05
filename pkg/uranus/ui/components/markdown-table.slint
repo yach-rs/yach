@@ -1,0 +1,78 @@
+import { ScrollView } from "std-widgets.slint";
+import { UCard } from "../../vendor/sleek-ui/widgets.slint";
+import { MobileTheme } from "../theme.slint";
+
+export struct MarkdownTableRow {cells: [styled-text]}
+
+export component MarkdownTable inherits UCard {
+    in property <[MarkdownTableRow]> rows;
+    in property <string> font-family: MobileTheme.default-prose;
+    in property <length> font-size: 14px;
+    callback link-clicked(string);
+
+    min-width: 0px;
+    height: table-body.preferred-height + 2px;
+    background: MobileTheme.inset;
+    border-width: 1px;
+    border-color: MobileTheme.edge;
+    clip: true;
+
+    table-scroll := ScrollView {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+        vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+        content-width: max(self.visible-width, root.rows[0].cells.length * 120px);
+        content-height: table-body.preferred-height;
+
+        table-body := VerticalLayout {
+            width: table-scroll.content-width;
+            height: self.preferred-height;
+
+            for row[row-index] in root.rows: Rectangle {
+                min-height: cells.preferred-height;
+                background: row-index == 0 ? MobileTheme.floating : transparent;
+
+                cells := HorizontalLayout {
+                    for cell[column] in row.cells: Rectangle {
+                        min-width: 120px;
+                        preferred-width: 120px;
+                        horizontal-stretch: 1;
+                        min-height: cell-body.preferred-height;
+
+                        if column > 0: Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: 1px;
+                            height: parent.height;
+                            background: MobileTheme.edge;
+                        }
+
+                        cell-body := VerticalLayout {
+                            padding: 8px;
+
+                            StyledText {
+                                text: cell;
+                                default-color: row-index == 0 ? MobileTheme.blue : MobileTheme.foreground;
+                                default-font-family: root.font-family;
+                                default-font-size: root.font-size;
+                                link-color: MobileTheme.active;
+                                link-clicked(link) => { root.link-clicked(link); }
+                            }
+                        }
+                    }
+                }
+
+                if row-index > 0: Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: 1px;
+                    background: MobileTheme.edge;
+                }
+            }
+        }
+    }
+}

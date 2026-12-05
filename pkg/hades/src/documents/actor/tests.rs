@@ -28,7 +28,146 @@ fn slot(kind: &str) -> WorkbookEntry {
         enabled: true,
         description: String::new(),
         repeats: false,
+        marked: false,
     }
+}
+
+fn marked_slot(kind: &str) -> WorkbookEntry {
+    let mut entry = slot(kind);
+    entry.marked = true;
+    entry
+}
+
+#[test]
+fn legacy_entry_defaults_to_unmarked() {
+    let entry: WorkbookEntry =
+        serde_json::from_str(r#"{"kind":"plan","enabled":true,"description":"","repeats":false}"#).unwrap();
+    assert_eq!(entry, slot("plan"));
+}
+
+#[tokio::test]
+async fn marked_schema_round_trips_and_rejects_multiple_markers() {
+    let (_directory, actor) = setup().await;
+    let entries = vec![slot("context"), marked_slot("plan")];
+    let schema = actor
+        .save_workbook_schema(None, "Marked".into(), entries.clone(), None)
+        .await
+        .unwrap();
+    let (_, revisions) = actor.get_workbook_schema(schema.id).await.unwrap();
+    assert_eq!(revisions[0].entries, entries);
+    let error = actor
+        .save_workbook_schema(None, "Invalid".into(), vec![marked_slot("a"), marked_slot("b")], None)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, DocumentsError::MultipleMarkedEntries));
+    assert_eq!(error.to_string(), crate::labels::documents::MULTIPLE_MARKED_ENTRIES);
+}
+
+#[tokio::test]
+async fn combined_pins_preserve_owner_and_first_marker() {
+    let (_directory, actor) = setup().await;
+    let first = actor
+        .save_workbook_schema(None, "First".into(), vec![slot("shared"), marked_slot("first")], None)
+        .await
+        .unwrap();
+    let second = actor
+        .save_workbook_schema(None, "Second".into(), vec![marked_slot("shared"), slot("last")], None)
+        .await
+        .unwrap();
+    let mut conn = connection(&actor).await;
+    seed_ticket(&conn).await;
+    pin(&mut conn, &[first.id, second.id]).await;
+    let bundle = actor
+        .get_ticket_bundle(TicketId("ticket".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        bundle
+            .slots
+            .iter()
+            .map(|entry| (entry.slot.kind.as_str(), entry.slot.marked))
+            .collect::<Vec<_>>(),
+        vec![("shared", false), ("first", true), ("last", false)]
+    );
+}
+
+#[tokio::test]
+async fn combined_pins_clear_later_distinct_marker() {
+    let (_directory, actor) = setup().await;
+    let first = actor
+        .save_workbook_schema(None, "First".into(), vec![marked_slot("a")], None)
+        .await
+        .unwrap();
+    let second = actor
+        .save_workbook_schema(None, "Second".into(), vec![marked_slot("b")], None)
+        .await
+        .unwrap();
+    let mut conn = connection(&actor).await;
+    seed_ticket(&conn).await;
+    pin(&mut conn, &[first.id, second.id]).await;
+    let bundle = actor
+        .get_ticket_bundle(TicketId("ticket".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        bundle
+            .slots
+            .iter()
+            .map(|entry| (entry.slot.kind.as_str(), entry.slot.marked))
+            .collect::<Vec<_>>(),
+        vec![("a", true), ("b", false)]
+    );
+}
+
+#[tokio::test]
+async fn marker_is_not_added_to_an_existing_pin() {
+    let (_directory, actor) = setup().await;
+    let schema = actor
+        .save_workbook_schema(None, "Schema".into(), vec![slot("plan")], None)
+        .await
+        .unwrap();
+    let mut conn = connection(&actor).await;
+    seed_ticket(&conn).await;
+    pin(&mut conn, &[schema.id]).await;
+    actor
+        .save_workbook_schema(Some(schema.id), "Schema".into(), vec![marked_slot("plan")], None)
+        .await
+        .unwrap();
+    let bundle = actor
+        .get_ticket_bundle(TicketId("ticket".into()))
+        .await
+        .unwrap();
+    assert!(!bundle.slots[0].slot.marked);
+}
+
+#[tokio::test]
+async fn migration_defaults_existing_slots_to_unmarked() {
+    let (_directory, actor) = setup().await;
+    let conn = connection(&actor).await;
+    conn.execute("CREATE TABLE old_slots (kind TEXT NOT NULL)", ())
+        .await
+        .unwrap();
+    conn.execute("INSERT INTO old_slots (kind) VALUES ('plan')", ())
+        .await
+        .unwrap();
+    // Apply the production migration against the pre-migration table shape.
+    conn.execute("DROP TABLE ticket_bundle_slots", ())
+        .await
+        .unwrap();
+    conn.execute("ALTER TABLE old_slots RENAME TO ticket_bundle_slots", ())
+        .await
+        .unwrap();
+    conn.execute(
+        include_str!("../../../../migrations/0131_ticket_bundle_slot_marked.sql"),
+        (),
+    )
+    .await
+    .unwrap();
+    let mut rows = conn
+        .query("SELECT marked FROM ticket_bundle_slots WHERE kind = 'plan'", ())
+        .await
+        .unwrap();
+    assert_eq!(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(), 0);
 }
 
 async fn connection(actor: &DocumentsActor) -> turso::Connection {
@@ -333,6 +472,12 @@ async fn templates_are_listed() {
     match response {
         crate::documents::messages::DocumentsResponse::WorkbookSchemaTemplatesListed { templates } => {
             assert_eq!(templates.len(), 2);
+            assert!(
+                templates
+                    .iter()
+                    .flat_map(|template| &template.entries)
+                    .all(|entry| !entry.marked)
+            );
             assert_eq!(
                 templates[0]
                     .entries

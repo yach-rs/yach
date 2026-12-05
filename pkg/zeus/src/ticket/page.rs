@@ -20,9 +20,10 @@ use hades::project::canvas::{CanvasBuiltins, CanvasSelection, CanvasSelectionKin
 use hades::project::{EnsureMode, EnsureSonyaScopeSessionInput, SonyaScope, dispatch_ensure_sonya_scope_session};
 use hades::tasks::{SetTaskPayloadInput, TaskId, dispatch_set_task_payload};
 use hades::ticket::{
-    EntryStatus, LaunchCurrentStageInput, LaunchFailure, RenameStageInput, RenameTicketInput, SequenceDefinition,
-    Ticket, TicketDetail, TicketEntry, TicketError, TicketId, TicketState, dispatch_launch_current_stage,
-    dispatch_rename_stage, dispatch_rename_ticket,
+    AddTicketTagInput, EntryStatus, LaunchCurrentStageInput, LaunchFailure, RemoveTicketTagInput, RenameStageInput,
+    RenameTicketInput, SequenceDefinition, Ticket, TicketDetail, TicketEntry, TicketError, TicketId, TicketState,
+    dispatch_add_ticket_tag, dispatch_launch_current_stage, dispatch_remove_ticket_tag, dispatch_rename_stage,
+    dispatch_rename_ticket,
 };
 use hades::user::WorkshopRoom;
 use hades::workshop::LinkMode;
@@ -121,6 +122,9 @@ pub(crate) struct TicketPage {
     /// The stored detail last shown, so the same detail is not applied twice.
     store_detail: Option<Arc<TicketDetail>>,
     _ticket_unit: Option<Subscription>,
+    tag_input: Option<(Entity<InputState>, Subscription)>,
+    tag_error: bool,
+    tag_pending: bool,
 }
 
 impl EventEmitter<TicketPageEvent> for TicketPage {}
@@ -252,9 +256,69 @@ impl TicketPage {
             task_generation: 0,
             store_detail: None,
             _ticket_unit: ticket_unit,
+            tag_input: None,
+            tag_error: false,
+            tag_pending: false,
         };
         page.refresh(cx);
         page
+    }
+
+    fn open_tag_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tag_input.is_some() || self.tag_pending {
+            return;
+        }
+        let input = cx.new(|cx| {
+            let input = InputState::new(window, cx);
+            input.focus(window, cx);
+            input
+        });
+        let events = cx.subscribe(&input, |page, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                let tag = input.read(cx).value().to_string();
+                page.change_tag(tag, true, cx);
+            }
+        });
+        self.tag_input = Some((input, events));
+        self.tag_error = false;
+        cx.notify();
+    }
+
+    fn change_tag(&mut self, tag: String, add: bool, cx: &mut Context<Self>) {
+        if self.tag_pending || self.detail.as_ref().is_none_or(|detail| detail.archived) {
+            return;
+        }
+        self.tag_pending = true;
+        self.tag_error = false;
+        let requests = self.domains.requests.clone();
+        let ticket_id = self.ticket_id.clone();
+        let spawned = self.domains.runtime.spawn(async move {
+            if add {
+                dispatch_add_ticket_tag(&requests, AddTicketTagInput { ticket_id, tag })
+                    .await
+                    .map(|_| ())
+            } else {
+                dispatch_remove_ticket_tag(&requests, RemoveTicketTagInput { ticket_id, tag })
+                    .await
+                    .map(|_| ())
+            }
+        });
+        cx.spawn(async move |weak, cx| {
+            let success = matches!(spawned.await, Ok(Ok(())));
+            let _ = weak.update(cx, |page, cx| {
+                page.tag_pending = false;
+                page.tag_error = !success;
+                if success && add {
+                    page.tag_input = None;
+                }
+                if success {
+                    page.refresh(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     pub(crate) fn set_flyover(&mut self, cx: &mut Context<Self>) {

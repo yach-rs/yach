@@ -209,9 +209,10 @@ pub(super) struct LandingRow {
 }
 
 #[derive(Serialize, Deserialize)]
-struct StoredIdentity {
-    change_id: String,
-    commit_id: String,
+#[serde(untagged)]
+enum StoredIdentity {
+    Jj { change_id: String, commit_id: String },
+    Git { commit_id: String },
 }
 
 /// Creates the awaiting-decision row once; repeated calls keep the existing row.
@@ -396,19 +397,29 @@ pub(super) async fn read_row(
 }
 
 pub(super) fn encode_identity(identity: &JjLanding) -> Result<String, WorkspaceError> {
-    serde_json::to_string(&StoredIdentity {
-        change_id: identity.change_id.hex(),
-        commit_id: identity.commit_id.hex(),
-    })
-    .map_err(landing_error)
+    let stored = match identity {
+        JjLanding::Jj { change_id, commit_id } => StoredIdentity::Jj {
+            change_id: change_id.hex(),
+            commit_id: commit_id.hex(),
+        },
+        JjLanding::Git { commit_id } => StoredIdentity::Git {
+            commit_id: commit_id.hex(),
+        },
+    };
+    serde_json::to_string(&stored).map_err(landing_error)
 }
 
 pub(super) fn decode_identity(json: &str) -> Result<JjLanding, WorkspaceError> {
     let stored: StoredIdentity = serde_json::from_str(json).map_err(landing_error)?;
-    Ok(JjLanding {
-        change_id: ChangeId::try_from_hex(&stored.change_id).ok_or(WorkspaceError::RootGitCommitKeyInvalid)?,
-        commit_id: CommitId::try_from_hex(&stored.commit_id).ok_or(WorkspaceError::RootGitCommitKeyInvalid)?,
-    })
+    match stored {
+        StoredIdentity::Jj { change_id, commit_id } => Ok(JjLanding::Jj {
+            change_id: ChangeId::try_from_hex(&change_id).ok_or(WorkspaceError::RootGitCommitKeyInvalid)?,
+            commit_id: CommitId::try_from_hex(&commit_id).ok_or(WorkspaceError::RootGitCommitKeyInvalid)?,
+        }),
+        StoredIdentity::Git { commit_id } => Ok(JjLanding::Git {
+            commit_id: CommitId::try_from_hex(&commit_id).ok_or(WorkspaceError::RootGitCommitKeyInvalid)?,
+        }),
+    }
 }
 
 fn decision_to_db(decision: LandingOutcome) -> &'static str {
@@ -457,17 +468,79 @@ fn landing_error(error: impl StdError + Send + Sync + 'static) -> WorkspaceError
 #[cfg(test)]
 mod tests {
     use aves::flow::{FlowExecutionId, FlowId};
+    use jj_lib::backend::{ChangeId, CommitId};
     use tempfile::TempDir;
     use uuid::Uuid;
 
-    use super::{FrozenDiscard, associate_capture, begin, decide, freeze_capture, frozen_deadline};
+    use super::{
+        FrozenDiscard, associate_capture, begin, decide, decode_identity, encode_identity, freeze_capture,
+        frozen_deadline, read_row, set_identity,
+    };
     use crate::project::LandingOutcome;
     use crate::project::ProjectLandingState;
+    use crate::project::workspace::jj::JjLanding;
     use crate::project::workspace::record::LandingCapture;
     use crate::project::workspace::{JobRecordStore, WorkspaceError};
     use crate::utils::database::open_local_db;
     use crate::utils::migrations::apply_all_migrations;
     use aves::utils::database::connect_database;
+
+    #[test]
+    fn legacy_identity_and_git_identity_round_trip() {
+        let change = "11111111111111111111111111111111";
+        let commit = "2222222222222222222222222222222222222222";
+        let legacy = ["{\"change_id\":\"", change, "\",\"commit_id\":\"", commit, "\"}"].concat();
+        let jj = JjLanding::Jj {
+            change_id: ChangeId::try_from_hex(change).unwrap(),
+            commit_id: CommitId::try_from_hex(commit).unwrap(),
+        };
+        assert_eq!(decode_identity(&legacy).unwrap(), jj);
+        assert_eq!(decode_identity(&encode_identity(&jj).unwrap()).unwrap(), jj);
+        let git = JjLanding::Git {
+            commit_id: CommitId::try_from_hex(commit).unwrap(),
+        };
+        let encoded = encode_identity(&git).unwrap();
+        assert_eq!(encoded, ["{\"commit_id\":\"", commit, "\"}"].concat());
+        assert_eq!(decode_identity(&encoded).unwrap(), git);
+    }
+
+    #[tokio::test]
+    async fn retry_keeps_the_first_identity_for_each_variant() {
+        let temp = TempDir::new().unwrap();
+        apply_all_migrations(temp.path()).await.unwrap();
+        let commit = CommitId::try_from_hex("2222222222222222222222222222222222222222").unwrap();
+        let other = CommitId::try_from_hex("3333333333333333333333333333333333333333").unwrap();
+        let identities = [
+            JjLanding::Jj {
+                change_id: ChangeId::try_from_hex("11111111111111111111111111111111").unwrap(),
+                commit_id: commit.clone(),
+            },
+            JjLanding::Git { commit_id: commit },
+        ];
+        for identity in identities {
+            let execution = FlowExecutionId(Uuid::new_v4());
+            begin(temp.path(), FlowId(Uuid::new_v4()), execution)
+                .await
+                .unwrap();
+            decide(temp.path(), execution, LandingOutcome::Accepted, None)
+                .await
+                .unwrap();
+            set_identity(temp.path(), execution, &identity)
+                .await
+                .unwrap();
+            set_identity(
+                temp.path(),
+                execution,
+                &JjLanding::Git {
+                    commit_id: other.clone(),
+                },
+            )
+            .await
+            .unwrap();
+            let row = read_row(temp.path(), execution).await.unwrap().unwrap();
+            assert_eq!(decode_identity(row.identity.as_deref().unwrap()).unwrap(), identity);
+        }
+    }
 
     #[tokio::test]
     async fn association_replaces_the_whole_tuple_for_a_later_empty_execution() {

@@ -17,6 +17,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Make room for desktop test binaries
+        run: |
+          # This GitHub-hosted runner only builds desktop Rust; it does not need the Android SDK.
+          sudo rm -rf -- /usr/local/lib/android/sdk
+          df -h .
+
       - name: Install native dependencies
         run: |
           sudo apt-get update
@@ -46,4 +52,5 @@ jobs:
 
       - name: Test packages
         run: |
+          df -h .
           cargo test --no-default-features

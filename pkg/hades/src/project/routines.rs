@@ -119,6 +119,7 @@ pub(super) async fn ensure_system_task(
             }),
             controller: None,
             review_parent: None,
+            phase_branch: None,
         },
     )
     .await?;
@@ -354,6 +355,7 @@ pub(super) async fn adopt_project_task(
             }),
             controller: None,
             review_parent: None,
+            phase_branch: None,
         },
     )
     .await?;
@@ -443,6 +445,7 @@ impl PlannedProjectTask {
                 }),
                 controller: None,
                 review_parent: None,
+                phase_branch: None,
             },
         )
         .await?;

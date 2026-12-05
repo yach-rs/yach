@@ -14,6 +14,12 @@ use super::messages::{
     ProjectPrivilegedReadDelegatedTrial, ReadDelegatedTrialInput,
 };
 use super::messages::{
+    ApplyDirectMergeInput, CleanupDirectMergeInput, DirectMergeAppliedOutput, DirectMergeLocationPreparedOutput,
+    PrepareDirectMergeLocationInput, ProjectPrivilegedApplyDirectMerge, ProjectPrivilegedCleanupDirectMerge,
+    ProjectPrivilegedPrepareDirectMergeLocation, ProjectPrivilegedRollbackUnpinnedMergeLocation,
+    RollbackUnpinnedMergeLocationInput, UnpinnedMergeLocationRolledBackOutput,
+};
+use super::messages::{
     ApplyTaskRevisionInput, ProjectPrivilegedApplyTaskRevision, ProjectPrivilegedRestoreTaskRevision,
     RestoreTaskRevisionInput, TaskRevisionAppliedOutput, TaskRevisionRestoredOutput,
 };
@@ -68,6 +74,10 @@ use super::messages::{
 };
 use super::messages::{
     LandedAttributionReadOutput, ProjectPrivilegedReadLandedAttribution, ReadLandedAttributionInput,
+};
+use super::messages::{
+    LandedExecutionReleasedOutput, MergeBackEligibilityReadOutput, ProjectPrivilegedReadMergeBackEligibility,
+    ProjectPrivilegedReleaseLandedExecution, ReadMergeBackEligibilityInput, ReleaseLandedExecutionInput,
 };
 use super::messages::{LandedFileReadOutput, ProjectPrivilegedReadLandedFile, ReadLandedFileInput};
 use super::messages::{
@@ -139,6 +149,12 @@ aves::domain! {
         SaveWorkspaceIntent => WorkspaceIntentSaved,
         SetWorkspaceCancelMode => WorkspaceCancelModeSet,
         CommitBackStage => StageCommittedBack,
+        ReadMergeBackEligibility => MergeBackEligibilityRead,
+        ReleaseLandedExecution => LandedExecutionReleased,
+        PrepareDirectMergeLocation => DirectMergeLocationPrepared,
+        ApplyDirectMerge => DirectMergeApplied,
+        RollbackUnpinnedMergeLocation => UnpinnedMergeLocationRolledBack,
+        CleanupDirectMerge => MergeBackCleanedUp,
         PrepareMergeBackWorktree => MergeBackWorktreePrepared,
         WriteMergeBackResult => MergeBackResultWritten,
         VerifyMergeBackResult => MergeBackResultVerified,

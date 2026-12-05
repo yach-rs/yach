@@ -413,6 +413,8 @@ pub struct ProjectWorkspaceIntent {
     pub(crate) controller: Option<String>,
     #[serde(default)]
     pub(crate) review_parent: Option<ReviewParent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) phase_branch: Option<String>,
 }
 
 /// Terminal evidence and the validated workspace for one stage review.

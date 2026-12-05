@@ -501,6 +501,11 @@ impl Actor {
                     .ok_or(TicketError::NotFound)?;
             }
             if let Some(execution_id) = active {
+                // Publish the recorded manual result; terminal handling publishes after cleanup.
+                let _ = self
+                    .broadcasts
+                    .send(TicketBroadcast::TicketChanged { ticket_id })
+                    .await;
                 aves::flow::dispatch_abort(&self.bus_context, aves::flow::AbortInput { execution_id })
                     .await
                     .map_err(TicketStorageError::from)?;

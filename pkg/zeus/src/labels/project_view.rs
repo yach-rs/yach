@@ -8,6 +8,7 @@ pub(crate) const JUST_DO_IT: &str = "Just do it";
 pub(crate) const NEW_TICKET: &str = "New ticket";
 pub(crate) const NEW_TICKET_TITLE: &str = "Title";
 pub(crate) const NEW_TICKET_TITLE_HINT: &str = "What is this ticket for?";
+pub(crate) const NEW_TICKET_WORK: &str = "Work to do (optional)";
 pub(crate) const NEW_TICKET_FLOWS: &str = "Phase set";
 pub(crate) const NEW_TICKET_RETRY: &str = "Try again";
 pub(crate) const NEW_TICKET_OPEN_WORKSHOP: &str = "Open the Workshop";
@@ -16,16 +17,6 @@ pub(crate) const NEW_TICKET_FLOWS_EMPTY_HINT: &str =
 pub(crate) const NEW_TICKET_FLOWS_LOADING: &str = "Loading linked phase sets…";
 pub(crate) const NEW_TICKET_FLOWS_FAILED: &str = "Could not load this project's linked phase sets.";
 pub(crate) const NEW_TICKET_FLOWS_EMPTY: &str = "This project has no linked phase sets yet.";
-pub(crate) fn new_ticket_uncommitted(files: usize) -> String {
-    if files == 1 {
-        "1 uncommitted change won't be in this ticket: its phases start from your last commit.".to_owned()
-    } else {
-        format!("{files} uncommitted changes won't be in this ticket: its phases start from your last commit.")
-    }
-}
-pub(crate) fn new_ticket_uncommitted_at_least(files: usize) -> String {
-    format!("At least {files} uncommitted changes won't be in this ticket: its phases start from your last commit.")
-}
 pub(crate) const NEW_TICKET_CREATE: &str = "Create";
 pub(crate) const NEW_TICKET_CANCEL: &str = "Cancel";
 pub(crate) const NEW_TICKET_CREATING: &str = "Creating the ticket…";

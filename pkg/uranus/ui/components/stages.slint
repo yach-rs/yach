@@ -33,18 +33,19 @@ component StageJoin inherits Rectangle {
 
 component GateDiamond inherits Rectangle {
     in property <StateMark> mark;
+    in property <bool> large;
     private property <color> ink: StageInk.color-for(root.mark);
-    width: 16px;
-    height: 16px;
+    width: root.large ? 24px : 16px;
+    height: self.width;
     border-width: root.mark == StateMark.approval ? 1px : 0px;
     border-color: root.ink;
-    border-radius: 8px;
+    border-radius: self.width / 2;
 
     Path {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        width: 10px;
-        height: 10px;
+        width: root.large ? 16px : 10px;
+        height: self.width;
         viewbox-width: 12;
         viewbox-height: 12;
         commands: "M6 1 L11 6 L6 11 L1 6 Z";
@@ -75,8 +76,8 @@ export component StageStrip inherits ScrollView {
     callback selected(int, int);
     min-width: 0px;
     preferred-width: root.compact && !root.spread ? track.preferred-width : 0px;
-    height: root.navigator ? 62px : root.compact ? 26px : 30px;
-    content-width: track.width;
+    height: root.navigator ? 74px : root.compact ? 26px : 30px;
+    content-width: root.navigator ? max(track.width, self.visible-width) : track.width;
     content-height: self.visible-height;
     horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
     vertical-scrollbar-policy: ScrollBarPolicy.always-off;
@@ -90,10 +91,10 @@ export component StageStrip inherits ScrollView {
     }
 
     track := HorizontalLayout {
-        x: 0px;
+        x: root.navigator ? max(0px, (root.visible-width - self.width) / 2) : 0px;
         y: 0px;
         width: root.spread && root.stages.length > 1 ? max(self.preferred-width, root.visible-width) : self.preferred-width;
-        height: root.navigator ? MobileTheme.touch-target : root.height;
+        height: root.navigator ? 52px : root.height;
         if root.omitted-before: StageEllipsis { }
         for stage[index] in root.stages: unit := HorizontalLayout {
             horizontal-stretch: root.spread && index > 0 ? 1 : 0;
@@ -106,19 +107,22 @@ export component StageStrip inherits ScrollView {
                 private property <color> ink: StageInk.color-for(stage.mark);
                 private property <bool> active: stage.mark == StateMark.active;
                 private property <bool> end-mark: stage.publication && root.compact;
-                private property <length> label-inset: root.spread ? 4px : 6px;
-                private property <length> current-offset: stage.current ? unit.x + self.x : -1px;
-                changed current-offset => {
-                    if self.current-offset >= 0px && root.visible-width > 0px {
-                        root.reveal(self.current-offset, self.width);
-                    }
+                private property <length> label-inset: root.navigator ? 12px : root.spread ? 4px : 6px;
+                private property <length> current-offset: root.navigator && stage.current && root.visible-width > 0px
+                    ? clamp(track.x + unit.x + self.x + self.width / 2 - root.visible-width / 2,
+                        0px, max(0px, root.content-width - root.visible-width))
+                    : -1px;
+                function position-current() {
+                    if self.current-offset >= 0px { root.content-x = -self.current-offset; }
                 }
+                init => { self.position-current(); }
+                changed current-offset => { self.position-current(); }
                 min-width: self.end-mark ? 12px : root.compact ? clamp(caption.preferred-width + 2 * self.label-inset, 36px, root.summary ? 88px : 112px)
                     : max(root.navigator ? 48px : 36px, caption.preferred-width + 2 * self.label-inset);
                 horizontal-stretch: 0;
 
                 Rectangle {
-                    height: flow.end-mark ? 10px : root.compact ? 21px : 24px;
+                    height: root.navigator ? 34px : flow.end-mark ? 10px : root.compact ? 21px : 24px;
                     border-radius: stage.publication && !flow.end-mark ? 4px : self.height / 2;
                     y: (parent.height - self.height) / 2;
                     border-width: root.selected-index == index ? 2px : 1px;
@@ -131,7 +135,7 @@ export component StageStrip inherits ScrollView {
                         text: flow.end-mark ? "" : stage.name;
                         overflow: elide;
                         font-family: MobileTheme.default-code;
-                        font-size: root.compact ? 11px : 12px;
+                        font-size: root.navigator ? 15px : root.compact ? 11px : 12px;
                         color: flow.active ? MobileTheme.canvas : flow.ink;
                         accessible-description: stage.fact;
                         horizontal-alignment: center;
@@ -155,7 +159,7 @@ export component StageStrip inherits ScrollView {
                     width: parent.width;
                     text: MobileLabels.ticket-you-are-here;
                     color: MobileTheme.muted;
-                    font-size: 10px;
+                    font-size: 11px;
                     horizontal-alignment: center;
                 }
             }
@@ -170,6 +174,7 @@ export component StageStrip inherits ScrollView {
 
                 GateDiamond {
                     mark: stage.gate-mark;
+                    large: root.navigator;
                 }
             }
         }

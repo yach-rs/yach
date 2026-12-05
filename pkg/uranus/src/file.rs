@@ -7,8 +7,13 @@ use std::rc::Rc;
 use hades::documents::DocumentId;
 use hades::ticket::TicketId;
 use hermes::Store;
-use markdown::{ParseOptions, mdast::Node, message::Message, to_mdast};
-use slint::{ModelRc, VecModel};
+use markdown::{
+    ParseOptions,
+    mdast::{Node, Table},
+    message::Message,
+    to_mdast,
+};
+use slint::{ModelRc, StyledText, VecModel};
 use uuid::Uuid;
 
 use crate::MeTypography as Typography;
@@ -16,7 +21,9 @@ use crate::common::{HostStatus, Nested, cached, load_status, read_status, reason
 use crate::file_highlight::{self, HighlightClass};
 use crate::me::ReadingOptions;
 use crate::store;
-use crate::{FileBlock, FileBlockKind, FileHighlight, FileLine, FileSpan, FileViewerModel, LoadStatus};
+use crate::{
+    FileBlock, FileBlockKind, FileHighlight, FileLine, FileSpan, FileViewerModel, LoadStatus, MarkdownTableRow,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SourceLine {
@@ -266,6 +273,7 @@ fn block_rows(block: &Block) -> Vec<FileBlock> {
         kind,
         text: text.into(),
         level,
+        ..Default::default()
     };
     match block {
         Block::List { ordered, start, items } => items
@@ -278,6 +286,15 @@ fn block_rows(block: &Block) -> Vec<FileBlock> {
             .collect(),
         Block::Heading { level, text } => vec![row(FileBlockKind::Heading, text.clone(), i32::from(*level))],
         Block::Code { text, .. } => vec![row(FileBlockKind::Code, text.clone(), 0)],
+        Block::Table(rows) => vec![FileBlock {
+            table: markdown_table_model(rows.iter().map(|cells| {
+                cells
+                    .iter()
+                    .map(|text| StyledText::from_markdown(text).unwrap_or_else(|_| StyledText::from_plain_text(text)))
+                    .collect()
+            })),
+            ..Default::default()
+        }],
         _ => vec![row(FileBlockKind::Prose, block_text(block), 0)],
     }
 }
@@ -297,6 +314,11 @@ fn block_text(block: &Block) -> String {
             .iter()
             .enumerate()
             .map(|(index, item)| [list_prefix(*ordered, *start, index), block_text(item)].concat())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Block::Table(rows) => rows
+            .iter()
+            .map(|cells| cells.join(" | "))
             .collect::<Vec<_>>()
             .join("\n"),
     }
@@ -340,13 +362,62 @@ enum Block {
         language: Option<String>,
         text: String,
     },
+    Table(Vec<Vec<String>>),
     Text(String),
 }
 
 /// Parse Markdown into blocks, retaining the parser's error on failure.
 fn parse_markdown(source: &str) -> Result<Vec<Block>, Message> {
-    let root = to_mdast(source, &ParseOptions::default())?;
-    Ok(blocks(root.children().map_or(&[], Vec::as_slice)))
+    let root = to_mdast(source, &ParseOptions::gfm())?;
+    Ok(root
+        .children()
+        .into_iter()
+        .flatten()
+        .map(|node| match node {
+            Node::Table(table) => Block::Table(markdown_table_cells(table, |nodes| {
+                nodes
+                    .iter()
+                    .filter_map(|node| {
+                        let position = node.position()?;
+                        source.get(position.start.offset..position.end.offset)
+                    })
+                    .collect()
+            })),
+            _ => block(node),
+        })
+        .collect())
+}
+
+/// Projects the parser's rows onto the declared columns, including missing cells.
+pub(crate) fn markdown_table_cells<T>(table: &Table, mut cell: impl FnMut(&[Node]) -> T) -> Vec<Vec<T>> {
+    table
+        .children
+        .iter()
+        .filter_map(|row| {
+            let Node::TableRow(row) = row else { return None };
+            Some(
+                (0..table.align.len())
+                    .map(|index| {
+                        cell(match row.children.get(index) {
+                            Some(Node::TableCell(cell)) => &cell.children,
+                            _ => &[],
+                        })
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// The styled row model shared by mobile Markdown surfaces.
+pub(crate) fn markdown_table_model(rows: impl IntoIterator<Item = Vec<StyledText>>) -> ModelRc<MarkdownTableRow> {
+    ModelRc::new(VecModel::from(
+        rows.into_iter()
+            .map(|cells| MarkdownTableRow {
+                cells: ModelRc::new(VecModel::from(cells)),
+            })
+            .collect::<Vec<_>>(),
+    ))
 }
 
 fn blocks(nodes: &[Node]) -> Vec<Block> {
@@ -408,6 +479,18 @@ fn text(node: &Node) -> String {
 mod tests {
     use super::*;
     use slint::Model;
+
+    #[test]
+    fn file_markdown_preserves_table_cell_markup_and_missing_cells() {
+        let blocks = parse_markdown("| A | B |\n| --- | --- |\n| **bold** |\n").unwrap();
+        assert_eq!(
+            blocks,
+            vec![Block::Table(vec![
+                vec!["A".into(), "B".into()],
+                vec!["**bold**".into(), String::new()]
+            ])]
+        );
+    }
 
     #[test]
     fn chat_prose_removes_markdown_delimiters_and_keeps_paragraphs() {

@@ -56,7 +56,6 @@ component DashboardTicketRow inherits Rectangle {
         && root.absolute-position.y + root.height > root.viewport-top;
     callback visibility-changed(string, string, bool);
     callback open-ticket();
-    callback open-chat();
     init => { root.visibility-changed(root.ticket.id, root.session, root.intersects); }
     changed intersects => { root.visibility-changed(root.ticket.id, root.session, root.intersects); }
     changed ticket => { root.visibility-changed(root.ticket.id, root.session, root.intersects); }
@@ -82,10 +81,7 @@ component DashboardTicketRow inherits Rectangle {
                 accessible-action-default => { self.clicked(); }
                 border-width: self.has-tab-focus ? 1px : 0px;
                 border-color: MobileTheme.blue;
-                clicked => {
-                    if root.ticket.has-chat { root.open-chat(); }
-                    else { root.open-ticket(); }
-                }
+                clicked => { root.open-ticket(); }
 
                 HorizontalLayout {
                     spacing: 8px;
@@ -141,7 +137,6 @@ export component DashboardView inherits Rectangle {
     callback open-me();
     callback open-project(string);
     callback open-ticket(string, string);
-    callback open-chat(string, string, string);
     callback retry();
     callback refresh-host();
     callback retry-group(string);
@@ -335,7 +330,6 @@ export component DashboardView inherits Rectangle {
                                     viewport-height: viewport.visible-height;
                                     visibility-changed(id, session, visible) => { root.row-visibility-changed(id, session, visible); }
                                     open-ticket => { root.open-ticket(group.id, ticket.id); }
-                                    open-chat => { root.open-chat(group.id, ticket.id, ticket.session-id); }
                                 }
                             }
                         }

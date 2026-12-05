@@ -136,6 +136,8 @@ pub(crate) struct WorkspaceIntent {
     /// Peer that controls this execution's landing when it is delegated.
     pub(crate) controller: Option<String>,
     pub(crate) review_parent: Option<ReviewParent>,
+    /// Generated branch selected for a Git-first execution, absent for legacy intents.
+    pub(crate) phase_branch: Option<String>,
 }
 
 /// Ownership of one execution, decided when its intent is recorded.
@@ -334,6 +336,7 @@ impl WorkspaceIntent {
                     owner_ref,
                     intent.controller,
                     review_parent_json,
+                    intent.phase_branch,
                 ),
             )
             .await
@@ -365,6 +368,7 @@ impl WorkspaceIntent {
         let owner_ref: Option<String> = row.get(10).map_err(record_error)?;
         let controller: Option<String> = row.get(11).map_err(record_error)?;
         let review_parent_json: Option<String> = row.get(12).map_err(record_error)?;
+        let phase_branch: Option<String> = row.get(13).map_err(record_error)?;
         let review_parent = review_parent_json
             .map(|json| serde_json::from_str(&json))
             .transpose()
@@ -415,6 +419,7 @@ impl WorkspaceIntent {
             owner,
             controller,
             review_parent,
+            phase_branch,
         };
         intent.validate_review_parent()?;
         Ok(Some(intent))
@@ -471,6 +476,7 @@ mod tests {
             owner: None,
             controller: None,
             review_parent: None,
+            phase_branch: None,
         };
         WorkspaceIntent::save(directory.path(), intent.clone())
             .await
@@ -498,11 +504,43 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(legacy.project_id, None);
+        assert_eq!(legacy.phase_branch, None);
         assert_eq!(
             legacy.source,
             WorkspaceIntentSource::RecordedRoot {
                 reference: "root-legacy".into()
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn phase_branch_round_trips_through_intent_storage() {
+        let directory = tempdir().unwrap();
+        apply_all_migrations(directory.path()).await.unwrap();
+        let flow_id = FlowId(Uuid::new_v4());
+        let intent = WorkspaceIntent {
+            flow_id,
+            project_id: None,
+            source: WorkspaceIntentSource::RecordedRoot {
+                reference: "root".into(),
+            },
+            scope: None,
+            agent_identity: None,
+            team: None,
+            cancel_mode: WorkspaceCancelMode::Discard,
+            owner: None,
+            controller: None,
+            review_parent: None,
+            phase_branch: Some("yach/ticket/1".into()),
+        };
+        WorkspaceIntent::save(directory.path(), intent.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            WorkspaceIntent::load(directory.path(), flow_id)
+                .await
+                .unwrap(),
+            Some(intent)
         );
     }
 
@@ -527,6 +565,7 @@ mod tests {
             }),
             controller: Some("peer-1".into()),
             review_parent: None,
+            phase_branch: None,
         };
         WorkspaceIntent::save(directory.path(), intent.clone())
             .await
@@ -557,6 +596,7 @@ mod tests {
             owner: None,
             controller: None,
             review_parent: None,
+            phase_branch: None,
         };
         WorkspaceIntent::save(directory.path(), intent.clone())
             .await

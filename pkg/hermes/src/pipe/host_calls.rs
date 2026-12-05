@@ -160,9 +160,12 @@ impl PipeHost {
         project_id: &str,
         ticket_id: Option<TicketId>,
         stage: Option<u32>,
-        session: DiscussSessionId,
+        session: Option<DiscussSessionId>,
         path: String,
     ) -> Result<String, Failed> {
+        if session.is_none() && (ticket_id.is_none() || stage.is_none()) {
+            return Err(Failed);
+        }
         if let Some(ticket_id) = ticket_id {
             let detail = self
                 .store
@@ -175,7 +178,7 @@ impl PipeHost {
             }
             let entry = ticket.entries.iter().find(|entry| match stage {
                 Some(stage) => entry.stage_number == stage,
-                None => entry.session_id == Some(session),
+                None => entry.session_id == session,
             });
             if stage.is_some() && entry.is_none() {
                 return Err(Failed);

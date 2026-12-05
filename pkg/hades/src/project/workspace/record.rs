@@ -1723,6 +1723,7 @@ mod tests {
                 project_root: temp.path().join("project"),
                 mount_point: temp.path().join("execution"),
                 managed_parent: None,
+                phase_branch: None,
                 commit_id: "independent-project-commit".to_owned(),
                 scope: vec![PathBuf::from("src")],
             },

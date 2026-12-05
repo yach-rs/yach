@@ -46,6 +46,76 @@ pub enum LandingOutcome {
     Discarded,
 }
 
+/// Progress of the existing landed-workspace release boundary.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum LandedReleaseStatus {
+    Released,
+    NotYetReleased,
+    Refused { reason: LandedReleaseRefusal },
+}
+
+/// Expected reasons a landed workspace cannot be released for merge-back.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum LandedReleaseRefusal {
+    IdentityMismatch,
+    IntentMissing,
+    PhaseTipMoved,
+}
+
+/// A location Ticket records before applying a merge.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectMergeLocation {
+    pub worktree_id: Uuid,
+    pub managed_parent: PathBuf,
+    pub worktree_path: PathBuf,
+}
+
+/// Topology of the direct return.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum DirectMergeShape {
+    FastForward,
+    Merge,
+}
+
+/// Result at the caller's pinned location.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum DirectMergeRefusal {
+    CheckoutDirty,
+    Unsafe,
+    RefMoved,
+    StateUnknown,
+}
+
+/// Result at the caller's pinned location.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum DirectMergeResult {
+    Merged {
+        tip: String,
+        shape: DirectMergeShape,
+        location: DirectMergeLocation,
+    },
+    UpToDate {
+        tip: String,
+        location: DirectMergeLocation,
+    },
+    #[serde(rename_all = "camelCase")]
+    Conflict {
+        location: DirectMergeLocation,
+        destination_tip: String,
+        phase_tip: String,
+    },
+    Refused {
+        refusal: DirectMergeRefusal,
+        location: DirectMergeLocation,
+    },
+}
+
 /// Frozen execution disposition forwarded to the original executor for signing.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -786,6 +856,53 @@ pub enum ProjectRequestPayload {
         flow_id: FlowId,
         execution_id: FlowExecutionId,
     },
+    #[privileged(reason = "Ticket reads the frozen landing identity")]
+    #[serde(skip)]
+    ReadMergeBackEligibility { ticket_id: TicketId, stage_number: u32 },
+    #[privileged(reason = "Ticket drives the existing workspace release boundary")]
+    #[serde(skip)]
+    ReleaseLandedExecution {
+        flow_id: FlowId,
+        execution_id: FlowExecutionId,
+    },
+    #[privileged(reason = "Ticket prepares a direct merge location")]
+    #[serde(skip)]
+    PrepareDirectMergeLocation {
+        project_id: String,
+        ticket_id: String,
+        stage_number: u32,
+        worktree_id: Uuid,
+        destination: String,
+        destination_override: Option<String>,
+        recorded_takeoff_branch: Option<String>,
+    },
+    #[privileged(reason = "Ticket applies a direct merge at its pinned location")]
+    #[serde(skip)]
+    ApplyDirectMerge {
+        project_id: String,
+        location: DirectMergeLocation,
+        destination: String,
+        phase: String,
+        destination_tip: String,
+        phase_tip: String,
+    },
+    #[privileged(reason = "Ticket rolls back an unpinned merge location")]
+    #[serde(skip)]
+    RollbackUnpinnedMergeLocation {
+        project_id: String,
+        location: DirectMergeLocation,
+    },
+    #[privileged(reason = "Ticket cleans up its direct merge")]
+    #[serde(skip)]
+    CleanupDirectMerge {
+        project_id: String,
+        ticket_id: String,
+        stage_number: u32,
+        attempt_id: Uuid,
+        worktree_id: Uuid,
+        managed_parent: Option<PathBuf>,
+        recorded_phase_ref_oid: Option<String>,
+    },
     #[privileged(reason = "Ticket coordinates merge-back workspaces")]
     #[serde(skip)]
     PrepareMergeBackWorktree {
@@ -797,6 +914,12 @@ pub enum ProjectRequestPayload {
         managed_parent: Option<PathBuf>,
         destination_override: Option<String>,
         recorded_takeoff_branch: Option<String>,
+        #[serde(default)]
+        location: Option<DirectMergeLocation>,
+        #[serde(default)]
+        pinned_destination_tip: Option<String>,
+        #[serde(default)]
+        pinned_phase_tip: Option<String>,
     },
     #[privileged(reason = "Ticket records merge-back results")]
     #[serde(skip)]
@@ -920,14 +1043,15 @@ pub use super::message_responses::{
     CanvasScriptResolvedOutput, CommitInstructionsReadOutput, CommitInstructionsSetOutput, ConnectionConfirmedOutput,
     CurrentScriptsReadOutput, DelegatedExecutionRecordOpenedOutput, DelegatedExecutionRecordsListedOutput,
     DelegatedStageLandedOutput, DelegationForFlowReadOutput, DelegationReviewReadOutput, DelegationUpdatedOutput,
-    DocumentWorkbooksSetOutput, ExecutionRecordOpenedOutput, ExecutionRecordsListedOutput,
-    ExecutorDelegationsListedOutput, GlobalCanvasScriptsUploadedOutput, KnownProjectRegisteredOutput,
-    LandedAttributionReadOutput, LandedFileReadOutput, LandingColumnsReadOutput, LandingExecutedOutput,
+    DirectMergeAppliedOutput, DirectMergeLocationPreparedOutput, DocumentWorkbooksSetOutput,
+    ExecutionRecordOpenedOutput, ExecutionRecordsListedOutput, ExecutorDelegationsListedOutput,
+    GlobalCanvasScriptsUploadedOutput, KnownProjectRegisteredOutput, LandedAttributionReadOutput,
+    LandedExecutionReleasedOutput, LandedFileReadOutput, LandingColumnsReadOutput, LandingExecutedOutput,
     MachineRemovalStartedOutput, MachineRemovalsListedOutput, MachineUnbindingAppliedOutput,
-    MemberMachineRegisteredOutput, MergeBackCleanedUpOutput, MergeBackResultVerifiedOutput,
-    MergeBackResultWrittenOutput, MergeBackWorktreePreparedOutput, MissingResearcherSessionHandledOutput,
-    MyCollectiveParticipationReadOutput, MyValidatorSplitSetOutput, PairingAdoptionStagedOutput,
-    PairingBundleReadOutput, ProjectBindingChangedOutput, ProjectCanvasContextFoundOutput,
+    MemberMachineRegisteredOutput, MergeBackCleanedUpOutput, MergeBackEligibilityReadOutput,
+    MergeBackResultVerifiedOutput, MergeBackResultWrittenOutput, MergeBackWorktreePreparedOutput,
+    MissingResearcherSessionHandledOutput, MyCollectiveParticipationReadOutput, MyValidatorSplitSetOutput,
+    PairingAdoptionStagedOutput, PairingBundleReadOutput, ProjectBindingChangedOutput, ProjectCanvasContextFoundOutput,
     ProjectCanvasScriptsUploadedOutput, ProjectChecksReadOutput, ProjectCreatedOutput, ProjectDirtyCountReadOutput,
     ProjectDocInspectedOutput, ProjectFoundOutput, ProjectGitHistoryReadOutput, ProjectInstructionReadOutput,
     ProjectInstructionsListedOutput, ProjectLogoReadOutput, ProjectRenamedOutput, ProjectResponse,
@@ -948,10 +1072,10 @@ pub use super::message_responses::{
     SharingReceiptsListedOutput, SonyaScopeForSessionFoundOutput, SonyaScopeSessionEnsuredOutput,
     SonyaScopeSessionsListedOutput, StageCommittedBackOutput, StageLandingReadOutput,
     StageReviewWorkspacePreparedOutput, TaskAdoptedOutput, TaskCaptureAdmittedOutput, TaskRevisionAppliedOutput,
-    TaskRevisionRestoredOutput, TicketCanvasScriptsUploadedOutput, TicketCommitResolvedOutput, VaultNotePromotedOutput,
-    WorkLocationReadOutput, WorkbookDeletedOutput, WorkbookFileLocatedOutput, WorkbookSavedOutput,
-    WorkbooksListedOutput, WorkbooksResolvedOutput, WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput,
-    WorkspaceSetupApprovedOutput, WorkspaceSetupListedOutput,
+    TaskRevisionRestoredOutput, TicketCanvasScriptsUploadedOutput, TicketCommitResolvedOutput,
+    UnpinnedMergeLocationRolledBackOutput, VaultNotePromotedOutput, WorkLocationReadOutput, WorkbookDeletedOutput,
+    WorkbookFileLocatedOutput, WorkbookSavedOutput, WorkbooksListedOutput, WorkbooksResolvedOutput,
+    WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput, WorkspaceSetupApprovedOutput, WorkspaceSetupListedOutput,
 };
 
 /// Project state changes for application-local observers.

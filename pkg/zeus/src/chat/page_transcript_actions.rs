@@ -65,6 +65,7 @@ impl ChatPage {
         let identity = match &action {
             TranscriptAction::ToggleSubagents(identity) => identity,
             TranscriptAction::ToggleTool(identity)
+            | TranscriptAction::ToggleThought(identity)
             | TranscriptAction::SelectTool(identity)
             | TranscriptAction::ToggleGroup(identity, _) => &identity.turn,
         };
@@ -94,6 +95,7 @@ impl ChatPage {
         match action {
             TranscriptAction::ToggleSubagents(identity) => controls.toggle_subagents(identity),
             TranscriptAction::ToggleTool(identity) => controls.toggle_tool(identity),
+            TranscriptAction::ToggleThought(identity) => controls.toggle_part(identity),
             TranscriptAction::SelectTool(identity) => controls.select_tool(identity),
             TranscriptAction::ToggleGroup(identity, expanded) => controls.toggle_group(identity, expanded),
         }

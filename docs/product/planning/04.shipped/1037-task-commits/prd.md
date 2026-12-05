@@ -59,7 +59,7 @@ A capture reads each named file when the workspace worker processes it, in admis
 - **Windows executable bit.** Capture records non-executable on non-Unix platforms.
 - **Special files.** Captures read files serially on the landing worker. A special file in a named path can delay later landing work. Treat file-list values as untrusted input.
 - **Delegated delivery.** A peer failure drops that capture silently; nothing retries it. Delivery is one in-flight request per execution. No integration test proves delegated admission end to end.
-- **Ref-name coupling.** The retention ref name is written in `commit_back.rs` and read in `task_attribution.rs`. See [workspace commit-back](../../../../engineering/architecture/workspace-commit-back.md#task-history-retention).
+- **Task attribution.** The original retention branch is no longer created or read. See [workspace commit-back](../../../../engineering/architecture/workspace-commit-back.md#task-attribution) for the current behavior.
 
 ## Decided during implementation
 

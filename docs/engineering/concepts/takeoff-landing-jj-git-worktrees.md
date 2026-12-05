@@ -2,7 +2,7 @@
 title: Takeoff and Landing across jj, Git and the Linked Worktree
 description: How an execution directory gets a jj workspace and a Git linked worktree, and how checkpoints, landing, release and discard treat each.
 type: concept
-updated: 2026-11-27
+updated: 2026-12-05
 references:
   - pkg/hades/src/app.rs
   - pkg/hades/src/utils/config.rs
@@ -12,15 +12,18 @@ references:
   - pkg/hades/src/project/workspace/hook_release.rs
   - pkg/hades/src/project/workspace/jj.rs
   - pkg/hades/src/project/workspace/mod.rs
+  - pkg/hades/src/project/workspace/roots.rs
+  - pkg/hades/src/project/workspace/task_capture.rs
+  - pkg/hades/src/project/workspace/merge_back.rs
   - pkg/hades/src/ticket/launch.rs
   - Cargo.toml
 ---
 
 Each execution directory has two layers. jj owns its files and commits. A Git linked worktree makes the directory look like part of the project to Git-aware tools. Nothing synchronises the two after takeoff.
 
-## Takeoff sequence (fresh)
+## Takeoff sequence (fresh, legacy and detached)
 
-`YachWorkspaceHook::takeoff_inner` runs this for an intent with no saved root record for the execution.
+`YachWorkspaceHook::takeoff_inner` runs this for an intent with no saved root record for the execution. Executions on the Git-first path replace steps 2 and 4's branch handling; see [Git-first takeoff](#git-first-takeoff-generated-phase-branch).
 
 1. **Create the directory.** `<managed parent>/<execution_id>` is created empty (`prepare_execution_directory`). See [Managed execution parent](#managed-execution-parent).
 2. **Register the linked worktree.** `register_worktree` adds the empty directory as a linked worktree with a detached HEAD at the takeoff parent. Git writes a `.git` gitlink file into the directory and an admin entry under the project's `.git/worktrees/`. The committer and `worktree.useRelativePaths=false` are open-time config overrides held in memory. The project's Git config is never written.
@@ -28,6 +31,29 @@ Each execution directory has two layers. jj owns its files and commits. A Git li
 4. **Build the index once.** `initialize_worktree_index` builds the index from the parent's tree. Paths outside the keep set are marked `EXTENDED | SKIP_WORKTREE`. Entries carry no stat data. The index is created with create-new, so an existing index is kept.
 
 The keep set is `sparse_keep_paths(scope)`: the scope paths plus the root and ancestor `.gitignore` files. An empty scope keeps everything. Steps 2 and 4 run only on a fresh takeoff; restore runs jj alone (see [workspace lifecycle](../architecture/workspace-lifecycle.md)).
+
+## Git-first takeoff (generated phase branch)
+
+A new local agent-workspace execution of a ticket stage or publication takes off onto a real Git branch, `yach/<ticket-uuid>/<stage-number>`. Ticket composes the name in `ticket/launch.rs` and carries it on the durable `WorkspaceIntent` (`phase_branch`, serde default None). The SQL column is wired through migration 0132 `workspace_intent_phase_branch` in `utils/migrations.rs`. **Caveat:** `pkg/migrations/0132_workspace_intent_phase_branch.sql` is absent from the working tree, so that `include_str!` does not resolve and the crate does not build as checked out. Intents without it keep the sequence above. Remote placement, delegated stages, user-folder stages and transfer commits never carry it.
+
+The Git-first path is chosen only by a strict first-takeoff predicate in `hook.rs`: no saved root record exists for the execution, the intent names a phase branch, and it has no controller. The legacy `fresh` flag (no root, or no `.jj`) keeps its legacy and repair role and never authorises this path.
+
+On that first takeoff Yach:
+
+1. **Creates or replaces the generated ref** `refs/heads/yach/<ticket>/<stage>` at the takeoff parent (`git_link.rs::create_phase_ref`, `PreviousValue::Any`). This replacement is allowed only on first Git-first takeoff. It is refused when the branch is the HEAD of the primary checkout or any linked worktree, and the name passes the commit-back ref-name contract.
+2. **Registers the linked worktree attached to that branch** (`register_branch_worktree`) instead of a detached HEAD.
+3. Runs the jj takeoff and index build as in the steps above.
+4. Records `phase_branch` on the root record (`RootAssemblyRecord`, serde default None). The root record is the authority while the execution lives.
+
+A retry that finds the root record never resets anything. `verify_phase_worktree` requires the branch to resolve, the worktree to be registered, and its HEAD to name the branch at the same commit, then returns without rerunning jj. A marked root with a missing `.jj` or a missing branch fails closed with `CommitBackIdentityMismatch`. Captures never change files on disk or move the branch.
+
+**Source evidence.** Ticket records a `StageTakeoffRecord` (branch and exact commit) for each takeoff. For stage 1, or a stage after a user-workspace stage, the source is the checked-out branch and its commit. A detached checkout records `branch: None` with the commit for an eligible stage; otherwise it is still refused with `TakeoffBranchMissing`. A later stage takes off from the previous landed commit on `yach/<ticket>/<previous stage>`.
+
+**Landing.** Accepted Git-first landing creates one wrap-up commit on the branch in the agent worktree only when the worktree has changes inside the recorded scope. Intermediate agent commits are kept, and a clean worktree keeps the existing tip. The message is the explicit override, then the workbook-marked message, then the mechanical message (see [landing ceremony](../architecture/landing-ceremony.md)). The landed identity is the Git-only `JjLanding::Git { commit_id }`. Git-first roots skip `commit_back`; Project verifies the branch still names the landed tip instead.
+
+**Release.** Release verifies the branch names the frozen landed tip while the root exists, removes the worktree and execution directory, then releases the root record last. Re-runs after release read the durable landing row and never require the branch again. Ticket's merge-back waits for this release before touching the branch.
+
+**Task capture.** Exact-file captures still chain jj commits from the previous capture head. On a Git-first root, a capture whose tree equals its parent records no capture and advances nothing. The task-history ref described in the PRD has no source in `pkg/hades/src`, so this doc does not claim it.
 
 ## Managed execution parent
 
@@ -46,7 +72,7 @@ Full rules: [workspace AGENTS](../../../pkg/hades/src/project/workspace/AGENTS.m
 `prepare_fresh_takeoff` decides how an existing directory is treated before step 2.
 
 - **Empty and unregistered:** the canonical child path must not overlap the project root in either direction. Overlap fails with `JobRecordPathInvalid`.
-- **Registered or non-empty:** `clear_incomplete_takeoff` requires the canonical path to equal `<managed parent>/<execution_id>` exactly. It rejects project-root overlap, deregisters the worktree, removes the directory and recreates it.
+- **Registered or non-empty:** `clear_incomplete_takeoff` requires the canonical path to equal `<managed parent>/<execution_id>` exactly. It rejects project-root overlap, deregisters the worktree, removes the directory and recreates it. This recovery is for legacy roots only. A Git-first root with a missing `.jj` or missing branch fails closed instead.
 
 ## Why the worktree exists
 
@@ -54,12 +80,12 @@ Harness tools (LSP, memories, categorisation) recognise a directory as part of a
 
 ## No ongoing sync
 
-No HEAD or index synchronisation happens at checkpoints. Checkpoints write jj commits only. `git diff` in the execution directory therefore shows the cumulative change against the starting commit. No code in these files touches merge or rebase state.
+No HEAD or index synchronisation happens at checkpoints. Checkpoints write jj commits only. On the legacy path, `git diff` in the execution directory shows the cumulative change against the starting commit. On the Git-first path, agent commits move the branch, so `git diff` is against the branch tip and is not always cumulative from takeoff. No code in these files touches merge or rebase state.
 
 ## Checkpoints and landing
 
 - **Checkpoints** are jj-only (`checkpoint_jj`). The identity is stored in `workspace_checkpoints`.
-- **Landing** writes only the `yach/<ticket>/<stage>` ref, create-only, through commit-back. It never touches the user's checkout, index or HEAD. The ceremony steps are in [landing ceremony](../architecture/landing-ceremony.md).
+- **Landing** on the legacy path writes only the `yach/<ticket>/<stage>` ref, create-only, through commit-back. Git-first landing instead commits on the generated phase branch in the agent worktree. Neither touches the user's checkout, index or HEAD. Merge-back is the only path that changes the user's checkout. Legacy merge-back also checks out the phase branch there; eligible merge-back uses the checkout only when clean, else a managed worktree. See [merge-back](../guides/merge-back.md). The ceremony steps are in [landing ceremony](../architecture/landing-ceremony.md).
 
 ## Release and discard
 

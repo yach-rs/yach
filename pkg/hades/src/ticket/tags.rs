@@ -13,6 +13,15 @@ const UPDATE_TAGS: &str = include_str!("queries/update_ticket_tags.sql");
 
 /// Merge one tag under the same write lock as the archive check and ticket read.
 pub(super) async fn add(config_dir: &Path, id: &TicketId, tag: &str) -> Result<bool, TicketError> {
+    change(config_dir, id, tag, true).await
+}
+
+/// Remove one tag under the same write lock as the archive check and ticket read.
+pub(super) async fn remove(config_dir: &Path, id: &TicketId, tag: &str) -> Result<bool, TicketError> {
+    change(config_dir, id, tag, false).await
+}
+
+async fn change(config_dir: &Path, id: &TicketId, tag: &str, adding: bool) -> Result<bool, TicketError> {
     let database = open_local_db(config_dir).await?;
     let mut connection = connect_database(&database).await?;
     let tx = connection
@@ -31,13 +40,21 @@ pub(super) async fn add(config_dir: &Path, id: &TicketId, tag: &str) -> Result<b
     if tag.is_empty() || tag.chars().count() > 64 || tag.chars().any(char::is_control) {
         return Err(TicketError::InvalidTag);
     }
-    if tags.iter().any(|existing| existing == tag) {
-        return Ok(false);
+    if adding {
+        if tags.iter().any(|existing| existing == tag) {
+            return Ok(false);
+        }
+        if tags.len() >= 32 {
+            return Err(TicketError::TooManyTags);
+        }
+        tags.push(tag.to_owned());
+    } else {
+        let previous_len = tags.len();
+        tags.retain(|existing| existing != tag);
+        if tags.len() == previous_len {
+            return Ok(false);
+        }
     }
-    if tags.len() >= 32 {
-        return Err(TicketError::TooManyTags);
-    }
-    tags.push(tag.to_owned());
     tx.execute(UPDATE_TAGS, (serde_json::to_string(&tags)?, id.0.as_str()))
         .await?;
     tx.commit().await?;

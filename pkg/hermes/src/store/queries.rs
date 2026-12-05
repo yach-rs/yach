@@ -10,7 +10,6 @@ use std::sync::Arc;
 use aves::bus::BusRpcContext;
 use hades::documents::TicketBundle;
 use hades::project::{Workbook, WorkbookLevel};
-use hades::tasks::{StageTasks, TaskFieldKind, TaskKind};
 use hades::ticket::{SequenceDefinition, Ticket, TicketId};
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
@@ -29,29 +28,29 @@ pub struct WorkbookCandidate {
     pub description: String,
 }
 
-/// Projects a conversation's held ticket, bundle, stage tasks and catalog into accessible references.
+/// Offers same-project workbooks for explicit references, plus the phase's configured workbooks.
 pub fn workbook_candidates(
+    project_id: &str,
     ticket: Option<&Ticket>,
-    stage_number: u32,
+    stage_number: Option<u32>,
     bundle: Option<&TicketBundle>,
-    tasks: Option<&StageTasks>,
     workbooks: &[Workbook],
 ) -> Vec<WorkbookCandidate> {
-    let Some(ticket) = ticket else { return Vec::new() };
+    let ticket = ticket.filter(|ticket| ticket.project_id.0 == project_id);
     let definition = ticket
-        .entries
-        .iter()
-        .find(|entry| entry.stage_number == stage_number)
+        .and_then(|ticket| {
+            ticket
+                .entries
+                .iter()
+                .find(|entry| Some(entry.stage_number) == stage_number)
+        })
         .and_then(|entry| match &entry.definition {
             SequenceDefinition::Stage { stage } => Some(stage),
             SequenceDefinition::Publication { .. } => None,
         });
-    let Some(definition) = definition else {
-        return Vec::new();
-    };
     let mut result = Vec::new();
     let mut seen = HashSet::new();
-    if let Some(id) = bundle.and_then(|bundle| bundle.workbook_id) {
+    if let (Some(ticket), Some(_), Some(id)) = (ticket, definition, bundle.and_then(|bundle| bundle.workbook_id)) {
         seen.insert(id);
         result.push(WorkbookCandidate {
             id,
@@ -59,35 +58,10 @@ pub fn workbook_candidates(
             description: String::new(),
         });
     }
-    let mut named = HashSet::new();
-    if let Some(tasks) = tasks.filter(|tasks| tasks.ticket_id == ticket.id && tasks.stage_number == stage_number) {
-        for task in tasks
-            .tasks
-            .iter()
-            .filter(|task| task.kind == TaskKind::Dynamic)
-        {
-            for field in tasks
-                .fields_for(task.kind)
-                .iter()
-                .filter(|field| field.kind == TaskFieldKind::Workbooks)
-            {
-                named.extend(
-                    task.payload
-                        .get(&field.name)
-                        .and_then(serde_json::Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(serde_json::Value::as_str)
-                        .filter_map(|id| Uuid::parse_str(id.trim()).ok()),
-                );
-            }
-        }
-    }
     for book in workbooks {
-        let eligible = (book.level == WorkbookLevel::Global && definition.global_workbooks.contains(&book.id))
-            || (book.level == WorkbookLevel::Project
-                && book.project_id.as_deref() == Some(ticket.project_id.0.as_str())
-                && named.contains(&book.id));
+        let eligible = (book.level == WorkbookLevel::Global
+            && definition.is_some_and(|stage| stage.global_workbooks.contains(&book.id)))
+            || (book.level == WorkbookLevel::Project && book.project_id.as_deref() == Some(project_id));
         if eligible && seen.insert(book.id) {
             result.push(WorkbookCandidate {
                 id: book.id,
@@ -103,8 +77,7 @@ pub fn workbook_candidates(
 mod workbook_candidate_tests {
     use hades::documents::{BundlePinState, TicketBundle};
     use hades::project::{Workbook, WorkbookLevel};
-    use hades::tasks::StageTasks;
-    use hades::ticket::{Ticket, TicketId};
+    use hades::ticket::Ticket;
     use serde_json::json;
     use uuid::Uuid;
 
@@ -140,19 +113,6 @@ mod workbook_candidate_tests {
         }
     }
 
-    fn tasks() -> StageTasks {
-        serde_json::from_value(json!({
-            "ticketId": "ticket", "stageNumber": 1,
-            "plan": {"planId": id(21), "mode": "hybrid",
-                "dynamicFields": [{"name": "books", "kind": "workbooks", "required": false}],
-                "affixedFields": [{"name": "books", "kind": "workbooks", "required": false}]},
-            "tasks": [
-                {"id": id(20), "kind": "dynamic", "title": "dynamic", "payload": {"books": [id(3), id(4)]}, "progress": "pending", "createdAt": 0, "updatedAt": 0},
-                {"id": id(22), "kind": "affixed", "title": "affixed", "payload": {"books": [id(6)]}, "progress": "pending", "createdAt": 0, "updatedAt": 0}
-            ], "dependencies": []
-        })).unwrap()
-    }
-
     #[test]
     fn candidates_follow_ticket_stage_and_actual_access() {
         let ticket = ticket();
@@ -165,7 +125,6 @@ mod workbook_candidate_tests {
             book(7, WorkbookLevel::Project, Some("own")),
             book(8, WorkbookLevel::Global, None),
         ];
-        let tasks = tasks();
         let mut bundle = TicketBundle {
             workbook_id: Some(id(1)),
             pin_state: BundlePinState::Pinned,
@@ -176,23 +135,19 @@ mod workbook_candidate_tests {
             gallery: vec![],
         };
         let ids = |bundle: Option<&TicketBundle>| {
-            workbook_candidates(Some(&ticket), 1, bundle, Some(&tasks), &books)
+            workbook_candidates("own", Some(&ticket), Some(1), bundle, &books)
                 .into_iter()
                 .map(|candidate| candidate.id)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(ids(Some(&bundle)), vec![id(1), id(2), id(3)]);
+        assert_eq!(ids(Some(&bundle)), vec![id(1), id(2), id(3), id(6), id(7)]);
         bundle.workbook_id = None;
-        assert_eq!(ids(Some(&bundle)), vec![id(2), id(3)]);
-        assert_eq!(ids(None), vec![id(2), id(3)]);
-        assert!(workbook_candidates(None, 1, Some(&bundle), Some(&tasks), &books).is_empty());
-        assert!(workbook_candidates(Some(&ticket), 2, Some(&bundle), Some(&tasks), &books).is_empty());
-        let mut wrong = tasks.clone();
-        wrong.ticket_id = TicketId("other".into());
-        let got = workbook_candidates(Some(&ticket), 1, None, Some(&wrong), &books);
+        assert_eq!(ids(Some(&bundle)), vec![id(2), id(3), id(6), id(7)]);
+        assert_eq!(ids(None), vec![id(2), id(3), id(6), id(7)]);
+        let got = workbook_candidates("own", None, None, None, &books);
         assert_eq!(
             got.iter().map(|candidate| candidate.id).collect::<Vec<_>>(),
-            vec![id(2)]
+            vec![id(3), id(6), id(7)]
         );
     }
 }

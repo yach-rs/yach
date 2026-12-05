@@ -34,6 +34,7 @@ pub(crate) const WORKBOOK_ENABLED: &str = "Enabled";
 pub(crate) const WORKBOOK_HAS_GALLERY: &str = "Has gallery";
 pub(crate) const WORKBOOK_GALLERY: &str = "Gallery";
 pub(crate) const WORKBOOK_REPEATS: &str = "Repeats";
+pub(crate) const WORKBOOK_MARKED_ENTRY: &str = "Use as the wrap-up message";
 pub(crate) const WORKBOOK_DESCRIPTION: &str = "Description";
 pub(crate) const CONTEXT_VAULTS: &str = "Vault";
 pub(crate) const VAULT_EMPTY: &str = "No documents yet.";

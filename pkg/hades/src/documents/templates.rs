@@ -32,6 +32,7 @@ pub(super) fn templates() -> Vec<WorkbookSchemaTemplate> {
                 enabled: true,
                 description: description.to_owned(),
                 repeats: false,
+                marked: false,
             })
             .collect(),
     })

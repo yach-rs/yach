@@ -127,7 +127,7 @@ pub enum Call {
         project_id: String,
         ticket_id: Option<TicketId>,
         stage: Option<u32>,
-        session: DiscussSessionId,
+        session: Option<DiscussSessionId>,
         path: String,
     },
     VoteNo {

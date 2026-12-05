@@ -33,6 +33,7 @@ struct EntryForm {
     description: Entity<InputState>,
     enabled: bool,
     repeats: bool,
+    marked: bool,
     _subscriptions: [Subscription; 2],
 }
 
@@ -198,6 +199,7 @@ impl WorkbooksRoom {
             description,
             enabled: entry.enabled,
             repeats: entry.repeats,
+            marked: entry.marked,
             _subscriptions: subscriptions,
         }
     }
@@ -245,6 +247,7 @@ impl WorkbooksRoom {
                     description: entry.description.read(cx).value().to_string(),
                     enabled: entry.enabled,
                     repeats: entry.repeats,
+                    marked: entry.marked,
                 })
                 .collect(),
         };
@@ -630,6 +633,21 @@ impl WorkbooksRoom {
                     }
                     cx.notify();
                 }));
+            let marked = Switch::new(("workbook-marked", index))
+                .label(labels::WORKBOOK_MARKED_ENTRY)
+                .checked(entry.marked)
+                .on_change(cx.listener(move |view, on: &bool, _, cx| {
+                    if let Some(form) = &mut view.form {
+                        for (other_index, entry) in form.entries.iter_mut().enumerate() {
+                            if other_index == index {
+                                entry.marked = *on;
+                            } else if *on {
+                                entry.marked = false;
+                            }
+                        }
+                    }
+                    cx.notify();
+                }));
             entries = entries.child(
                 div()
                     .flex()
@@ -651,7 +669,8 @@ impl WorkbooksRoom {
                             .child(Input::new(&entry.description).aria_label(labels::WORKBOOK_DESCRIPTION)),
                     )
                     .child(div().flex_none().child(enabled))
-                    .child(div().flex_none().child(repeats)),
+                    .child(div().flex_none().child(repeats))
+                    .child(div().flex_none().child(marked)),
             );
         }
         let add = Button::new("workbook-add-entry")
@@ -665,6 +684,7 @@ impl WorkbooksRoom {
                         description: String::new(),
                         enabled: true,
                         repeats: false,
+                        marked: false,
                     },
                     window,
                     cx,

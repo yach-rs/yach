@@ -31,6 +31,7 @@ pub(crate) const REGISTRY_UNAVAILABLE: &str =
 pub(crate) const REGISTRY_RETRY: &str = "Try the registry again";
 
 pub(crate) const STATE_READY: &str = "Ready";
+pub(crate) const STATE_INSTALLED: &str = "Installed";
 pub(crate) const STATE_NPX: &str = "Runs via npx";
 pub(crate) const STATE_UVX: &str = "Runs via uvx";
 pub(crate) const STATE_NEEDS_NPX: &str = "Needs npx on your PATH";

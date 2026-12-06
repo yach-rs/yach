@@ -57,6 +57,7 @@ pub(crate) struct ProviderChoice {
 #[derive(Clone, Copy)]
 enum ChoiceState {
     Ready,
+    Installed,
     Launch(Launcher),
     MissingLauncher(Launcher),
     NotInstalled,
@@ -168,6 +169,13 @@ impl ProviderScreen {
                     }
                 }
             }
+            tracing::debug!(
+                configured_loaded = configured.is_some(),
+                configured_count = configured.as_ref().map_or(0, |(providers, _)| providers.len()),
+                auth_results = auth.len(),
+                registry_loaded = registry.is_ok(),
+                "Loaded first-run ACP provider choices"
+            );
             (configured, registry, auth)
         });
         cx.spawn(async move |weak, app| {
@@ -254,7 +262,8 @@ impl ProviderScreen {
             ChoiceState::Ready
         } else {
             match agent.map(|agent| &agent.availability) {
-                Some(Availability::Launchable { launcher, .. }) => ChoiceState::Launch(*launcher),
+                Some(Availability::Launchable { launcher: Some(launcher), .. }) => ChoiceState::Launch(*launcher),
+                Some(Availability::Launchable { launcher: None, .. }) => ChoiceState::Installed,
                 Some(Availability::MissingLauncher(launcher)) => ChoiceState::MissingLauncher(*launcher),
                 Some(Availability::NeedsInstall) => ChoiceState::NotInstalled,
                 None => ChoiceState::Unknown,
@@ -532,19 +541,20 @@ impl ProviderScreen {
                         .gap(px(4.0))
                         .child(ticket_heading(choice.name))
                         .child(state)
-                        .child(auth),
+                            .children(auth),
                 ),
         )
         .on_click(cx.listener(move |this, _, _, cx| this.pick(&id, cx)))
         .into_any_element()
     }
 
-    fn auth_line(&self, id: &str, cx: &Context<Self>) -> AnyElement {
+    fn auth_line(&self, id: &str, cx: &Context<Self>) -> Option<AnyElement> {
         let status = self.auth.get(id);
         let (label, color) = match status.map(|status| &status.status) {
             Some(DiscussAuthState::Authenticated) => (provider_labels::AUTH_SIGNED_IN, cx.theme().success),
             Some(DiscussAuthState::Unauthenticated) => (provider_labels::AUTH_SIGN_IN_NEEDED, cx.theme().yellow),
             Some(DiscussAuthState::NotRequired) => (provider_labels::AUTH_NOT_REQUIRED, cx.theme().muted_foreground),
+            _ if cfg!(target_os = "macos") => return None,
             _ => (provider_labels::AUTH_UNKNOWN, cx.theme().muted_foreground),
         };
         let mut line = div().flex().gap(px(6.0)).text_color(color).child(label);
@@ -555,10 +565,10 @@ impl ProviderScreen {
                     .child(account.label.clone());
             }
         }
-        line.into_any_element()
+        Some(line.into_any_element())
     }
 
-    /// The rest of the registry, searchable, in letter-grouped columns that scroll inside the page.
+    /// The rest of the registry, searchable, in columns that scroll inside the page.
     fn catalogue_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let search = self.search_input(window, cx);
         let choices = self.catalogue();
@@ -597,8 +607,8 @@ impl ProviderScreen {
                 .child(provider_labels::NO_MATCHES)
                 .into_any_element()
         } else {
-            let columns: Vec<AnyElement> = columns(choices, CATALOGUE_COLUMNS)
-                .into_iter()
+            let columns: Vec<_> = choices
+                .chunks(count.div_ceil(CATALOGUE_COLUMNS))
                 .map(|column| self.catalogue_column(column, cx))
                 .collect();
             div()
@@ -626,44 +636,29 @@ impl ProviderScreen {
             .into_any_element()
     }
 
-    fn catalogue_column(&self, column: Vec<CatalogueRow>, cx: &mut Context<Self>) -> AnyElement {
+    fn catalogue_column(&self, column: &[Choice], cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let mut list = div().flex_1().min_w_0().flex().flex_col();
-        for row in column {
-            list = match row {
-                CatalogueRow::Letter(letter) => list.child(
-                    div()
-                        .pt(px(8.0))
-                        .pb(px(2.0))
-                        .px(px(8.0))
-                        .text_color(muted)
-                        .child(letter),
-                ),
-                CatalogueRow::Agent(choice) => {
-                    let id = choice.id.clone();
-                    list.child(
-                        Button::new(SharedString::from(provider_labels::agent_control_id(
-                            "catalogue",
-                            &choice.id,
-                        )))
-                        .ghost()
-                        .w_full()
-                        .h(px(32.0))
-                        .disabled(self.saving)
-                        .when(choice.state.unavailable(), |row| row.text_color(muted))
-                        .tooltip(state_text(choice.state))
-                        .child(
-                            div()
-                                .w_full()
-                                .child(ProviderMark::new(choice.icon, choice.name))
-                                .child(self.auth_line(&choice.id, cx)),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| this.pick(&id, cx))),
-                    )
-                }
-            };
-        }
-        list.into_any_element()
+        let rows = column.iter().map(|choice| {
+            let id = choice.id.clone();
+            Button::new(SharedString::from(provider_labels::agent_control_id(
+                "catalogue",
+                &choice.id,
+            )))
+            .ghost()
+            .w_full()
+            .h(px(32.0))
+            .disabled(self.saving)
+            .when(choice.state.unavailable(), |row| row.text_color(muted))
+            .tooltip(state_text(choice.state))
+            .child(
+                div()
+                    .w_full()
+                    .child(ProviderMark::new(choice.icon.clone(), choice.name.clone()))
+                    .children(self.auth_line(&choice.id, cx)),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.pick(&id, cx)))
+        });
+        div().flex_1().min_w_0().flex().flex_col().children(rows).into_any_element()
     }
 }
 
@@ -674,44 +669,10 @@ impl ChoiceState {
     }
 }
 
-enum CatalogueRow {
-    Letter(SharedString),
-    Agent(Choice),
-}
-
-/// Groups choices under letter heads and splits them into columns read top to bottom, then left to right.
-fn columns(choices: Vec<Choice>, count: usize) -> Vec<Vec<CatalogueRow>> {
-    let mut rows = Vec::with_capacity(choices.len() * 2);
-    let mut letter: Option<String> = None;
-    for choice in choices {
-        let first: Option<String> = choice
-            .name
-            .chars()
-            .next()
-            .map(|first| first.to_uppercase().collect());
-        if first != letter {
-            letter = first.clone();
-            rows.push(CatalogueRow::Letter(first.unwrap_or_default().into()));
-        }
-        rows.push(CatalogueRow::Agent(choice));
-    }
-    let per_column = rows.len().div_ceil(count).max(1);
-    let mut columns: Vec<Vec<CatalogueRow>> = Vec::with_capacity(count);
-    for row in rows {
-        match columns.last_mut() {
-            // A letter head never ends a column; it moves with the entry it introduces.
-            Some(column) if column.len() < per_column || matches!(column.last(), Some(CatalogueRow::Letter(_))) => {
-                column.push(row)
-            }
-            _ => columns.push(vec![row]),
-        }
-    }
-    columns
-}
-
 fn state_text(state: ChoiceState) -> &'static str {
     match state {
         ChoiceState::Ready => provider_labels::STATE_READY,
+        ChoiceState::Installed => provider_labels::STATE_INSTALLED,
         ChoiceState::Launch(Launcher::Npx) => provider_labels::STATE_NPX,
         ChoiceState::Launch(Launcher::Uvx) => provider_labels::STATE_UVX,
         ChoiceState::MissingLauncher(Launcher::Npx) => provider_labels::STATE_NEEDS_NPX,
@@ -731,7 +692,7 @@ fn state_line(state: ChoiceState, has_install_page: bool, cx: &Context<ProviderS
         .border_1()
         .border_color(muted);
     let point = match state {
-        ChoiceState::Ready => point.bg(muted),
+        ChoiceState::Ready | ChoiceState::Installed => point.bg(muted),
         ChoiceState::Launch(_) => point,
         ChoiceState::MissingLauncher(_) | ChoiceState::NotInstalled | ChoiceState::Unknown => point.border_dashed(),
     };

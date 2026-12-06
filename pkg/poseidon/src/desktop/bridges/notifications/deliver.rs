@@ -1,14 +1,20 @@
 //! Shows one branded desktop notification and reports which of its buttons the user pressed.
 
+#[cfg(not(target_os = "macos"))]
 use std::sync::OnceLock;
+#[cfg(not(target_os = "macos"))]
 use std::time::Duration;
 
-use notify_rust::{Hint, Notification, NotificationResponse, Urgency};
+#[cfg(not(target_os = "macos"))]
+use notify_rust::{Hint, NotificationResponse};
+use notify_rust::{Notification, Urgency};
+#[cfg(not(target_os = "macos"))]
 use tokio::time::timeout;
 
 use zeus::labels::notifications as labels;
 
 /// Freedesktop name Yach's launcher entry and windows share; development builds get their own.
+#[cfg(not(target_os = "macos"))]
 const DESKTOP_ENTRY: &str = if cfg!(debug_assertions) {
     "me.yach.dev"
 } else {
@@ -35,8 +41,9 @@ pub(super) async fn show(shown: Shown) -> Option<String> {
     notification
         .appname(labels::APP_NAME)
         .summary(shown.title)
-        .body(&shown.body)
-        .hint(Hint::DesktopEntry(DESKTOP_ENTRY.to_owned()));
+        .body(&shown.body);
+    #[cfg(not(target_os = "macos"))]
+    notification.hint(Hint::DesktopEntry(DESKTOP_ENTRY.to_owned()));
     #[cfg(target_os = "linux")]
     {
         if let Some(image) = brand_image() {

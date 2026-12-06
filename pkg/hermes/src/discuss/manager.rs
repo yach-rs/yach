@@ -666,20 +666,7 @@ impl DiscussBridge {
         attachments: Vec<super::QueuedAttachment>,
         restored_count: Option<usize>,
     ) -> bool {
-        let enqueued = self.with_turn_queue(id, |queue| {
-            if let Some(count) = restored_count
-                && queue.failed()
-                && queue.matches_batch(&text, count)
-            {
-                queue.bind_restored_attachments(count, attachments);
-                false
-            } else {
-                queue.enqueue(text, attachments);
-                true
-            }
-        });
-        self.publish_queue_event(id, QueueEvent::Changed);
-        enqueued
+        self.enqueue_submission(id, None, text, attachments, restored_count)
     }
 
     /// Queues a draft a remote interface submitted. A submission the queue already admitted is
@@ -692,9 +679,25 @@ impl DiscussBridge {
         attachments: Vec<super::QueuedAttachment>,
         restored_count: Option<usize>,
     ) -> bool {
-        let repeated =
-            submission.is_some_and(|submission| !self.with_turn_queue(id, |queue| queue.admit_submission(submission)));
-        repeated || self.enqueue_draft(id, text, attachments, restored_count)
+        let accepted = self.with_turn_queue(id, |queue| {
+            if submission.is_some_and(|id| queue.has_submission(id)) {
+                return true;
+            }
+            if let Some(count) = restored_count
+                && queue.failed()
+                && queue.matches_batch(&text, count)
+            {
+                queue.bind_restored_attachments(count, attachments);
+                return false;
+            }
+            queue.enqueue(text, attachments);
+            if let Some(submission) = submission {
+                queue.admit_submission(submission);
+            }
+            true
+        });
+        self.publish_queue_event(id, QueueEvent::Changed);
+        accepted
     }
 
     pub fn retry_queue(&self, id: DiscussSessionId) {

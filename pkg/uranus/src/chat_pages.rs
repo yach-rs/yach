@@ -133,9 +133,11 @@ impl ChatPages {
             ))
         });
         let Some((store, project, ticket, stage, current)) = context else {
+            app.set_page_builds_other_phase(false);
             self.clear(app);
             return;
         };
+        app.set_page_builds_other_phase(!current);
         app.set_page_statuses(ModelRc::new(VecModel::from(vec![
             status(&store::bundle(ticket), store),
             status(&store::stage_tasks(ticket, stage), store),
@@ -257,11 +259,6 @@ impl ChatPages {
                 .map(|build| crate::BuildDefinition {
                     row: row(&build.work_item_id, &build.name, ""),
                     can_run: eligible(&run, connected),
-                    reason: if starting {
-                        Default::default()
-                    } else {
-                        eligibility_reason(app, &run, connected)
-                    },
                 })
                 .collect::<Vec<_>>(),
         );

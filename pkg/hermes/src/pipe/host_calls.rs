@@ -8,18 +8,20 @@ use std::{
 
 use aves::bus::BusRpcContext;
 use aves::config::{GetConfigSectionInput, dispatch_get_config_section};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use corv::DiscussSessionId;
 use hades::app::ProfileRoots;
 use hades::gate::{CastUserVoteInput, GateSudoService, OverrideGateInput, VoteDecision};
 use hades::project::{
     ApproveWorkspaceSetupCommandInput, ProjectError, ProjectSudoService, ReadLandedFileInput, ReadWorkLocationInput,
-    SonyaScope, index_workspace_files, list_workspace_files, read_repository_text,
+    SonyaScope, index_workspace_files, list_workspace_files, read_provider_image_bytes, read_repository_text,
 };
 use hades::reviews::{CreateReviewAsUserInput, ReviewSudoService};
 use hades::ticket::{
     ApproveStageInput, ArchiveTicketInput, CancelBuildRunInput, CancelTicketInput, GetRecordedSessionRootInput,
     ListBuildRunsInput, ReadBuildRunInput, RunBuildAsUserInput, TicketId, TicketSudoService,
 };
+use hades::utils::config::load_provider_image_dirs;
 
 use super::types::{BlameSource, Call, CallReply, CallRequest, CallResult, CallSuccess};
 use crate::{DiscussBridge, Store};
@@ -155,6 +157,23 @@ impl<E: std::error::Error> From<E> for Failed {
 }
 
 impl PipeHost {
+    async fn chat_image(&self, session: DiscussSessionId, path: String) -> Result<String, Failed> {
+        let sessions = crate::shared::sessions().ask(&self.store).await.map_err(|_| Failed)?;
+        let provider = &sessions
+            .sessions
+            .iter()
+            .find(|info| info.discuss_session_id == session)
+            .ok_or(Failed)?
+            .agent_name;
+        let root = load_provider_image_dirs(&self.requests).await?.remove(provider).ok_or(Failed)?;
+        // Base64 encoding four MiB leaves room for the envelope within the six MiB pipe frame.
+        tokio::task::spawn_blocking(move || {
+            let bytes = read_provider_image_bytes(&root, Path::new(&path), 4 * 1024 * 1024)?;
+            Ok(STANDARD.encode(bytes))
+        })
+        .await?
+    }
+
     async fn chat_file(
         &self,
         project_id: &str,
@@ -306,6 +325,9 @@ impl PipeHost {
                     .chat_file(&project_id, ticket_id, stage, session, path)
                     .await?,
             },
+            Call::ReadChatImage { session, path } => CallSuccess::ChatImage {
+                data: self.chat_image(session, path).await?,
+            },
             Call::VoteNo {
                 ticket_id,
                 stage_number,
@@ -449,9 +471,8 @@ impl PipeHost {
                 submission,
             } => {
                 let attachments = attachments.into_iter().map(Into::into).collect();
-                CallSuccess::Enqueued {
-                    enqueued: bridge.enqueue_submission(session, submission, text, attachments, restored_count),
-                }
+                let enqueued = bridge.enqueue_submission(session, submission, text, attachments, restored_count);
+                CallSuccess::Enqueued { enqueued, submission: submission.filter(|_| enqueued) }
             }
             Call::EditQueuedTurn { session, id, text } => CallSuccess::QueuedTurnEdited {
                 edited: bridge.edit_queued_turn(session, id, text),

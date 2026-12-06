@@ -48,6 +48,38 @@ pub fn read_repository_text(root: &Path, path: &Path) -> Result<Vec<u8>, Reposit
     Ok(bytes)
 }
 
+/// Reads a raster image beneath the configured provider image directory without following child symlinks.
+pub fn read_provider_image_bytes(root: &Path, path: &Path, limit: u64) -> Result<Vec<u8>, RepositoryTextError> {
+    let invalid = || RepositoryTextError::Project(ProjectError::InvalidContextPath);
+    let io = |error: io::Error| RepositoryTextError::Project(error.into());
+    let relative = path.strip_prefix(root).map_err(|_| invalid())?;
+    if !root.is_absolute() || !relative.components().all(|part| matches!(part, Component::Normal(_))) {
+        return Err(invalid());
+    }
+    let mut dir = Dir::open_ambient_dir(root, ambient_authority()).map_err(io)?;
+    for part in relative.parent().ok_or_else(invalid)?.components() {
+        dir = dir.open_dir_nofollow(part.as_os_str()).map_err(io)?;
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No).nonblock(true);
+    let file = dir.open_with(relative.file_name().ok_or_else(invalid)?, &options).map_err(io)?;
+    if !file.metadata().map_err(io)?.is_file() {
+        return Err(invalid());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes).map_err(io)?;
+    if bytes.len() as u64 > limit {
+        return Err(RepositoryTextError::Oversized);
+    }
+    if !matches!(
+        image::guess_format(&bytes),
+        Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::Gif | image::ImageFormat::WebP)
+    ) {
+        return Err(invalid());
+    }
+    Ok(bytes)
+}
+
 /// Read a linked or phase file confined to its handed-over root.
 pub async fn read_confined_file(root: &Path, path: &str) -> Result<String, ProjectError> {
     let root = fs::canonicalize(root).await?;
@@ -376,7 +408,29 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use super::{ProjectError, RepositoryTextError, index_workspace_files, labels, list_workspace_files};
+    use super::{ProjectError, RepositoryTextError, index_workspace_files, labels, list_workspace_files, read_provider_image_bytes};
+
+    #[test]
+    fn provider_image_read_is_bounded_to_its_directory_and_size_limit() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("images");
+        fs::create_dir(&root).unwrap();
+        let inside = root.join("inside.png");
+        let outside = parent.path().join("outside.png");
+        let header = b"\x89PNG\r\n\x1a\n";
+        fs::write(&inside, header).unwrap();
+        fs::write(&outside, header).unwrap();
+
+        assert_eq!(read_provider_image_bytes(&root, &inside, 8).unwrap(), header);
+        assert!(matches!(read_provider_image_bytes(&root, &inside, 7), Err(RepositoryTextError::Oversized)));
+        assert!(read_provider_image_bytes(&root, &outside, 8).is_err());
+        #[cfg(unix)]
+        {
+            let link = root.join("link.png");
+            std::os::unix::fs::symlink(outside, &link).unwrap();
+            assert!(read_provider_image_bytes(&root, &link, 8).is_err());
+        }
+    }
 
     fn numbered(prefix: &str, n: usize) -> String {
         let mut name = prefix.to_owned();

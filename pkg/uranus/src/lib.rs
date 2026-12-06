@@ -18,7 +18,7 @@ mod store;
 mod ticket;
 
 pub use fonts::install_fonts;
-pub use me::{ChatViewingPreferences, restore_chat_viewing};
+pub use me::{MobilePreferences, restore_mobile_preferences};
 pub use shell::{Interaction, NotificationControls, PickFailed, PickedImage, Platform};
 pub use slint::{ComponentHandle, PlatformError, SharedString};
 

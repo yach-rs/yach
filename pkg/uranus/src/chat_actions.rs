@@ -2,10 +2,12 @@
 //! responses, earlier turns and staged images.
 
 use std::future::Future;
+use std::io::Cursor;
 use std::sync::Arc;
 use std::time::Duration;
 
 use aves::flow::GraphNode;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use corv::DiscussSessionId;
 use hades::gate::{GateEvaluation, GatePolicySelection};
 use hades::ticket::{
@@ -13,7 +15,7 @@ use hades::ticket::{
     TicketState,
 };
 use hermes::{Call, CallSuccess, PipeClient, Scope};
-use slint::{ComponentHandle, Weak};
+use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Weak};
 
 use crate::MobileApp;
 use crate::chat::{OpenChat, StagedImage};
@@ -39,14 +41,57 @@ fn has_interactive_node(node: &GraphNode) -> bool {
     }
 }
 
-fn show_chat_file(app: &MobileApp, file: &FileViewerRequest, line: i32) {
+fn show_chat_file(
+    app: &MobileApp,
+    file: &FileViewerRequest,
+    line: i32,
+    is_image: bool,
+    raster: Option<SharedPixelBuffer<Rgba8Pixel>>,
+) {
     let mut model = SCREENS.with(|screens| File::default().model(file, &screens.borrow().me.preferences.reading));
     model.target_line = line;
+    model.is_image = is_image;
+    if let Some(raster) = raster {
+        model.empty = false;
+        model.raster = Image::from_rgba8(raster);
+    }
     app.set_chat_file_model(model);
+}
+
+fn decode_chat_image(data: &str) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    let bytes = STANDARD.decode(data).ok()?;
+    let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().ok()?.into_rgba8();
+    Some(SharedPixelBuffer::clone_from_slice(image.as_raw(), image.width(), image.height()))
+}
+
+/// Clears only the draft and attachments identified by a host receipt.
+pub(crate) fn accept_submission(app: &MobileApp, open: &mut OpenChat, id: uuid::Uuid) {
+    if !open.submission.as_ref().is_some_and(|(_, _, held)| *held == id) {
+        return;
+    }
+    let Some((text, images, _)) = open.submission.take() else { return };
+    let unchanged = open.staged.iter().map(|item| &item.id).eq(images.iter())
+        && app.get_chat_draft().as_str().trim_end_matches('\n') == text;
+    open.staged.retain(|item| !images.contains(&item.id));
+    if unchanged {
+        app.set_chat_draft(Default::default());
+    }
+    open.sending = false;
+    open.submission_waiting = false;
 }
 
 impl Interaction {
     fn open_chat_link(&self, app: &MobileApp, link: String) {
+        let local = link.strip_prefix("file://").unwrap_or(&link);
+        let provider_image = local.starts_with('/') || local.as_bytes().get(1..3).is_some_and(|pair| {
+            pair[0] == b':' && matches!(pair[1], b'/' | b'\\')
+        });
         let (path, line) = link
             .split_once("#L")
             .map_or((link.as_str(), 0), |(path, range)| {
@@ -71,7 +116,9 @@ impl Interaction {
         } else {
             (path, line)
         };
-        if path.is_empty() || path.contains([':', '\\', '?', '#']) || path.starts_with('/') {
+        let path = if provider_image { local } else { path };
+        let line = if provider_image { 0 } else { line };
+        if path.is_empty() || (!provider_image && path.contains([':', '\\', '?', '#'])) {
             return;
         }
         let scope = if app.get_current_chat_tab() == 0 {
@@ -112,38 +159,41 @@ impl Interaction {
         let Some((session, project_id, ticket_id, stage)) = scope else {
             return;
         };
-        let title = path.rsplit('/').next().unwrap_or(path).to_owned();
+        let title = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
+        let path = path.to_owned();
+        let call = if provider_image {
+            let Some(session) = session else { return };
+            Call::ReadChatImage { session, path: path.clone() }
+        } else {
+            Call::ReadChatFile { project_id, ticket_id, stage, session, path: path.clone() }
+        };
         let mut file = FileViewerRequest {
             document_id: link.clone(),
             title,
-            subtitle: Some(path.to_owned()),
+            subtitle: Some(path),
             git_provenance: false,
             status: HostStatus::Loading,
             content: None,
         };
         app.set_chat_file_link(link.clone().into());
-        show_chat_file(app, &file, line);
+        show_chat_file(app, &file, line, provider_image, None);
         let Some(client) = self.client() else {
             file.status = HostStatus::Unavailable(HostReason::HostError);
-            show_chat_file(app, &file, line);
+            show_chat_file(app, &file, line, provider_image, None);
             return;
         };
         let weak = app.as_weak();
         let entry = app.get_stack_entry_id();
         let tab = app.get_current_chat_tab();
         let chat_id = app.get_current_chat_id();
-        let path = path.to_owned();
         self.runtime.spawn(async move {
-            let result = client
-                .request(Call::ReadChatFile {
-                    project_id,
-                    ticket_id,
-                    stage,
-                    session,
-                    path,
-                })
-                .await;
+            let result = client.request(call).await;
+            let mut raster = None;
             file.status = match result {
+                Ok(CallSuccess::ChatImage { data }) => {
+                    raster = tokio::task::spawn_blocking(move || decode_chat_image(&data)).await.ok().flatten();
+                    if raster.is_some() { HostStatus::Populated } else { HostStatus::ErrorWithRetry(HostReason::HostError) }
+                }
                 Ok(CallSuccess::ChatFile { content }) => {
                     file.content = Some(if file.title.ends_with(".md") {
                         FileContent::Markdown(content)
@@ -162,6 +212,8 @@ impl Interaction {
                     HostStatus::Populated
                 }
                 Ok(_) => HostStatus::ErrorWithRetry(HostReason::HostError),
+                // File reads have no side effects: a lost reply can safely be retried.
+                Err(hermes::CallError::OutcomeUnknown) => HostStatus::ErrorWithRetry(HostReason::HostError),
                 Err(error) => call_status(Err(error)),
             };
             let _ = weak.upgrade_in_event_loop(move |app| {
@@ -170,7 +222,7 @@ impl Interaction {
                     && app.get_current_chat_tab() == tab
                     && app.get_current_chat_id() == chat_id
                 {
-                    show_chat_file(&app, &file, line);
+                    show_chat_file(&app, &file, line, provider_image, raster);
                 }
             });
         });
@@ -665,54 +717,48 @@ impl Interaction {
         if text.trim().is_empty() && images.is_empty() {
             return;
         }
-        let weak = app.clone();
-        self.act(app, false, |client, session| {
-            // The same draft resent after an unknown outcome keeps its identity, so the host queues it once.
-            let submission = weak.upgrade().and_then(|app| {
+        let (Some(app), Some(client)) = (app.upgrade(), self.client()) else { return };
+        let Some((session, submission)) = with_chat(&app, |open| {
+            let id = match &open.submission {
+                Some((held_text, held_ids, id)) if *held_text == text && *held_ids == ids => *id,
+                _ => uuid::Uuid::new_v4(),
+            };
+            open.submission = Some((text.clone(), ids, id));
+            open.sending = true;
+            open.submission_waiting = false;
+            open.outcome = HostStatus::Idle;
+            (open.session, id)
+        }) else { return };
+        let weak = app.as_weak();
+        self.runtime.spawn(async move {
+            let call = Call::Enqueue {
+                session,
+                text,
+                attachments: images.into_iter().map(hermes::WireAttachment::Image).collect(),
+                restored_count: None,
+                submission: Some(submission),
+            };
+            let result = client.request(call).await;
+            let _ = weak.upgrade_in_event_loop(move |app| {
                 with_chat(&app, |open| {
-                    open.sending = true;
-                    match &open.submission {
-                        Some((held_text, held_ids, id)) if *held_text == text && *held_ids == ids => *id,
-                        _ => {
-                            let id = uuid::Uuid::new_v4();
-                            open.submission = Some((text.clone(), ids.clone(), id));
-                            id
-                        }
+                    if open.session != session
+                        || !open.submission.as_ref().is_some_and(|(_, _, id)| *id == submission)
+                    {
+                        return;
                     }
-                })
-            });
-            async move {
-                let call = Call::Enqueue {
-                    session,
-                    text,
-                    attachments: images
-                        .into_iter()
-                        .map(hermes::WireAttachment::Image)
-                        .collect(),
-                    restored_count: None,
-                    submission,
-                };
-                let (accepted, status) = match client.request(call).await {
-                    Ok(CallSuccess::Enqueued { enqueued: true }) => (true, call_status(Ok(()))),
-                    Ok(_) => (false, HostStatus::Unavailable(HostReason::HostError)),
-                    Err(error) => (false, call_status(Err(error))),
-                };
-                let _ = weak.upgrade_in_event_loop(move |app| {
-                    with_chat(&app, |open| {
-                        if open.session == session {
-                            open.sending = false;
-                            if accepted {
-                                open.submission = None;
-                                open.staged.retain(|item| !ids.contains(&item.id));
-                                if app.get_chat_draft().as_str() == draft.as_str() {
-                                    app.set_chat_draft(Default::default());
-                                }
-                            }
+                    open.sending = false;
+                    match result {
+                        Ok(CallSuccess::Enqueued { enqueued: true, submission: receipt })
+                            if receipt.is_none() || receipt == Some(submission) =>
+                        {
+                            accept_submission(&app, open, submission);
                         }
-                    });
+                        Err(hermes::CallError::OutcomeUnknown) => open.submission_waiting = true,
+                        Ok(_) => open.outcome = HostStatus::Unavailable(HostReason::HostError),
+                        Err(error) => open.outcome = call_status(Err(error)),
+                    }
                 });
-                status
-            }
+            });
         });
     }
 

@@ -22,15 +22,15 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinHandle, JoinSet};
 use uranus::{
-    ChatViewingPreferences, ComponentHandle, Interaction, MobileApp, PickFailed, PickedImage, Platform, Screen,
-    restore_chat_viewing, set_screen,
+    ComponentHandle, Interaction, MobileApp, MobilePreferences, PickFailed, PickedImage, Platform, Screen,
+    restore_mobile_preferences, set_screen,
 };
 
 use super::bridges::{self, ScanOutcome};
 use super::labels;
 use super::pairing::{LivePairing, PairingFailure, PairingFlow, PairingServices, PairingState};
 use super::proof::{self, ProofEvent};
-use super::{CHAT_VIEWING_SECTION, MobileSession};
+use super::{MOBILE_PREFERENCES_SECTION, MobileSession};
 
 enum Action {
     Scan,
@@ -38,7 +38,7 @@ enum Action {
     Retry,
     SwitchHost(String),
     RefreshFacts,
-    SaveChatViewing(ChatViewingPreferences),
+    SaveMobilePreferences(MobilePreferences),
     /// The proven pipe dropped; prove the host again behind the open views.
     Reconnect,
     ResumeAdoption(MachineIssuerId, u64),
@@ -178,8 +178,8 @@ pub(super) fn start(app: &MobileApp, session: MobileSession, runtime: &Handle) -
             notifications: Some(super::notifications::controls(session.context.clone())),
             #[cfg(target_os = "ios")]
             notifications: None,
-            save_chat_viewing: Rc::new(move |settings| {
-                let _ = preferences.send(Action::SaveChatViewing(settings));
+            save_mobile_preferences: Rc::new(move |settings| {
+                let _ = preferences.send(Action::SaveMobilePreferences(settings));
             }),
         },
     );
@@ -414,16 +414,16 @@ async fn boot(
     };
     let requests = backend.harness_connection().bus_requests;
     let input = GetConfigSectionInput {
-        section: CHAT_VIEWING_SECTION.into(),
+        section: MOBILE_PREFERENCES_SECTION.into(),
     };
     match dispatch_get_config_section(&requests, input).await {
-        Ok(output) => match serde_json::from_value::<ChatViewingPreferences>(output.value) {
+        Ok(output) => match serde_json::from_value::<MobilePreferences>(output.value) {
             Ok(saved) => {
-                let _ = ui.upgrade_in_event_loop(move |app| restore_chat_viewing(&app, saved));
+                let _ = ui.upgrade_in_event_loop(move |app| restore_mobile_preferences(&app, saved));
             }
-            Err(error) => tracing::warn!(%error, "Invalid mobile Chat viewing preferences"),
+            Err(error) => tracing::warn!(%error, "Invalid mobile viewing preferences"),
         },
-        Err(error) => tracing::warn!(%error, "Could not load mobile Chat viewing preferences"),
+        Err(error) => tracing::warn!(%error, "Could not load mobile viewing preferences"),
     }
     let Some(machine) = backend.machine_peer_services() else {
         failure(ui, labels::PROOF_FAILED);
@@ -625,12 +625,12 @@ async fn run(
                     list_hosts(&backend, &interaction).await;
                 }
             }
-            Action::SaveChatViewing(settings) => {
+            Action::SaveMobilePreferences(settings) => {
                 if let Some(backend) = session.backend().await {
                     let result = async {
                         let value = serde_json::to_value(settings)?;
                         let input = SaveConfigSectionInput {
-                            section: CHAT_VIEWING_SECTION.into(),
+                            section: MOBILE_PREFERENCES_SECTION.into(),
                             value,
                         };
                         dispatch_save_config_section(&backend.harness_connection().bus_requests, input).await?;
@@ -638,7 +638,7 @@ async fn run(
                     }
                     .await;
                     if let Err(error) = result {
-                        tracing::warn!(%error, "Could not save mobile Chat viewing preferences");
+                        tracing::warn!(%error, "Could not save mobile viewing preferences");
                     }
                 }
             }

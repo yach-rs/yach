@@ -248,6 +248,14 @@ impl PendingTurnQueue {
         true
     }
 
+    pub(crate) fn accepted_submissions(&self) -> Vec<Uuid> {
+        self.submissions.iter().copied().collect()
+    }
+
+    pub(super) fn has_submission(&self, id: Uuid) -> bool {
+        self.submissions.contains(&id)
+    }
+
     pub fn enqueue(&mut self, text: String, attachments: Vec<QueuedAttachment>) {
         let numbers = vec![None; attachments.len()];
         self.enqueue_numbered(text, attachments, numbers, Vec::new());

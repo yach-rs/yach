@@ -94,8 +94,8 @@ pub struct Platform {
     pub pick_image: Arc<dyn Fn() -> Result<Option<PickedImage>, PickFailed> + Send + Sync>,
     /// Device notification settings, when supported by the platform.
     pub notifications: Option<NotificationControls>,
-    /// Saves the phone's Chat visibility settings.
-    pub save_chat_viewing: Rc<dyn Fn(crate::ChatViewingPreferences)>,
+    /// Saves the phone's display and reading settings.
+    pub save_mobile_preferences: Rc<dyn Fn(crate::MobilePreferences)>,
 }
 
 /// Reads and writes device notification settings from the Me view.
@@ -269,7 +269,7 @@ impl Interaction {
             app,
             platform.refresh_facts,
             platform.notifications,
-            platform.save_chat_viewing,
+            platform.save_mobile_preferences,
         );
         self.bind_navigation(app, platform.reconnect_host);
         self.bind_project(app);

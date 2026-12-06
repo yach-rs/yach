@@ -240,6 +240,7 @@ export component MeView inherits Rectangle {
     callback retry-host();
     callback display-changed(MeDisplayField, MeDisplayChoice);
     callback typography-changed(MeTypography);
+    callback palette-changed();
     callback text-size-changed(float);
     callback line-height-changed(float);
     callback notifications-changed(bool);
@@ -452,7 +453,13 @@ export component MeView inherits Rectangle {
                         accessible-label: MobileLabels.me-theme;
                         options: MobilePalettes.options;
                         current-index: MobileTheme.palette-index;
-                        selected-changed(index) => { MobileTheme.palette-index = index; MobileTheme.apply(); }
+                        selected-changed(index) => {
+                            if index >= 0 && index != MobileTheme.palette-index {
+                                MobileTheme.palette-index = index;
+                                MobileTheme.apply();
+                                root.palette-changed();
+                            }
+                        }
                     }
 
                     MeLabel {

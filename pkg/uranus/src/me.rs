@@ -5,19 +5,57 @@ use std::rc::Rc;
 
 use hermes::{Snapshot, Store, UserUnit};
 use serde::{Deserialize, Serialize};
-use slint::{ComponentHandle, ModelRc, VecModel, Weak};
+use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
 
 use crate::common::{HostReason, HostStatus, avatar_image, status_reason};
 use crate::shell::{Interaction, NotificationControls, SCREENS, host_store, reshow};
 use crate::{MeDisplayChoice, MeDisplayField, MeTypography, MobileApp};
 
-/// The phone's saved Chat visibility choices.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+/// The phone's saved display and reading choices, independent of the paired host.
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
-pub struct ChatViewingPreferences {
+pub struct MobilePreferences {
     tool_calls: Visibility,
     subagents: Visibility,
     thinking: Visibility,
+    palette: String,
+    #[serde(with = "Typography")]
+    typography: MeTypography,
+    text_scale: f32,
+    line_height: f32,
+    line_numbers: bool,
+    show_blame: bool,
+    content_width: f32,
+    tasks_by_title: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "MeTypography", rename_all = "snake_case")]
+enum Typography {
+    Default,
+    Literata,
+    Geist,
+    Warm,
+    Technical,
+}
+
+impl Default for MobilePreferences {
+    fn default() -> Self {
+        let reading = ReadingOptions::default();
+        Self {
+            tool_calls: Visibility::default(),
+            subagents: Visibility::default(),
+            thinking: Visibility::default(),
+            palette: String::new(),
+            typography: reading.typography,
+            text_scale: reading.text_scale,
+            line_height: reading.line_height,
+            line_numbers: true,
+            show_blame: false,
+            content_width: 100.0,
+            tasks_by_title: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
@@ -50,15 +88,48 @@ impl From<Visibility> for MeDisplayChoice {
 }
 
 /// Restores phone-local viewing choices without consulting the paired host.
-pub fn restore_chat_viewing(app: &MobileApp, saved: ChatViewingPreferences) {
+pub fn restore_mobile_preferences(app: &MobileApp, saved: MobilePreferences) {
+    let theme = app.global::<crate::MobileTheme>();
+    let palette = theme
+        .get_palettes()
+        .iter()
+        .position(|palette| palette.name.as_str() == saved.palette.as_str());
+    theme.set_palette_index(palette.and_then(|index| i32::try_from(index).ok()).unwrap_or_default());
+    theme.set_typography(saved.typography);
+    theme.invoke_apply();
+    app.set_file_line_numbers(saved.line_numbers);
+    app.set_file_show_blame(saved.show_blame);
+    app.set_file_content_width(saved.content_width.clamp(5.0, 100.0));
+    app.set_tasks_by_title(saved.tasks_by_title);
     SCREENS.with(|screens| {
         let mut screens = screens.borrow_mut();
         let preferences = &mut screens.me.preferences;
         preferences.tool_calls = saved.tool_calls.into();
         preferences.subagents = saved.subagents.into();
         preferences.thinking = saved.thinking.into();
+        preferences.reading = ReadingOptions {
+            typography: saved.typography,
+            text_scale: saved.text_scale.clamp(0.5, 2.0),
+            line_height: saved.line_height.clamp(1.0, 2.5),
+        };
     });
     reshow(app);
+}
+
+fn viewing_preferences(app: &MobileApp, preferences: &Preferences) -> MobilePreferences {
+    MobilePreferences {
+        tool_calls: preferences.tool_calls.into(),
+        subagents: preferences.subagents.into(),
+        thinking: preferences.thinking.into(),
+        palette: app.global::<crate::MobileTheme>().get_palette_name().to_string(),
+        typography: preferences.reading.typography,
+        text_scale: preferences.reading.text_scale,
+        line_height: preferences.reading.line_height,
+        line_numbers: app.get_file_line_numbers(),
+        show_blame: app.get_file_show_blame(),
+        content_width: app.get_file_content_width(),
+        tasks_by_title: app.get_tasks_by_title(),
+    }
 }
 
 /// How documents are set for reading.
@@ -282,7 +353,7 @@ impl Interaction {
         app: &MobileApp,
         refresh_facts: Rc<dyn Fn()>,
         notifications: Option<NotificationControls>,
-        save_chat_viewing: Rc<dyn Fn(ChatViewingPreferences)>,
+        save_mobile_preferences: Rc<dyn Fn(MobilePreferences)>,
     ) {
         /// Changes the phone's preferences and redraws.
         fn prefer(app: &Weak<MobileApp>, change: impl FnOnce(&mut Preferences)) {
@@ -292,27 +363,37 @@ impl Interaction {
             }
         }
         let weak = app.as_weak();
+        app.on_save_viewing_preferences(move || {
+            if let Some(app) = weak.upgrade() {
+                let saved = SCREENS.with(|screens| viewing_preferences(&app, &screens.borrow().me.preferences));
+                save_mobile_preferences(saved);
+            }
+        });
+        fn prefer_viewing(app: &Weak<MobileApp>, change: impl FnOnce(&mut Preferences)) {
+            prefer(app, change);
+            if let Some(app) = app.upgrade() {
+                app.invoke_save_viewing_preferences();
+            }
+        }
+        let weak = app.as_weak();
         app.on_me_display_changed(move |field, value| {
-            prefer(&weak, |preferences| {
+            prefer_viewing(&weak, |preferences| {
                 match field {
                     MeDisplayField::ToolCalls => preferences.tool_calls = value,
                     MeDisplayField::Subagents => preferences.subagents = value,
                     MeDisplayField::Thinking => preferences.thinking = value,
                 }
-                save_chat_viewing(ChatViewingPreferences {
-                    tool_calls: preferences.tool_calls.into(),
-                    subagents: preferences.subagents.into(),
-                    thinking: preferences.thinking.into(),
-                });
             });
         });
         let weak = app.as_weak();
-        app.on_me_typography_changed(move |value| prefer(&weak, |preferences| preferences.reading.typography = value));
+        app.on_me_typography_changed(move |value| {
+            prefer_viewing(&weak, |preferences| preferences.reading.typography = value);
+        });
         let weak = app.as_weak();
-        app.on_me_text_size_changed(move |value| prefer(&weak, |preferences| preferences.reading.text_scale = value));
+        app.on_me_text_size_changed(move |value| prefer_viewing(&weak, |preferences| preferences.reading.text_scale = value));
         let weak = app.as_weak();
         app.on_me_line_height_changed(move |value| {
-            prefer(&weak, |preferences| preferences.reading.line_height = value)
+            prefer_viewing(&weak, |preferences| preferences.reading.line_height = value)
         });
         if let Some(notifications) = notifications {
             SCREENS.with(|screens| {
@@ -356,5 +437,38 @@ impl Interaction {
             }
             refresh_facts();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MobilePreferences, Visibility};
+    use crate::MeTypography;
+
+    #[test]
+    fn legacy_chat_settings_keep_visibility_and_fill_reading_defaults() {
+        let saved: MobilePreferences = serde_json::from_str(r#"{"thinking":"always_hide"}"#).unwrap();
+
+        assert!(matches!(saved.thinking, Visibility::AlwaysHide));
+        assert_eq!(saved.typography, MeTypography::Default);
+        assert_eq!(saved.text_scale, 1.0);
+        assert_eq!(saved.line_height, 1.65);
+        assert!(saved.line_numbers);
+        assert!(!saved.show_blame);
+        assert_eq!(saved.content_width, 100.0);
+        assert!(!saved.tasks_by_title);
+    }
+
+    #[test]
+    fn non_default_viewing_preferences_round_trip() {
+        let saved = serde_json::json!({
+            "tool_calls": "always_show", "subagents": "always_hide", "thinking": "default",
+            "palette": "Tokyo Night", "typography": "technical", "text_scale": 1.25,
+            "line_height": 2.0, "line_numbers": false, "show_blame": true,
+            "content_width": 80.0, "tasks_by_title": true,
+        });
+        let decoded: MobilePreferences = serde_json::from_value(saved.clone()).unwrap();
+
+        assert_eq!(serde_json::to_value(decoded).unwrap(), saved);
     }
 }

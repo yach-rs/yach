@@ -9,6 +9,7 @@ export component SubjectHeader inherits HorizontalLayout {
     in property <string> subtitle;
     in property <string> menu-label;
     in property <bool> chat;
+    in property <bool> back-glyph-focus: !root.chat;
     in property <ChatMark> chat-mark;
     in property <StateMark> ticket-mark;
     in property <bool> sending;
@@ -23,7 +24,7 @@ export component SubjectHeader inherits HorizontalLayout {
     height: back-button.height;
 
     back-button := MobileBackButton {
-        glyph-focus: !root.chat;
+        glyph-focus: root.back-glyph-focus;
         clicked => { root.back(); }
     }
 

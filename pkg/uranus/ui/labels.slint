@@ -51,7 +51,7 @@ export global MobileLabels {
     out property <string> dashboard-error: "Could not load chats.";
     out property <string> dashboard-loading: "Loading chats…";
     out property <string> dashboard-refreshing: "Refreshing from host…";
-    out property <string> dashboard-refresh-failed: "Could not reconnect to the host.";
+    out property <string> dashboard-machine-disconnected: "Machine disconnected";
     out property <string> chat-title: "Chat";
     out property <string> chat-workbooks: "Workbook";
     out property <string> chat-tasks: "Tasks";
@@ -68,9 +68,11 @@ export global MobileLabels {
     out property <string> chat-you: "You";
     out property <string> chat-session-menu: "Conversation details";
     out property <string> chat-open-project: "Open project";
+    out property <string> chat-phase-not-started: "This phase hasn’t started yet.";
     out property <string> chat-no-phase-conversation: "No conversation for this phase.";
     out property <string> ticket-overview: "Overview";
-    out property <string> chat-phase-read-only: "This phase’s conversation is read-only.";
+    out property <string> chat-phase-read-only: "Read-only";
+    out property <string> chat-waiting-for-receipt: "Waiting for send confirmation…";
     out property <string> chat-open-ticket: "Open ticket";
     out property <string> chat-model: "Model";
     out property <string> chat-mode: "Mode";
@@ -185,6 +187,7 @@ export global MobileLabels {
     out property <string> builds-stderr: "Standard error";
     out property <string> builds-output: "Build output stream";
     out property <string> builds-empty: "No builds.";
+    out property <string> builds-other-phase: "No builds possible in this phase.";
     out property <string> builds-error: "Could not load builds.";
     out property <string> builds-loading: "Loading builds…";
     out property <string> builds-definitions: "Builds";

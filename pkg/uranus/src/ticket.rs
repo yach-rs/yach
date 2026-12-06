@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use hades::documents::TicketBundleRetrievedOutput;
 use hades::gate::{DecisionKind, VoteDecision};
-use hades::ticket::{SequenceDefinition, TicketDetail, TicketId, TicketState};
+use hades::ticket::{EntryStatus, SequenceDefinition, TicketDetail, TicketId, TicketState};
 use hermes::{Call, PipeClient, Scope, Store, TicketAction};
 use slint::{ComponentHandle, ModelRc, VecModel, Weak};
 
@@ -258,6 +258,10 @@ impl Ticket {
         let view = &detail.view;
         let ticket = &view.ticket;
         let selected = open.selected(&detail);
+        model.selected_phase_upcoming = ticket
+            .entries
+            .iter()
+            .any(|entry| entry.stage_number == selected && entry.status == EntryStatus::Upcoming);
         let items = stage_line(view, selected);
         self.stages.set_vec(
             items
@@ -293,7 +297,7 @@ impl Ticket {
         if let Some(store) = store {
             let runs = store::build_runs(&open.ticket, None);
             let held = runs.held(store);
-            model.builds_status = load_status(&read_status(&held, runs.failed(store)));
+            model.builds_status = load_status(&read_status(&held, connected && runs.failed(store)));
             model.builds = cached(
                 &self.rows,
                 &[open.ticket.0.as_str(), "builds"].join(":"),

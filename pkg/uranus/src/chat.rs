@@ -53,6 +53,7 @@ pub(crate) struct OpenChat {
     pub(crate) approved: Option<hermes::Approval>,
     /// The draft last submitted and not yet accepted: its text, staged images and identity.
     pub(crate) submission: Option<(String, Vec<String>, Uuid)>,
+    pub(crate) submission_waiting: bool,
     /// How the last action on the conversation, and on its tabs, went.
     pub(crate) outcome: HostStatus,
     pub(crate) page_outcome: HostStatus,
@@ -89,6 +90,7 @@ impl OpenChat {
             approving: false,
             approved: None,
             submission: None,
+            submission_waiting: false,
             outcome: HostStatus::Idle,
             page_outcome: HostStatus::Idle,
             steps: HashMap::new(),
@@ -434,8 +436,13 @@ pub(crate) fn chat_markdown(source: &str, strong: slint::Color, code: slint::Col
         let mut styles = Vec::new();
         inline_styles(node, &mut styles);
         for (offset_in_source, style) in styles.into_iter().rev() {
+            let offset = offset_in_source - offset;
+            if style == Some(2) {
+                text.remove(offset);
+                continue;
+            }
             let tag = style.map_or("</font>", |index| palette[index].as_str());
-            text.insert_str(offset_in_source - offset, tag);
+            text.insert_str(offset, tag);
         }
         Some(text)
     };
@@ -511,6 +518,13 @@ pub(crate) fn chat_markdown(source: &str, strong: slint::Color, code: slint::Col
 }
 
 fn inline_styles(node: &Node, styles: &mut Vec<(usize, Option<usize>)>) {
+    // Mobile shows a Markdown image as a link rather than loading it in the transcript.
+    if let Node::Image(_) | Node::ImageReference(_) = node {
+        if let Some(position) = node.position() {
+            styles.push((position.start.offset, Some(2)));
+        }
+        return;
+    }
     let index = match node {
         Node::Strong(_) => Some(0),
         Node::InlineCode(_) => Some(1),
@@ -829,6 +843,11 @@ impl Chat {
         let live: ChatLive = client
             .map(|client| client.chat_live(session))
             .unwrap_or_default();
+        if let Some((_, _, id)) = open.submission.as_ref()
+            && live.accepted_submissions.contains(id)
+        {
+            crate::chat_actions::accept_submission(app, open, *id);
+        }
         let bridge = client.and_then(PipeClient::bridge);
         let (pending, retained_events) = bridge
             .and_then(|bridge| {
@@ -986,6 +1005,7 @@ impl Chat {
             rename_enabled: !read_only && connected,
             reset_enabled: !read_only && connected,
             action_status: load_status(&open.outcome),
+            submission_waiting: open.submission_waiting,
             action_error: app.global::<crate::MobileLabels>().get_common_error(),
             action_reason: status_reason(&open.outcome).1,
             ..Default::default()

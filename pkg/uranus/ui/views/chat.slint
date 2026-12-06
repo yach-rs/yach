@@ -11,7 +11,6 @@ import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
 import {
     ButtonStyle,
-    StateMark,
     ChatMark,
     LoadStatus,
     Reason,
@@ -33,7 +32,7 @@ import {
 import { TicketActionKind, TicketViewModel } from "ticket.slint";
 import { SubjectHeader } from "../components/subject-header.slint";
 import { PromptSheet } from "../components/sheets.slint";
-import { RowDivider, SectionHeading } from "../components/rows.slint";
+import { BillEmptyState, RowDivider, SectionHeading } from "../components/rows.slint";
 import {
     ChatDisplayPreference,
     ChatTurn,
@@ -95,6 +94,7 @@ export struct ChatViewModel {
     rename-enabled: bool,
     reset-enabled: bool,
     action-status: LoadStatus,
+    submission-waiting: bool,
     action-error: string,
     action-reason: Reason,
 }
@@ -110,15 +110,16 @@ export component ChatView inherits Rectangle {
     in-out property <int> current-tab: 0;
     in property <bool> has-overview;
     in property <string> overview-title;
-    in property <StateMark> overview-mark;
     in property <bool> overview-chat-empty;
+    in property <bool> overview-phase-upcoming;
     in property <TicketViewModel> overview;
     in property <length> overview-graph-top;
     in property <length> overview-graph-bottom;
     in property <bool> overview-graph-scrollable;
     in property <bool> can-create-review;
     in property <string> create-review-reason;
-    in-out property <bool> tasks-by-title;
+    in property <bool> tasks-by-title;
+    callback task-sort-changed(bool);
     callback rename-ticket();
     callback ticket-action(TicketActionKind);
     callback new-review(string);
@@ -251,14 +252,14 @@ export component ChatView inherits Rectangle {
         spacing: 8px;
 
         header := SubjectHeader {
-            chat: root.current-tab >= 0;
+            chat: true;
+            back-glyph-focus: root.current-tab < 0;
             sending: root.model.sending;
             chat-mark: root.model.state;
             subagent-count: root.model.subagent-count;
             title: root.current-tab < 0 || root.overview-chat-empty ? root.overview-title : root.model.ticket-context
                 ? (root.model.project == "" ? root.model.ticket : root.model.project + " · " + root.model.ticket)
                 : (root.model.project == "" ? MobileLabels.chat-title : root.model.project);
-            ticket-mark: root.overview-mark;
             menu-label: root.current-tab < 0 ? MobileLabels.ticket-actions : MobileLabels.chat-session-menu;
             show-shortcut: pane-swipe.can-advance;
             shortcut-label: root.pane-label(root.current-tab == pane-swipe.last-pane ? pane-swipe.first-pane : root.current-tab + 1);
@@ -336,7 +337,11 @@ export component ChatView inherits Rectangle {
                     visible: self.x > -self.width && self.x < self.width;
                     alignment: start;
 
-                    EmptyLine {
+                    if root.overview-phase-upcoming: BillEmptyState {
+                        illustration: @image-url("../../../content/logos/bill/bill-chat-not-started.png");
+                        message: MobileLabels.chat-phase-not-started;
+                    }
+                    if !root.overview-phase-upcoming: EmptyLine {
                         message: MobileLabels.chat-no-phase-conversation;
                     }
                 }
@@ -451,8 +456,11 @@ export component ChatView inherits Rectangle {
                             }
                         }
                     }
-                    if root.model.read-only: EmptyLine {
-                        message: MobileLabels.chat-phase-read-only;
+                    if root.model.read-only: UText {
+                        text: MobileLabels.chat-phase-read-only;
+                        color: MobileTheme.muted;
+                        font-size: 12px;
+                        horizontal-alignment: right;
                     }
                     if !root.model.read-only: VerticalLayout {
                         vertical-stretch: 0;
@@ -594,12 +602,6 @@ export component ChatView inherits Rectangle {
                                     }
                                 }
                             }
-                        }
-                        if root.model.reconnect-visible: UText {
-                            text: root.model.transcript-status == LoadStatus.unavailable ? MobileLabels.reason-transport-unavailable : MobileLabels.chat-error;
-                            color: MobileTheme.failed;
-                            font-size: 13px;
-                            wrap: word-wrap;
                         }
                         if root.model.transcript-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
                         composer-card := UCard {
@@ -744,6 +746,19 @@ export component ChatView inherits Rectangle {
                             }
                         }
 
+                        if root.model.reconnect-visible: UText {
+                            text: root.model.transcript-status == LoadStatus.unavailable ? MobileLabels.reason-transport-unavailable : MobileLabels.chat-error;
+                            color: MobileTheme.foreground;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                        if root.model.submission-waiting && !root.model.reconnect-visible: UText {
+                            text: MobileLabels.chat-waiting-for-receipt;
+                            color: MobileTheme.muted;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+
                         HorizontalLayout {
                             spacing: 4px;
 
@@ -789,6 +804,7 @@ export component ChatView inherits Rectangle {
                             if root.model.reconnect-visible: ComposerIconButton {
                                 label: root.model.transcript-status == LoadStatus.unavailable ? MobileLabels.chat-reconnect : MobileLabels.common-retry;
                                 icon: MobileIcons.reconnect;
+                                busy: true;
                                 clicked => { root.retry-transcript(); }
                             }
                         }
@@ -1072,14 +1088,14 @@ export component ChatView inherits Rectangle {
                     icon: MobileIcons.task;
                     destination: true;
                     selected: !root.tasks-by-title;
-                    clicked => { root.tasks-by-title = false; session-menu.close(); }
+                    clicked => { root.task-sort-changed(false); session-menu.close(); }
                 }
                 if root.current-tab == 2: ChatMenuRow {
                     label: MobileLabels.tasks-by-title;
                     icon: MobileIcons.task;
                     destination: true;
                     selected: root.tasks-by-title;
-                    clicked => { root.tasks-by-title = true; session-menu.close(); }
+                    clicked => { root.task-sort-changed(true); session-menu.close(); }
                 }
                 if root.current-tab == 3: ChatMenuRow {
                     label: MobileLabels.reviews-new;

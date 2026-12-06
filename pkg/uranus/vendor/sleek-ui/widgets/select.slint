@@ -72,6 +72,7 @@ export component USelect inherits UInteractiveBase {
 
         inner-scrollview := UScrollView {
             height: parent.height;
+            interactive: root.full-options-height > root.popup-max-height;
             focus-on-tab-navigation: false;
             init => {
                 if root.full-options-height > root.popup-max-height && current-index != -1 {

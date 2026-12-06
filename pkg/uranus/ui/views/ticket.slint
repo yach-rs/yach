@@ -1,4 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
+import { USpinner } from "../../vendor/sleek-ui/widgets/spinner.slint";
 import {
     UText,
 } from "../../vendor/sleek-ui/widgets.slint";
@@ -77,6 +78,7 @@ export struct TicketStage {
     }
 
 export struct TicketViewModel {
+        selected-phase-upcoming: bool,
         identity: string,
         project-id: string,
         project: string,
@@ -115,6 +117,7 @@ component TicketSection inherits VerticalLayout {
         in property <string> error;
         in property <[TicketRow]> rows;
         in property <bool> show-outcome-icons;
+        in property <bool> spinner-only;
         callback opened(string);
         callback retry();
         spacing: 5px;
@@ -126,7 +129,11 @@ component TicketSection inherits VerticalLayout {
         if root.status != LoadStatus.populated || root.rows.length == 0: VerticalLayout {
             // Align section messages with SharedRow's title, after its mark column.
             padding-left: 24px;
-            if root.status == LoadStatus.loading || root.status == LoadStatus.idle: LoadingLine { }
+            if root.status == LoadStatus.loading || root.status == LoadStatus.idle: HorizontalLayout {
+                alignment: start;
+                if root.spinner-only: USpinner { size: 16px; }
+                if !root.spinner-only: LoadingLine { }
+            }
             if root.status == LoadStatus.error-with-retry || root.status == LoadStatus.unavailable: ErrorLine {
                 message: root.error;
                 retry => { root.retry(); }
@@ -318,6 +325,7 @@ export component TicketView inherits Rectangle {
                                 title: MobileLabels.chat-builds;
                                 empty: MobileLabels.builds-empty;
                                 status: root.model.builds-status;
+                                spinner-only: true;
                                 error: MobileLabels.common-loading-error;
                                 rows: root.model.builds;
                                 show-outcome-icons: true;

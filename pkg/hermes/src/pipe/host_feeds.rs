@@ -292,19 +292,21 @@ impl PipeHost {
                                     }
                                 }
                             }
-                            let queue: Vec<_> = self.bridge.read_turn_queue(*session, |queue| {
-                                queue
+                            let (queue, accepted_submissions) = self.bridge.read_turn_queue(*session, |queue| {
+                                let rows: Vec<_> = queue
                                     .pending_rows()
                                     .into_iter()
                                     .map(|(id, text, claimed)| QueueEntry { id, text, claimed })
-                                    .collect()
+                                    .collect();
+                                (rows, queue.accepted_submissions())
                             });
                             let recipients = self.store.messageable_recipients(*session);
                             if signals
                                 .get(session)
-                                .is_some_and(|(events, rows, held): &(Vec<_>, Vec<_>, Vec<_>)| {
+                                .is_some_and(|(events, rows, held, accepted): &(Vec<_>, Vec<_>, Vec<_>, Vec<_>)| {
                                     rows == &queue
                                         && held == &recipients
+                                        && accepted == &accepted_submissions
                                         && events.len() == pending.len()
                                         && events
                                             .iter()
@@ -314,12 +316,13 @@ impl PipeHost {
                             {
                                 continue;
                             }
-                            signals.insert(*session, (pending.clone(), queue.clone(), recipients.clone()));
+                            signals.insert(*session, (pending.clone(), queue.clone(), recipients.clone(), accepted_submissions.clone()));
                             let pending = pending.into_iter().map(|event| (*event).clone()).collect();
                             if sender
                                 .send(FeedUpdate::Signals {
                                     session: *session,
                                     update: SignalUpdate::Snapshot(SignalSnapshot {
+                                        accepted_submissions,
                                         pending,
                                         queue,
                                         recipients,

@@ -13,6 +13,7 @@ import {
 } from "../components/types.slint";
 import { MobileButton } from "../components/buttons.slint";
 import {
+    BillEmptyState,
     DetailFields,
     SectionHeading,
     SharedRow,
@@ -37,7 +38,6 @@ export struct WorkbookGroup {
 export struct BuildDefinition {
     row: ChatPageRow,
     can-run: bool,
-    reason: string,
 }
 
 export struct OutputLine {
@@ -67,6 +67,7 @@ export component ChatPages inherits Rectangle {
     in property <[ChatPageRow]> tasks-by-title;
     in property <[ChatPageRow]> reviews;
     in property <bool> by-title;
+    in property <bool> builds-other-phase;
     in property <[BuildDefinition]> builds;
     in property <[ChatPageRow]> runs;
     in property <PageDetail> detail;
@@ -191,7 +192,8 @@ export component ChatPages inherits Rectangle {
             if root.status == LoadStatus.populated && root.detail.id == "" && root.page == 1: VerticalLayout {
                 spacing: 8px;
 
-                if root.slots.length == 0 && root.loaded-workbooks.length == 0: EmptyLine {
+                if root.slots.length == 0 && root.loaded-workbooks.length == 0: BillEmptyState {
+                    illustration: @image-url("../../../content/logos/bill/bill-empty-workbooks.png");
                     message: MobileLabels.workbooks-empty;
                 }
                 for slot in root.slots: VerticalLayout {
@@ -224,7 +226,8 @@ export component ChatPages inherits Rectangle {
             if root.status == LoadStatus.populated && root.detail.id == "" && root.page == 2: VerticalLayout {
                 spacing: 8px;
 
-                if root.tasks-by-dependency.length == 0: EmptyLine {
+                if root.tasks-by-dependency.length == 0: BillEmptyState {
+                    illustration: @image-url("../../../content/logos/bill/bill-empty-tasks.png");
                     message: MobileLabels.tasks-empty;
                 }
                 for item in root.by-title ? root.tasks-by-title : root.tasks-by-dependency: HorizontalLayout {
@@ -244,7 +247,8 @@ export component ChatPages inherits Rectangle {
             if root.status == LoadStatus.populated && root.detail.id == "" && root.page == 3: VerticalLayout {
                 spacing: 8px;
 
-                if root.reviews.length == 0: EmptyLine {
+                if root.reviews.length == 0: BillEmptyState {
+                    illustration: @image-url("../../../content/logos/bill/bill-empty-reviews.png");
                     message: MobileLabels.reviews-empty;
                 }
                 for item in root.reviews: PageRow {
@@ -254,25 +258,26 @@ export component ChatPages inherits Rectangle {
                     opened => { root.open-review(item.id); }
                 }
             }
-            if root.status == LoadStatus.populated && root.detail.id == "" && root.page == 4: VerticalLayout {
+            if root.detail.id == "" && root.page == 4 && (root.status == LoadStatus.populated || root.builds-other-phase): VerticalLayout {
                 spacing: 8px;
 
-                SectionHeading {
+                if !root.builds-other-phase && root.builds.length > 0: SectionHeading {
                     title: MobileLabels.builds-definitions;
                 }
 
-                if root.builds.length == 0: EmptyLine {
-                    message: MobileLabels.builds-empty;
+                if root.builds-other-phase || root.builds.length == 0: BillEmptyState {
+                    illustration: @image-url("../../../content/logos/bill/bill-empty-builds.png");
+                    message: root.builds-other-phase ? MobileLabels.builds-other-phase : MobileLabels.builds-empty;
                 }
-                for build in root.builds: PageRow {
+                for build in root.builds-other-phase ? [] : root.builds: PageRow {
                     data: build.row;
                     action-label: MobileLabels.builds-run;
                     action-height: 36px;
                     action-enabled: build.can-run;
-                    action-reason: build.reason;
+                    action-waiting: !build.can-run;
                     action-clicked => { root.run-build(build.row.id); }
                 }
-                SectionHeading {
+                if !root.builds-other-phase && root.builds.length > 0: SectionHeading {
                     title: MobileLabels.builds-history;
                 }
 

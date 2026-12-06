@@ -8,6 +8,7 @@ import {
 } from "../../vendor/sleek-ui/widgets.slint";
 import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
+import { MobileGlyph, MobileIcons } from "../components/buttons.slint";
 import {
     ChatMark,
     LoadStatus,
@@ -164,6 +165,17 @@ export component DashboardView inherits Rectangle {
                     horizontal-stretch: 1;
                 }
 
+                if root.refresh-failed && !root.refreshing: VerticalLayout {
+                    alignment: center;
+
+                    MobileGlyph {
+                        commands: MobileIcons.machine-disconnected;
+                        fill: MobileTheme.muted;
+                        accessible-role: image;
+                        accessible-label: MobileLabels.dashboard-machine-disconnected;
+                    }
+                }
+
                 VerticalLayout {
                     width: MobileTheme.touch-target;
                     alignment: center;
@@ -215,16 +227,6 @@ export component DashboardView inherits Rectangle {
                 message: MobileLabels.dashboard-refreshing;
             }
         }
-        if root.refresh-failed: VerticalLayout {
-            padding-left: 24px;
-            padding-right: 24px;
-
-            ErrorLine {
-                message: MobileLabels.dashboard-refresh-failed;
-                retry => { root.refresh-host(); }
-            }
-        }
-
         SwipeGestureHandler {
             vertical-stretch: 1;
             handle-swipe-down: root.can-refresh && !root.refreshing && viewport.content-y >= 0px;

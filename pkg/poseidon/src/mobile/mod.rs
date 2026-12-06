@@ -27,11 +27,12 @@ use slint::android::AndroidApp;
 use slint::{CloseRequestResponse, Weak};
 use tokio::runtime::Builder;
 use tokio::sync::{Mutex, mpsc};
-use uranus::{ChatViewingPreferences, ComponentHandle, MobileApp, PlatformError, Screen, set_screen};
+use uranus::{ComponentHandle, MobileApp, MobilePreferences, PlatformError, Screen, set_screen};
 
 use self::platform::{Context, Roots};
 
-const CHAT_VIEWING_SECTION: &str = "mobile_chat_viewing";
+// Keep the original key so existing Chat visibility choices carry forward.
+const MOBILE_PREFERENCES_SECTION: &str = "mobile_chat_viewing";
 
 /// Owns the backend across startup, adoption restart, and shutdown.
 #[derive(Clone)]
@@ -105,13 +106,13 @@ impl MobileSession {
             harness: YachHarnessPlug { discuss_stream_tx },
         })
         .await?;
-        let registration = SectionRegistration::new::<ChatViewingPreferences>(CHAT_VIEWING_SECTION)?;
+        let registration = SectionRegistration::new::<MobilePreferences>(MOBILE_PREFERENCES_SECTION)?;
         if let Err(error) = app
             .config_registration_service()
             .register_section(RegisterSectionInput { registration })
             .await
         {
-            tracing::warn!(%error, "Could not register mobile Chat viewing preferences");
+            tracing::warn!(%error, "Could not register mobile viewing preferences");
         }
         if let Err(error) = app.start().await {
             if let Err(stop_error) = app.shutdown().await {

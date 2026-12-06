@@ -130,6 +130,10 @@ pub enum Call {
         session: Option<DiscussSessionId>,
         path: String,
     },
+    ReadChatImage {
+        session: DiscussSessionId,
+        path: String,
+    },
     VoteNo {
         ticket_id: TicketId,
         stage_number: u32,
@@ -234,6 +238,9 @@ pub enum CallSuccess {
     ChatFile {
         content: String,
     },
+    ChatImage {
+        data: String,
+    },
     Approved,
     TicketCancelled {
         ticket: Ticket,
@@ -267,6 +274,8 @@ pub enum CallSuccess {
     SessionReset,
     Enqueued {
         enqueued: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        submission: Option<Uuid>,
     },
     QueuedTurnEdited {
         edited: bool,
@@ -541,6 +550,8 @@ pub enum NotificationSignal {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SignalSnapshot {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepted_submissions: Vec<Uuid>,
     #[serde(default)]
     pub recipients: Vec<crate::MessageRecipient>,
     pub pending: Vec<DiscussStreamEvent>,

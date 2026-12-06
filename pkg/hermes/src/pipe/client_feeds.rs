@@ -149,6 +149,8 @@ pub struct ChatLive {
     /// Whether the host has answered the transcript subscription, even if it holds no events.
     pub transcript_ready: bool,
     pub queue: Option<Vec<QueueEntry>>,
+    /// Recent host queue receipts, including those that survived a pipe reconnect.
+    pub accepted_submissions: Vec<Uuid>,
     pub mark: Option<ChatMark>,
     pub refused: Option<FeedRefusal>,
 }
@@ -584,6 +586,7 @@ impl PipeClient {
                 Some(chat),
             ) if *session == chat.session => {
                 chat.live.queue = Some(snapshot.queue.clone());
+                chat.live.accepted_submissions.clone_from(&snapshot.accepted_submissions);
                 chat.live.recipients.clone_from(&snapshot.recipients);
                 let _ = current
                     .bridge

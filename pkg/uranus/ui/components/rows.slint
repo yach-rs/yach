@@ -10,6 +10,7 @@ import { ScrollView } from "std-widgets.slint";
 import { MarkdownTable } from "markdown-table.slint";
 import { SourceSpan } from "../views/file.slint";
 import { MobileButton } from "buttons.slint";
+import { USpinner } from "../../vendor/sleek-ui/widgets/spinner.slint";
 import { StateDot } from "status.slint";
 
 import {
@@ -57,7 +58,7 @@ export component SharedRow inherits Rectangle {
     in property <bool> outline-upcoming: false;
     in property <string> action-label;
     in property <bool> action-enabled: true;
-    in property <string> action-reason;
+    in property <bool> action-waiting;
     in property <length> action-height: MobileTheme.touch-target;
     in property <bool> wrap-text: false;
     callback opened();
@@ -157,18 +158,53 @@ export component SharedRow inherits Rectangle {
             alignment: center;
             horizontal-stretch: 0;
 
-            MobileButton {
+            if !root.action-waiting: MobileButton {
                 label: root.action-label;
                 enabled: root.action-enabled;
-                reason: root.action-reason;
                 button-height: root.action-height;
                 clicked => { root.action-clicked(); }
+            }
+            if root.action-waiting: Rectangle {
+                width: 56px;
+                height: root.action-height;
+                accessible-role: text;
+                accessible-label: MobileLabels.builds-loading;
+
+                USpinner {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
             }
         }
     }
 }
 
 // A section's small muted label with a rule running right.
+export component BillEmptyState inherits VerticalLayout {
+    in property <image> illustration;
+    in property <string> message;
+    padding-top: 16px;
+    spacing: 8px;
+
+    HorizontalLayout {
+        alignment: center;
+        Image {
+            source: root.illustration;
+            width: 160px;
+            height: 160px;
+            image-fit: contain;
+            accessible-role: none;
+        }
+    }
+
+    UText {
+        text: root.message;
+        color: MobileTheme.muted;
+        font-family: MobileTheme.default-interface;
+        horizontal-alignment: center;
+    }
+}
+
 export component SectionHeading inherits HorizontalLayout {
     in property <string> title;
     in property <length> label-size: 12px;

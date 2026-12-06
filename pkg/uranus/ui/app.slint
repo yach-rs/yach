@@ -91,6 +91,11 @@ export component MobileApp inherits Window {
     }
     in-out property <string> chat-draft;
     in property <FileViewerModel> file-model;
+    in-out property <bool> file-line-numbers: true;
+    in-out property <bool> file-show-blame: false;
+    in-out property <float> file-content-width: 100;
+    in-out property <bool> tasks-by-title: false;
+    callback save-viewing-preferences();
     in-out property <string> chat-file-link;
     in property <FileViewerModel> chat-file-model;
     callback chat-open-link(string);
@@ -101,6 +106,7 @@ export component MobileApp inherits Window {
     in property <[WorkbookGroup]> page-loaded-workbooks;
     in property <[ChatPageRow]> page-tasks-by-dependency;
     in property <[ChatPageRow]> page-tasks-by-title;
+    in property <bool> page-builds-other-phase;
     in property <[ChatPageRow]> page-reviews;
     in property <bool> page-can-create-review;
     in property <string> page-create-review-reason;
@@ -325,6 +331,8 @@ export component MobileApp inherits Window {
                 }
             }
             if stack.current-view == MobileView.chat: chat-view := ChatView {
+                tasks-by-title: root.tasks-by-title;
+                task-sort-changed(value) => { root.tasks-by-title = value; root.save-viewing-preferences(); }
                 y: root.chat-approval-waiting ? root.content-height : 0px;
                 height: root.content-height;
                 animate y { duration: 180ms; easing: ease-out; }
@@ -333,8 +341,8 @@ export component MobileApp inherits Window {
                 current-tab: stack.current.chat-tab;
                 has-overview: stack.current.ticket-id != "";
                 overview-title: root.ticket-model.project == "" ? root.ticket-model.title : root.ticket-model.project + " · " + root.ticket-model.title;
-                overview-mark: root.ticket-model.mark;
                 overview-chat-empty: stack.current.ticket-id != "" && stack.current.chat-id == "";
+                overview-phase-upcoming: root.ticket-model.selected-phase-upcoming;
                 overview: root.ticket-model;
                 overview-graph-top: overview-pane.graph-top;
                 overview-graph-bottom: overview-pane.graph-bottom;
@@ -418,6 +426,7 @@ export component MobileApp inherits Window {
                     reviews: root.page-reviews;
                     by-title: chat-view.tasks-by-title;
                     builds: root.page-builds;
+                    builds-other-phase: root.page-builds-other-phase;
                     runs: root.page-runs;
                     detail: page == 2 ? root.page-task-detail : page == 3 ? root.page-review-detail : page == 4 ? root.page-run-detail : {};
                     can-cancel-run: root.page-can-cancel-run;
@@ -438,6 +447,12 @@ export component MobileApp inherits Window {
             }
             if stack.current-view == MobileView.file-viewer: FileViewer {
                 model: root.file-model;
+                line-numbers: root.file-line-numbers;
+                show-blame: root.file-show-blame;
+                content-width: root.file-content-width;
+                line-numbers-changed(value) => { root.file-line-numbers = value; root.save-viewing-preferences(); }
+                show-blame-changed(value) => { root.file-show-blame = value; root.save-viewing-preferences(); }
+                content-width-changed(value) => { root.file-content-width = value; root.save-viewing-preferences(); }
                 back => { root.go-back(); }
                 retry => { root.file-retry(); }
                 request-blame => { root.file-request-blame(); }
@@ -445,6 +460,12 @@ export component MobileApp inherits Window {
             }
             if stack.current-view == MobileView.chat && root.chat-file-link != "": FileViewer {
                 model: root.chat-file-model;
+                line-numbers: root.file-line-numbers;
+                show-blame: root.file-show-blame;
+                content-width: root.file-content-width;
+                line-numbers-changed(value) => { root.file-line-numbers = value; root.save-viewing-preferences(); }
+                show-blame-changed(value) => { root.file-show-blame = value; root.save-viewing-preferences(); }
+                content-width-changed(value) => { root.file-content-width = value; root.save-viewing-preferences(); }
                 back => { root.go-back(); }
                 retry => { root.chat-open-link(root.chat-file-link); }
             }
@@ -456,6 +477,7 @@ export component MobileApp inherits Window {
                 retry-host => { root.me-retry-host(); }
                 display-changed(field, value) => { root.me-display-changed(field, value); }
                 typography-changed(value) => { root.me-typography-changed(value); }
+                palette-changed => { root.save-viewing-preferences(); }
                 text-size-changed(value) => { root.me-text-size-changed(value); }
                 line-height-changed(value) => { root.me-line-height-changed(value); }
                 notifications-changed(value) => { root.me-notifications-changed(value); }

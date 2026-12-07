@@ -1,12 +1,14 @@
 //! The Chat screen's other tabs: Workbooks, Tasks, Reviews and Builds, and their drill-ins,
 //! shaped from the answers the store holds for the conversation's ticket stage.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use hades::reviews::{ReviewDetail, ReviewFieldValue, ReviewId, ReviewResult};
+use hades::reviews::{
+    DecisionKind, EffectiveState, FindingId, ReviewDetail, ReviewFieldValue, ReviewId, ReviewResult, ReviewSummary,
+};
 use hades::tasks::{TaskId, TaskProgress};
-use hades::ticket::{BuildRun, BuildRunState, SequenceDefinition, TicketId};
+use hades::ticket::{BuildRun, BuildRunState, SequenceDefinition, TicketId, TicketState};
 use hermes::{Call, Held, PipeClient, Store};
 use slint::{ComponentHandle, ModelRc, VecModel, Weak};
 use uuid::Uuid;
@@ -15,7 +17,7 @@ use crate::chat::{Detail, OpenChat};
 use crate::common::{
     Eligibility, HostStatus, Nested, Rows, cached, eligibility_reason, eligible, load_status, relative_time, wire,
 };
-use crate::shell::{Interaction, SCREENS, chat, host_store, open_ticket, with_ticket};
+use crate::shell::{Interaction, SCREENS, call_status, chat, host_store, open_ticket, reshow, with_ticket};
 use crate::store;
 use crate::ticket::OpenTicket;
 use crate::{ChatPageRow, LoadStatus, MobileApp, StateMark};
@@ -34,6 +36,102 @@ fn review_mark(result: ReviewResult) -> StateMark {
         ReviewResult::Pending | ReviewResult::DeferredToParent => StateMark::Waiting,
         ReviewResult::Pass => StateMark::Passed,
         ReviewResult::Fail => StateMark::Failed,
+    }
+}
+
+pub(crate) fn review_tree(reviews: &[&ReviewSummary], expanded: &HashSet<ReviewId>) -> Vec<ChatPageRow> {
+    let ids: HashSet<_> = reviews.iter().map(|review| review.id).collect();
+    let mut children = HashMap::<_, Vec<_>>::new();
+    for &review in reviews {
+        children
+            .entry(review.child_of.filter(|id| ids.contains(id)))
+            .or_default()
+            .push(review);
+    }
+    let mut stack: Vec<_> = children
+        .remove(&None)
+        .unwrap_or_default()
+        .into_iter()
+        .rev()
+        .map(|review| (review, 0))
+        .collect();
+    let mut rows = Vec::new();
+    while let Some((review, depth)) = stack.pop() {
+        let preview = review
+            .request
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or_default();
+        let mut item = row(
+            &review.id.0.to_string(),
+            preview,
+            &field_label(&wire(serde_json::to_value(review.result))),
+        );
+        item.depth = depth;
+        item.has_children = children.contains_key(&Some(review.id));
+        item.expanded = item.has_children && expanded.contains(&review.id);
+        item.point_only = review.child_of.is_some();
+        item.mark = if !item.point_only {
+            review_mark(review.result)
+        } else if review.finding_total == 0 {
+            StateMark::Approval
+        } else if review.finding_terminal == review.finding_total {
+            StateMark::Passed
+        } else {
+            StateMark::Decision
+        };
+        if item.expanded
+            && let Some(branch) = children.remove(&Some(review.id))
+        {
+            stack.extend(branch.into_iter().rev().map(|child| (child, depth + 1)));
+        }
+        rows.push(item);
+    }
+    rows
+}
+
+#[cfg(test)]
+mod review_tree_tests {
+    use std::collections::HashSet;
+
+    use hades::reviews::{ReviewId, ReviewResult, ReviewSummary};
+    use uuid::Uuid;
+
+    use super::review_tree;
+
+    fn review(id: u128, parent: Option<ReviewId>) -> ReviewSummary {
+        ReviewSummary {
+            id: ReviewId(Uuid::from_u128(id)),
+            child_of: parent,
+            stage_number: Some(1),
+            request: id.to_string(),
+            result: ReviewResult::Pending,
+            requested_at: 0,
+            finalized_at: None,
+            finding_total: 0,
+            finding_terminal: 0,
+            resolved: false,
+        }
+    }
+
+    #[test]
+    fn branches_hide_descendants_until_each_parent_is_expanded() {
+        let root = review(1, None);
+        let child = review(2, Some(root.id));
+        let grandchild = review(3, Some(child.id));
+        let reviews = [&grandchild, &child, &root];
+        let collapsed = review_tree(&reviews, &HashSet::from([child.id]));
+        assert_eq!(collapsed.len(), 1);
+        assert_eq!(collapsed[0].title.as_str(), "1");
+        assert!(collapsed[0].has_children);
+
+        let open = review_tree(&reviews, &HashSet::from([root.id, child.id]));
+        let visible = open
+            .iter()
+            .map(|item| (item.title.as_str(), item.depth))
+            .collect::<Vec<_>>();
+        assert_eq!(visible, [("1", 0), ("2", 1), ("3", 2)]);
     }
 }
 
@@ -70,6 +168,8 @@ pub(crate) struct ChatPages {
     slots: Rc<VecModel<crate::WorkbookSlot>>,
     loaded: Rc<VecModel<crate::WorkbookGroup>>,
     reviews: Rc<VecModel<ChatPageRow>>,
+    expanded_reviews: HashSet<ReviewId>,
+    review_mutation: Option<(ReviewId, HostStatus)>,
     builds: Rc<VecModel<crate::BuildDefinition>>,
     tasks_by_dependency: Rows<String, ChatPageRow>,
     tasks_by_title: Rows<String, ChatPageRow>,
@@ -120,10 +220,7 @@ impl ChatPages {
         let context = store.and_then(|store| {
             let overview = overview?;
             let detail = crate::ticket::held(store, &overview.ticket)?;
-            let stage = overview
-                .stage
-                .or_else(|| open?.ticket_stage(store).map(|(_, stage)| stage))
-                .unwrap_or(detail.view.ticket.current_stage);
+            let stage = overview.selected(&detail);
             Some((
                 store,
                 &overview.project,
@@ -145,32 +242,14 @@ impl ChatPages {
             status(&store::build_runs(ticket, None), store),
         ])));
         self.show_tasks(app, store, ticket, stage);
-        self.reviews.set_vec(
-            store::reviews(ticket)
-                .held(store)
-                .iter()
-                .flat_map(|output| &output.reviews)
-                .filter(|review| review.stage_number == Some(stage))
-                .map(|review| {
-                    let mut item = row(
-                        &review.id.0.to_string(),
-                        &review.request,
-                        &wire(serde_json::to_value(review.result)),
-                    );
-                    item.point_only = review.child_of.is_some();
-                    item.mark = if !item.point_only {
-                        review_mark(review.result)
-                    } else if review.finding_total == 0 {
-                        StateMark::Approval
-                    } else if review.finding_terminal == review.finding_total {
-                        StateMark::Passed
-                    } else {
-                        StateMark::Decision
-                    };
-                    item
-                })
-                .collect::<Vec<_>>(),
-        );
+        let review_list = store::reviews(ticket).held(store);
+        let phase_reviews = review_list
+            .iter()
+            .flat_map(|output| &output.reviews)
+            .filter(|review| review.stage_number == Some(stage))
+            .collect::<Vec<_>>();
+        self.reviews
+            .set_vec(review_tree(&phase_reviews, &self.expanded_reviews));
         let can_mutate = connected && current && open.is_some();
         app.set_page_can_create_review(can_mutate);
         app.set_page_create_review_reason(eligibility_reason(
@@ -195,13 +274,21 @@ impl ChatPages {
             store,
             ticket,
         ));
-        app.set_page_review_detail(page_detail(
-            app,
-            &self.nested,
-            overview.and_then(|open| open.review_detail.as_ref()),
-            store,
-            ticket,
-        ));
+        let selected = overview
+            .and_then(|open| open.review_detail.as_ref())
+            .filter(
+                |detail| matches!(detail, Detail::Review(id) if phase_reviews.iter().any(|review| review.id.0 == *id)),
+            );
+        let mut review = page_detail(app, &self.nested, selected, store, ticket);
+        review.review_editable &= connected;
+        if !connected {
+            review.review_finalize_label = Default::default();
+        }
+        app.set_page_review_status(match (selected, &self.review_mutation) {
+            (Some(Detail::Review(id)), Some((held, status))) if *id == held.0 => load_status(status),
+            _ => LoadStatus::Idle,
+        });
+        app.set_page_review_detail(review);
         app.set_page_run_detail(page_detail(app, &self.nested, run_detail.as_ref(), store, ticket));
     }
 
@@ -522,6 +609,39 @@ pub(crate) fn page_detail(
         None => return crate::PageDetail::default(),
     };
     let id = id.to_string();
+    let review = match detail {
+        Some(Detail::Review(id)) => store::review(ticket, ReviewId(*id)).held(store),
+        _ => None,
+    };
+    let pending = review
+        .as_ref()
+        .is_some_and(|review| review.detail.result == ReviewResult::Pending)
+        && store
+            .ticket(ticket)
+            .is_some_and(|held| held.view.ticket.state == TicketState::Active);
+    let review_editable = pending
+        && review
+            .as_ref()
+            .is_some_and(|review| review.detail.child_of.is_none());
+    let labels = app.global::<crate::MobileLabels>();
+    let review_finalize_label = review
+        .as_ref()
+        .filter(|review| pending && !review.detail.awaiting_children)
+        .and_then(|review| {
+            if review.detail.child_of.is_some() {
+                Some(labels.get_reviews_defer())
+            } else if review.detail.findings.iter().all(|item| {
+                !matches!(
+                    item.finding.effective,
+                    EffectiveState::Undecided | EffectiveState::Outstanding
+                )
+            }) {
+                Some(labels.get_reviews_finalize())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_default();
     let (title, status, mut rows) = match shown {
         Ok((title, rows)) => (title, LoadStatus::Populated, rows),
         Err(true) => (String::new(), LoadStatus::ErrorWithRetry, Vec::new()),
@@ -541,6 +661,8 @@ pub(crate) fn page_detail(
     }
     crate::PageDetail {
         review: kind == "detail-review",
+        review_editable,
+        review_finalize_label,
         title: title.into(),
         status,
         rows: cached(nested, &[kind, id.as_str()].join(":"), rows),
@@ -647,11 +769,12 @@ fn review_rows(labels: &crate::MobileLabels<'_>, review: &ReviewDetail) -> Vec<C
         let number = item.finding_number.unwrap_or(index + 1);
         let prefix = if number < 10 { "0" } else { "" };
         let title = [labels.get_reviews_finding().as_str(), " ", prefix, &number.to_string()].concat();
-        let mut heading = row("", &title, "");
+        let mut heading = row(&finding.id.0.to_string(), &title, "");
         heading.detail_heading = true;
         rows.push(heading);
         let decision = field_label(&wire(serde_json::to_value(finding.effective)));
-        rows.push(row("", &decision, &finding.title));
+        rows.push(row("", "", &decision));
+        rows.push(row("", &labels.get_reviews_finding(), &finding.title));
         let standard_fields = [
             ("expected", labels.get_reviews_expected(), &finding.expected),
             ("actual", labels.get_reviews_actual(), &finding.actual),
@@ -693,7 +816,66 @@ fn review_rows(labels: &crate::MobileLabels<'_>, review: &ReviewDetail) -> Vec<C
     rows
 }
 
+fn review_in_selected_phase(id: ReviewId) -> bool {
+    let Some(store) = host_store() else { return false };
+    open_ticket(|open| {
+        let Some(detail) = crate::ticket::held(&store, &open.ticket) else {
+            return false;
+        };
+        let stage = open.selected(&detail);
+        store::reviews(&open.ticket)
+            .held(&store)
+            .is_some_and(|output| {
+                output
+                    .reviews
+                    .iter()
+                    .any(|review| review.id == id && review.stage_number == Some(stage))
+            })
+    })
+    .unwrap_or(false)
+}
+
 impl Interaction {
+    fn mutate_review(&self, app: &MobileApp, action: impl FnOnce(TicketId, ReviewId) -> Call) {
+        let Some((ticket, review)) = open_ticket(|open| match &open.review_detail {
+            Some(Detail::Review(id)) => Some((open.ticket.clone(), ReviewId(*id))),
+            _ => None,
+        })
+        .flatten() else {
+            return;
+        };
+        if !review_in_selected_phase(review) {
+            return;
+        }
+        let Some(client) = self.client() else { return };
+        let busy = SCREENS.with(|screens| {
+            let mut screens = screens.borrow_mut();
+            let status = &mut screens.chat_pages.review_mutation;
+            if matches!(status, Some((_, HostStatus::Loading))) {
+                return true;
+            }
+            *status = Some((review, HostStatus::Loading));
+            false
+        });
+        if busy {
+            return;
+        }
+        reshow(app);
+        let call = action(ticket.clone(), review);
+        let (weak, this) = (app.as_weak(), self.clone());
+        self.runtime.spawn(async move {
+            let status = call_status(client.request(call).await.map(|_| ()));
+            if let Some(store) = client.store() {
+                store.invalidate(hermes::Scope::Ticket, &ticket.0);
+            }
+            let _ = weak.upgrade_in_event_loop(move |app| {
+                SCREENS.with(|screens| screens.borrow_mut().chat_pages.review_mutation = Some((review, status)));
+                reshow(&app);
+                this.refresh_chat(3);
+            });
+        });
+    }
+
     /// Asks the host what the open conversation and its current tab show. The store holds
     /// each answer, so asking again reads only what changed.
     pub(crate) fn refresh_chat(&self, tab: i32) {
@@ -708,9 +890,7 @@ impl Interaction {
                 open.map(|open| open.session),
                 project.clone(),
                 overview.map(|open| open.ticket.clone()),
-                overview
-                    .and_then(|open| open.stage)
-                    .or_else(|| open.and_then(|open| open.stage)),
+                overview.and_then(|open| open.stage),
                 overview.and_then(|open| match tab {
                     2 => open.task_detail.clone(),
                     3 => open.review_detail.clone(),
@@ -752,16 +932,7 @@ impl Interaction {
             let Ok(held) = store.ticket_detail(&ticket).await else {
                 return;
             };
-            let stage = stage
-                .or_else(|| {
-                    held.view
-                        .ticket
-                        .entries
-                        .iter()
-                        .find(|entry| session.is_some() && entry.session_id == session)
-                        .map(|entry| entry.stage_number)
-                })
-                .unwrap_or(held.view.ticket.current_stage);
+            let stage = stage.unwrap_or(held.view.ticket.current_stage);
             match tab {
                 1 => {
                     let schema = held
@@ -825,6 +996,15 @@ impl Interaction {
     /// Opens a drill-in on the current Chat tab and asks the host for it.
     fn open_detail(&self, app: &Weak<MobileApp>, tab: i32, detail: Option<Detail>) {
         if let Some(app) = app.upgrade() {
+            if tab == 3 {
+                SCREENS.with(|screens| {
+                    let mut screens = screens.borrow_mut();
+                    let mutation = &mut screens.chat_pages.review_mutation;
+                    if !matches!(mutation, Some((_, HostStatus::Loading))) {
+                        *mutation = None;
+                    }
+                });
+            }
             with_ticket(&app, |open| match tab {
                 2 => open.task_detail = detail,
                 3 => open.review_detail = detail,
@@ -844,6 +1024,48 @@ impl Interaction {
     }
 
     pub(crate) fn bind_pages(&self, app: &MobileApp) {
+        let weak = app.as_weak();
+        app.on_page_toggle_review(move |id| {
+            let (Ok(id), Some(app)) = (id.parse::<Uuid>(), weak.upgrade()) else {
+                return;
+            };
+            SCREENS.with(|screens| {
+                let mut screens = screens.borrow_mut();
+                let expanded = &mut screens.chat_pages.expanded_reviews;
+                if !expanded.remove(&ReviewId(id)) {
+                    expanded.insert(ReviewId(id));
+                }
+            });
+            reshow(&app);
+        });
+        let (this, weak) = (self.clone(), app.as_weak());
+        app.on_page_decide_finding(move |id, intent, reason| {
+            let (Ok(id), Some(app)) = (id.parse::<Uuid>(), weak.upgrade()) else {
+                return;
+            };
+            let decision = match intent.as_str() {
+                "fix" => DecisionKind::Fix,
+                "no-fix" => DecisionKind::NoFix,
+                "reject" => DecisionKind::Reject,
+                "modify" if !reason.trim().is_empty() => DecisionKind::Modify,
+                _ => return,
+            };
+            let reason = (decision == DecisionKind::Modify).then(|| reason.trim().to_owned());
+            this.mutate_review(&app, |_, _| Call::DecideFindingAsUser {
+                finding_id: FindingId(id),
+                decision,
+                reason,
+            });
+        });
+        let (this, weak) = (self.clone(), app.as_weak());
+        app.on_page_finalize_review(move || {
+            if let Some(app) = weak.upgrade() {
+                this.mutate_review(&app, |ticket_id, review_id| Call::FinalizeReviewAsUser {
+                    ticket_id,
+                    review_id,
+                });
+            }
+        });
         let this = self.clone();
         let weak = app.as_weak();
         app.on_chat_tab_changed(move |_| {
@@ -861,7 +1083,9 @@ impl Interaction {
         });
         let (this, weak) = (self.clone(), app.as_weak());
         app.on_page_open_review(move |id| {
-            if let Ok(id) = id.parse() {
+            if let Ok(id) = id.parse()
+                && review_in_selected_phase(ReviewId(id))
+            {
                 this.open_detail(&weak, 3, Some(Detail::Review(id)));
             }
         });

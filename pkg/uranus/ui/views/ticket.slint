@@ -117,6 +117,7 @@ component TicketSection inherits VerticalLayout {
         in property <string> error;
         in property <[TicketRow]> rows;
         in property <bool> show-outcome-icons;
+        in property <bool> ring-failure;
         in property <bool> spinner-only;
         callback opened(string);
         callback retry();
@@ -131,7 +132,9 @@ component TicketSection inherits VerticalLayout {
             padding-left: 24px;
             if root.status == LoadStatus.loading || root.status == LoadStatus.idle: HorizontalLayout {
                 alignment: start;
-                if root.spinner-only: USpinner { size: 16px; }
+                if root.spinner-only: USpinner {
+                    size: 16px;
+                }
                 if !root.spinner-only: LoadingLine { }
             }
             if root.status == LoadStatus.error-with-retry || root.status == LoadStatus.unavailable: ErrorLine {
@@ -148,6 +151,7 @@ component TicketSection inherits VerticalLayout {
             if root.status == LoadStatus.populated: SharedRow {
                 item: item.row;
                 show-outcome-icons: root.show-outcome-icons;
+                ring-failure: root.ring-failure;
                 opened => { root.opened(item.id); }
             }
         }
@@ -317,6 +321,8 @@ export component TicketView inherits Rectangle {
                                 status: item.reviews-status;
                                 error: item.reviews-error;
                                 rows: item.reviews;
+                                show-outcome-icons: true;
+                                ring-failure: true;
                                 opened(id) => { root.open-review(item.stage.number, id); }
                                 retry => { root.retry-section(item.stage.number, TicketSectionKind.reviews); }
                             }

@@ -1705,6 +1705,8 @@ dependencies = [
 [[package]]
 name = "aves"
 version = "0.36.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2e1ffa4fac301d872863446b79cd5c392e64c18e0a905cc005056ab181cb789"
 dependencies = [
  "android-native-keyring-store",
  "apple-native-keyring-store",
@@ -1766,6 +1768,8 @@ dependencies = [
 [[package]]
 name = "aves-corv"
 version = "0.36.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64b05c93db71b05e1363b23bbd7fdc024b4160398183d988468f525d060c0406"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -1796,6 +1800,8 @@ dependencies = [
 [[package]]
 name = "aves-kea"
 version = "0.36.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd3b273bbda316fba20783ddf41fbd0229b4ab5c313fb9e54b92ed2e743220f8"
 dependencies = [
  "aves",
  "chrono",
@@ -1818,6 +1824,8 @@ dependencies = [
 [[package]]
 name = "aves-tyto"
 version = "0.36.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e61d6223ce1a2ff019ece83360505e9557fac8fe70e66925c253c0564f979283"
 dependencies = [
  "async-imap",
  "async-trait",
@@ -1849,6 +1857,7 @@ dependencies = [
 [[package]]
 name = "aves-utils"
 version = "0.36.0"
+source = "git+https://github.com/aves-rs/aves?tag=v0.36.0#f67540695b0d05d8888c410674fdaa3cb91fb723"
 dependencies = [
  "aes 0.9.4",
  "async-trait",
@@ -1871,6 +1880,8 @@ dependencies = [
 [[package]]
 name = "aves_macros"
 version = "0.36.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "afa00a289e5d0933ac5e17118cde2094b66ff9aa764d867f473112a5b2dc17df"
 dependencies = [
  "proc-macro2",
  "quote",

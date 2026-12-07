@@ -25,7 +25,7 @@ pub use pipe::types::{
 };
 pub use pipe::{
     ApplicationFrame, ChatLive, ChatWorkspaceFiles, ConnectionPhase, HostSelection, PeerProof, PipeAttempt, PipeBridge,
-    PipeClient, PipeHostServices, SelectedHost, Snapshot, list_chat_workspace_files,
+    PipeClient, PipeHostServices, SelectedHost, Snapshot, list_chat_workspace_files, notify_review_finalized,
 };
 pub use store::{
     Approval, Avatar, BuildLogs, BuildRunFeed, CanvasContext, FLOWS_KEY, GlobalUnit, Held, Landings, MessageRecipient,

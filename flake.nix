@@ -114,6 +114,108 @@
           '';
         };
 
+        devShells.${if isLinux then "linux-packaging" else null} =
+          let
+            ubuntu = pkgs.vmTools.debDistros.ubuntu2404x86_64;
+
+            closure = pkgs.vmTools.debClosureGenerator {
+              name = "yach-ubuntu-noble-amd64-packages";
+              inherit (ubuntu) packagesLists urlPrefix;
+              packages = [
+                "libc6-dev"
+                "libstdc++-13-dev"
+                "libdbus-1-dev"
+                "libfontconfig1-dev"
+                "libudev-dev"
+                "libvulkan-dev"
+                "libwayland-dev"
+                "libx11-dev"
+                "libxcb-render0-dev"
+                "libxcb-shape0-dev"
+                "libxcb-xfixes0-dev"
+                "libxkbcommon-x11-dev"
+              ];
+            };
+
+            debs = pkgs.lib.flatten (import closure { inherit (pkgs) fetchurl; });
+
+            sysroot =
+              pkgs.runCommand "yach-ubuntu-noble-amd64-sysroot"
+                {
+                  nativeBuildInputs = [ pkgs.dpkg ];
+                  inherit debs;
+                }
+                ''
+                  mkdir -p "$out/usr"/{bin,sbin,lib,lib64}
+                  for dir in bin sbin lib lib64; do
+                    ln -s "usr/$dir" "$out/$dir"
+                  done
+                  for deb in $debs; do
+                    dpkg-deb --extract "$deb" "$out"
+                  done
+                '';
+
+            inherit (pkgs.llvmPackages) clang-unwrapped lld llvm;
+
+            compiler =
+              pkgs.runCommand "yach-linux-amd64-compiler"
+                {
+                  nativeBuildInputs = [ pkgs.makeWrapper ];
+                }
+                ''
+                  common="--target=x86_64-linux-gnu --sysroot=${sysroot} --gcc-toolchain=${sysroot}/usr --ld-path=${lld}/bin/ld.lld"
+                  makeWrapper ${clang-unwrapped}/bin/clang "$out/bin/yach-linux-cc" --add-flags "$common"
+                  makeWrapper ${clang-unwrapped}/bin/clang++ "$out/bin/yach-linux-cxx" --add-flags "$common"
+                  makeWrapper ${pkgs.pkgconf}/bin/pkgconf "$out/bin/yach-linux-pkg-config" \
+                    --unset PKG_CONFIG_PATH \
+                    --set PKG_CONFIG_LIBDIR "${sysroot}/usr/lib/x86_64-linux-gnu/pkgconfig:${sysroot}/usr/lib/pkgconfig:${sysroot}/usr/share/pkgconfig" \
+                    --set PKG_CONFIG_SYSROOT_DIR "${sysroot}"
+                '';
+
+            linuxRust = rustToolchain.override { targets = [ "x86_64-unknown-linux-gnu" ]; };
+          in
+          pkgs.mkShell {
+            buildInputs = with pkgs; [
+              linuxRust
+              cmake
+              desktop-file-utils
+              dpkg
+              flatpak
+              git
+              ostree
+              pkg-config
+              rpm
+              squashfsTools
+            ];
+
+            # --target keeps the sysroot linker away from host build scripts and macros.
+            CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-Clinker=${compiler}/bin/yach-linux-cc";
+            CC_x86_64_unknown_linux_gnu = "${compiler}/bin/yach-linux-cc";
+            CXX_x86_64_unknown_linux_gnu = "${compiler}/bin/yach-linux-cxx";
+            AR_x86_64_unknown_linux_gnu = "${llvm}/bin/llvm-ar";
+            PKG_CONFIG_x86_64_unknown_linux_gnu = "${compiler}/bin/yach-linux-pkg-config";
+
+            shellHook = ''
+              echo "yach linux packaging shell: rust version: $(rustc --version)"
+            '';
+          };
+
+        devShells.${if pkgs.stdenv.hostPlatform.isDarwin then "macos-packaging" else null} = pkgs.mkShellNoCC {
+          buildInputs = [ rustToolchain pkgs.git ];
+
+          # Use Apple's SDK and compiler without Nix's linker wrapper and rpaths.
+          CC = "/usr/bin/clang";
+          CXX = "/usr/bin/clang++";
+          CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER = "/usr/bin/clang";
+        };
+
+        devShells.${if pkgs.stdenv.hostPlatform.isDarwin then "ios" else null} = pkgs.mkShellNoCC {
+          buildInputs = [
+            (rustToolchain.override { targets = [ "aarch64-apple-ios" ]; })
+            pkgs.xcodegen
+          ];
+        };
+
         devShells.android =
           let
             androidEnv = pkgs.androidenv.override { licenseAccepted = true; };

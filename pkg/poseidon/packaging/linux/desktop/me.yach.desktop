@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Yach
+Comment=The loop orchestrator for those who craft code
+Exec=yach
+Icon=me.yach
+Categories=Development;
+Terminal=false

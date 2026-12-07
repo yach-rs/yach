@@ -114,6 +114,7 @@ export component MobileApp inherits Window {
     in property <[ChatPageRow]> page-runs;
     in property <PageDetail> page-task-detail;
     in property <PageDetail> page-review-detail;
+    in property <LoadStatus> page-review-status;
     in property <PageDetail> page-run-detail;
     in property <bool> page-can-cancel-run;
     in property <string> page-cancel-run-reason;
@@ -135,7 +136,6 @@ export component MobileApp inherits Window {
     callback ticket-action(TicketActionKind, int);
     callback ticket-rename(string);
     callback ticket-open-task(int, string);
-    callback ticket-open-review(int, string);
     callback ticket-open-workbook(int, string);
     callback ticket-retry();
     callback ticket-retry-section(int, TicketSectionKind);
@@ -178,6 +178,9 @@ export component MobileApp inherits Window {
     callback page-open-task(string);
     callback page-open-review(string);
     callback page-new-review(string);
+    callback page-toggle-review(string);
+    callback page-decide-finding(string, string, string);
+    callback page-finalize-review();
     callback page-run-build(string);
     callback page-select-run(string);
     callback page-cancel-run(string);
@@ -399,7 +402,11 @@ export component MobileApp inherits Window {
                     action(kind, stage) => { root.ticket-action(kind, stage); }
                     rename(value) => { root.ticket-rename(value); }
                     open-task(stage, id) => { root.ticket-open-task(stage, id); }
-                    open-review(stage, id) => { root.ticket-open-review(stage, id); }
+                     open-review(stage, id) => {
+                         root.page-open-review(id);
+                         stack.current.chat-tab = 3;
+                         root.chat-tab-changed(3);
+                     }
                     open-workbook(stage, id) => { root.ticket-open-workbook(stage, id); }
                     open-link(link) => { root.chat-open-link(link); }
                     open-build(id) => { chat-view.open-builds(); root.page-select-run(id); }
@@ -435,10 +442,14 @@ export component MobileApp inherits Window {
                     stderr-lines: root.page-stderr-lines;
                     mutation-status: root.page-mutation-status;
                     mutation-message: root.page-mutation-message;
+                    review-status: root.page-review-status;
                     open-document(id) => { stack.push({ view: MobileView.file-viewer, project-id: stack.current.project-id, ticket-id: stack.current.ticket-id, file-id: id }); }
                     open-link(link) => { root.chat-open-link(link); }
                     open-task(id) => { root.page-open-task(id); }
                     open-review(id) => { root.page-open-review(id); }
+                    toggle-review(id) => { root.page-toggle-review(id); }
+                    decide-finding(id, decision, reason) => { root.page-decide-finding(id, decision, reason); }
+                    finalize-review => { root.page-finalize-review(); }
                     run-build(id) => { root.page-run-build(id); }
                     select-run(id) => { root.page-select-run(id); }
                     cancel-run(id) => { root.page-cancel-run(id); }

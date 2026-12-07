@@ -586,7 +586,9 @@ impl PipeClient {
                 Some(chat),
             ) if *session == chat.session => {
                 chat.live.queue = Some(snapshot.queue.clone());
-                chat.live.accepted_submissions.clone_from(&snapshot.accepted_submissions);
+                chat.live
+                    .accepted_submissions
+                    .clone_from(&snapshot.accepted_submissions);
                 chat.live.recipients.clone_from(&snapshot.recipients);
                 let _ = current
                     .bridge

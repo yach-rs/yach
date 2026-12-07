@@ -146,6 +146,16 @@ pub(in crate::project) enum DirectMergeApplied {
     Merged(ObjectId, bool),
 }
 
+fn direct_merge_command(location: &Path, phase: &str, message: Option<&str>) -> GitCommand {
+    let mut command = GitCommand::new();
+    command.current_dir(location).args(["merge", "--no-overwrite-ignore"]);
+    if let Some(message) = message {
+        command.args(["-m", message]);
+    }
+    command.args(["--", phase]).env("GIT_MERGE_AUTOEDIT", "no");
+    command
+}
+
 /// Runs a direct merge only while the checkout and both persisted pins still match.
 pub(in crate::project) fn compute_and_apply_direct_merge(
     location: &Path,
@@ -154,6 +164,7 @@ pub(in crate::project) fn compute_and_apply_direct_merge(
     phase: &str,
     destination_pin: &str,
     phase_pin: &str,
+    message: Option<&str>,
 ) -> Result<DirectMergeApplied, ProjectError> {
     if location != pinned_location_identity || std::fs::canonicalize(location)? != location {
         return Err(WorkspaceError::JobRecordPathInvalid.into());
@@ -200,11 +211,7 @@ pub(in crate::project) fn compute_and_apply_direct_merge(
     if !head.status.success() || String::from_utf8_lossy(&head.stdout).trim() != destination_pin {
         return Err(WorkspaceError::FallbackStateUnknown.into());
     }
-    let output = GitCommand::new()
-        .current_dir(location)
-        .args(["merge", "--no-overwrite-ignore", "--", phase])
-        .env("GIT_MERGE_AUTOEDIT", "no")
-        .output()?;
+    let output = direct_merge_command(location, phase, message).output()?;
     if !output.status.success() {
         let unmerged = GitCommand::new()
             .current_dir(location)
@@ -1167,9 +1174,28 @@ fn merge_back_branch_tip(repo: &Repository, branch: &str) -> Result<Option<Objec
 
 #[cfg(test)]
 mod tests {
-    use super::{CONTEXT_FILE, MergeBackContext, RESULT_FILE, phase_ref, write_result_file};
+    use std::ffi::OsStr;
+
+    use super::{CONTEXT_FILE, MergeBackContext, RESULT_FILE, direct_merge_command, phase_ref, write_result_file};
 
     const FIXTURE_COMMIT: &str = "54d7ec4cbb4cc5e187dcb30c99ad19893d13c5b1";
+
+    #[test]
+    fn direct_merge_passes_the_rendered_message_as_one_argument() {
+        let phase = "yach/ticket/3";
+        let message = "- Release ticket 1009\n\nMerge reviewed changes.";
+        for (message, expected) in [
+            (
+                Some(message),
+                vec!["merge", "--no-overwrite-ignore", "-m", message, "--", phase],
+            ),
+            (None, vec!["merge", "--no-overwrite-ignore", "--", phase]),
+        ] {
+            let command = direct_merge_command(std::path::Path::new("."), phase, message);
+            let args: Vec<_> = command.command.as_std().get_args().collect();
+            assert_eq!(args, expected.into_iter().map(OsStr::new).collect::<Vec<_>>());
+        }
+    }
 
     fn configure_fixture(root: &std::path::Path) {
         use std::io::Write;

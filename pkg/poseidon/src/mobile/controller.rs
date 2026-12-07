@@ -174,16 +174,12 @@ pub(super) fn start(app: &MobileApp, session: MobileSession, runtime: &Handle) -
                 })),
                 Err(_) => Err(PickFailed),
             }),
-            #[cfg(target_os = "android")]
             notifications: Some(super::notifications::controls(session.context.clone())),
-            #[cfg(target_os = "ios")]
-            notifications: None,
             save_mobile_preferences: Rc::new(move |settings| {
                 let _ = preferences.send(Action::SaveMobilePreferences(settings));
             }),
         },
     );
-    #[cfg(target_os = "android")]
     super::notifications::bind_open(app, interaction.clone());
     let send = tx.clone();
     app.on_scan(move || {
@@ -444,7 +440,6 @@ async fn boot(
         })
         .filter(|client| client.install_consumer().is_ok());
     if let Some(client) = client.clone() {
-        #[cfg(target_os = "android")]
         listeners.spawn(super::notifications::run(
             session.context.clone(),
             state.clone(),
@@ -581,17 +576,10 @@ async fn run(
         match action {
             Action::Scan => {
                 scan_message(&ui, "");
-                #[cfg(target_os = "android")]
-                let context = session.context.clone();
-                #[cfg(target_os = "ios")]
-                let context = bridges::ScanContext;
-                match bridges::scan(context).await {
-                    #[cfg(target_os = "android")]
+                match bridges::scan(session.context.clone()).await {
                     ScanOutcome::Cancelled => scan_message(&ui, ""),
                     ScanOutcome::Unavailable => scan_message(&ui, labels::SCANNER_UNAVAILABLE),
-                    #[cfg(target_os = "android")]
                     ScanOutcome::Failed(_) => scan_message(&ui, labels::SCANNER_FAILED),
-                    #[cfg(target_os = "android")]
                     ScanOutcome::Text(text) => {
                         let (Some(backend), Some(data_dir)) = (session.backend().await, session.data_dir().await)
                         else {

@@ -145,7 +145,15 @@ mod tests {
 
         assert!(appender.is_ok());
         let mut files = read_dir(data_dir.path().join("logs")).unwrap();
-        assert!(files.next().unwrap().unwrap().file_type().unwrap().is_file());
+        assert!(
+            files
+                .next()
+                .unwrap()
+                .unwrap()
+                .file_type()
+                .unwrap()
+                .is_file()
+        );
         assert!(files.next().is_none());
     }
 

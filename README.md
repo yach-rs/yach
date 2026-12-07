@@ -217,7 +217,7 @@ The Android package is a local development APK.
 The build runs `direnv exec` on `pkg/poseidon/packaging/linux/`, so allow that folder's `.envrc` once:
 
 ```sh
-direnv allow pkg/poseidon/packaging/linux
+direnv allow pkg/poseidon/packaging/linux/android
 ```
 
 Build from the repository root:

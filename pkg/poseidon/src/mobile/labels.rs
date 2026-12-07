@@ -22,21 +22,17 @@ pub(super) const ROOT_REQUIRES_UNLOCK: &str =
 pub(super) const PROOF_FAILED: &str = "Could not verify the connection. Please try again.";
 pub(super) const CHECKING_BUS: &str = "Checking the connection to your host";
 pub(super) const WAITING_PIPE: &str = "Waiting for the connection to your host";
-
-#[cfg(target_os = "android")]
 pub(super) const SCANNER_FAILED: &str = "Could not scan the invitation. Please try again.";
 
 /// The failed pairing step and the error it reported, shown to the user as is.
 pub(super) fn pairing_step_failed(step: &str, error: &dyn std::fmt::Display) -> String {
     format!("Pairing could not be completed. {step} failed: {error}")
 }
-#[cfg(target_os = "android")]
 pub(super) use notifications::{
     NOTIFY_APPROVAL, NOTIFY_BLOCKED, NOTIFY_CLOSED, NOTIFY_FAILED, NOTIFY_FINISHED, NOTIFY_PERMISSION, NOTIFY_QUESTION,
     NOTIFY_SESSION_FAILED, NOTIFY_SETUP, NOTIFY_STARTED,
 };
 
-#[cfg(target_os = "android")]
 mod notifications {
     pub(crate) const NOTIFY_PERMISSION: &str = "A chat needs permission";
     pub(crate) const NOTIFY_QUESTION: &str = "A chat has a question";

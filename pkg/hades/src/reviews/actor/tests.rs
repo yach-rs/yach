@@ -1600,7 +1600,11 @@ async fn reads_separate_children_and_count_current_progress() {
     let detail = actor.read_review(parent.id).await.unwrap();
     assert!(detail.tasks.is_empty() && detail.workbooks.is_empty());
     assert_eq!(
-        detail.findings.iter().map(|item| item.finding_number).collect::<Vec<_>>(),
+        detail
+            .findings
+            .iter()
+            .map(|item| item.finding_number)
+            .collect::<Vec<_>>(),
         vec![Some(1), Some(2), Some(3)]
     );
     assert_eq!(

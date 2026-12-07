@@ -1,33 +1,64 @@
 name: Yach
 settings:
   ENABLE_USER_SCRIPT_SANDBOXING: NO
+  # package-ios.sh generates the project elsewhere and points this back here.
+  YACH_IOS_DIR: $(SRCROOT)
+schemes:
+  Yach:
+    build:
+      targets:
+        Yach: all
 targets:
+  # Swift scanner, image picker and notifications, called from Rust over C symbols.
+  YachBridge:
+    type: framework
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: Bridge
+    settings:
+      base:
+        CURRENT_PROJECT_VERSION: 1
+        GENERATE_INFOPLIST_FILE: YES
+        MARKETING_VERSION: "1.0"
+        PRODUCT_BUNDLE_IDENTIFIER: me.yach.mobile.bridge
+        SKIP_INSTALL: YES
+        SWIFT_VERSION: "5.0"
   Yach:
     type: application
     platform: iOS
     deploymentTarget: "16.0"
     sources:
       - path: Assets.xcassets
+    dependencies:
+      # Cargo links the executable against the bridge; Xcode only embeds it.
+      - target: YachBridge
+        embed: true
+        link: false
     settings:
       base:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        INFOPLIST_FILE: Info.plist
+        INFOPLIST_FILE: $(YACH_IOS_DIR)/Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: me.yach.mobile
     postCompileScripts:
       - name: Build Yach with Cargo
         script: |
           set -eu
-          export PATH="$HOME/.cargo/bin:$PATH"
+          if [ -n "${YACH_RUST_BIN:-}" ]; then
+            export PATH="$YACH_RUST_BIN:$PATH"
+          fi
           export CARGO_TARGET_DIR="$DERIVED_FILE_DIR/cargo"
           export CARGO_PROFILE_RELEASE_DEBUG="${CARGO_PROFILE_RELEASE_DEBUG:-1}"
-          repo_root="$(cd "$SRCROOT/../../../.." && pwd)"
+          repo_root="${YACH_REPO_ROOT:-$(cd "$SRCROOT/../../../../.." && pwd)}"
+          set --
           if [ "$CONFIGURATION" = Debug ]; then
             profile=debug
           else
             profile=release
+            set -- --release
           fi
           cd "$repo_root"
-          direnv exec "$repo_root" make build_mobile_ios IOS_PROFILE="$profile"
+          cargo build --locked --package poseidon --target aarch64-apple-ios --bin yach "$@"
           cp "$CARGO_TARGET_DIR/aarch64-apple-ios/$profile/yach" "$TARGET_BUILD_DIR/$EXECUTABLE_PATH"
           if [ -n "${DWARF_DSYM_FOLDER_PATH:-}" ] && [ -n "${DWARF_DSYM_FILE_NAME:-}" ]; then
             dsymutil "$TARGET_BUILD_DIR/$EXECUTABLE_PATH" -o "$DWARF_DSYM_FOLDER_PATH/$DWARF_DSYM_FILE_NAME"

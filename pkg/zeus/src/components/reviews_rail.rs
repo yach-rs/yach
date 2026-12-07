@@ -936,8 +936,13 @@ impl RailDetail for ReviewsRail {
     fn detail_title(&self) -> Option<SharedString> {
         let detail = self.detail.as_ref().filter(|_| self.selected.is_some());
         if let Some(id) = self.finding
-            && let Some((index, item)) =
-                detail.and_then(|detail| detail.findings.iter().enumerate().find(|(_, item)| item.finding.id == id))
+            && let Some((index, item)) = detail.and_then(|detail| {
+                detail
+                    .findings
+                    .iter()
+                    .enumerate()
+                    .find(|(_, item)| item.finding.id == id)
+            })
         {
             return Some(labels::finding_heading(item.finding_number.unwrap_or(index + 1)).into());
         }

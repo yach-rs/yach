@@ -14,7 +14,7 @@ use corv::{
 };
 use hades::gate::StageRunBasis;
 use hades::project::{BlameResult, ProjectError};
-use hades::reviews::{Review, ReviewSchemaId};
+use hades::reviews::{DecisionKind, FindingId, Review, ReviewId, ReviewSchemaId};
 use hades::ticket::{BuildRun, Ticket, TicketId};
 use hades::utils::events::YachBroadcast;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -180,6 +180,15 @@ pub enum Call {
         request: String,
         schema_id: Option<ReviewSchemaId>,
     },
+    DecideFindingAsUser {
+        finding_id: FindingId,
+        decision: DecisionKind,
+        reason: Option<String>,
+    },
+    FinalizeReviewAsUser {
+        ticket_id: TicketId,
+        review_id: ReviewId,
+    },
     SendUserTurn {
         session: DiscussSessionId,
         text: String,
@@ -265,6 +274,7 @@ pub enum CallSuccess {
     ReviewCreated {
         review: Review,
     },
+    ReviewActionRecorded,
     TurnSent,
     PermissionAnswered,
     ElicitationAnswered,

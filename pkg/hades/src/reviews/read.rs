@@ -75,7 +75,9 @@ impl ReviewsActor {
         let findings = branch
             .into_iter()
             .flat_map(|(owner, findings)| {
-                findings.into_iter().map(move |finding| (owner.schema.clone(), finding))
+                findings
+                    .into_iter()
+                    .map(move |finding| (owner.schema.clone(), finding))
             })
             .enumerate()
             .map(|(index, (schema, finding))| {

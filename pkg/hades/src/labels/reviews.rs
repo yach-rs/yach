@@ -1,4 +1,31 @@
 pub(crate) const REVIEW_NOT_FOUND: &str = "The review was not found.";
+
+/// Text of the user finalization notice, followed by the optional review instruction.
+pub fn finalized_message(id: crate::reviews::ReviewId, addition: Option<&str>) -> String {
+    let mut message = format!("Review {} is finalized by the User", id.0);
+    if let Some(addition) = addition.map(str::trim).filter(|text| !text.is_empty()) {
+        message.push_str("\n\n");
+        message.push_str(addition);
+    }
+    message
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::reviews::ReviewId;
+    use uuid::Uuid;
+
+    use super::finalized_message;
+
+    #[test]
+    fn finalization_addition_follows_the_notice_after_one_blank_line() {
+        let id = ReviewId(Uuid::nil());
+        assert_eq!(
+            finalized_message(id, Some("Address the findings.\nRun the checks.")),
+            "Review 00000000-0000-0000-0000-000000000000 is finalized by the User\n\nAddress the findings.\nRun the checks."
+        );
+    }
+}
 pub(crate) const FINDING_NOT_FOUND: &str = "The finding was not found.";
 pub(crate) const REQUEST_EMPTY: &str = "A review request is required.";
 pub(crate) const FINDING_FIELD_EMPTY: &str = "All finding fields are required.";

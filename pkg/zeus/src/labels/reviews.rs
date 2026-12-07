@@ -14,36 +14,21 @@ pub(crate) const VERIFIED: &str = "Verified";
 pub(crate) const VERIFIED_BY: &str = "Verified by";
 pub(crate) const OPEN_VERIFYING_REVIEW: &str = "Open verifying review";
 
-pub(crate) fn finalized_message(id: hades::reviews::ReviewId, addition: Option<&str>) -> String {
-    let mut message = format!("Review {} is finalized by the User", id.0);
-    if let Some(addition) = addition.map(str::trim).filter(|text| !text.is_empty()) {
-        message.push_str("\n\n");
-        message.push_str(addition);
-    }
-    message
-}
-
 #[cfg(test)]
 mod tests {
-    use hades::reviews::ReviewId;
-    use uuid::Uuid;
-
-    use super::{finalized_message, finding_heading, finding_preview};
+    use super::{finding_heading, finding_preview};
 
     #[test]
     fn finding_list_previews_at_most_three_words() {
-        assert_eq!(finding_preview(1, "Kraken symbol translation breaks"), "Finding 01: Kraken symbol translation…");
-        assert_eq!(finding_preview(12, "Missing request timeout"), "Finding 12: Missing request timeout");
-        assert_eq!(finding_heading(1), "Finding 01");
-    }
-
-    #[test]
-    fn finalization_addition_follows_the_notice_after_one_blank_line() {
-        let id = ReviewId(Uuid::nil());
         assert_eq!(
-            finalized_message(id, Some("Address the findings.\nRun the checks.")),
-            "Review 00000000-0000-0000-0000-000000000000 is finalized by the User\n\nAddress the findings.\nRun the checks."
+            finding_preview(1, "Kraken symbol translation breaks"),
+            "Finding 01: Kraken symbol translation…"
         );
+        assert_eq!(
+            finding_preview(12, "Missing request timeout"),
+            "Finding 12: Missing request timeout"
+        );
+        assert_eq!(finding_heading(1), "Finding 01");
     }
 }
 

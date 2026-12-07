@@ -1268,8 +1268,15 @@ fn accepted_submission_remains_known_after_its_queue_row_is_gone() {
     assert!(bridge.delete_queued_turn(session, 1));
     assert!(bridge.enqueue_submission(session, Some(id), "once".to_owned(), Vec::new(), None));
 
-    assert_eq!(bridge.read_turn_queue(session, |queue| queue.accepted_submissions()), vec![id]);
-    assert!(bridge.read_turn_queue(session, |queue| queue.pending_rows()).is_empty());
+    assert_eq!(
+        bridge.read_turn_queue(session, |queue| queue.accepted_submissions()),
+        vec![id]
+    );
+    assert!(
+        bridge
+            .read_turn_queue(session, |queue| queue.pending_rows())
+            .is_empty()
+    );
 }
 
 #[tokio::test]

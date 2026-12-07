@@ -9,7 +9,8 @@ import {
 import { ScrollView } from "std-widgets.slint";
 import { MarkdownTable } from "markdown-table.slint";
 import { SourceSpan } from "../views/file.slint";
-import { MobileButton } from "buttons.slint";
+import { MobileButton, MobileIconButton, MobileIcons } from "buttons.slint";
+import { PromptSheet } from "sheets.slint";
 import { USpinner } from "../../vendor/sleek-ui/widgets/spinner.slint";
 import { StateDot } from "status.slint";
 
@@ -61,7 +62,11 @@ export component SharedRow inherits Rectangle {
     in property <bool> action-waiting;
     in property <length> action-height: MobileTheme.touch-target;
     in property <bool> wrap-text: false;
+    in property <bool> expandable;
+    in property <bool> expanded;
+    in property <length> chevron-width: 16px;
     callback opened();
+    callback toggled();
     callback action-clicked();
     min-height: max(50px, contents.preferred-height);
     background: transparent;
@@ -131,11 +136,12 @@ export component SharedRow inherits Rectangle {
                     }
                 }
 
-                if root.item.opens: VerticalLayout {
-                    width: 16px;
-                    alignment: center;
+                if root.item.opens && !root.expandable: Rectangle {
+                    width: root.chevron-width;
 
                     UIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
                         size: 16px;
                         source: @image-url("../../vendor/sleek-ui/assets/icons/chevron-right.svg");
                         colorize: MobileTheme.muted;
@@ -151,6 +157,18 @@ export component SharedRow inherits Rectangle {
                 border-width: self.has-tab-focus ? 1px : 0px;
                 border-color: MobileTheme.blue;
                 clicked => { root.opened(); }
+            }
+        }
+
+        if root.expandable: VerticalLayout {
+            alignment: center;
+
+            MobileIconButton {
+                width: root.chevron-width;
+                label: root.expanded ? MobileLabels.reviews-collapse : MobileLabels.reviews-expand;
+                icon: root.expanded ? MobileIcons.chevron-up : MobileIcons.chevron-down;
+                quiet: true;
+                clicked => { root.toggled(); }
             }
         }
 
@@ -188,6 +206,7 @@ export component BillEmptyState inherits VerticalLayout {
 
     HorizontalLayout {
         alignment: center;
+
         Image {
             source: root.illustration;
             width: 160px;
@@ -292,16 +311,46 @@ export component DetailMarkdown inherits VerticalLayout {
 
 export component DetailFields inherits VerticalLayout {
     in property <[ChatPageRow]> rows;
+    in property <bool> review-editable;
+    in property <bool> review-busy;
     callback open-link(string);
+    callback decide-finding(string, string, string);
     spacing: 12px;
 
     for field in root.rows: field-layout := VerticalLayout {
         private property <string> workbook-id: field.workbook-id;
         private property <bool> expanded: false;
+        private property <bool> modifying: false;
+        private property <string> modify-reason;
+        private property <string> finding-id: field.id;
+        changed finding-id => { self.modifying = false; self.modify-reason = ""; }
         changed workbook-id => { self.expanded = false; }
         spacing: 3px;
         if field.detail-heading: SectionHeading {
             title: field.title;
+        }
+        if field.detail-heading && field.id != "" && root.review-editable: HorizontalLayout {
+            spacing: 4px;
+            for option in [
+                { label: MobileLabels.reviews-fix, action: "fix" },
+                { label: MobileLabels.reviews-no-fix, action: "no-fix" },
+                { label: MobileLabels.reviews-reject, action: "reject" },
+                { label: MobileLabels.reviews-modify, action: "modify" }
+            ]: MobileButton {
+                label: option.label;
+                enabled: !root.review-busy;
+                clicked => {
+                    if option.action == "modify" { field-layout.modifying = !field-layout.modifying; }
+                    else { field-layout.modifying = false; root.decide-finding(field.id, option.action, ""); }
+                }
+            }
+        }
+        if root.review-editable && field-layout.modifying: PromptSheet {
+            title: MobileLabels.reviews-modify-reason;
+            value <=> field-layout.modify-reason;
+            can-submit: !root.review-busy && self.value != "";
+            submit(value) => { root.decide-finding(field.id, "modify", value); }
+            cancel => { field-layout.modifying = false; }
         }
         if field.mark != StateMark.none: SharedRow {
             item: { title: field.title, detail: field.detail, mark: field.mark };

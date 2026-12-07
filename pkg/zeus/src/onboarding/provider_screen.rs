@@ -171,7 +171,9 @@ impl ProviderScreen {
             }
             tracing::debug!(
                 configured_loaded = configured.is_some(),
-                configured_count = configured.as_ref().map_or(0, |(providers, _)| providers.len()),
+                configured_count = configured
+                    .as_ref()
+                    .map_or(0, |(providers, _)| providers.len()),
                 auth_results = auth.len(),
                 registry_loaded = registry.is_ok(),
                 "Loaded first-run ACP provider choices"
@@ -262,7 +264,10 @@ impl ProviderScreen {
             ChoiceState::Ready
         } else {
             match agent.map(|agent| &agent.availability) {
-                Some(Availability::Launchable { launcher: Some(launcher), .. }) => ChoiceState::Launch(*launcher),
+                Some(Availability::Launchable {
+                    launcher: Some(launcher),
+                    ..
+                }) => ChoiceState::Launch(*launcher),
                 Some(Availability::Launchable { launcher: None, .. }) => ChoiceState::Installed,
                 Some(Availability::MissingLauncher(launcher)) => ChoiceState::MissingLauncher(*launcher),
                 Some(Availability::NeedsInstall) => ChoiceState::NotInstalled,
@@ -541,7 +546,7 @@ impl ProviderScreen {
                         .gap(px(4.0))
                         .child(ticket_heading(choice.name))
                         .child(state)
-                            .children(auth),
+                        .children(auth),
                 ),
         )
         .on_click(cx.listener(move |this, _, _, cx| this.pick(&id, cx)))
@@ -658,7 +663,13 @@ impl ProviderScreen {
             )
             .on_click(cx.listener(move |this, _, _, cx| this.pick(&id, cx)))
         });
-        div().flex_1().min_w_0().flex().flex_col().children(rows).into_any_element()
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .children(rows)
+            .into_any_element()
     }
 }
 

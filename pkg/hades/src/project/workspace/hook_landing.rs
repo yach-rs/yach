@@ -328,10 +328,13 @@ impl YachWorkspaceHook {
                     };
                     let settings = self.settings().clone();
                     let mount = root.mount_point.clone();
-                    let base = delegated
+                    // Only a returned delegated capture is a delivery tree. Local captures
+                    // are attribution evidence and may omit changes in the actual workspace.
+                    let returned = delegated
                         .as_ref()
                         .filter(|_| remote_capture.is_some())
-                        .map_or_else(|| root.commit_id.clone(), |record| record.manifest.base_commit.clone());
+                        .zip(head)
+                        .map(|(record, head)| (record.manifest.base_commit.clone(), head));
                     let message = self
                         .commit_message(flow_id, execution_id, commit_message, root.phase_branch.is_some())
                         .await;
@@ -342,8 +345,8 @@ impl YachWorkspaceHook {
                             if git_root.phase_branch.is_some() {
                                 return git_landing(&git_root, &settings, message.as_deref());
                             }
-                            match head {
-                                Some(head) => {
+                            match returned {
+                                Some((base, head)) => {
                                     build_capture_landing(&settings, &mount, &base, &head, message.as_deref()).await
                                 }
                                 None => checkpoint_jj(&settings, &mount, message.as_deref()).await,

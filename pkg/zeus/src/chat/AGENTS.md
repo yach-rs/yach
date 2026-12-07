@@ -53,7 +53,7 @@ Owns the retained chat page, persistent conversation tabs, per-session composers
 - Recipient rows are advisory. The `queueSessionMessage` call re-verifies each recipient at send time. No check there covers file or workbook rows.
 - Recipient rows refresh on the store's session notification; keystrokes make no bus call. File and workbook lists load once per opened `@` anchor on a spawned task. The load fence (`load_is_current`) applies a result only when session, generation and anchor still match.
 - The desktop picker searches the entire confined file listing, then limits rendered suggestions to the best matches.
-- The picker never sends. The composer's textarea Enter handler alone decides whether to insert a mention or submit. Do not select a mention in key-down capture: that closes the picker before the textarea can make the same decision.
+- The picker never sends. The composer consumes the textarea's Enter action before it reaches the submit handler; raw key-down covers Enter when no action handled it. Both captures use one insertion path and stop propagation when they choose a mention.
 - Click inserts only. Both paths reach one insertion funnel, `insert_mention`, which replaces the `@` token in place.
 - Insert exact text only. Recipients: `@{label} [ticketId={id}]` or `@Sonya [destination=ProjectSonya]`. References: `file_reference_token` (`[path=…]`) and `workbook_reference_token` (`[workbookId=…]`), escaping `\` and `]`. No session id goes into the draft.
 

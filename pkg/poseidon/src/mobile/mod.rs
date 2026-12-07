@@ -7,7 +7,6 @@ mod controller;
     reason = "User-facing text formatting is centralized in the label catalogs"
 )]
 mod labels;
-#[cfg(target_os = "android")]
 mod notifications;
 mod pairing;
 mod platform;

@@ -14,10 +14,9 @@ use crate::application::shell::services::DomainServices;
 use crate::components::reviews_rail::{ReviewCallbacks, ReviewsRail};
 use crate::utils::reviews as review_store;
 use hades::gate::{DecisionKind, DecisionSigner, GateIdentity, VoteDecision};
-use hades::reviews::{ListReviewSchemasInput, ReviewFinalizationMessage, ReviewResult, dispatch_list_review_schemas};
+use hades::reviews::{ListReviewSchemasInput, dispatch_list_review_schemas};
 use hades::ticket::{GateReadView, ReconciliationStatus, ReviewPurpose, ReviewStatus, TicketId};
-use hades::utils::response_template::{ResponseContext, expand};
-use hermes::{DiscussBridge, GlobalUnit};
+use hermes::{DiscussBridge, GlobalUnit, notify_review_finalized};
 use {
     crate::application::shell::YachUserInterface, crate::commands::CommandContext, crate::components::Button,
     crate::components::Input, crate::components::InputState, crate::components::WindowExt as _,
@@ -110,51 +109,7 @@ pub(crate) fn reviews_rail(
                 let review = review_store::finalize(&domains, &ticket, id)
                     .await
                     .map_err(|_| ())?;
-                if matches!(review.result, ReviewResult::Pass | ReviewResult::Fail)
-                    && let Some(stage_number) = review.stage_number
-                    && let Ok(detail) = domains.store.ticket_detail(&ticket).await
-                    && let Some(session) = detail.stages.as_ref().and_then(|stages| {
-                        stages
-                            .iter()
-                            .find(|stage| stage.stage_number == stage_number)?
-                            .session_id
-                    })
-                {
-                    let finalization_message = review_store::detail(&domains.store, &ticket, review.id)
-                        .await
-                        .ok()
-                        .and_then(|review| review.schema.as_ref()?.finalization_message.clone());
-                    let addition = match finalization_message {
-                        Some(ReviewFinalizationMessage::Prompt(prompt)) => Some(prompt),
-                        Some(ReviewFinalizationMessage::Command(id)) => domains
-                            .store
-                            .saved_responses()
-                            .and_then(Result::ok)
-                            .and_then(|commands| {
-                                let command = commands.iter().find(|command| command.id == id)?;
-                                let projects = domains.store.projects().and_then(Result::ok);
-                                let ticket = &detail.view.ticket;
-                                let project = projects.as_ref().and_then(|projects| {
-                                    projects
-                                        .iter()
-                                        .find(|project| project.id == ticket.project_id.0)
-                                });
-                                Some(expand(
-                                    &command.message,
-                                    &ResponseContext {
-                                        ticket: Some(ticket),
-                                        project,
-                                    },
-                                ))
-                            }),
-                        None => None,
-                    };
-                    bridge.enqueue_turn(
-                        session,
-                        crate::labels::reviews::finalized_message(review.id, addition.as_deref()),
-                        Vec::new(),
-                    );
-                }
+                notify_review_finalized(&domains.store, &bridge, &ticket, &review).await;
                 Ok(())
             })
         }),

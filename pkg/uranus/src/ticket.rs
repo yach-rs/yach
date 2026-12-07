@@ -423,11 +423,25 @@ impl Ticket {
         stage.reviews = cached(
             &self.rows,
             &key("reviews"),
-            held.iter()
-                .flat_map(|output| &output.reviews)
-                .filter(|review| review.stage_number == Some(number))
-                .map(|review| row(&review.id.0.to_string(), &review.request, ""))
-                .collect(),
+            crate::chat_pages::review_tree(
+                &held
+                    .iter()
+                    .flat_map(|output| &output.reviews)
+                    .filter(|review| review.stage_number == Some(number))
+                    .collect::<Vec<_>>(),
+                &Default::default(),
+            )
+            .into_iter()
+            .map(|item| crate::TicketRow {
+                id: item.id,
+                row: crate::MobileRow {
+                    mark: item.mark,
+                    title: item.title,
+                    detail: item.detail,
+                    opens: true,
+                },
+            })
+            .collect(),
         );
         let bundle = store::bundle(id);
         let held = bundle.held(store);
@@ -504,11 +518,6 @@ impl Interaction {
                 if let Ok(id) = id.parse() {
                     drill(stage, Detail::Task(id));
                 }
-            }
-        });
-        app.on_ticket_open_review(move |stage, id| {
-            if let Ok(id) = id.parse() {
-                drill(stage, Detail::Review(id));
             }
         });
         let weak = app.as_weak();

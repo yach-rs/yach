@@ -9,9 +9,10 @@ use jni::{
 };
 use tokio::sync::oneshot;
 
-use super::{PickError, PickedImage, ScanContext, ScanError, ScanOutcome};
+use super::super::platform::Context;
+use super::{PickError, PickedImage, ScanError, ScanOutcome};
 
-pub(super) async fn scan(app: ScanContext) -> ScanOutcome {
+pub(super) async fn scan(app: Context) -> ScanOutcome {
     let (sender, receiver) = oneshot::channel();
     std::thread::spawn(move || {
         // AndroidApp owns both pointers for the lifetime of the application.
@@ -60,7 +61,7 @@ fn app_class<'a>(env: &mut Env<'a>, activity: &JObject<'_>, name: &str) -> JniRe
     env.cast_local::<JClass<'_>>(class)
 }
 
-pub(super) fn pick_image(app: ScanContext) -> Result<Option<PickedImage>, PickError> {
+pub(super) fn pick_image(app: Context) -> Result<Option<PickedImage>, PickError> {
     let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
     vm.attach_current_thread_for_scope(|env| -> JniResult<Result<Option<PickedImage>, PickError>> {
         let raw = app.activity_as_ptr().cast();

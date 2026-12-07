@@ -11,7 +11,7 @@ use gpui::{
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Selectable as _,
-    input::{InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState},
+    input::{Enter, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState},
     popover::Popover,
 };
 use hades::ticket::{ProjectId, TicketId};
@@ -340,10 +340,6 @@ impl Composer {
                 if self.read_only {
                     return;
                 }
-                if picker_key(self.mention_is_open(cx), "enter") == PickerKey::Choose {
-                    self.choose_mention(window, cx);
-                    return;
-                }
                 if self.commands_open || self.slash_query.is_some() {
                     if !self.choose_command(window, cx) && !self.commands_open {
                         self.submit_draft(window, cx);
@@ -585,12 +581,22 @@ impl Composer {
             return;
         }
         match event.keystroke.key.as_str() {
+            "enter" => self.choose_mention_on_enter(window, cx),
             "escape" if picker_key(self.mention_is_open(cx), "escape") == PickerKey::Dismiss => {
                 self.dismiss_mentions(cx);
                 cx.stop_propagation();
                 cx.notify();
             }
             _ => {}
+        }
+    }
+
+    fn choose_mention_on_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if picker_key(self.mention_is_open(cx), "enter") == PickerKey::Choose {
+            cx.stop_propagation();
+            self.choose_mention(window, cx);
+        } else {
+            cx.propagate();
         }
     }
 
@@ -810,6 +816,13 @@ impl Render for Composer {
                     .capture_action(cx.listener(Self::paste_images))
                     .capture_action(cx.listener(|this, _: &MoveUp, window, cx| this.move_vertical(false, window, cx)))
                     .capture_action(cx.listener(|this, _: &MoveDown, window, cx| this.move_vertical(true, window, cx)))
+                    .capture_action(cx.listener(|this, action: &Enter, window, cx| {
+                        if action.shift {
+                            cx.propagate();
+                        } else {
+                            this.choose_mention_on_enter(window, cx);
+                        }
+                    }))
                     .capture_key_down(cx.listener(Self::handle_key_down))
                     .rounded(cx.theme().radius)
                     .border_1()

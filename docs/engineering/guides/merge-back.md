@@ -1,4 +1,7 @@
 ---
+title: Merge backs
+description: How a merge back operates after a phase run in an agent workspace.
+type: guide
 references:
 - pkg/hades/src/ticket/merge_back_compose.rs
 - pkg/hades/src/ticket/merge_back_node.rs
@@ -17,9 +20,8 @@ references:
 - pkg/migrations/0122_merge_back.sql
 - pkg/migrations/0123_project_commit_instructions.sql
 updated: 2026-12-05
-type: guide
-title: Merge-back
 ---
+
 Return an accepted, landed phase to the user's chosen branch. Two paths exist:
 
 - **Direct merge (eligible executions).** An execution that landed on a Git-first generated phase branch first gets one direct merge by the user's own `git` CLI, run by Project. Only a confirmed conflict falls through to recovery. An unsafe direct merge refuses instead.

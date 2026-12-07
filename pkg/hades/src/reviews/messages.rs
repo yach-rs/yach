@@ -126,7 +126,7 @@ pub enum ReviewRequestPayload {
     /// List ticket reviews, newest request first.
     #[operation(name = "listReviews", kind = "query", response = ReviewsListedOutput, response_variant = "ReviewsListed")]
     ListReviews { ticket_id: TicketId },
-    /// Read a review with its findings and resolved links.
+    /// Read a review with resolved links and user-facing finding numbers (e.g. Finding 07 is findingNumber 7).
     #[operation(name = "readReview", kind = "query", response = ReviewReadOutput, response_variant = "ReviewRead")]
     ReadReview { review_id: ReviewId },
     /// A write bound to a verified session by the forwarder.

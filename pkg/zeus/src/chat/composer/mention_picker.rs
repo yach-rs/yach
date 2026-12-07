@@ -815,6 +815,7 @@ mod tests {
         visual.dispatch_keystroke(window, gpui::Keystroke::parse("enter").unwrap());
         visual.run_until_parked();
         visual.update_window_entity(&composer, |composer, window, cx| {
+            assert!(!composer.mention_is_open(cx));
             assert_eq!(
                 composer.input.read(cx).value().as_ref(),
                 "ask @PRD 1028 [ticketId=ticket-1]"

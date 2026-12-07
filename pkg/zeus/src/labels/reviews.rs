@@ -28,7 +28,14 @@ mod tests {
     use hades::reviews::ReviewId;
     use uuid::Uuid;
 
-    use super::finalized_message;
+    use super::{finalized_message, finding_heading, finding_preview};
+
+    #[test]
+    fn finding_list_previews_at_most_three_words() {
+        assert_eq!(finding_preview(1, "Kraken symbol translation breaks"), "Finding 01: Kraken symbol translation…");
+        assert_eq!(finding_preview(12, "Missing request timeout"), "Finding 12: Missing request timeout");
+        assert_eq!(finding_heading(1), "Finding 01");
+    }
 
     #[test]
     fn finalization_addition_follows_the_notice_after_one_blank_line() {
@@ -57,6 +64,18 @@ pub(crate) const REVIEW_CREATE_FAILED: &str = "The review could not be created."
 
 pub(crate) const NO_FINDINGS_YET: &str = "No findings yet.";
 pub(crate) const FINDINGS: &str = "Findings";
+pub(crate) const FINDING: &str = "Finding:";
+
+pub(crate) fn finding_heading(number: usize) -> String {
+    format!("Finding {number:02}")
+}
+
+pub(crate) fn finding_preview(number: usize, title: &str) -> String {
+    let mut words = title.split_whitespace();
+    let preview = words.by_ref().take(3).collect::<Vec<_>>().join(" ");
+    let suffix = if words.next().is_some() { "…" } else { "" };
+    format!("{}: {preview}{suffix}", finding_heading(number))
+}
 
 pub(crate) const FIX: &str = "Fix";
 pub(crate) const NO_FIX: &str = "No fix";

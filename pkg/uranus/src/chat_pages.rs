@@ -644,7 +644,7 @@ fn review_rows(labels: &crate::MobileLabels<'_>, review: &ReviewDetail) -> Vec<C
     }
     for (index, item) in review.findings.iter().enumerate() {
         let finding = &item.finding;
-        let number = index + 1;
+        let number = item.finding_number.unwrap_or(index + 1);
         let prefix = if number < 10 { "0" } else { "" };
         let title = [labels.get_reviews_finding().as_str(), " ", prefix, &number.to_string()].concat();
         let mut heading = row("", &title, "");

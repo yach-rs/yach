@@ -75,20 +75,22 @@ impl ReviewsActor {
         let findings = branch
             .into_iter()
             .flat_map(|(owner, findings)| {
-                let resolved = &resolved;
-                findings.into_iter().map(move |finding| {
-                    let remediation = finding.remediation_task.map(|id| {
-                        resolved
-                            .get(&id)
-                            .cloned()
-                            .unwrap_or(ReviewTaskRef::Unavailable { id })
-                    });
-                    FindingDetail {
-                        finding,
-                        remediation,
-                        schema: owner.schema.clone(),
-                    }
-                })
+                findings.into_iter().map(move |finding| (owner.schema.clone(), finding))
+            })
+            .enumerate()
+            .map(|(index, (schema, finding))| {
+                let remediation = finding.remediation_task.map(|id| {
+                    resolved
+                        .get(&id)
+                        .cloned()
+                        .unwrap_or(ReviewTaskRef::Unavailable { id })
+                });
+                FindingDetail {
+                    finding,
+                    finding_number: Some(index + 1),
+                    remediation,
+                    schema,
+                }
             })
             .collect();
         let workbooks = self

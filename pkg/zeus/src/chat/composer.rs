@@ -342,7 +342,9 @@ impl Composer {
                 }
                 if picker_key(self.mention_is_open(cx), "enter") == PickerKey::Choose {
                     self.choose_mention(window, cx);
-                } else if self.commands_open || self.slash_query.is_some() {
+                    return;
+                }
+                if self.commands_open || self.slash_query.is_some() {
                     if !self.choose_command(window, cx) && !self.commands_open {
                         self.submit_draft(window, cx);
                     }
@@ -583,10 +585,6 @@ impl Composer {
             return;
         }
         match event.keystroke.key.as_str() {
-            "enter" if picker_key(self.mention_is_open(cx), "enter") == PickerKey::Choose => {
-                self.choose_mention(window, cx);
-                cx.stop_propagation();
-            }
             "escape" if picker_key(self.mention_is_open(cx), "escape") == PickerKey::Dismiss => {
                 self.dismiss_mentions(cx);
                 cx.stop_propagation();

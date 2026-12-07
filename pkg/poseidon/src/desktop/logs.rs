@@ -1,4 +1,5 @@
-use std::io::{stderr, stdout};
+use std::fs::create_dir_all;
+use std::io::{self, stderr, stdout};
 use std::path::Path;
 
 use tracing::{Level, level_filters::LevelFilter};
@@ -96,6 +97,9 @@ pub(crate) fn setup_tracing(config: LoggingConfig, data_dir: &Path) -> Result<()
         )
         .try_init()?;
     match failure {
+        Some(LogFileError::CreateDirectory(error)) => {
+            tracing::warn!(%error, "log directory was not created; logging to the console");
+        }
         Some(LogFileError::Open(error)) => {
             tracing::warn!(%error, "log file was not opened; logging to the console");
         }
@@ -107,6 +111,7 @@ pub(crate) fn setup_tracing(config: LoggingConfig, data_dir: &Path) -> Result<()
 /// Opens the daily-rotated log file, keeping a week of files, under the data directory.
 fn log_file_appender(data_dir: &Path) -> Result<RollingFileAppender, LogFileError> {
     let directory = data_dir.join("logs");
+    create_dir_all(&directory).map_err(LogFileError::CreateDirectory)?;
     RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
         .filename_prefix(LOG_FILE_PREFIX)
@@ -117,16 +122,42 @@ fn log_file_appender(data_dir: &Path) -> Result<RollingFileAppender, LogFileErro
 
 /// Why the rotated log file could not be opened; logging then stays on the console.
 enum LogFileError {
-    /// The log directory or file could not be created.
-    #[allow(dead_code)]
+    /// The log directory could not be created before opening the appender.
+    CreateDirectory(io::Error),
+    /// The rotated appender could not be initialized.
     Open(InitError),
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs::{read_dir, write};
+
+    use tempfile::tempdir;
     use tracing::{Level, level_filters::LevelFilter};
 
-    use super::{LoggingConfig, targets};
+    use super::{LogFileError, LoggingConfig, log_file_appender, targets};
+
+    #[test]
+    fn file_logging_creates_logs_on_first_run() {
+        let data_dir = tempdir().unwrap();
+
+        let appender = log_file_appender(data_dir.path());
+
+        assert!(appender.is_ok());
+        let mut files = read_dir(data_dir.path().join("logs")).unwrap();
+        assert!(files.next().unwrap().unwrap().file_type().unwrap().is_file());
+        assert!(files.next().is_none());
+    }
+
+    #[test]
+    fn file_logging_reports_a_blocked_log_directory_before_opening_the_appender() {
+        let data_dir = tempdir().unwrap();
+        write(data_dir.path().join("logs"), []).unwrap();
+
+        let appender = log_file_appender(data_dir.path());
+
+        assert!(matches!(appender, Err(LogFileError::CreateDirectory(_))));
+    }
 
     #[test]
     fn normal_startup_keeps_info_and_filters_debug() {

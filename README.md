@@ -206,19 +206,19 @@ Run it:
 ./target/release/yach
 ```
 
-Yach keeps its settings in its own `yach/` folder. `--config` (or `YACH_CONFIG=<dir>`) chooses a different settings folder only; it does not move data. To run a fully separate copy, choose both settings and data:
+Find both settings and `yach.db` in `~/Library/Application Support/yach/` on macOS. Find settings in `<OS config dir>/yach/` on other desktop platforms. Use `--config` or `YACH_CONFIG=<dir>` to override only the settings location. To run a fully separate copy, choose both settings and data:
 
 ```sh
 ./target/release/yach --config <separate-config-directory> --data-dir <separate-data-directory>
 ```
 
-Durable data (database, logs, job records, workspaces) lives in `<OS data dir>/me.yach` by default. To choose another location, use `--data-dir`:
+On other desktop platforms, find durable data in `<OS data dir>/me.yach/`. To choose another data location, use `--data-dir`:
 
 ```sh
 ./target/release/yach --data-dir <separate-directory>
 ```
 
-Cache is kept in `<OS cache dir>/me.yach`. Configuration, data and cache are independent. A distinct `--data-dir` runs another instance with its own database, logs and job records; each data folder runs one Yach at a time, and a second launch on it activates or exits. Add `--log-file` to write daily-rotated logs to `<data dir>/logs/yach.log.<date>`. Project workspaces are not all under the data folder; their locations follow their own settings.
+Find disposable cache in `<OS cache dir>/me.yach/`. A distinct `--data-dir` runs another instance with its own database, logs and job records; each data folder runs one Yach at a time, and a second launch on it activates or exits. Add `--log-file` to write daily-rotated logs to `<data dir>/logs/yach.log.<date>`. Project workspaces are not all under the data folder; their locations follow their own settings.
 
 ### Android package
 

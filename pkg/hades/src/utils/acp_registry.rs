@@ -1,6 +1,7 @@
 //! The public ACP agent registry and bounded, cached provider marks.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, OnceLock};
@@ -34,8 +35,11 @@ pub fn start(cache_root: &Path) {
             ticks.tick().await;
             let _guard = LOAD.lock().await;
             load_disk().await;
-            if let Ok(registry) = fetch_registry().await {
-                REGISTRY.send_replace(Some(registry));
+            match fetch_registry().await {
+                Ok(registry) => {
+                    REGISTRY.send_replace(Some(registry));
+                }
+                Err(_) => tracing::debug!("ACP registry refresh unavailable"),
             }
         }
     });
@@ -131,8 +135,11 @@ pub enum Launcher {
 /// Whether Yach can start a registry entry on this machine.
 #[derive(Debug, Clone)]
 pub enum Availability {
-    /// Its package runner is on PATH; this does not prove sign-in.
-    Launchable { launcher: Launcher, launch: ProviderLaunch },
+    /// A local executable or package runner is available; this does not prove sign-in.
+    Launchable {
+        launcher: Option<Launcher>,
+        launch: ProviderLaunch,
+    },
     /// It runs through a package runner that is not on PATH.
     MissingLauncher(Launcher),
     /// The registry only offers a binary download, which Yach does not install.
@@ -296,10 +303,20 @@ async fn assemble_registry(
     catalog: Catalog,
     client: Option<&reqwest::Client>,
 ) -> Result<Arc<Registry>, RegistryUnavailable> {
-    let runners = tokio::task::spawn_blocking(|| (on_path("npx"), on_path("uvx")))
-        .await
-        .map_err(|_| RegistryUnavailable)?;
-    let (mut agents, icon_urls) = resolve(catalog, runners);
+    let (mut agents, icon_urls) = tokio::task::spawn_blocking(move || {
+        let path = std::env::var_os("PATH");
+        let runners = (on_path(path.as_deref(), "npx"), on_path(path.as_deref(), "uvx"));
+        tracing::debug!(
+            path_present = path.is_some(),
+            npx = runners.0,
+            uvx = runners.1,
+            "Checked ACP package runners on PATH"
+        );
+        let binary_path = if cfg!(target_os = "macos") { path.as_deref() } else { None };
+        resolve(catalog, runners, binary_path)
+    })
+    .await
+    .map_err(|_| RegistryUnavailable)?;
     if agents.is_empty() {
         return Err(RegistryUnavailable);
     }
@@ -311,7 +328,11 @@ async fn assemble_registry(
 }
 
 /// Decodes entries independently, so one malformed entry never hides the rest.
-fn resolve(catalog: Catalog, (npx, uvx): (bool, bool)) -> (Vec<RegistryAgent>, Vec<(String, String)>) {
+fn resolve(
+    catalog: Catalog,
+    (npx, uvx): (bool, bool),
+    binary_path: Option<&OsStr>,
+) -> (Vec<RegistryAgent>, Vec<(String, String)>) {
     let mut icon_urls = Vec::new();
     let mut agents: Vec<RegistryAgent> = catalog
         .agents
@@ -322,7 +343,17 @@ fn resolve(catalog: Catalog, (npx, uvx): (bool, bool)) -> (Vec<RegistryAgent>, V
             if let Some(url) = entry.icon.filter(|url| url.starts_with(ICON_ORIGIN)) {
                 icon_urls.push((entry.id.clone(), url));
             }
-            let availability = availability(&entry.name, entry.distribution, npx, uvx);
+            let availability = local_binary(&entry.id, &entry.name, binary_path)
+                .unwrap_or_else(|| availability(&entry.name, entry.distribution, npx, uvx));
+            if valid_id(&entry.id) {
+                let (outcome, launcher) = match &availability {
+                    Availability::Launchable { launcher: None, .. } => ("local binary", None),
+                    Availability::Launchable { launcher, .. } => ("package runner", *launcher),
+                    Availability::MissingLauncher(launcher) => ("missing package runner", Some(*launcher)),
+                    Availability::NeedsInstall => ("no supported local launch", None),
+                };
+                tracing::debug!(provider = %entry.id, outcome, ?launcher, "Resolved ACP provider availability");
+            }
             RegistryAgent {
                 id: entry.id,
                 name: entry.name,
@@ -336,6 +367,36 @@ fn resolve(catalog: Catalog, (npx, uvx): (bool, bool)) -> (Vec<RegistryAgent>, V
         .collect();
     agents.sort_by_key(|agent| agent.name.to_lowercase());
     (agents, icon_urls)
+}
+
+/// Only known local commands are probed; registry archive paths are not local launch instructions.
+fn local_binary(id: &str, name: &str, path: Option<&OsStr>) -> Option<Availability> {
+    let path = path?;
+    let (command, args): (&str, &[&str]) = match id {
+        "opencode" => ("opencode", &["acp"]),
+        "antigravity-acp" => ("agy_acp_server.par", &[]),
+        _ => return None,
+    };
+    let resolved = std::env::split_paths(path)
+        .filter(|directory| directory.is_absolute())
+        .map(|directory| directory.join(command))
+        .filter(|candidate| is_executable(candidate))
+        .find_map(|candidate| candidate.into_os_string().into_string().ok());
+    tracing::debug!(
+        provider = id,
+        command,
+        found = resolved.is_some(),
+        "Checked ACP executable on PATH"
+    );
+    Some(Availability::Launchable {
+        launcher: None,
+        launch: ProviderLaunch {
+            name: name.to_owned(),
+            command: resolved?,
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            env: Vec::new(),
+        },
+    })
 }
 
 fn availability(name: &str, distribution: Distribution, npx: bool, uvx: bool) -> Availability {
@@ -363,7 +424,7 @@ fn availability(name: &str, distribution: Distribution, npx: bool, uvx: bool) ->
         .map(|(name, value)| ProviderEnvironment { name, value })
         .collect();
     Availability::Launchable {
-        launcher,
+        launcher: Some(launcher),
         launch: ProviderLaunch {
             name: name.to_owned(),
             command: command.to_owned(),
@@ -518,11 +579,11 @@ async fn fetch_bytes(client: &reqwest::Client, url: &str, limit: usize) -> Optio
 }
 
 /// Looks the runner up on PATH only; nothing is executed and no other location is searched.
-fn on_path(command: &str) -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
+fn on_path(path: Option<&OsStr>, command: &str) -> bool {
+    let Some(path) = path else {
         return false;
     };
-    std::env::split_paths(&path).any(|directory| is_executable(&directory.join(command)))
+    std::env::split_paths(path).any(|directory| is_executable(&directory.join(command)))
 }
 
 #[cfg(unix)]
@@ -565,7 +626,7 @@ mod tests {
 
     #[test]
     fn entries_resolve_by_runner_presence_and_sort_by_name() {
-        let (agents, icons) = resolve(catalog(), (true, false));
+        let (agents, icons) = resolve(catalog(), (true, false), None);
         let ids: Vec<_> = agents.iter().map(|agent| agent.id.as_str()).collect();
         assert_eq!(ids, ["alpha", "opencode", "zeta"]);
         assert!(matches!(
@@ -577,13 +638,32 @@ mod tests {
         let Availability::Launchable { launcher, launch } = &agents[2].availability else {
             panic!("npx entry should launch when npx is on PATH");
         };
-        assert_eq!(*launcher, Launcher::Npx);
+        assert_eq!(*launcher, Some(Launcher::Npx));
         assert_eq!(launch.command, "npx");
         assert_eq!(launch.args, ["-y", "@zeta/acp", "--acp"]);
         assert_eq!(
             icons.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
             ["zeta", "opencode"]
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn discovery_keeps_the_executable_path_for_local_opencode() {
+        use std::fs::{set_permissions, write};
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let bin = tempfile::tempdir().unwrap();
+        let executable = bin.path().join("opencode");
+        write(&executable, []).unwrap();
+        set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let (agents, _) = resolve(catalog(), (false, false), Some(bin.path().as_os_str()));
+        let registry = super::Registry { agents };
+        let (provider, _) = registry.discovery_for("opencode").unwrap();
+
+        assert_eq!(provider.launch.command, executable.to_str().unwrap());
+        assert_eq!(provider.launch.args, ["acp"]);
     }
 
     #[test]

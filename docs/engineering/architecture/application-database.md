@@ -2,8 +2,9 @@
 title: Application Database
 description: Shared SQLite storage in yach.db, with owner-local migrations, a path-keyed connection cache, and startup and shutdown maintenance.
 type: architecture
-updated: 2026-11-27
+updated: 2026-12-06
 references:
+  - pkg/poseidon/src/desktop/application.rs
   - pkg/hades/src/utils/database.rs
   - pkg/hades/src/utils/migrations.rs
   - pkg/migrations/0085_sonya_scope_sessions.sql
@@ -23,7 +24,7 @@ references:
   - pkg/hades/src/app.rs
 ---
 
-Yach keeps one SQLite database per data directory, `<data_dir>/yach.db`, shared by every Yach-owned domain through a path-keyed cache. The data root defaults to `<OS data dir>/me.yach` and is overridden by `--data-dir`. Configuration (Config sections) stays under the configuration root. Built-in agent repositories live under `<data_dir>/agents`, outside the cache root. The Aves database helpers (`connect_database`, `MigrationRunner`, `maintain_database`) are reused unchanged.
+Yach keeps one SQLite database per data directory, `<data_dir>/yach.db`, shared by every Yach-owned domain through a path-keyed cache. See the [desktop storage defaults](../../../pkg/poseidon/AGENTS.md#configuration-and-logs). Configuration (Config sections) stays under the configuration root. Built-in agent repositories live under `<data_dir>/agents`, outside the cache root. The Aves database helpers (`connect_database`, `MigrationRunner`, `maintain_database`) are reused unchanged.
 
 ## Migration queue
 

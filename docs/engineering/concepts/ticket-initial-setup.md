@@ -1,8 +1,9 @@
 ---
 title: Ticket initial setup (1002 scaffold)
 type: concept
-updated: 2026-11-21
+updated: 2026-12-06
 references:
+  - pkg/poseidon/src/desktop/application.rs
   - pkg/hades/src/app.rs
   - pkg/zeus/src/settings.rs
   - pkg/zeus/src/application/overlays/manager.rs
@@ -31,8 +32,8 @@ Yach's first-launch state is a real 1002 scaffold: empty dashboard (real ticket 
 
 ## Fresh-profile boot
 
-- **Config root** resolved by `setup_config` in `pkg/poseidon/src/desktop/application.rs`: `--config <dir>` > `YACH_CONFIG` > `<OS config dir>/yach/`. Independent — no migration from other apps.
-- **Data root** resolved in the same launch: `--data-dir <dir>` > `<OS data dir>/me.yach`. It holds `yach.db`, logs (with `--log-file`), job records, archives and vault indexes. The cache root is `<OS cache dir>/me.yach`. Each data root admits one running Yach.
+- **Config root** resolved by `setup_config` in `pkg/poseidon/src/desktop/application.rs`: `--config <dir>` > `YACH_CONFIG` > `<OS config dir>/yach/`.
+- **Data root** defaults to the same `~/Library/Application Support/yach/` location as configuration on macOS desktop, and to `<OS data dir>/me.yach/` on other desktop platforms. `--data-dir` overrides data only. It holds `yach.db`, logs (with `--log-file`), job records, archives and vault indexes. Each data root admits one running Yach. Cache stays in `<OS cache dir>/me.yach/`.
 - **Database** (`yach.db`) created by `apply_all_migrations` (the ordered migration queue in `pkg/hades/src/utils/migrations.rs`, tracked in `__yach_migrations`). Key Ticket tables: `ticket_interactive_sessions`, `ticket_stage_launches`, `ticket_stage_sequence_state`. See [Ticket domain](../architecture/ticket-domain.md) for the persistence summary.
 - **Appearance default**: `kit_dark` theme, `readable` typography pairing (Lora / Nunito / Source Code Pro). The legacy `"default"` pairing id maps to Literata/Geist for saved configs.
 - **Config sections** registered on startup: `desktop`, `ticket_capabilities`, `continue_in`, `terminal`, `record_retention`, `chat_provider`, `appearance`, `assistant_reading`, `keybinding_overrides`, `shell_state`. The `discuss` section is read and written on demand by Settings → Discuss, not registered at boot.

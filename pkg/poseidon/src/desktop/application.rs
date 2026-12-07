@@ -302,16 +302,20 @@ struct Prepared {
     requests: mpsc::Receiver<DesktopAction>,
 }
 
+fn default_config_dir() -> Result<PathBuf, YachError> {
+    Ok(dirs::config_dir()
+        .ok_or(YachError::DataDirectoryUnavailable)?
+        .join("yach"))
+}
+
 /// Where this launch keeps its configuration: `--config`/`YACH_CONFIG`, else the OS config directory's `yach/`.
 fn setup_config(config_dir: Option<PathBuf>) -> Result<PathBuf, YachError> {
-    let data_dir = match config_dir {
+    let config_dir = match config_dir {
         Some(path) => path,
-        None => dirs::config_dir()
-            .ok_or(YachError::DataDirectoryUnavailable)?
-            .join("yach"),
+        None => default_config_dir()?,
     };
-    create_dir_all(&data_dir)?;
-    Ok(canonicalize(data_dir)?)
+    create_dir_all(&config_dir)?;
+    Ok(canonicalize(config_dir)?)
 }
 
 /// Resolves the launch roots and claims the data profile's instance.
@@ -327,6 +331,7 @@ fn prepare(
     let config_dir = setup_config(config)?;
     let data_dir = match data_dir {
         Some(path) => path,
+        None if cfg!(target_os = "macos") => default_config_dir()?,
         None => dirs::data_dir()
             .ok_or(YachError::DataDirectoryUnavailable)?
             .join(APP_IDENTIFIER),

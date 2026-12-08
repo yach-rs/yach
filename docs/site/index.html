@@ -8,17 +8,6 @@
 {% set release = "https://github.com/yach-rs/yach/releases/latest" %}
 {% set shot = "/product" %}
 
-<header class="mast">
-  <a class="mast-brand" href="/">{% include "helpers/logo.html" %}<span>Yach</span></a>
-  <nav class="mast-links" aria-label="Site">
-    <a href="#why">Why Yach</a>
-    <a href="#tour">Tour</a>
-    <a href="/overview/">Docs</a>
-    <a href="https://github.com/yach-rs/yach">GitHub</a>
-  </nav>
-  <a class="btn btn-primary btn-small" href="#download">Download</a>
-</header>
-
 <section class="hero">
   <h1>Build the right thing.<br><em>The right way.</em></h1>
   <p class="lede">Yach is the loop orchestrator for those who craft code. Keep Claude Code, Codex, OpenCode or any ACP harness. Yach runs the loop around it: what gets worked on, by which agent, in what order, and who signs off.</p>
@@ -29,25 +18,31 @@
   </div>
   <p class="fine">Runs on your machine. Your code stays there.</p>
   <figure class="shot shot-hero">
-    <img src="{{ shot }}/project/project-work-full.png" width="2540" height="1359" alt="A Yach project: its tickets, each with its stages drawn as one line of flows and gates">
+    <img src="/marketing/hero.png" width="2000" height="1188" alt="A Yach project: its tickets, each with its stages drawn as one line of flows and gates">
   </figure>
 </section>
 
 <section class="problem">
-  <h2>Four terminals open. One of you holding it together.</h2>
+  <h2>Agents write the code. You still run the process.</h2>
   <div class="problem-body">
-    <p>In one, you're explaining your coding standards for the 200th time. In another, "build me the auth system" just became a diff you'll review for a month. In the third, an agent wandered off to research solar flares. In the fourth, you're asking the great question of the agentic age: <code>why!?</code></p>
-    <p>The models are incredible. The harnesses are feats of engineering. But you're the one remembering what runs where, pasting failures between sessions, and checking whether "done" means done. <strong>You didn't sign up to be a project manager for robots.</strong></p>
+    <p>Coding agents are fast, but nothing manages the work around them. Every session starts from zero, so you re-explain your standards, paste failures from one session into another, and review big diffs to find out whether the agent built the right thing.</p>
+    <p>The process lives in your head: what to work on, which agent does it, in what order, and what "done" means. <strong>You became the project manager for the robots.</strong></p>
   </div>
 </section>
 
 <section class="stack" aria-labelledby="stack-title">
   <h2 id="stack-title">Not a model. Not a harness.<br>A loop orchestrator.</h2>
-  <ol class="stack-rows">
-    <li class="stack-yach"><b>Yach</b><span>One ticket → many sessions</span><p>Decides what happens next, who does it, and when it's good enough to ship.</p></li>
-    <li><b>Your harness</b><span>One session → many calls</span><p>Reads and edits your code, runs tools, keeps memory. Keep the one you trust.</p></li>
-    <li><b>The model</b><span>One call → one answer</span><p>Intelligence, logic, talent. Use any model your harness supports.</p></li>
-  </ol>
+  <div class="nest" role="group" aria-label="Yach contains your harness, which contains the model">
+    <div class="layer layer-yach">
+      <div class="layer-head"><b>Yach</b><span>One ticket → many sessions</span><p>Decides what happens next, who does it, and when it's good enough to ship.</p></div>
+      <div class="layer layer-harness">
+        <div class="layer-head"><b>Your harness</b><span>One session → many calls</span><p>Reads and edits your code, runs tools, keeps memory.</p></div>
+        <div class="layer layer-model">
+          <div class="layer-head"><b>Your model</b><span>One call → one answer</span><p>Intelligence, logic, talent.</p></div>
+        </div>
+      </div>
+    </div>
+  </div>
 </section>
 
 <section class="features" id="why">
@@ -57,7 +52,7 @@
       <p>Agents have too much entropy to be good at process, so stop asking them to follow it. Set up your phases, agents, instructions and checks once. Every ticket follows them, and every improvement reaches every future ticket.</p>
       <p class="kicker-line">Your process is an asset, not a prompt. Assets compound.</p>
     </div>
-    <figure class="shot"><img loading="lazy" src="{{ shot }}/workshop/work/workshop-phases-full.png" width="2540" height="1359" alt="The Workshop's phase editor, defining the steps every ticket moves through"></figure>
+    <figure class="shot"><img loading="lazy" src="/marketing/describe.png" width="2000" height="1250" alt="The Workshop's phase editor, defining the steps every ticket moves through"></figure>
   </article>
 
   <article class="feature">
@@ -66,7 +61,7 @@
       <p>Copy the error from terminal A. Paste it into B. Wait. Check the build. Repeat until you question your life choices. Yach chains the steps, runs the builds the way you defined them, and routes failures back to the right agent.</p>
       <p class="kicker-line">No more spinners you can't read, no more stray files in <code>/tmp</code>.</p>
     </div>
-    <figure class="shot"><img loading="lazy" src="{{ shot }}/chat/chat-build-run-full.png" width="2540" height="1359" alt="A conversation beside a live build run, its output streaming in the side panel"></figure>
+    <figure class="shot"><img loading="lazy" src="/marketing/builds.png" width="2000" height="931" alt="A conversation beside a live build run, its output streaming in the side panel"></figure>
   </article>
 
   <article class="feature">
@@ -75,7 +70,7 @@
       <p>Break complex work into ordered tasks. Loop builds until they pass. Chain reviews and rework. Gates decide when work moves on: when your reviewers vote yes, when you approve, or when you overrule them.</p>
       <p class="kicker-line">The speed of delegation, with judgment codified.</p>
     </div>
-    <figure class="shot"><img loading="lazy" src="{{ shot }}/chat/chat-tasks-full.png" width="2540" height="1359" alt="A ticket's task list beside the agent conversation working through it"></figure>
+    <figure class="shot"><img loading="lazy" src="/marketing/tasks.png" width="2000" height="931" alt="A ticket's task list beside the agent conversation working through it"></figure>
   </article>
 
   <article class="feature">
@@ -83,7 +78,7 @@
       <h2>It keeps the receipts.</h2>
       <p>"Why did you build it like that?" From any ticket, open the full record and see, down to the turn, why an agent did what it did. Bad plan? Did you approve it? Every session, decision and result stays linked, not buried in a commit with 74 unrelated changes.</p>
     </div>
-    <figure class="shot"><img loading="lazy" src="{{ shot }}/tickets/ticket-context-full.png" width="2540" height="1359" alt="A ticket's context: the documents and decisions its agents worked from"></figure>
+    <figure class="shot"><img loading="lazy" src="/marketing/receipts.png" width="2000" height="931" alt="A ticket's context: the documents and decisions its agents worked from"></figure>
   </article>
 
   <article class="feature">
@@ -97,7 +92,7 @@
       </ul>
       <p>Approve it, change it or dismiss it. Nothing changes without you.</p>
     </div>
-    <figure class="shot"><img loading="lazy" src="{{ shot }}/workshop/work/workshop-work-chat-full.png" width="2540" height="1359" alt="The Workshop with a research agent conversation open"></figure>
+    <figure class="shot"><img loading="lazy" src="/marketing/research.png" width="950" height="1100" alt="The Workshop with a research agent conversation open"></figure>
   </article>
 </section>
 
@@ -123,7 +118,7 @@
 </section>
 
 <blockquote class="founder">
-  <p>"Coding agents help me push lots of code. They don't help me go faster, because so often they build the wrong thing, or the right thing the wrong way. Yach operates at a different level: more structure within and around your loops, for better results. In my own work I've seen a huge drop in churn and in the tokens most tasks take."</p>
+  <p>"Coding agents help me push lots of code. They don't help me go faster, because so often they build the wrong thing, or the right thing the wrong way. Yach operates at a different level: more structure within and around your loops, for better results."</p>
   <footer><a href="/engineering/guides/founders-note">Read the founder's note</a></footer>
 </blockquote>
 
@@ -141,12 +136,28 @@
 <footer class="site-foot">
   <span>Yach · The loop orchestrator for those who craft code</span>
   <nav aria-label="Documentation">
-    {% for collection in collections %}<a href="{{ lang_prefix }}/{{ collection.name }}/">{{ collection.label }}</a>{% endfor %}
+    <a href="/#tour">Tour</a>
+    <a href="/engineering/">Docs</a>
+    <a href="/overview/">Product</a>
+    <a href="/planning/">Roadmap</a>
     <a href="https://github.com/yach-rs/yach">GitHub</a>
   </nav>
 </footer>
 
+<dialog id="lightbox" aria-label="Screenshot"><img alt=""></dialog>
 <script>
+(() => {
+  const box = document.getElementById('lightbox');
+  const big = box.querySelector('img');
+  document.querySelectorAll('.shot img').forEach(img => {
+    img.tabIndex = 0;
+    img.setAttribute('role', 'button');
+    const open = () => { big.src = img.currentSrc || img.src; big.alt = img.alt; box.showModal(); };
+    img.addEventListener('click', open);
+    img.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
+  });
+  box.addEventListener('click', () => box.close());
+})();
 (() => {
   const ua = navigator.userAgent;
   const os = /Mac/.test(ua) ? 'mac' : /Win/.test(ua) ? 'win' : /Linux|X11/.test(ua) ? 'linux' : null;

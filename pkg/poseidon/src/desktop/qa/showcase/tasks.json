@@ -2,35 +2,155 @@
   {
     "prompt": "Rewrite the README so a new contributor can start in five minutes.",
     "steps": [
-      { "type": "thought", "text": "Break this into ordered tasks the reviewer can follow, then work through them." },
-      { "type": "tool", "title": "Find this ticket", "kind": "read", "tool": "listTickets",
-        "arguments": {}, "bind": { "ticket": "/tickets[title=Rewrite the README]/id" } },
-      { "type": "tool", "title": "Read the task plan", "kind": "read", "tool": "listStageTasks",
-        "arguments": { "ticketId": "{{ticket}}", "stageNumber": 1 }, "bind": { "plan": "/tasks/plan/planId" } },
-      { "type": "tool", "title": "Add task: Audit the README", "kind": "edit", "tool": "addStageTask",
-        "arguments": { "ticketId": "{{ticket}}", "stageNumber": 1, "planId": "{{plan}}", "title": "Audit the README",
-          "payload": { "acceptance criteria": "Every section reviewed against the code." } },
-        "bind": { "audit": "/task/id" } },
-      { "type": "tool", "title": "Add task: Rewrite the install steps", "kind": "edit", "tool": "addStageTask",
-        "arguments": { "ticketId": "{{ticket}}", "stageNumber": 1, "planId": "{{plan}}", "title": "Rewrite the install steps",
-          "payload": { "acceptance criteria": "Commands run on a clean checkout.", "files affected": ["README.md", "Makefile"] },
-          "dependsOn": ["{{audit}}"] },
-        "bind": { "install": "/task/id" } },
-      { "type": "tool", "title": "Add task: Add a quick start", "kind": "edit", "tool": "addStageTask",
-        "arguments": { "ticketId": "{{ticket}}", "stageNumber": 1, "planId": "{{plan}}", "title": "Add a quick start",
-          "payload": { "acceptance criteria": "Under ten steps from clone to first run." },
-          "dependsOn": ["{{install}}"] },
-        "bind": { "quick": "/task/id" } },
-      { "type": "tool", "title": "Add task: Check every link", "kind": "edit", "tool": "addStageTask",
-        "arguments": { "ticketId": "{{ticket}}", "stageNumber": 1, "planId": "{{plan}}", "title": "Check every link",
-          "payload": { "acceptance criteria": "No broken links." } } },
-      { "type": "tool", "title": "Complete: Audit the README", "kind": "edit", "tool": "setTaskProgress",
-        "arguments": { "taskId": "{{audit}}", "progress": "completed" } },
-      { "type": "tool", "title": "Submit: Rewrite the install steps", "kind": "edit", "tool": "setTaskProgress",
-        "arguments": { "taskId": "{{install}}", "progress": "submitted" } },
-      { "type": "tool", "title": "Claim: Add a quick start", "kind": "edit", "tool": "setTaskProgress",
-        "arguments": { "taskId": "{{quick}}", "progress": "claimed" } },
-      { "type": "message", "text": "Four tasks, in order. The audit is done and the install rewrite is ready for review. I'm on the quick start now." }
+      {
+        "type": "message",
+        "text": "I'll break this into ordered tasks on the ticket so you can follow along."
+      }
+    ]
+  },
+  {
+    "prompt": "Go ahead and plan it out.",
+    "steps": [
+      {
+        "type": "thought",
+        "text": "Break this into ordered tasks the reviewer can follow, then work through them."
+      },
+      {
+        "type": "tool",
+        "title": "Find this ticket",
+        "kind": "read",
+        "tool": "listTickets",
+        "arguments": {},
+        "bind": {
+          "ticket": "/tickets[title=Rewrite the README]/id"
+        }
+      },
+      {
+        "type": "tool",
+        "title": "Read the task plan",
+        "kind": "read",
+        "tool": "listStageTasks",
+        "arguments": {
+          "ticketId": "{{ticket}}",
+          "stageNumber": 1
+        },
+        "bind": {
+          "plan": "/tasks/plan/planId"
+        }
+      },
+      {
+        "type": "tool",
+        "title": "Add task: Audit the README",
+        "kind": "edit",
+        "tool": "addStageTask",
+        "arguments": {
+          "ticketId": "{{ticket}}",
+          "stageNumber": 1,
+          "planId": "{{plan}}",
+          "title": "Audit the README",
+          "payload": {
+            "acceptance criteria": "Every section reviewed against the code."
+          }
+        },
+        "bind": {
+          "audit": "/task/id"
+        }
+      },
+      {
+        "type": "tool",
+        "title": "Add task: Rewrite the install steps",
+        "kind": "edit",
+        "tool": "addStageTask",
+        "arguments": {
+          "ticketId": "{{ticket}}",
+          "stageNumber": 1,
+          "planId": "{{plan}}",
+          "title": "Rewrite the install steps",
+          "payload": {
+            "acceptance criteria": "Commands run on a clean checkout.",
+            "files affected": [
+              "README.md",
+              "Makefile"
+            ]
+          },
+          "dependsOn": [
+            "{{audit}}"
+          ]
+        },
+        "bind": {
+          "install": "/task/id"
+        }
+      },
+      {
+        "type": "tool",
+        "title": "Add task: Add a quick start",
+        "kind": "edit",
+        "tool": "addStageTask",
+        "arguments": {
+          "ticketId": "{{ticket}}",
+          "stageNumber": 1,
+          "planId": "{{plan}}",
+          "title": "Add a quick start",
+          "payload": {
+            "acceptance criteria": "Under ten steps from clone to first run."
+          },
+          "dependsOn": [
+            "{{install}}"
+          ]
+        },
+        "bind": {
+          "quick": "/task/id"
+        }
+      },
+      {
+        "type": "tool",
+        "title": "Add task: Check every link",
+        "kind": "edit",
+        "tool": "addStageTask",
+        "arguments": {
+          "ticketId": "{{ticket}}",
+          "stageNumber": 1,
+          "planId": "{{plan}}",
+          "title": "Check every link",
+          "payload": {
+            "acceptance criteria": "No broken links."
+          }
+        }
+      },
+      {
+        "type": "tool",
+        "title": "Complete: Audit the README",
+        "kind": "edit",
+        "tool": "setTaskProgress",
+        "arguments": {
+          "taskId": "{{audit}}",
+          "progress": "completed"
+        }
+      },
+      {
+        "type": "tool",
+        "title": "Submit: Rewrite the install steps",
+        "kind": "edit",
+        "tool": "setTaskProgress",
+        "arguments": {
+          "taskId": "{{install}}",
+          "progress": "submitted"
+        }
+      },
+      {
+        "type": "tool",
+        "title": "Claim: Add a quick start",
+        "kind": "edit",
+        "tool": "setTaskProgress",
+        "arguments": {
+          "taskId": "{{quick}}",
+          "progress": "claimed"
+        }
+      },
+      {
+        "type": "message",
+        "text": "Four tasks, in order. The audit is done and the install rewrite is ready for review. I'm on the quick start now."
+      }
     ]
   }
 ]

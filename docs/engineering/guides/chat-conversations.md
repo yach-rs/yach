@@ -78,18 +78,17 @@ A failed removal leaves the conversation in place and shows the error.
 
 ### Numbered images
 
-This applies to the **desktop** composer only. Each desktop image gets a number, never reused in its session. **Paste** writes a marker into the draft, `(image 3)`; **Attach** writes none.
+On desktop, **Paste** writes a marker such as `(image 1)` into the draft; **Attach** adds an image without inserting a marker. Numbering starts at one for each draft.
 
-When the claimed batch contains at least one numbered image, Yach appends a manifest that lists every claimed image in order, including unnumbered ones as `unnumbered`. A `Removed before sending` line appears only in that case, and only for removed numbers whose marker is still in the text. Resource links are not listed.
+When Yach sends a message, it numbers the actual images in order, starting at one, even if several queued drafts are sent together. It updates matching inline references and appends the attachment list. Resource links do not count, and a reference to a removed attachment becomes `(image removed)`.
 
 ```text
-Compare (image 3) with the other screenshot.
+Compare (image 1) with (image 2).
 
-Attached images, in order: 1) image 4; 2) unnumbered.
-Removed before sending: image 3.
+Attached images, in order: 1) image 1; 2) image 2.
 ```
 
-The session records the message with the manifest included; Yach does not strip it from the transcript. Numbering and the manifest are verified by source reading only. There is no native QA of desktop image sending in this revision, so do not rely on it for a live run.
+The session records the message with the attachment list included. Earlier messages are unchanged.
 
 ### Placeholders in responses
 

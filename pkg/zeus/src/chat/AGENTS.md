@@ -45,7 +45,7 @@ Owns the retained chat page, persistent conversation tabs, per-session composers
 - **Send now** cancels the active turn, then dispatches only after the old generation shows a terminal stop reason. A cancel call that returns is not evidence of a stop, and a cancel error or timeout is never terminal evidence.
 - **F9 accepted limitation:** inactive composers are not pruned and projection caches are not evicted.
 - **Gap at 84690d0.** `composer.rs` routes Up and Down to `recall_history`, whose reader calls `TranscriptProjection::recall_history`, and `composer/queue.rs` calls `AcknowledgedUserTurn::with_raw_text`. `view_model.rs` defines neither at that revision. Desktop recall is not working there; do not document it as working or document manifest stripping from persisted turns.
-- **Image identity.** Numbers come from Hermes (`next_image_number`, per session, never reused). `composer/attachments.rs` writes the `(image N)` marker only for pasted images. Only Hermes `dispatch_text` composes the manifest; Zeus must not.
+- **Image identity.** Draft numbers start at one in each composer draft. `composer/attachments.rs` inserts `(image N)` only for pasted images. Hermes remaps draft numbers to the final batch's attachment order and writes the manifest; Zeus must not.
 
 ## Mention picker: recipients and references
 

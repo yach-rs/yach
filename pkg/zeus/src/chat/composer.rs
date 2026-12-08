@@ -117,6 +117,7 @@ pub(super) struct Composer {
     /// Images attached to the next message.
     attachments: Vec<ComposerImage>,
     removed_image_numbers: Vec<u64>,
+    draft_image_number: u64,
     _input_subscription: Subscription,
     _search_subscription: Subscription,
     /// Last processed revision of this composer's session.
@@ -256,6 +257,7 @@ impl Composer {
             responses: responses::ResponsesList::default(),
             attachments: Vec::new(),
             removed_image_numbers: Vec::new(),
+            draft_image_number: 0,
             _input_subscription: input_subscription,
             _search_subscription: search_subscription,
             bridge_revision: None,

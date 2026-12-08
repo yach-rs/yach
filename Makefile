@@ -71,6 +71,10 @@ qa-start:
 qa-stop:
 	$(QA) stop
 
+.PHONY: qa-showcase
+qa-showcase:
+	bash scripts/qa-showcase.sh
+
 qa-move:
 	$(QA) move "$(X)" "$(Y)"
 

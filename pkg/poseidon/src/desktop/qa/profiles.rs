@@ -73,15 +73,15 @@ impl Profile {
     ) -> Result<(), YachError> {
         match self {
             Self::Showcase => {
-                let (project, schema_id) = tasks(data_dir, requests).await?;
+                let (project, schema_id) = task_schema(data_dir, requests, &[]).await?;
                 super::showcase::seed(session, data_dir, requests, backend, &project, schema_id).await
             }
-            Self::Onboarded => onboarded(data_dir, requests).await,
+            Self::Onboarded => onboarded(data_dir, requests, &TICKETS).await,
             Self::DashboardStates => dashboard_states(data_dir, requests).await,
-            Self::Everything => everything(data_dir, requests).await,
-            Self::Tasks => tasks(data_dir, requests).await.map(drop),
+            Self::Everything => everything(data_dir, requests, &TICKETS).await,
+            Self::Tasks => tasks(data_dir, requests).await,
             Self::Workshop => {
-                everything(data_dir, requests).await?;
+                everything(data_dir, requests, &TICKETS).await?;
                 crate::workshop::write_qa_workshop(data_dir).await?;
                 Ok(())
             }
@@ -89,8 +89,12 @@ impl Profile {
     }
 }
 
-/// Returns the QA project and the task schema attached to it.
-async fn tasks(data_dir: &Path, requests: &BusRpcContext) -> Result<(ProjectId, TaskSchemaId), YachError> {
+/// Seeds everything, the Workshop and the session task schema; returns the QA project and the schema.
+async fn task_schema(
+    data_dir: &Path,
+    requests: &BusRpcContext,
+    tickets: &[&str],
+) -> Result<(ProjectId, TaskSchemaId), YachError> {
     // Just do it tickets come from the built-in set, which needs a harness.
     crate::workshop::dispatch_set_just_do_it_provider(
         requests,
@@ -99,7 +103,7 @@ async fn tasks(data_dir: &Path, requests: &BusRpcContext) -> Result<(ProjectId, 
         },
     )
     .await?;
-    everything(data_dir, requests).await?;
+    everything(data_dir, requests, tickets).await?;
     crate::workshop::write_qa_workshop(data_dir).await?;
     let root = qa_project_path(data_dir).canonicalize()?;
     let projects = dispatch_list_projects(requests, ListProjectsInput {})
@@ -156,6 +160,11 @@ async fn tasks(data_dir: &Path, requests: &BusRpcContext) -> Result<(ProjectId, 
         },
     )
     .await?;
+    Ok((project_id, schema_id))
+}
+
+async fn tasks(data_dir: &Path, requests: &BusRpcContext) -> Result<(), YachError> {
+    let (project_id, schema_id) = task_schema(data_dir, requests, &TICKETS).await?;
     let guide = TaskEntryId(Uuid::new_v4());
     let decisions = TaskEntryId(Uuid::new_v4());
     let links = TaskEntryId(Uuid::new_v4());
@@ -193,7 +202,7 @@ async fn tasks(data_dir: &Path, requests: &BusRpcContext) -> Result<(ProjectId, 
         requests,
         CreateJustDoItInput {
             chat: None,
-            project_id: project.id.clone(),
+            project_id: project_id.0.clone(),
             title: "PRD 1019: Task Management".to_owned(),
             creation_key: None,
             work_instruction: None,
@@ -279,7 +288,7 @@ async fn tasks(data_dir: &Path, requests: &BusRpcContext) -> Result<(ProjectId, 
         )
         .await?;
     }
-    Ok((project_id, schema_id))
+    Ok(())
 }
 
 fn task_payload(acceptance: &str, files: &[&str], agent: Option<&str>) -> BTreeMap<String, Value> {
@@ -293,8 +302,8 @@ fn task_payload(acceptance: &str, files: &[&str], agent: Option<&str>) -> BTreeM
     payload
 }
 
-async fn everything(data_dir: &Path, requests: &BusRpcContext) -> Result<(), YachError> {
-    onboarded(data_dir, requests).await?;
+async fn everything(data_dir: &Path, requests: &BusRpcContext, tickets: &[&str]) -> Result<(), YachError> {
+    onboarded(data_dir, requests, tickets).await?;
     dispatch_grant_everything(
         requests,
         GrantEverythingInput {
@@ -314,7 +323,7 @@ async fn dashboard_states(data_dir: &Path, requests: &BusRpcContext) -> Result<(
         },
     )
     .await?;
-    onboarded(data_dir, requests).await?;
+    onboarded(data_dir, requests, &TICKETS).await?;
     let root = qa_project_path(data_dir).canonicalize()?;
     let projects = dispatch_list_projects(requests, ListProjectsInput {})
         .await?
@@ -350,7 +359,7 @@ async fn dashboard_states(data_dir: &Path, requests: &BusRpcContext) -> Result<(
     Ok(())
 }
 
-async fn onboarded(data_dir: &Path, requests: &BusRpcContext) -> Result<(), YachError> {
+async fn onboarded(data_dir: &Path, requests: &BusRpcContext, tickets: &[&str]) -> Result<(), YachError> {
     // Just do it tickets come from the built-in set, which needs a harness.
     crate::workshop::dispatch_set_just_do_it_provider(
         requests,
@@ -378,13 +387,13 @@ async fn onboarded(data_dir: &Path, requests: &BusRpcContext) -> Result<(), Yach
     let project = dispatch_create_project(requests, CreateProjectInput { root_path })
         .await?
         .project;
-    for title in TICKETS {
+    for title in tickets {
         dispatch_create_just_do_it(
             requests,
             CreateJustDoItInput {
                 chat: None,
                 project_id: project.id.clone(),
-                title: title.to_owned(),
+                title: (*title).to_owned(),
                 creation_key: None,
                 work_instruction: None,
             },
@@ -396,8 +405,24 @@ async fn onboarded(data_dir: &Path, requests: &BusRpcContext) -> Result<(), Yach
 }
 
 fn qa_project_path(data_dir: &Path) -> PathBuf {
-    data_dir.join("qa-project")
+    data_dir.join("yach")
 }
+
+/// The QA repository's commits, oldest first: (author, message).
+const HISTORY: [(&str, &str); 12] = [
+    ("Yach", "chore: initial import"),
+    ("Ada", "feat(tickets): stage line for every ticket"),
+    ("Yach", "feat(builds): await build results"),
+    ("Ada", "fix(chat): keep tabs across restarts"),
+    ("Ada", "feat(docs): documents as MCP resources"),
+    ("Yach", "feat(vault): document and vault viewer"),
+    ("Ada", "feat(permissions): reusable permission sets"),
+    ("Yach", "feat(tasks): commit per task"),
+    ("Ada", "chore(docs): tidy the release checklist"),
+    ("Yach", "feat(mobile): pair a phone with your machine"),
+    ("Ada", "fix(parser): accept seconds in durations"),
+    ("Ada", "feat(reviews): structured review findings"),
+];
 
 /// Seed a standalone repository without invoking Git or using a real identity.
 fn seed_qa_project(data_dir: &Path) -> Result<PathBuf, YachError> {
@@ -433,7 +458,7 @@ fn seed_qa_project(data_dir: &Path) -> Result<PathBuf, YachError> {
         // The showcase's `test` build fails on its first run and passes after.
         (
             "Makefile",
-            "test:\n\t@if [ -f .tmp/first-run ]; then echo 'test result: ok. 42 passed; 0 failed'; \\\n\telse mkdir -p .tmp && touch .tmp/first-run && \\\n\techo \"FAILED parse_duration: unknown unit 's' in '90s'\" && exit 1; fi\n",
+            "test:\n\t@echo 'running 42 tests'\n\t@if [ -f .tmp/first-run ]; then \\\n\t  echo 'test duration::parses_seconds ... ok'; echo 'test result: ok. 42 passed; 0 failed'; \\\n\telse mkdir -p .tmp && touch .tmp/first-run && \\\n\t  echo 'test duration::parses_seconds ... FAILED' && \\\n\t  echo \"  parse_duration(\\\"90s\\\"): unknown unit 's'\" && \\\n\t  echo 'test result: FAILED. 41 passed; 1 failed' && exit 1; fi\n",
         ),
     ];
     let mut tree = repo
@@ -456,20 +481,25 @@ fn seed_qa_project(data_dir: &Path) -> Result<PathBuf, YachError> {
         .write()
         .map_err(|error| std::io::Error::other(error.to_string()))?
         .detach();
-    let signature = gix::actor::SignatureRef {
-        name: "QA".into(),
-        email: "qa@example.invalid".into(),
-        time: "1700000000 +0000",
-    };
-    repo.commit_as(
-        signature,
-        signature,
-        "HEAD",
-        "Seed QA project",
-        tree_id,
-        std::iter::empty::<gix::ObjectId>(),
-    )
-    .map_err(|error| std::io::Error::other(error.to_string()))?;
+    // A short, realistic history, newest last, so the project's change map has something to show.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let mut parent: Option<gix::ObjectId> = None;
+    for (index, (author, message)) in HISTORY.iter().enumerate() {
+        let hours_ago = (HISTORY.len() - index) as u64 * 3;
+        let time = format!("{} +0000", now.saturating_sub(hours_ago * 3600));
+        let signature = gix::actor::SignatureRef {
+            name: (*author).into(),
+            email: "dev@example.invalid".into(),
+            time: &time,
+        };
+        let id = repo
+            .commit_as(signature, signature, "HEAD", *message, tree_id, parent)
+            .map_err(|error| std::io::Error::other(error.to_string()))?
+            .detach();
+        parent = Some(id);
+    }
     repo.index_from_tree(&tree_id)
         .map_err(|error| std::io::Error::other(error.to_string()))?
         .write(Default::default())

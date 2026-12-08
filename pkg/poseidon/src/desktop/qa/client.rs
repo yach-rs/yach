@@ -19,7 +19,7 @@ use super::protocol::{Reply, Request};
 use hades::utils::error::QaError;
 
 /// Covers seeding, including the showcase profile's scripted agent turns.
-const START_TIMEOUT: Duration = Duration::from_secs(300);
+const START_TIMEOUT: Duration = Duration::from_secs(600);
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(100);
 

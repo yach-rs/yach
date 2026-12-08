@@ -11,9 +11,8 @@
 </head>
 <body class="{% block body_class %}{% endblock %}">
     <a href="#main" class="skip-link">{{ t.skip_to_content }}</a>
+    {% include "helpers/topbar.html" %}
     {% block header %}<div class="sidebar">
-        <a class="sidebar-logo" href="{{ lang_prefix }}/" aria-label="Home">{% include "helpers/logo.html" %}</a>
-        <h1><a href="{{ lang_prefix }}/">{{ site.title }}</a></h1>
         {% include "seite/search.html" %}
         {% if nav %}
         <nav aria-label="Documentation">

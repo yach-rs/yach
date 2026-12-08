@@ -10,13 +10,13 @@ use agent_client_protocol::v1::schema::{
     AgentCapabilities, CancelNotification, ContentBlock, ContentChunk, InitializeRequest, InitializeResponse,
     LoadSessionRequest, LoadSessionResponse, McpCapabilities, McpServer, McpServerHttp, NewSessionRequest,
     NewSessionResponse, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, PromptRequest, PromptResponse,
-    SessionId, SessionNotification, SessionUpdate, StopReason, ToolCall, ToolCallStatus, ToolCallUpdate,
+    SessionCapabilities, SessionId, SessionNotification, SessionSystemPromptCapabilities, SessionUpdate, StopReason, ToolCall, ToolCallStatus, ToolCallUpdate,
     ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::{Agent, Stdio};
 use hades::utils::error::{QaError, YachError};
 use rmcp::ServiceExt;
-use rmcp::model::{CallToolRequestParams, CallToolResult, RawContent};
+use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use serde::Deserialize;
@@ -71,7 +71,6 @@ enum Step {
 #[derive(Default)]
 struct SessionState {
     servers: Vec<McpServerHttp>,
-    history: Vec<SessionUpdate>,
     bindings: BTreeMap<String, String>,
 }
 
@@ -108,7 +107,11 @@ async fn serve(turns: Arc<Vec<Turn>>, sessions: Sessions) -> agent_client_protoc
                     InitializeResponse::new(initialize.protocol_version).agent_capabilities(
                         AgentCapabilities::new()
                             .load_session(true)
-                            .mcp_capabilities(McpCapabilities::new().http(true)),
+                            .mcp_capabilities(McpCapabilities::new().http(true))
+                            // Team sessions deliver their leader's instructions as a system prompt.
+                            .session_capabilities(
+                                SessionCapabilities::new().system_prompt(SessionSystemPromptCapabilities::new()),
+                            ),
                     ),
                 )
             },
@@ -129,16 +132,12 @@ async fn serve(turns: Arc<Vec<Turn>>, sessions: Sessions) -> agent_client_protoc
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |request: LoadSessionRequest, responder, cx| {
-                let history = {
-                    let mut sessions = lock(&load_sessions);
-                    let state = sessions.entry(request.session_id.clone()).or_default();
-                    state.servers = http_servers(request.mcp_servers);
-                    state.history.clone()
-                };
-                for update in history {
-                    cx.send_notification(SessionNotification::new(request.session_id.clone(), update))?;
-                }
+            // Corv keeps its own transcript, so a load only refreshes the session's MCP servers.
+            async move |request: LoadSessionRequest, responder, _cx| {
+                lock(&load_sessions)
+                    .entry(request.session_id)
+                    .or_default()
+                    .servers = http_servers(request.mcp_servers);
                 responder.respond(LoadSessionResponse::new())
             },
             agent_client_protocol::on_receive_request!(),
@@ -147,20 +146,8 @@ async fn serve(turns: Arc<Vec<Turn>>, sessions: Sessions) -> agent_client_protoc
             async move |request: PromptRequest, responder, cx| {
                 let text = prompt_text(&request.prompt);
                 let session = request.session_id.clone();
-                let send = |update: SessionUpdate| {
-                    lock(&prompt_sessions)
-                        .entry(session.clone())
-                        .or_default()
-                        .history
-                        .push(update.clone());
-                    cx.send_notification(SessionNotification::new(session.clone(), update))
-                };
-                // Kept only for session/load replay; the client already shows its own prompt.
-                lock(&prompt_sessions)
-                    .entry(session.clone())
-                    .or_default()
-                    .history
-                    .push(SessionUpdate::UserMessageChunk(chunk(&text)));
+                let send =
+                    |update: SessionUpdate| cx.send_notification(SessionNotification::new(session.clone(), update));
                 match turns.iter().find(|turn| text.contains(&turn.prompt)) {
                     Some(turn) => {
                         for (index, step) in turn.steps.iter().enumerate() {
@@ -210,7 +197,7 @@ async fn play(
         Step::Plan { entries } => send(SessionUpdate::Plan(Plan::new(
             entries
                 .iter()
-                .map(|(content, status)| PlanEntry::new(content.clone(), PlanEntryPriority::Medium, *status))
+                .map(|(content, status)| PlanEntry::new(content.clone(), PlanEntryPriority::Medium, status.clone()))
                 .collect(),
         ))),
         Step::Tool {
@@ -296,22 +283,30 @@ async fn call_tool(
             .await
             .map_err(|error| error.to_string());
         let _ = client.cancel().await;
-        return result.map(result_value);
+        return result.and_then(result_value);
     }
-    Err(format!("no session MCP server offers {tool}"))
+    let names: Vec<&str> = servers.iter().map(|server| server.name.as_str()).collect();
+    Err(format!("no session MCP server offers {tool}; servers: {names:?}"))
 }
 
-fn result_value(result: CallToolResult) -> Value {
+/// The tool's structured or JSON text result; an error result is a failed call.
+fn result_value(result: CallToolResult) -> Result<Value, String> {
+    let failed = result.is_error == Some(true);
+    let value = result_json(result);
+    if failed || value.get("error").is_some() {
+        return Err(pretty(&value));
+    }
+    Ok(value)
+}
+
+fn result_json(result: CallToolResult) -> Value {
     if let Some(structured) = result.structured_content {
         return structured;
     }
     let text: String = result
         .content
         .iter()
-        .filter_map(|block| match &block.raw {
-            RawContent::Text(text) => Some(text.text.as_str()),
-            _ => None,
-        })
+        .filter_map(|block| block.as_text().map(|text| text.text.as_str()))
         .collect();
     serde_json::from_str(&text).unwrap_or(Value::String(text))
 }

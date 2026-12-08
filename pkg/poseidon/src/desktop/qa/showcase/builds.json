@@ -2,18 +2,73 @@
   {
     "prompt": "The test suite is red. Get it green.",
     "steps": [
-      { "type": "thought", "text": "Run the project's test build first and read the real failure before touching anything." },
-      { "type": "message", "text": "Running the project's **test** build to see what's failing." },
-      { "type": "tool", "title": "Run build: test", "kind": "execute", "tool": "runBuild",
-        "arguments": { "buildName": "test" }, "bind": { "first": "/run/runId" } },
-      { "type": "tool", "title": "Wait for the test build", "kind": "execute", "tool": "awaitBuildResult",
-        "arguments": { "runId": "{{first}}" } },
-      { "type": "message", "text": "One failure: `parse_duration` rejects `90s`. The unit table is missing seconds. Adding it and running the build again." },
-      { "type": "tool", "title": "Run build: test", "kind": "execute", "tool": "runBuild",
-        "arguments": { "buildName": "test" }, "bind": { "second": "/run/runId" } },
-      { "type": "tool", "title": "Wait for the test build", "kind": "execute", "tool": "awaitBuildResult",
-        "arguments": { "runId": "{{second}}" } },
-      { "type": "message", "text": "The **test** build passes. Both runs and their logs are on this ticket, so you can check the failure and the fix yourself." }
+      {
+        "type": "message",
+        "text": "I'll start from the real failure: the project's **test** build, not a guess."
+      }
+    ]
+  },
+  {
+    "prompt": "Go ahead and run the tests.",
+    "steps": [
+      {
+        "type": "thought",
+        "text": "Run the project's test build first and read the real failure before touching anything."
+      },
+      {
+        "type": "message",
+        "text": "Running the project's **test** build to see what's failing."
+      },
+      {
+        "type": "tool",
+        "title": "Run build: test",
+        "kind": "execute",
+        "tool": "runBuild",
+        "arguments": {
+          "buildName": "test"
+        },
+        "bind": {
+          "first": "/run/runId"
+        }
+      },
+      {
+        "type": "tool",
+        "title": "Wait for the test build",
+        "kind": "execute",
+        "tool": "awaitBuildResult",
+        "arguments": {
+          "runId": "{{first}}"
+        }
+      },
+      {
+        "type": "message",
+        "text": "One failure: `parse_duration` rejects `90s`. The unit table is missing seconds. Adding it and running the build again."
+      },
+      {
+        "type": "tool",
+        "title": "Run build: test",
+        "kind": "execute",
+        "tool": "runBuild",
+        "arguments": {
+          "buildName": "test"
+        },
+        "bind": {
+          "second": "/run/runId"
+        }
+      },
+      {
+        "type": "tool",
+        "title": "Wait for the test build",
+        "kind": "execute",
+        "tool": "awaitBuildResult",
+        "arguments": {
+          "runId": "{{second}}"
+        }
+      },
+      {
+        "type": "message",
+        "text": "The **test** build passes. Both runs and their logs are on this ticket, so you can check the failure and the fix yourself."
+      }
     ]
   }
 ]

@@ -143,6 +143,7 @@ impl Composer {
         self.restored_failed_text = None;
         self.recall = None;
         self.removed_image_numbers.clear();
+        self.draft_image_number = 0;
         self.input
             .update(cx, |state, cx| state.set_value(String::new(), window, cx));
         self.refresh_queue(cx);
@@ -251,9 +252,14 @@ impl Composer {
                             }
                         }
                     }
-                    QueueOutcome::Failed { text, entry_ids, .. } => {
+                    QueueOutcome::Failed {
+                        text,
+                        entry_ids,
+                        image_count,
+                        ..
+                    } => {
                         self.discard_queue_timing(generation, id, cx);
-                        self.restore_queue_input(Some((text, entry_ids)), cx);
+                        self.restore_queue_input(Some((text, entry_ids, image_count)), cx);
                     }
                     QueueOutcome::Deferred => self.discard_queue_timing(generation, id, cx),
                 }
@@ -271,17 +277,21 @@ impl Composer {
         cx.emit(ComposerEvent::TimingDiscard(self.session_id, generation, id));
     }
 
-    fn restore_queue_input(&mut self, failed: Option<(String, Vec<u64>)>, cx: &mut Context<Self>) {
+    fn restore_queue_input(&mut self, failed: Option<(String, Vec<u64>, u64)>, cx: &mut Context<Self>) {
         let previous = self.restored_failed_text.take();
         self.restored_failed_ids = None;
         let value = self.input.read(cx).value().to_string();
-        let next = match failed {
-            Some((text, ids)) if can_restore_failed_text(&value, previous.as_deref()) => {
+        let (next, image_count) = match failed {
+            Some((text, ids, image_count))
+                if self.attachments.is_empty()
+                    && self.removed_image_numbers.is_empty()
+                    && can_restore_failed_text(&value, previous.as_deref()) =>
+            {
                 self.restored_failed_text = Some(text.clone());
                 self.restored_failed_ids = Some(ids);
-                text
+                (text, image_count)
             }
-            None if previous.as_ref() == Some(&value) => String::new(),
+            None if previous.as_ref() == Some(&value) && self.attachments.is_empty() => (String::new(), 0),
             _ => return,
         };
         let mut window = self.async_window.clone();
@@ -290,6 +300,7 @@ impl Composer {
             let _ = window.update_window_entity(&composer, |composer, window, cx| {
                 if composer.input.read(cx).value() == value {
                     composer.recall = None;
+                    composer.draft_image_number = image_count;
                     composer
                         .input
                         .update(cx, |input, cx| input.set_value(next, window, cx));
@@ -420,6 +431,7 @@ mod tests {
                         text: "failed".into(),
                         count: 2,
                         entry_ids: vec![4, 7],
+                        image_count: 0,
                     },
                 },
                 cx,

@@ -10,22 +10,34 @@ use aves::config::{
     ConfigError, GetConfigSectionInput, SaveConfigSectionInput, dispatch_get_config_section,
     dispatch_save_config_section,
 };
-use corv::{AddProviderInput, AcpProvider, DiscussSettings, dispatch_add_provider};
+use corv::{
+    AcpProvider, AddProviderInput, DiscussSettings, InstallTeamInput, SendUserTurnInput, dispatch_add_provider,
+    dispatch_install_team,
+};
 use serde_json::json;
 
 use hades::app::YachBackend;
 use hades::gate::StageRunBasis;
 use hades::tasks::{StageTaskSetup, TaskSchemaId, attach_stage_tasks};
-use hades::ticket::{
-    ApproveStageInput, ChildSource, CreateJustDoItInput, GetTicketInput, LaunchCurrentStageInput, ProjectId,
-    SetBuildGrantInput, TicketId, dispatch_create_just_do_it, dispatch_get_ticket, dispatch_launch_current_stage,
+use hades::documents::{SaveWorkbookSchemaInput, StageWorkbook, WorkbookEntry, dispatch_save_workbook_schema};
+use hades::gate::GatePolicySelection;
+use hades::project::{
+    EnsureMode, EnsureSonyaScopeSessionInput, SetProjectLogoInput, SonyaScope, dispatch_ensure_sonya_scope_session,
 };
+use hades::ticket::{
+    ApproveStageInput, CapabilitySubject, ChildSource, CreateJustDoItInput, CreateTicketInput, GetTicketInput,
+    InteractiveConfig, LaunchCurrentStageInput, NewChatChoice, NewChatLaunch, ProjectId, SequenceDefinition,
+    SetBuildGrantInput, StageWorkspace, TicketId, dispatch_create_just_do_it, dispatch_create_ticket,
+    dispatch_get_ticket, dispatch_launch_current_stage, interactive_child,
+};
+use hades::user::SetLocalAvatarInput;
 use hades::utils::database::open_local_db;
 use hades::utils::error::{QaError, YachError};
 use hades::workshop::{
     BuildPayload, BuildStep, JUST_DO_IT_SET, LinkWorkInput, ListLinkedStageDefinitionsInput, ROOM_PAYLOAD_VERSION,
-    SaveBuildInput, SetJustDoItProviderInput, dispatch_list_linked_stage_definitions, dispatch_save_build,
-    dispatch_set_just_do_it_provider,
+    ListWorkshopWorkInput, SaveBuildInput, SaveStageSetInput, SetJustDoItProviderInput, SetPayload, StagePayload,
+    StageStep, dispatch_list_linked_stage_definitions, dispatch_list_workshop_work, dispatch_save_build,
+    dispatch_save_stage_set, dispatch_set_just_do_it_provider,
 };
 use aves::utils::database::{DatabaseError, connect_database};
 
@@ -34,63 +46,113 @@ use super::agent::{DONE_DIR_ENV, marker};
 /// Provider name the Showcase agent registers under, in the slot a real harness would use.
 pub(super) const PROVIDER: &str = "showcase";
 const DISCUSS_SECTION: &str = "discuss";
+/// The built-in Team whose leader runs each showcase ticket session.
+const TEAM: &str = "chief-of-staff";
 const BUILD_NAME: &str = "test";
 const TURN_TIMEOUT: Duration = Duration::from_secs(180);
 const TURN_POLL: Duration = Duration::from_millis(250);
 
-/// A ticket the profile creates, the prompt that drives it, and whether it is approved so it lands.
+/// Which phase set a ticket runs, and how many of its stages are approved during seeding.
+#[derive(Clone, Copy)]
+enum Phases {
+    JustDoIt { approve: u32 },
+    Formal { approve: u32 },
+}
+
+/// A ticket the profile creates, the prompt that drives its first turn, and how far it advances.
 struct ShowcaseTicket {
     title: &'static str,
     prompt: &'static str,
+    /// Sent once the first turn ends, when the stage is recorded and the agent may call phase tools.
+    follow_up: Option<&'static str>,
     /// Plans its work as dynamic tasks.
     tasks: bool,
-    land: bool,
+    phases: Phases,
 }
 
-const TICKETS: [ShowcaseTicket; 7] = [
+const fn ticket(title: &'static str, prompt: &'static str, phases: Phases) -> ShowcaseTicket {
     ShowcaseTicket {
-        title: "Make the test suite pass",
-        prompt: "The test suite is red. Get it green.",
+        title,
+        prompt,
+        follow_up: None,
         tasks: false,
-        land: false,
+        phases,
+    }
+}
+
+/// Seeded in this order; the dashboard lists newest first, so landed work ends up at the bottom.
+const TICKETS: [ShowcaseTicket; 10] = [
+    ticket(
+        "1031: Docs as MCP Resources",
+        "Expose the project docs as MCP resources.",
+        Phases::Formal { approve: 4 },
+    ),
+    ticket(
+        "1035: Document and Vault Viewer",
+        "Build one viewer for documents and vaults.",
+        Phases::Formal { approve: 4 },
+    ),
+    ticket(
+        "1036: Permission Sets",
+        "Add reusable permission sets for agents.",
+        Phases::Formal { approve: 4 },
+    ),
+    ticket(
+        "1037: Task Commits",
+        "Commit once per finished task.",
+        Phases::Formal { approve: 2 },
+    ),
+    ShowcaseTicket {
+        title: "1042: Push Status Updates",
+        prompt: "Plan the move from polling to push notifications.",
+        follow_up: Some("Write it up on the ticket."),
+        tasks: false,
+        phases: Phases::Formal { approve: 0 },
     },
+    ticket(
+        "1041: Improve Archives",
+        "Make ticket archives searchable.",
+        Phases::Formal { approve: 1 },
+    ),
+    ticket(
+        "Review how this project works",
+        "What should we change about how this project works?",
+        Phases::JustDoIt { approve: 0 },
+    ),
     ShowcaseTicket {
         title: "Rewrite the README",
         prompt: "Rewrite the README so a new contributor can start in five minutes.",
+        follow_up: Some("Go ahead and plan it out."),
         tasks: true,
-        land: false,
+        phases: Phases::JustDoIt { approve: 0 },
     },
     ShowcaseTicket {
-        title: "Move status updates to push",
-        prompt: "Plan the move from polling to push notifications.",
+        title: "Fix duration parsing",
+        prompt: "The test suite is red. Get it green.",
+        follow_up: Some("Go ahead and run the tests."),
         tasks: false,
-        land: false,
+        phases: Phases::JustDoIt { approve: 0 },
     },
-    ShowcaseTicket {
-        title: "Review how this project works",
-        prompt: "What should we change about how this project works?",
-        tasks: false,
-        land: false,
-    },
-    ShowcaseTicket {
-        title: "Tidy the changelog",
-        prompt: "Tidy the changelog for the next release.",
-        tasks: false,
-        land: true,
-    },
-    ShowcaseTicket {
-        title: "Rename the config loader",
-        prompt: "Rename the config loader to match the module.",
-        tasks: false,
-        land: true,
-    },
-    ShowcaseTicket {
-        title: "Document the release checklist",
-        prompt: "Document the release checklist.",
-        tasks: false,
-        land: true,
-    },
+    ticket(
+        "1044: Improve Onboarding",
+        "Shorten the first five minutes.",
+        Phases::Formal { approve: 1 },
+    ),
 ];
+
+/// The formal phase set's stages, in order: (name, workbook entries written, workbook entries read).
+const FORMAL_STAGES: [(&str, &[&str], &[&str]); 4] = [
+    ("Explore", &["plan", "decision"], &[]),
+    ("Plan", &["plan"], &["decision"]),
+    ("Code+Review", &[], &["plan", "decision"]),
+    ("Land", &[], &["plan"]),
+];
+const FORMAL_SET: &str = "Formal Delivery";
+/// The profile picture shown in the app row.
+const AVATAR: &[u8] = include_bytes!("showcase/avatar.jpg");
+/// The project's logo, the Yach mark.
+const LOGO: &[u8] = include_bytes!("../../../../../docs/design/shipped/brand/yach_dark_tile.png");
+const STAGE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Seeds the showcase after the `tasks` profile has created the project and its task schema.
 pub(super) async fn seed(
@@ -110,31 +172,200 @@ pub(super) async fn seed(
         },
     )
     .await?;
+    let avatar = data_dir.join("avatar.jpg");
+    std::fs::write(&avatar, AVATAR)?;
+    backend
+        .user_sudo_service()
+        .set_local_avatar(SetLocalAvatarInput { path: avatar })
+        .await?;
+    let logo = data_dir.join("logo.png");
+    std::fs::write(&logo, LOGO)?;
+    backend
+        .project_sudo_service()
+        .set_project_logo(SetProjectLogoInput {
+            project_id: project.0.clone(),
+            logo_path: Some(logo),
+        })
+        .await?;
+    // Pins the app conversation, and with it the Workshop researchers, to the Showcase agent.
+    dispatch_ensure_sonya_scope_session(
+        requests,
+        EnsureSonyaScopeSessionInput {
+            scope: SonyaScope::Application,
+            mode: EnsureMode::Reserve,
+            provider: PROVIDER.to_owned(),
+            tooling: Default::default(),
+        },
+    )
+    .await?;
     grant_test_build(requests, backend, project).await?;
+    let formal = formal_entries(requests, project).await?;
     for ticket in &TICKETS {
-        let id = dispatch_create_just_do_it(
-            requests,
-            CreateJustDoItInput {
-                chat: None,
-                project_id: project.0.clone(),
-                title: ticket.title.to_owned(),
-                creation_key: Some(ticket.title.to_owned()),
-                work_instruction: Some(ticket.prompt.to_owned()),
-            },
-        )
-        .await?
-        .ticket
-        .id;
+        let (id, approvals) = match ticket.phases {
+            Phases::JustDoIt { approve } => {
+                let id = dispatch_create_just_do_it(
+                    requests,
+                    CreateJustDoItInput {
+                        chat: Some(NewChatLaunch {
+                            provider: PROVIDER.to_owned(),
+                            choice: NewChatChoice::Team(TEAM.to_owned()),
+                        }),
+                        project_id: project.0.clone(),
+                        title: ticket.title.to_owned(),
+                        creation_key: Some(ticket.title.to_owned()),
+                        work_instruction: Some(ticket.prompt.to_owned()),
+                    },
+                )
+                .await?
+                .ticket
+                .id;
+                (id, approve)
+            }
+            Phases::Formal { approve } => {
+                let id = dispatch_create_ticket(
+                    requests,
+                    CreateTicketInput {
+                        project_id: project.0.clone(),
+                        title: ticket.title.to_owned(),
+                        entries: formal.clone(),
+                        creation_key: Some(ticket.title.to_owned()),
+                        work_instruction: Some(ticket.prompt.to_owned()),
+                    },
+                )
+                .await?
+                .ticket
+                .id;
+                (id, approve)
+            }
+        };
         if ticket.tasks {
             attach_dynamic_tasks(data_dir, project, &id, schema_id).await?;
         }
         dispatch_launch_current_stage(requests, LaunchCurrentStageInput { ticket_id: id.clone() }).await?;
         wait_for_turn(&done, ticket.prompt).await?;
-        if ticket.land {
-            approve(requests, backend, id).await?;
+        if let Some(follow_up) = ticket.follow_up {
+            follow(requests, backend, id.clone(), follow_up).await?;
+            wait_for_turn(&done, follow_up).await?;
+        }
+        for stage in 1..=approvals {
+            wait_for_stage(requests, &id, stage).await?;
+            approve(requests, backend, id.clone()).await?;
         }
     }
     Ok(())
+}
+
+/// Saves the four-phase set with a ticket workbook, links it to the project and returns its ticket entries.
+async fn formal_entries(requests: &BusRpcContext, project: &ProjectId) -> Result<Vec<SequenceDefinition>, YachError> {
+    let workbook = dispatch_save_workbook_schema(
+        requests,
+        SaveWorkbookSchemaInput {
+            id: None,
+            name: "Delivery workbook".to_owned(),
+            entries: [
+                ("plan", "How the change will be made."),
+                ("decision", "A choice and the reasons behind it."),
+            ]
+            .into_iter()
+            .map(|(kind, description)| WorkbookEntry {
+                kind: kind.to_owned(),
+                enabled: true,
+                description: description.to_owned(),
+                repeats: true,
+                marked: false,
+            })
+            .collect(),
+            has_gallery: None,
+        },
+    )
+    .await?
+    .schema
+    .id;
+    let config = InteractiveConfig {
+        provider: PROVIDER.to_owned(),
+        subject: Some(CapabilitySubject::Team(TEAM.to_owned())),
+        tooling: Default::default(),
+        response_id: None,
+        new_chat: None,
+    };
+    let mut stages = Vec::new();
+    for (name, write, read) in FORMAL_STAGES {
+        stages.push(StageStep {
+            name: Some(name.to_owned()),
+            child: interactive_child(name, &config)?,
+            gate: GatePolicySelection::UserOpen,
+            task: StageTaskSetup::Unconfigured,
+            workspace: StageWorkspace::User,
+            workbook: Some(StageWorkbook {
+                schema_id: workbook,
+                write: write.iter().map(|kind| (*kind).to_owned()).collect(),
+                read: read.iter().map(|kind| (*kind).to_owned()).collect(),
+            }),
+            global_workbooks: Vec::new(),
+            review_schema_id: None,
+            merge_back: None,
+            commit_preparation: None,
+        });
+    }
+    let saved = dispatch_save_stage_set(
+        requests,
+        SaveStageSetInput {
+            draft_id: None,
+            work_item_id: None,
+            payload: SetPayload::Stages(StagePayload {
+                payload_version: ROOM_PAYLOAD_VERSION,
+                name: FORMAL_SET.to_owned(),
+                stages,
+                publication: None,
+            }),
+            project_id: Some(project.0.clone()),
+        },
+    )
+    .await?;
+    let set = dispatch_list_linked_stage_definitions(
+        requests,
+        ListLinkedStageDefinitionsInput {
+            project_id: project.0.clone(),
+        },
+    )
+    .await?
+    .sets
+    .into_iter()
+    .find(|set| set.work_item_id == saved.work_item_id.to_string())
+    .ok_or_else(|| QaError::Session("the formal phase set is not linked to the QA project".to_owned()))?;
+    Ok(set
+        .stages
+        .into_iter()
+        .map(|stage| SequenceDefinition::Stage { stage: Box::new(stage) })
+        .chain(set.publication)
+        .collect())
+}
+
+/// Waits until `stage` is the ticket's current stage and its run has started.
+async fn wait_for_stage(requests: &BusRpcContext, ticket_id: &TicketId, stage: u32) -> Result<(), YachError> {
+    let deadline = Instant::now() + STAGE_TIMEOUT;
+    loop {
+        let ticket = dispatch_get_ticket(
+            requests,
+            GetTicketInput {
+                ticket_id: ticket_id.clone(),
+            },
+        )
+        .await?
+        .ticket;
+        let running = ticket.current_stage == stage
+            && ticket
+                .entries
+                .iter()
+                .any(|entry| entry.stage_number == stage && entry.execution_id.is_some());
+        if running {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(QaError::Session(format!("{} did not reach stage {stage}", ticket.title)).into());
+        }
+        tokio::time::sleep(TURN_POLL).await;
+    }
 }
 
 /// Saves the Showcase agent as a configured provider and registers it with Discuss.
@@ -143,7 +374,10 @@ async fn register_provider(session: &str, done: &Path, requests: &BusRpcContext)
     let server = McpServerStdio::new("Showcase", command)
         .args(vec!["qa".to_owned(), "--session".to_owned(), session.to_owned(), "agent".to_owned()])
         .env(vec![EnvVariable::new(DONE_DIR_ENV, done.to_string_lossy().into_owned())]);
-    let provider = AcpProvider::from(McpServer::Stdio(server));
+    // The agent's tool steps need Yach's MCP servers, which Corv passes only to application-MCP providers.
+    let mut spec = serde_json::to_value(AcpProvider::from(McpServer::Stdio(server))).map_err(ConfigError::from)?;
+    spec["application_mcp_enabled"] = json!(true);
+    let provider: AcpProvider = serde_json::from_value(spec).map_err(ConfigError::from)?;
     let current = dispatch_get_config_section(
         requests,
         GetConfigSectionInput {
@@ -170,6 +404,18 @@ async fn register_provider(session: &str, done: &Path, requests: &BusRpcContext)
         },
     )
     .await?;
+    // Sessions are attributed to their agent; a Team gives each ticket session a named agent, as in the app.
+    dispatch_install_team(
+        requests,
+        InstallTeamInput {
+            leader_id: TEAM.to_owned(),
+            provider_name: PROVIDER.to_owned(),
+            member_overrides: Default::default(),
+            theme_color: None,
+            root: None,
+        },
+    )
+    .await?;
     Ok(())
 }
 
@@ -188,7 +434,7 @@ async fn grant_test_build(
                 name: BUILD_NAME.to_owned(),
                 steps: vec![BuildStep {
                     interpreter: "sh".to_owned(),
-                    command: "make test".to_owned(),
+                    command: "make --no-print-directory test".to_owned(),
                     cwd: None,
                     timeout_secs: Some(120),
                 }],
@@ -196,14 +442,26 @@ async fn grant_test_build(
         },
     )
     .await?;
-    backend
-        .workshop_sudo_service()
-        .link_work(LinkWorkInput {
-            work_item_id: saved.work_item_id,
-            project_id: project.0.clone(),
-            revision: saved.revision,
-        })
-        .await?;
+    // A phase grant applies only while its set is linked; the built-in Just do it set starts unlinked.
+    let just_do_it = dispatch_list_workshop_work(requests, ListWorkshopWorkInput { room: None })
+        .await?
+        .items
+        .into_iter()
+        .find(|item| item.id == JUST_DO_IT_SET.to_string())
+        .ok_or_else(|| QaError::Session("the Just do it set was not created".to_owned()))?;
+    let workshop = backend.workshop_sudo_service();
+    for (work_item_id, revision) in [
+        (JUST_DO_IT_SET, just_do_it.current_revision),
+        (saved.work_item_id, saved.revision),
+    ] {
+        workshop
+            .link_work(LinkWorkInput {
+                work_item_id,
+                project_id: project.0.clone(),
+                revision,
+            })
+            .await?;
+    }
     let sets = dispatch_list_linked_stage_definitions(
         requests,
         ListLinkedStageDefinitionsInput {
@@ -260,6 +518,32 @@ async fn wait_for_turn(done: &Path, prompt: &str) -> Result<(), YachError> {
         }
         tokio::time::sleep(TURN_POLL).await;
     }
+    Ok(())
+}
+
+/// Sends `text` as the user's next turn in the ticket's current stage session.
+async fn follow(
+    requests: &BusRpcContext,
+    backend: &YachBackend,
+    ticket_id: TicketId,
+    text: &str,
+) -> Result<(), YachError> {
+    let ticket = dispatch_get_ticket(requests, GetTicketInput { ticket_id }).await?.ticket;
+    let session = ticket
+        .entries
+        .iter()
+        .find(|entry| entry.stage_number == ticket.current_stage)
+        .and_then(|entry| entry.session_id)
+        .ok_or_else(|| QaError::Session(format!("{} has no stage session", ticket.title)))?;
+    backend
+        .discuss_streaming_service()
+        .send_user_turn(SendUserTurnInput {
+            discuss_session_id: session,
+            text: text.to_owned(),
+            images: Vec::new(),
+            resource_links: Vec::new(),
+        })
+        .await?;
     Ok(())
 }
 

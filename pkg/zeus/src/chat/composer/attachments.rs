@@ -32,7 +32,7 @@ mod tests {
     use crate::settings::store::AssistantReadingSettings;
 
     #[gpui::test]
-    fn paste_and_attach_keep_session_numbers_and_removal_leaves_text(cx: &mut TestAppContext) {
+    fn paste_and_attach_keep_draft_numbers_and_removal_leaves_text(cx: &mut TestAppContext) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -76,8 +76,7 @@ mod tests {
                 &composer.attachments[0],
                 ComposerImage::Image { number: 2, .. }
             ));
-            assert_eq!(bridge.next_image_number(session), 3);
-            assert_eq!(bridge.next_image_number(corv::DiscussSessionId::new()), 1);
+            assert_eq!(composer.draft_image_number, 2);
         });
     }
 }
@@ -256,11 +255,12 @@ impl Composer {
         }
     }
 
-    fn number_images(&self, images: &mut [ComposerImage], pasted: bool) -> String {
+    fn number_images(&mut self, images: &mut [ComposerImage], pasted: bool) -> String {
         let mut markers = String::new();
         for image in images {
             if let ComposerImage::Image { number, .. } = image {
-                *number = self.bridge.next_image_number(self.session_id);
+                self.draft_image_number += 1;
+                *number = self.draft_image_number;
                 if pasted {
                     let _ = write!(markers, "(image {number})");
                 }

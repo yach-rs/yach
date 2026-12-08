@@ -635,11 +635,6 @@ impl DiscussBridge {
         self.publish_queue_event(id, QueueEvent::Changed);
     }
 
-    /// Allocate a stable image number for a desktop draft in this session.
-    pub fn next_image_number(&self, id: DiscussSessionId) -> u64 {
-        self.with_turn_queue(id, PendingTurnQueue::next_image_number)
-    }
-
     /// Queue a desktop draft with per-attachment image identities and its failed-batch provenance.
     /// `image_numbers` is parallel to `attachments`; resources and unnumbered images use `None`.
     pub fn enqueue_numbered_draft(

@@ -18,6 +18,7 @@ path = "src/main.rs"
 qa = [
     "zeus/qa",
     "hades/qa",
+    "agent-client-protocol/stdio",
     "dep:anyhow",
     "dep:gix",
     "dep:gpui",

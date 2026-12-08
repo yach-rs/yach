@@ -70,6 +70,7 @@ docs/design/*
 !docs/design/shipped/
 docs/design/shipped/*
 !docs/design/shipped/brand/
+!docs/design/shipped/marketing/
 !docs/engineering
 !docs/product
 !docs/site

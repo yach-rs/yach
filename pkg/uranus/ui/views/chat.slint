@@ -750,19 +750,6 @@ export component ChatView inherits Rectangle {
                             }
                         }
 
-                        if root.model.reconnect-visible: UText {
-                            text: root.model.transcript-status == LoadStatus.unavailable ? MobileLabels.reason-transport-unavailable : MobileLabels.chat-error;
-                            color: MobileTheme.foreground;
-                            font-size: 13px;
-                            wrap: word-wrap;
-                        }
-                        if root.model.submission-waiting && !root.model.reconnect-visible: UText {
-                            text: MobileLabels.chat-waiting-for-receipt;
-                            color: MobileTheme.muted;
-                            font-size: 13px;
-                            wrap: word-wrap;
-                        }
-
                         HorizontalLayout {
                             spacing: 4px;
 
@@ -772,7 +759,18 @@ export component ChatView inherits Rectangle {
                                 enabled: root.model.agent-enabled || root.model.effort-enabled || root.model.model-enabled;
                                 clicked => { root.open-picker(ChatPickerKind.none); }
                             }
-                            Rectangle {
+                            if root.model.reconnect-visible || root.model.submission-waiting: UText {
+                                text: root.model.reconnect-visible
+                                    ? (root.model.transcript-status == LoadStatus.unavailable ? MobileLabels.reason-transport-unavailable : MobileLabels.chat-error)
+                                    : MobileLabels.chat-waiting-for-receipt;
+                                color: root.model.reconnect-visible ? MobileTheme.foreground : MobileTheme.muted;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                                vertical-alignment: center;
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                            }
+                            if !root.model.reconnect-visible && !root.model.submission-waiting: Rectangle {
                                 horizontal-stretch: 1;
                             }
 

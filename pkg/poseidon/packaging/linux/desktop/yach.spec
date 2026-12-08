@@ -1,4 +1,5 @@
 %global debug_package %{nil}
+%global _prefix /usr
 Name: yach
 Version: %{yach_version}
 Release: 1%{?dist}

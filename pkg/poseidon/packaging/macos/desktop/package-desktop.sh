@@ -5,28 +5,43 @@ version=${YACH_PACKAGE_VERSION:?}
 binary=target/release/yach
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
+payload="$stage/image"
 
-load_commands=$(otool -l "$binary")
-if [[ "$load_commands" == *'/nix/store/'* ]]; then
-    echo 'The macOS binary has a Nix store load path' >&2
-    printf '%s\n' "$load_commands" | awk '/^[[:space:]]*cmd / { command = $2 } /\/nix\/store\// { print command ": " $0 }' >&2
-    exit 1
+if [[ ${1:-} == --app-only ]]; then
+    payload=${2:?Application output directory required}
+    binary=${3:?Yach binary required}
+else
+    load_commands=$(otool -l "$binary")
+    if [[ "$load_commands" == *'/nix/store/'* ]]; then
+        echo 'The macOS binary has a Nix store load path' >&2
+        printf '%s\n' "$load_commands" | awk '/^[[:space:]]*cmd / { command = $2 } /\/nix\/store\// { print command ": " $0 }' >&2
+        exit 1
+    fi
 fi
 
-payload="$stage/image"
 app="$payload/Yach.app/Contents"
-mkdir -p dist "$app/MacOS" "$app/Resources" "$stage/Yach.iconset"
+mkdir -p "$app/MacOS" "$app/Resources" "$stage/Yach.iconset"
 install -m 755 "$binary" "$app/MacOS/yach"
-for size in 16 32 128 256 512; do
-    for scale in 1 2; do
-        suffix=
-        if ((scale == 2)); then suffix=@2x; fi
-        pixels=$((size * scale))
-        sips -z "$pixels" "$pixels" pkg/content/logos/yach_dark_tile.png \
-            --out "$stage/Yach.iconset/icon_${size}x${size}${suffix}.png" >/dev/null
+if [[ ${1:-} == --app-only ]]; then
+    icons=()
+    for size in 16 32 48 128 256 512; do
+        icon="$stage/Yach.iconset/icon-$size.png"
+        magick pkg/content/logos/yach_dark_tile.png -resize "${size}x${size}" "PNG32:$icon"
+        icons+=("$icon")
     done
-done
-iconutil -c icns "$stage/Yach.iconset" -o "$app/Resources/Yach.icns"
+    png2icns "$app/Resources/Yach.icns" "${icons[@]}"
+else
+    for size in 16 32 128 256 512; do
+        for scale in 1 2; do
+            suffix=
+            if ((scale == 2)); then suffix=@2x; fi
+            pixels=$((size * scale))
+            sips -z "$pixels" "$pixels" pkg/content/logos/yach_dark_tile.png \
+                --out "$stage/Yach.iconset/icon_${size}x${size}${suffix}.png" >/dev/null
+        done
+    done
+    iconutil -c icns "$stage/Yach.iconset" -o "$app/Resources/Yach.icns"
+fi
 cat > "$app/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -42,7 +57,9 @@ cat > "$app/Info.plist" <<EOF
 </dict>
 </plist>
 EOF
+if [[ ${1:-} == --app-only ]]; then exit 0; fi
 plutil -lint "$app/Info.plist"
+mkdir -p dist
 ln -s /Applications "$payload/Applications"
 dmg="dist/yach-$version-macos-arm64.dmg"
 hdiutil create -volname Yach -fs HFS+ -format UDZO -srcfolder "$payload" "$dmg"

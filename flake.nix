@@ -114,7 +114,7 @@
           '';
         };
 
-        devShells.${if isLinux then "linux-packaging" else null} =
+        devShells.${if system == "x86_64-linux" then "linux-packaging" else null} =
           let
             ubuntu = pkgs.vmTools.debDistros.ubuntu2404x86_64;
 
@@ -173,6 +173,10 @@
                 '';
 
             linuxRust = rustToolchain.override { targets = [ "x86_64-unknown-linux-gnu" ]; };
+            appImageRuntime = pkgs.fetchurl {
+              url = "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64";
+              sha256 = "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d";
+            };
           in
           pkgs.mkShell {
             buildInputs = with pkgs; [
@@ -195,20 +199,27 @@
             CXX_x86_64_unknown_linux_gnu = "${compiler}/bin/yach-linux-cxx";
             AR_x86_64_unknown_linux_gnu = "${llvm}/bin/llvm-ar";
             PKG_CONFIG_x86_64_unknown_linux_gnu = "${compiler}/bin/yach-linux-pkg-config";
+            YACH_APPIMAGE_RUNTIME = appImageRuntime;
+            YACH_APPIMAGE_LIB_DIR = "${sysroot}/usr/lib/x86_64-linux-gnu";
 
             shellHook = ''
               echo "yach linux packaging shell: rust version: $(rustc --version)"
             '';
           };
 
-        devShells.${if pkgs.stdenv.hostPlatform.isDarwin then "macos-packaging" else null} = pkgs.mkShellNoCC {
-          buildInputs = [ rustToolchain pkgs.git ];
+        devShells.${if pkgs.stdenv.hostPlatform.isDarwin then "macos-packaging" else null} =
+          pkgs.mkShellNoCC
+            {
+              buildInputs = [
+                rustToolchain
+                pkgs.git
+              ];
 
-          # Use Apple's SDK and compiler without Nix's linker wrapper and rpaths.
-          CC = "/usr/bin/clang";
-          CXX = "/usr/bin/clang++";
-          CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER = "/usr/bin/clang";
-        };
+              # Use Apple's SDK and compiler without Nix's linker wrapper and rpaths.
+              CC = "/usr/bin/clang";
+              CXX = "/usr/bin/clang++";
+              CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER = "/usr/bin/clang";
+            };
 
         devShells.${if pkgs.stdenv.hostPlatform.isDarwin then "ios" else null} = pkgs.mkShellNoCC {
           buildInputs = [
@@ -260,6 +271,85 @@
               echo
             '';
           };
+
+        packages =
+          pkgs.lib.optionalAttrs
+            (builtins.elem system [
+              "x86_64-linux"
+              "aarch64-darwin"
+            ])
+            {
+              default = self.packages.${system}.yach;
+              yach =
+                (pkgs.makeRustPlatform {
+                  cargo = rustToolchain;
+                  rustc = rustToolchain;
+                }).buildRustPackage
+                  (finalAttrs: {
+                    pname = "yach";
+                    inherit ((fromTOML (builtins.readFile ./Cargo.toml)).workspace.package) version;
+                    src = self.outPath;
+                    doCheck = false;
+
+                    nativeBuildInputs =
+                      with pkgs;
+                      [
+                        pkg-config
+                        cmake
+                      ]
+                      ++ lib.optionals isLinux [ makeWrapper ]
+                      ++ lib.optionals (!isLinux) [
+                        imagemagick
+                        libicns
+                      ];
+                    buildInputs = pkgs.lib.optionals isLinux linuxOnlyDependencies;
+
+                    cargoLock = {
+                      lockFile = ./Cargo.lock;
+                      allowBuiltinFetchGit = true;
+                    };
+                    cargoBuildFlags = [
+                      "--package=poseidon"
+                      "--bin=yach"
+                    ];
+
+                    # Keep Cargo's bundled native dependencies, as in the release builds.
+                    dontCargoUseSystemLibs = true;
+
+                    postInstall =
+                      if isLinux then
+                        ''
+                          install -Dm644 pkg/poseidon/packaging/linux/desktop/me.yach.desktop \
+                            "$out/share/applications/me.yach.desktop"
+
+                          install -Dm644 pkg/content/logos/yach_mark_dark.svg \
+                            "$out/share/icons/hicolor/scalable/apps/me.yach.svg"
+
+                          wrapProgram "$out/bin/yach" \
+                            --prefix LD_LIBRARY_PATH : ${linuxLibraryPah} \
+                            --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]}
+                        ''
+                      else
+                        ''
+                          YACH_PACKAGE_VERSION=${finalAttrs.version} \
+                            bash pkg/poseidon/packaging/macos/desktop/package-desktop.sh \
+                              --app-only "$out/Applications" "$out/bin/yach"
+                          rm "$out/bin/yach"
+                          ln -s ../Applications/Yach.app/Contents/MacOS/yach "$out/bin/yach"
+                        '';
+
+                    meta = {
+                      mainProgram = "yach";
+                      description = "The loop orchestrator for those who craft code";
+                      homepage = "https://yach.fun";
+                      license = pkgs.lib.licenses.asl20;
+                      platforms = [
+                        "x86_64-linux"
+                        "aarch64-darwin"
+                      ];
+                    };
+                  });
+            };
       }
     );
 }

@@ -186,52 +186,11 @@ What we're not trying to do with Yach:
 
 ## Install
 
-### From Source
-
-Build it from source.
-
-**Requirements:** [Rust](https://rustup.rs) to set up the build environment.
-
-**Recommendation**: [Nix](https://nixos.org) with flakes enabled, [direnv](https://direnv.net), and [Make](https://www.gnu.org/software/make/)
-
-```sh
-cd yach
-direnv allow
-make build_desktop
-```
-
-Run it:
-
-```sh
-./target/release/yach --help
-```
-
-Project workspaces are not all under the data folder; their locations follow their own settings.
+See the [installation guide](docs/engineering/guides/install-yach.md) for downloads, package managers, Nix, and source builds.
 
 ### Android package
 
-The Android package is a local development APK.
-
-**Requirements (Linux):** [Nix](https://nixos.org) with flakes enabled, [direnv](https://direnv.net), and [Make](https://www.gnu.org/software/make/). 
-
-The build runs `direnv exec` on `pkg/poseidon/packaging/linux/`, so allow that folder's `.envrc` once:
-
-```sh
-direnv allow pkg/poseidon/packaging/linux/android
-```
-
-Build from the repository root:
-
-```sh
-make build_mobile_android
-```
-
-The build compiles an arm64-v8a release native library and packages it into a debug APK. It does not install the APK on a device or copy it anywhere else. The APK is written to `pkg/poseidon/packaging/linux/android/app/build/outputs/apk/debug/app-debug.apk`. To install by hand, transfer the APK to the phone (adb or however you like), open it on the phone, and allow installing from that source. As one example:
-
-```sh
-direnv exec pkg/poseidon/packaging/linux adb connect <phoneIP>:<phonePORT>
-direnv exec pkg/poseidon/packaging/linux adb install -r pkg/poseidon/packaging/linux/android/app/build/outputs/apk/debug/app-debug.apk
-```
+Build and sideload the debug APK using the [Android instructions](docs/engineering/guides/install-yach.md#android-companion).
 
 ## Status
 

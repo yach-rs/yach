@@ -191,3 +191,64 @@ jobs:
           }
 
       - *upload-packages
+
+  release-assets:
+    name: Attach distribution packages
+    environment: packager
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    needs:
+      - linux-x86_64
+      - macos-arm64
+
+    steps:
+      - name: Download Linux packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: yach-*-linux-x86_64
+          path: dist
+          merge-multiple: true
+
+      - name: Download macOS package
+        uses: actions/download-artifact@v4
+        with:
+          pattern: yach-*-macos-arm64
+          path: dist
+          merge-multiple: true
+
+      # - name: Sign RPM
+      #   shell: bash
+      #   working-directory: dist
+      #   env:
+      #     RPM_SIGNING_KEY: ${{ secrets.RPM_SIGNING_KEY }}
+      #     RPM_SIGNING_FINGERPRINT: ${{ vars.RPM_SIGNING_FINGERPRINT }}
+      #   run: |
+      #     # Use a dedicated, unprotected CI signing subkey in an isolated keyring.
+      #     : "${RPM_SIGNING_KEY:?Set the RPM_SIGNING_KEY secret}"
+      #     [[ "$RPM_SIGNING_FINGERPRINT" =~ ^[[:xdigit:]]{40}$ ]]
+      #     sudo apt-get install --update --yes --no-install-recommends rpm
+      #     export GNUPGHOME
+      #     GNUPGHOME=$(mktemp -d)
+      #     trap 'gpgconf --kill all; rm -rf -- "$GNUPGHOME"' EXIT
+      #     printf '%s\n' "$RPM_SIGNING_KEY" | gpg --batch --import
+      #     unset RPM_SIGNING_KEY
+      #     rpm="yach-${RELEASE_TAG#v}-linux-x86_64.rpm"
+      #     rpmsign --define "_gpg_name $RPM_SIGNING_FINGERPRINT" \
+      #       --define "__gpg $(command -v gpg)" --addsign "$rpm"
+
+      - name: Upload packages and SHA-256 checksums
+        shell: bash
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=${RELEASE_TAG#v}
+          packages=(
+            "yach-$version-linux-x86_64.deb"
+            "yach-$version-linux-x86_64.rpm"
+            "yach-$version-linux-x86_64.AppImage"
+            "yach-$version-macos-arm64.dmg"
+          )
+          sha256sum "${packages[@]}" > SHA256SUMS
+          gh release upload "$RELEASE_TAG" "${packages[@]}" SHA256SUMS --repo "$GITHUB_REPOSITORY"

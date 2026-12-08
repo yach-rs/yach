@@ -1,0 +1,9 @@
+// Cloudflare Workers Builds deploys the seite site as static assets; `seite build` writes .seite-dist.
+{
+  "name": "yach-site",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": ".seite-dist",
+    "not_found_handling": "404-page"
+  }
+}

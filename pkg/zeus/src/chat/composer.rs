@@ -107,6 +107,7 @@ pub(super) struct Composer {
     compact: bool,
     /// Page-owned agent and model controls in the footer.
     leading: Vec<AnyView>,
+    provider_options_loading: bool,
     selected_command: usize,
     command_scroll: ScrollHandle,
     command_search_text: String,
@@ -145,6 +146,13 @@ impl Composer {
     /// Draws page-owned controls beside Commands in the footer.
     pub(super) fn set_leading(&mut self, views: Vec<AnyView>) {
         self.leading = views;
+    }
+
+    pub(super) fn set_provider_options_loading(&mut self, loading: bool, cx: &mut Context<Self>) {
+        if self.provider_options_loading != loading {
+            self.provider_options_loading = loading;
+            cx.notify();
+        }
     }
 
     /// Builds retained per-session input, command and inspector state.
@@ -239,6 +247,7 @@ impl Composer {
             commands_open: false,
             compact: false,
             leading: Vec::new(),
+            provider_options_loading: false,
             selected_command: 0,
             command_scroll: ScrollHandle::new(),
             command_search_text: String::new(),
@@ -685,7 +694,18 @@ impl Render for Composer {
         } else {
             self.input.read(cx).focus_handle(cx)
         };
-        let utilities = div().flex().items_center().children(self.leading.clone());
+        let utilities = div().flex().items_center();
+        let utilities = if self.provider_options_loading {
+            utilities.min_w_0().child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(labels::OPTIONS_LOADING),
+            )
+        } else {
+            utilities.children(self.leading.clone())
+        };
         let command_picker = Popover::new("chat-commands-menu")
             .anchor(Anchor::BottomLeft)
             .open(show_commands)
@@ -731,7 +751,7 @@ impl Render for Composer {
         let footer_actions = self
             .queue
             .footer_actions(!input_text.trim().is_empty() || !self.attachments.is_empty());
-        // Every status line sits in the footer just before Attach, muted, so nothing appears under the agent picker.
+        // Dispatch status sits in the footer just before Attach.
         let muted = cx.theme().muted_foreground;
         let status = |text: &'static str| div().text_size(px(12.0)).text_color(muted).child(text);
         let mut actions = div().flex().items_center().gap_2();

@@ -179,6 +179,7 @@
               linuxRust
               cmake
               desktop-file-utils
+              imagemagick
               dpkg
               flatpak
               git

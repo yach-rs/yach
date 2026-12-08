@@ -8,8 +8,7 @@ a:hover { text-decoration:underline; }
 .skip-link { position:fixed; left:16px; top:-80px; padding:8px 16px; background:var(--surface); z-index:2; }
 .skip-link:focus { top:16px; }
 .sidebar { position:fixed; inset:0 auto 0 0; width:260px; padding:36px 24px; overflow:auto; border-right:1px solid var(--line); background:var(--inset); font-size:13px; }
-.sidebar-logo svg { display:block; width:64px; height:64px; margin:0 auto 16px; }
-.sidebar-logo svg g { fill:#bb9af7; }
+.sidebar-logo img { display:block; width:64px; height:64px; margin:0 auto 16px; }
 label { display:block; margin-bottom:8px; color:var(--soft); }
 input { width:100%; min-height:36px; border:1px solid var(--line); border-radius:2px; padding:7px 10px; color:var(--text); background:var(--canvas); font:inherit; }
 nav { margin-top:28px; }
@@ -53,24 +52,6 @@ h2 { font-size:20px; }
 h3 { font-size:16px; }
 .eyebrow { margin:0; font-size:12px; color:var(--soft); }
 .page-heading > p:last-child { color:var(--soft); }
-.landing main { display:grid; place-items:center; margin:0; padding:48px 24px; max-width:none; min-height:100svh; }
-.bookplate { display:grid; grid-template-columns:380px 480px; max-width:100%; border:1px solid var(--line); }
-.lander-identity { padding:60px 40px; text-align:center; }
-.lander-identity svg { display:block; width:220px; height:220px; max-width:100%; margin:auto; }
-.lander-identity h1 { margin:20px 0 0; font-size:64px; }
-.lander-directory { min-width:0; padding:40px; border-left:1px solid var(--line); background:var(--inset); }
-.lander-directory input { min-height:60px; padding:18px; font-size:20px; }
-.collection-buttons { display:grid; gap:12px; margin:28px 0 0; }
-.collection-buttons a { padding:20px 24px; border:1px solid var(--line); border-radius:2px; background:var(--surface); font-size:26px; }
-.collection-buttons a:hover { border-color:var(--accent); text-decoration:none; }
-@media(max-width:900px) {
-  .bookplate { width:540px; grid-template-columns:1fr; }
-  .lander-identity { padding:28px; }
-  .lander-identity svg { width:140px; height:140px; }
-  .lander-identity h1 { margin-top:12px; font-size:48px; }
-  .lander-directory { padding:24px; border-left:0; border-top:1px solid var(--line); }
-  .collection-buttons a { padding:14px 20px; font-size:22px; }
-}
 article { max-width:75ch; }
 .contents { margin:0 0 28px; max-width:75ch; font-size:14px; }
 .contents summary { cursor:pointer; color:var(--soft); }

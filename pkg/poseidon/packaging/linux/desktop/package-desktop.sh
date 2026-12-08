@@ -59,14 +59,21 @@ package_flatpak() {
     flatpak build-init --arch=x86_64 "$build" "$id" "$sdk" "$runtime" "$branch"
     install -D -m 755 "$binary" "$build/files/bin/yach"
     install -D -m 644 "$desktop" "$build/files/share/applications/$id.desktop"
-    install -D -m 644 "$icon" "$build/files/share/icons/hicolor/scalable/apps/$id.svg"
+    local flatpak_icons="$build/files/share/icons/hicolor/256x256/apps"
+    mkdir -p "$flatpak_icons"
+    magick pkg/content/logos/yach_dark_tile.png -resize 256x256 "PNG32:$flatpak_icons/$id.png"
     sed -i "s/^Icon=.*/Icon=$id/" "$build/files/share/applications/$id.desktop"
     flatpak build-finish --command=yach --share=network --share=ipc \
         --socket=wayland --socket=fallback-x11 --device=dri \
         --own-name='app.yach.Instance.*' --talk-name=org.freedesktop.secrets \
         --talk-name=org.freedesktop.Notifications --talk-name=org.kde.StatusNotifierWatcher \
         "$build"
-    flatpak build-export "$repo" "$build" stable
+    local export_args=()
+    if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+        # Hosted runners block bwrap's loopback setup. Still validate the icon.
+        export_args+=(--disable-sandbox)
+    fi
+    flatpak build-export "${export_args[@]}" "$repo" "$build" stable
     flatpak build-bundle --runtime-repo="$remote" "$repo" "$output.flatpak" "$id" stable
     local inspection="$stage/flatpak-inspection"
     ostree --repo="$inspection" init --mode=archive

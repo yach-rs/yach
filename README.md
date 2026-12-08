@@ -18,7 +18,7 @@
 
 ---
 
-Yach helps those who craft code guide their team to build the right thing… correctly. It's a new class of tool. It's not a model, nor a harness, it's a **loop orchestrator**.
+Yach helps those who craft code guide their team to build the right thing… the right way. It's a new class of tool. It's not a model, nor a harness, it's a **loop orchestrator**.
 
 Keep the harness you already use: Claude Code, Codex, OpenCode, Goose, Pi, or any other harness that supports ACP.
 

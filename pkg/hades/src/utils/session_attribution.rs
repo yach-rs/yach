@@ -37,6 +37,7 @@ pub(crate) struct VerifiedIdentity {
     pub(crate) session_id: DiscussSessionId,
     pub(crate) agent_provider: String,
     pub(crate) agent_name: String,
+    pub(crate) active_agent: Option<String>,
 }
 
 /// Stage association, including a verified session without a filing stage.
@@ -106,6 +107,7 @@ pub(crate) async fn resolve_verified_identity(
         session_id: resolved.discuss_session_id,
         agent_provider: resolved.agent_provider,
         agent_name: resolved.agent_name,
+        active_agent: resolved.active_agent,
     })
 }
 

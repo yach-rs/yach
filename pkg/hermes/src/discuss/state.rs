@@ -592,6 +592,7 @@ impl State {
                 discuss_session_id: id,
                 acp_session_id: acp_session_id.clone(),
                 turn_usage: None,
+                turn_author: None,
                 payload: AcpAgentMessagePayload::Dispatch {
                     session_id: acp_session_id.to_string(),
                     dispatch: AcpDispatchPayload::Notification {
@@ -882,6 +883,7 @@ mod tests {
                 discuss_session_id: id,
                 acp_session_id: "".into(),
                 turn_usage: None,
+                turn_author: None,
                 payload: AcpAgentMessagePayload::StopReason {
                     session_id: String::new(),
                     stop_reason: serde_json::from_value(serde_json::json!("end_turn")).unwrap(),
@@ -1028,6 +1030,7 @@ mod tests {
             discuss_session_id: id,
             acp_session_id: "provider-session".into(),
             turn_usage: None,
+            turn_author: None,
             payload: corv::AcpAgentMessagePayload::Dispatch {
                 session_id: "provider-session".to_owned(),
                 dispatch: corv::AcpDispatchPayload::Notification {

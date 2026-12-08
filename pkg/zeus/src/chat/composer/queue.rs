@@ -368,6 +368,7 @@ mod tests {
             discuss_session_id: session,
             acp_session_id: "provider-session".into(),
             turn_usage: None,
+            turn_author: None,
             payload: AcpAgentMessagePayload::Dispatch {
                 session_id: "provider-session".into(),
                 dispatch: AcpDispatchPayload::Notification {

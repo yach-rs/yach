@@ -4,8 +4,10 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}{{ site.title }}{% endblock %}</title>
+    <link rel="icon" type="image/png" sizes="32x32" href="/brand/yach_favicon.png">
     {% include "seite/head.html" %}
     {% include "helpers/styles.html" %}
+    {% block head %}{% endblock %}
 </head>
 <body class="{% block body_class %}{% endblock %}">
     <a href="#main" class="skip-link">{{ t.skip_to_content }}</a>

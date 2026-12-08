@@ -70,7 +70,10 @@ impl TranscriptView<'_> {
         let assistant = turn.speaker == Speaker::Assistant;
         let message = session_message(turn);
         let name = if assistant {
-            self.assistant_name.to_owned()
+            turn.author.as_deref().map_or_else(
+                || self.assistant_name.to_owned(),
+                |author| labels::agent_label(author, author),
+            )
         } else if let Some((agent, ticket, _)) = message {
             match ticket {
                 Some(ticket) => labels::ticket_message_sender(agent, ticket),

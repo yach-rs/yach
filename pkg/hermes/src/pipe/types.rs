@@ -804,6 +804,7 @@ mod tests {
             discuss_session_id: session,
             acp_session_id: "".into(),
             turn_usage: None,
+            turn_author: None,
             payload: corv::AcpAgentMessagePayload::Dispatch {
                 session_id: String::new(),
                 dispatch: corv::AcpDispatchPayload::Notification {

@@ -206,6 +206,7 @@ pub(crate) struct Turn {
     pub identity: TurnIdentity,
     pub speaker: Speaker,
     pub persisted_role: Option<String>,
+    pub author: Option<String>,
     pub parts: Vec<SharedPart>,
     pub lifecycle: TurnLifecycle,
     pub has_hidden_structured_content: bool,
@@ -1014,6 +1015,7 @@ impl TranscriptProjection {
             },
             speaker: Speaker::User,
             persisted_role: None,
+            author: None,
             parts: Some(acknowledged.text)
                 .filter(|text| !text.is_empty())
                 .map(MessagePart::Markdown)
@@ -1213,9 +1215,13 @@ impl TranscriptProjection {
         let Some(decoded) = decode_event(event) else {
             return;
         };
-        let turn_usage = match event {
-            DiscussStreamEvent::AgentMessage { turn_usage, .. } => turn_usage.as_ref(),
-            _ => None,
+        let (turn_usage, author) = match event {
+            DiscussStreamEvent::AgentMessage {
+                turn_usage,
+                turn_author,
+                ..
+            } => (turn_usage.as_ref(), turn_author.as_deref()),
+            _ => (None, None),
         };
         if let Some(usage) = turn_usage {
             self.usage.record(session, usage);
@@ -1246,7 +1252,7 @@ impl TranscriptProjection {
                     self.has_live = true;
                     return;
                 }
-                self.append_turn_parts(session, generation, offset, speaker, parts);
+                self.append_turn_parts(session, generation, offset, speaker, parts, author);
             }
             DispatchProjection::StopReason(reason) => {
                 let lifecycle = turn_lifecycle_for_stop(&reason);
@@ -1256,6 +1262,9 @@ impl TranscriptProjection {
                     _ => None,
                 });
                 if let Some(turn) = last_assistant {
+                    if turn.author.is_none() {
+                        turn.author = author.map(str::to_owned);
+                    }
                     turn.lifecycle = lifecycle;
                     turn.ended_at_ms = Some(now_ms());
                 } else {
@@ -1267,6 +1276,7 @@ impl TranscriptProjection {
                         },
                         speaker: Speaker::Assistant,
                         persisted_role: None,
+                        author: author.map(str::to_owned),
                         parts: Vec::new(),
                         lifecycle,
                         has_hidden_structured_content: false,
@@ -1338,6 +1348,7 @@ impl TranscriptProjection {
         offset: u64,
         speaker: Speaker,
         parts: Vec<MessagePart>,
+        author: Option<&str>,
     ) {
         // Only the newest turn may continue: once another speaker's turn follows a still-streaming turn (a
         // message sent while background work kept the agent's turn open), new text starts below it.
@@ -1350,6 +1361,9 @@ impl TranscriptProjection {
             .as_ref()
             .is_some_and(|turn| turn.speaker == speaker && turn.lifecycle == TurnLifecycle::Streaming && live(turn));
         if let Some(turn) = turn.filter(|_| continues) {
+            if turn.speaker == Speaker::Assistant && turn.author.is_none() {
+                turn.author = author.map(str::to_owned);
+            }
             for part in parts {
                 append_part(&mut turn.parts, part);
             }
@@ -1372,6 +1386,10 @@ impl TranscriptProjection {
                 },
                 speaker,
                 persisted_role: None,
+                author: (speaker == Speaker::Assistant)
+                    .then_some(author)
+                    .flatten()
+                    .map(str::to_owned),
                 parts: parts.into_iter().map(SharedPart::from).collect(),
                 lifecycle: TurnLifecycle::Streaming,
                 has_hidden_structured_content: false,
@@ -1638,6 +1656,11 @@ fn persisted_turn(record: &DiscussChatTurnRecord) -> PersistedTurn {
         },
         speaker,
         persisted_role: Some(record.role.clone()),
+        author: decoded
+            .as_ref()
+            .and_then(|value| value.get("author"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         parts: parts.into_iter().map(SharedPart::from).collect(),
         lifecycle,
         has_hidden_structured_content: hidden,
@@ -2024,6 +2047,7 @@ mod tests {
             discuss_session_id: session,
             acp_session_id: "provider-session".into(),
             turn_usage: None,
+            turn_author: None,
             payload: AcpAgentMessagePayload::Dispatch {
                 session_id: "provider-session".to_owned(),
                 dispatch,
@@ -2242,6 +2266,30 @@ mod tests {
                 .count(),
             2,
         );
+    }
+
+    #[test]
+    fn saved_transcript_keeps_each_turns_recorded_author() {
+        let session = DiscussSessionId::new();
+        let records = [(1, "Designer"), (2, "Fixer")].map(|(position, author)| DiscussChatTurnRecord {
+            discuss_session_id: session,
+            position,
+            role: "assistant".to_owned(),
+            acp_session_id: None,
+            content_json: serde_json::json!({"text":"reply", "author":author}).to_string(),
+            created_at: 0,
+        });
+        let mut projection = TranscriptProjection::default();
+        projection.apply_persisted(session, decode_persisted(&records));
+        let authors: Vec<_> = projection
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                TranscriptItem::Turn(turn) => turn.author.as_deref(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(authors, ["Designer", "Fixer"]);
     }
 
     #[test]
@@ -2499,6 +2547,7 @@ mod tests {
                 },
                 speaker: Speaker::Assistant,
                 persisted_role: Some("assistant".to_owned()),
+                author: None,
                 parts: vec![MessagePart::Markdown(position.to_string()).into()],
                 lifecycle: TurnLifecycle::Complete,
                 has_hidden_structured_content: false,
@@ -2589,6 +2638,7 @@ mod tests {
             },
             speaker: Speaker::Assistant,
             persisted_role: Some("assistant".to_owned()),
+            author: None,
             parts: vec![
                 MessagePart::Markdown("Answer".to_owned()),
                 MessagePart::Thought("private thought".to_owned()),
@@ -2771,6 +2821,7 @@ mod tests {
             discuss_session_id: session,
             acp_session_id: "provider-session".into(),
             turn_usage: None,
+            turn_author: None,
             payload: serde_json::from_value(
                 serde_json::json!({"kind":"stopReason","sessionId":"provider-session","stopReason":"end_turn"}),
             )
@@ -2897,6 +2948,7 @@ mod tests {
             discuss_session_id: session,
             acp_session_id: "provider-session".into(),
             turn_usage: None,
+            turn_author: None,
             payload: serde_json::from_value(
                 serde_json::json!({"kind":"stopReason","sessionId":"provider-session","stopReason":"cancelled"}),
             )

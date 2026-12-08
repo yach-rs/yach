@@ -1478,6 +1478,7 @@ mod tests {
             identity: turn(DiscussSessionId::new(), 0),
             speaker: Speaker::Assistant,
             persisted_role: None,
+            author: None,
             parts: parts.into_iter().map(Into::into).collect(),
             lifecycle,
             has_hidden_structured_content: false,
@@ -1566,6 +1567,7 @@ mod tests {
             discuss_session_id: session,
             acp_session_id: "provider-session".into(),
             turn_usage: None,
+            turn_author: None,
             payload: AcpAgentMessagePayload::Dispatch {
                 session_id: "provider-session".into(),
                 dispatch: AcpDispatchPayload::Notification {

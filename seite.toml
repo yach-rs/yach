@@ -1,5 +1,5 @@
 [site]
-title = "Yach · Docs"
+title = "Yach"
 description = "The loop orchestrator for those who craft code."
 base_url = "http://localhost:3000"
 language = "en"
@@ -8,7 +8,7 @@ language = "en"
 content_dir = "docs"
 template_dir = "docs/site"
 static_dir = "docs/product/planning"
-public_dir = "docs/product/overview"
+public_dir = "docs/design/shipped"
 data_dir = "docs/site/data"
 output_dir = ".seite-dist"
 fingerprint = true

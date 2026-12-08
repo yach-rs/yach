@@ -23,6 +23,15 @@ generate = true
 background = "#121212"
 foreground = "#f5f5f2"
 accent = "#ff9a3c"
+logo = "docs/design/shipped/brand/yach_mark_dark.svg"
+font = "pkg/content/fonts/Literata-Regular.ttf"
+
+[[collections]]
+name = "pages"
+label = "Pages"
+directory = "pages"
+url_prefix = ""
+default_template = "index.html"
 
 [[collections]]
 name = "overview"

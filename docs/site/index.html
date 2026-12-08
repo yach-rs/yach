@@ -1,10 +1,10 @@
 {% extends "base.html" %}
-{% block title %}{% if page.collection %}{{ page.title }} · Yach Docs{% else %}Yach · The loop orchestrator for those who craft code{% endif %}{% endblock %}
-{% block head %}{% if not page.collection %}{% include "helpers/landing.html" %}{% endif %}{% endblock %}
-{% block body_class %}{% if not page.collection %}landing{% endif %}{% endblock %}
-{% block header %}{% if page.collection %}{{ super() }}{% endif %}{% endblock %}
+{% block title %}{% if page.collection and page.collection != "pages" %}{{ page.title }} · Yach Docs{% else %}Yach · The loop orchestrator for those who craft code{% endif %}{% endblock %}
+{% block head %}{% if not page.collection or page.collection == "pages" %}{% include "helpers/landing.html" %}{% endif %}{% endblock %}
+{% block body_class %}{% if not page.collection or page.collection == "pages" %}landing{% endif %}{% endblock %}
+{% block header %}{% if page.collection and page.collection != "pages" %}{{ super() }}{% endif %}{% endblock %}
 {% block content %}
-{% if page.collection is not defined or not page.collection %}
+{% if page.collection is not defined or not page.collection or page.collection == "pages" %}
 {% set release = "https://github.com/yach-rs/yach/releases/latest" %}
 
 <section class="hero">

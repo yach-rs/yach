@@ -74,6 +74,7 @@ docs/design/shipped/*
 !docs/engineering
 !docs/product
 !docs/site
+!docs/pages
 
 # agent stuff
 .agents/skills/*

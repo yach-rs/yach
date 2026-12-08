@@ -1039,12 +1039,10 @@ mod filing_forwarder_tests {
             if self.reject {
                 return Err(DiscussError::SessionIdentityUnknown);
             }
-            Ok(SessionIdentityResolvedOutput {
-                discuss_session_id: SESSION.parse().unwrap(),
-                agent_provider: "provider".into(),
-                agent_name: "agent".into(),
-                node_execution_id: None,
-            })
+            Ok(SessionIdentityResolvedOutput { active_agent: None, discuss_session_id: SESSION.parse().unwrap(),
+            agent_provider: "provider".into(),
+            agent_name: "agent".into(),
+            node_execution_id: None, })
         }
     }
 

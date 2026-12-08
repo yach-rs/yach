@@ -518,12 +518,10 @@ impl corv::DiscussIdentityService for MyWorkIdentity {
         _: corv::ResolveSessionIdentityInput,
     ) -> Result<corv::SessionIdentityResolvedOutput, DiscussError> {
         let session = self.session.ok_or(DiscussError::SessionIdentityUnknown)?;
-        Ok(corv::SessionIdentityResolvedOutput {
-            discuss_session_id: session,
-            agent_provider: "provider".into(),
-            agent_name: "agent".into(),
-            node_execution_id: None,
-        })
+        Ok(corv::SessionIdentityResolvedOutput { active_agent: None, discuss_session_id: session,
+        agent_provider: "provider".into(),
+        agent_name: "agent".into(),
+        node_execution_id: None, })
     }
 }
 

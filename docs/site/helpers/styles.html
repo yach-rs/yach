@@ -18,7 +18,19 @@
 .btn-primary small { color:#5a3410; }
 .btn-primary:hover { background:#ffad5e; border-color:#ffad5e; }
 .btn-small { padding:9px 16px; font-size:14px; }
-@media(max-width:900px) { .mast-links { margin-left:auto; gap:18px; } .mast .btn { display:none; } }
+.mast { position:relative; }
+.mast-github, .mast-menu { display:none; }
+.mast-menu summary { display:flex; align-items:center; justify-content:center; width:40px; height:40px; color:var(--text); cursor:pointer; list-style:none; }
+.mast-menu summary::-webkit-details-marker { display:none; }
+.mast-menu nav { position:absolute; left:0; right:0; top:100%; z-index:10; display:flex; flex-direction:column; margin:0; padding:8px clamp(20px,5vw,72px) 16px; background:var(--canvas); border-bottom:1px solid var(--line); }
+.mast-menu nav a { padding:12px 0; color:var(--text); text-decoration:none; font-size:17px; border-bottom:1px solid var(--line); }
+.mast-menu nav a:last-child { border-bottom:0; }
+@media(max-width:900px) {
+  .mast { gap:16px; }
+  .mast-links { display:none; }
+  .mast-github { display:block; margin-left:auto; color:var(--soft); text-decoration:none; font-size:15px; }
+  .mast-menu { display:block; }
+}
 * { box-sizing:border-box; }
 body { margin:0; background:var(--canvas); color:var(--text); font:16px/1.65 var(--sans); }
 a { color:var(--accent); text-underline-offset:3px; }

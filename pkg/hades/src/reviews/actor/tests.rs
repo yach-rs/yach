@@ -1736,12 +1736,10 @@ mod forwarder_tests {
             input: ResolveSessionIdentityInput,
         ) -> Result<SessionIdentityResolvedOutput, DiscussError> {
             assert_eq!(input.subject, "verified-subject");
-            Ok(SessionIdentityResolvedOutput {
-                discuss_session_id: SESSION.parse().unwrap(),
-                agent_provider: "provider".into(),
-                agent_name: "agent".into(),
-                node_execution_id: self.flow_node.then(|| NodeExecutionId(Uuid::nil())),
-            })
+            Ok(SessionIdentityResolvedOutput { active_agent: None, discuss_session_id: SESSION.parse().unwrap(),
+            agent_provider: "provider".into(),
+            agent_name: "agent".into(),
+            node_execution_id: self.flow_node.then(|| NodeExecutionId(Uuid::nil())), })
         }
     }
 

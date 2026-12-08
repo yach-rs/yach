@@ -10,7 +10,7 @@ permissions:
 jobs:
   test-rs:
     if: github.event.pull_request.draft == false
-    name: Rust Package Test
+    name: Vet Pull Request
     runs-on: ubuntu-latest
 
     steps:

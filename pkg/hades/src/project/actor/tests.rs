@@ -731,12 +731,10 @@ async fn project_sonya_sender_requires_live_admitted_session_before_any_ticket_r
         ) -> Result<SessionIdentityResolvedOutput, DiscussError> {
             assert_eq!(input.subject, "sender");
             self.calls.fetch_add(1, Ordering::SeqCst);
-            Ok(SessionIdentityResolvedOutput {
-                discuss_session_id: self.session,
-                agent_provider: "provider".into(),
-                agent_name: "agent".into(),
-                node_execution_id: None,
-            })
+            Ok(SessionIdentityResolvedOutput { active_agent: None, discuss_session_id: self.session,
+            agent_provider: "provider".into(),
+            agent_name: "agent".into(),
+            node_execution_id: None, })
         }
     }
     struct Stages;
@@ -860,14 +858,12 @@ impl corv::DiscussIdentityService for MessageIdentity {
         if self.unbound {
             return Err(corv::DiscussError::SessionIdentityUnknown);
         }
-        Ok(corv::SessionIdentityResolvedOutput {
-            discuss_session_id: self.session,
-            agent_provider: "provider".into(),
-            agent_name: "agent".into(),
-            node_execution_id: self
-                .flow_node
-                .then(|| aves::flow::NodeExecutionId(Uuid::nil())),
-        })
+        Ok(corv::SessionIdentityResolvedOutput { active_agent: None, discuss_session_id: self.session,
+        agent_provider: "provider".into(),
+        agent_name: "agent".into(),
+        node_execution_id: self
+            .flow_node
+            .then(|| aves::flow::NodeExecutionId(Uuid::nil())), })
     }
 }
 

@@ -295,12 +295,10 @@ async fn completion_forward_resolves_identity_and_passes_other_requests_through(
             if self.reject {
                 return Err(DiscussError::SessionIdentityUnknown);
             }
-            Ok(SessionIdentityResolvedOutput {
-                discuss_session_id: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
-                agent_provider: "provider".into(),
-                agent_name: "agent".into(),
-                node_execution_id: None,
-            })
+            Ok(SessionIdentityResolvedOutput { active_agent: None, discuss_session_id: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+            agent_provider: "provider".into(),
+            agent_name: "agent".into(),
+            node_execution_id: None, })
         }
     }
     for reject in [false, true] {

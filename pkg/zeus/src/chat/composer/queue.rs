@@ -494,7 +494,7 @@ mod tests {
             composer.set_recall_reader(|_| vec!["failed".into()]);
             composer.recall_history(false, window, cx);
             composer.restored_failed_text = Some("failed".into());
-            composer.restore_queue_input(Some(("failed".into(), vec![1])), cx);
+            composer.restore_queue_input(Some(("failed".into(), vec![1], 0)), cx);
         });
         visual.run_until_parked();
         visual.update_window_entity(&composer, |composer, window, cx| {

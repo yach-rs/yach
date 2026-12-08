@@ -5,5 +5,7 @@
   "assets": {
     "directory": ".seite-dist",
     "not_found_handling": "404-page"
-  }
+  },
+  // Branch builds run `wrangler preview`, which requires this block; empty keeps the top-level settings.
+  "previews": {}
 }

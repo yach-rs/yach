@@ -194,12 +194,10 @@ mod tests {
             if self.reject {
                 return Err(DiscussError::SessionIdentityUnknown);
             }
-            Ok(SessionIdentityResolvedOutput {
-                discuss_session_id: SESSION.parse().unwrap(),
-                agent_provider: "provider".into(),
-                agent_name: "agent".into(),
-                node_execution_id: None,
-            })
+            Ok(SessionIdentityResolvedOutput { active_agent: None, discuss_session_id: SESSION.parse().unwrap(),
+            agent_provider: "provider".into(),
+            agent_name: "agent".into(),
+            node_execution_id: None, })
         }
     }
 
@@ -304,12 +302,10 @@ mod tests {
         ) -> Result<SessionIdentityResolvedOutput, DiscussError> {
             self.0.fetch_add(1, Ordering::SeqCst);
             assert_eq!(input.subject, "verified-subject");
-            Ok(SessionIdentityResolvedOutput {
-                discuss_session_id: SESSION.parse().unwrap(),
-                agent_provider: "provider".into(),
-                agent_name: "agent".into(),
-                node_execution_id: None,
-            })
+            Ok(SessionIdentityResolvedOutput { active_agent: None, discuss_session_id: SESSION.parse().unwrap(),
+            agent_provider: "provider".into(),
+            agent_name: "agent".into(),
+            node_execution_id: None, })
         }
     }
 
@@ -385,12 +381,10 @@ mod tests {
             &self,
             _: ResolveSessionIdentityInput,
         ) -> Result<SessionIdentityResolvedOutput, DiscussError> {
-            Ok(SessionIdentityResolvedOutput {
-                discuss_session_id: SESSION.parse().unwrap(),
-                agent_provider: "provider".into(),
-                agent_name: "agent".into(),
-                node_execution_id: Some(NodeExecutionId(Uuid::nil())),
-            })
+            Ok(SessionIdentityResolvedOutput { active_agent: None, discuss_session_id: SESSION.parse().unwrap(),
+            agent_provider: "provider".into(),
+            agent_name: "agent".into(),
+            node_execution_id: Some(NodeExecutionId(Uuid::nil())), })
         }
     }
 

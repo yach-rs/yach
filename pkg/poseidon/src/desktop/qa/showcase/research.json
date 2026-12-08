@@ -1,0 +1,9 @@
+[
+  {
+    "prompt": "What should we change about how this project works?",
+    "steps": [
+      { "type": "thought", "text": "Look across the finished tickets for repeated cost, ignored steps and retries." },
+      { "type": "message", "text": "I read the finished tickets on this project. Three changes stand out:\n\n1. **Cache the dependency download.** Every build downloads the same dependencies again. A cache mapping saves about four minutes per ticket.\n2. **Drop the docs review step.** You haven't accepted a single finding from it on docs tickets. It costs tokens and changes nothing.\n3. **Route file renames to a cheaper model.** The most expensive model is spending turns renaming files.\n\nApprove, change or dismiss any of them; nothing changes until you do." }
+    ]
+  }
+]

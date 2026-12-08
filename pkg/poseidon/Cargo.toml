@@ -24,6 +24,7 @@ qa = [
     "dep:gpui-kit",
     "dep:gpui_platform",
     "dep:log",
+    "dep:rmcp",
     "dep:serde",
     "dep:serde_json",
     "dep:uuid",
@@ -61,6 +62,7 @@ zeroize = { workspace = true }
 anyhow = { workspace = true, optional = true }
 gix = { workspace = true, optional = true }
 log = { workspace = true, optional = true }
+rmcp = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }

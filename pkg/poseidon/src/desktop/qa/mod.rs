@@ -7,10 +7,12 @@
     reason = "QA tooling text is developer output, not application display text"
 )]
 
+mod agent;
 mod client;
 mod profiles;
 mod protocol;
 mod session;
+mod showcase;
 
 use std::path::PathBuf;
 
@@ -68,6 +70,9 @@ enum QaAction {
         #[arg(long, default_value_t = 0)]
         delay_ms: u64,
     },
+    /// Serve the scripted Showcase agent over ACP stdio (launched by Corv as a provider).
+    #[command(hide = true)]
+    Agent,
     /// Run the session process (spawned by `start`).
     #[command(hide = true)]
     Session {
@@ -82,15 +87,16 @@ enum QaAction {
 
 /// Runs a `yach qa` command.
 pub fn run_qa(command: QaCommand, data_dir: Option<PathBuf>, verbose: bool) -> Result<(), YachError> {
-    let paths = client::SessionPaths::new(&command.session, data_dir)?;
+    let paths = || client::SessionPaths::new(&command.session, data_dir.clone());
     match command.action {
-        QaAction::Start { width, height, profile } => client::start(&paths, width, height, profile, verbose),
-        QaAction::Session { width, height, profile } => session::run(&paths, width, height, profile, verbose),
-        QaAction::Stop => client::stop(&paths),
-        QaAction::Move { x, y } => client::request(&paths, Request::Move { x, y }),
-        QaAction::Click { x, y, button } => client::request(&paths, Request::Click { x, y, button }),
-        QaAction::Key { keys } => client::request(&paths, Request::Key { keys }),
-        QaAction::Type { text } => client::request(&paths, Request::Type { text }),
-        QaAction::Capture { label, delay_ms } => client::capture(&paths, &label, delay_ms),
+        QaAction::Agent => agent::run(),
+        QaAction::Start { width, height, profile } => client::start(&paths()?, width, height, profile, verbose),
+        QaAction::Session { width, height, profile } => session::run(&paths()?, width, height, profile, verbose),
+        QaAction::Stop => client::stop(&paths()?),
+        QaAction::Move { x, y } => client::request(&paths()?, Request::Move { x, y }),
+        QaAction::Click { x, y, button } => client::request(&paths()?, Request::Click { x, y, button }),
+        QaAction::Key { keys } => client::request(&paths()?, Request::Key { keys }),
+        QaAction::Type { text } => client::request(&paths()?, Request::Type { text }),
+        QaAction::Capture { label, delay_ms } => client::capture(&paths()?, &label, delay_ms),
     }
 }

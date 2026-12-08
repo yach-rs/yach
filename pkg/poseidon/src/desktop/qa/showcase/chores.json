@@ -1,0 +1,20 @@
+[
+  {
+    "prompt": "Tidy the changelog for the next release.",
+    "steps": [
+      { "type": "message", "text": "Grouped the unreleased entries under Added, Changed and Fixed, and removed two duplicates." }
+    ]
+  },
+  {
+    "prompt": "Rename the config loader to match the module.",
+    "steps": [
+      { "type": "message", "text": "Renamed `load_cfg` to `load_config` and updated its three callers." }
+    ]
+  },
+  {
+    "prompt": "Document the release checklist.",
+    "steps": [
+      { "type": "message", "text": "Added the release checklist to the docs, with the version bump, tag and publish steps in order." }
+    ]
+  }
+]

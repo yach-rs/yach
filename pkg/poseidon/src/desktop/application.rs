@@ -229,6 +229,12 @@ impl YachApplication {
         self.services.ui_inputs(self.executor.handle().clone())
     }
 
+    /// The backend, whose user-only services seed QA profiles.
+    #[cfg(feature = "qa")]
+    pub(crate) fn backend(&self) -> &YachBackend {
+        &self.services.app
+    }
+
     /// The authenticated bus request context, used to seed QA profiles.
     #[cfg(feature = "qa")]
     pub(crate) fn bus_requests(&self) -> BusRpcContext {

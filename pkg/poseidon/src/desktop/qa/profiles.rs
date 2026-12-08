@@ -14,11 +14,12 @@ use crate::project::{CreateProjectInput, ListProjectsInput, dispatch_create_proj
 use crate::tasks::{
     AddStageTaskInput, ListStageTasksInput, SaveTaskListInput, SaveTaskSchemaInput, SetTaskProgressInput,
     SetTaskSchemaAttachmentsInput, StageTaskSetup, TaskEntryDependency, TaskEntryId, TaskError, TaskField,
-    TaskFieldKind, TaskListEntry, TaskProgress, attach_stage_tasks, dispatch_add_stage_task, dispatch_list_stage_tasks,
+    TaskFieldKind, TaskListEntry, TaskProgress, TaskSchemaId, attach_stage_tasks, dispatch_add_stage_task, dispatch_list_stage_tasks,
     dispatch_save_task_list, dispatch_save_task_schema, dispatch_set_task_progress,
     dispatch_set_task_schema_attachments,
 };
 use crate::ticket::{CreateJustDoItInput, ProjectId, dispatch_create_just_do_it};
+use hades::app::YachBackend;
 use crate::user::{
     GetUserStateInput, GrantEverythingInput, UserState, dispatch_get_user_state, dispatch_grant_everything,
     write_qa_user,
@@ -57,16 +58,28 @@ pub(super) enum Profile {
     Workshop,
     /// Everything, plus a task schema, a task list, and a Just do it ticket whose stage has dynamic tasks, for task QA.
     Tasks,
+    /// Tasks, plus tickets the scripted Showcase agent works through, for the landing-page screenshots.
+    Showcase,
 }
 
 impl Profile {
     /// Seeds the selected profile before the window opens.
-    pub(super) async fn seed(self, data_dir: &Path, requests: &BusRpcContext) -> Result<(), YachError> {
+    pub(super) async fn seed(
+        self,
+        session: &str,
+        data_dir: &Path,
+        requests: &BusRpcContext,
+        backend: &YachBackend,
+    ) -> Result<(), YachError> {
         match self {
+            Self::Showcase => {
+                let (project, schema_id) = tasks(data_dir, requests).await?;
+                super::showcase::seed(session, data_dir, requests, backend, &project, schema_id).await
+            }
             Self::Onboarded => onboarded(data_dir, requests).await,
             Self::DashboardStates => dashboard_states(data_dir, requests).await,
             Self::Everything => everything(data_dir, requests).await,
-            Self::Tasks => tasks(data_dir, requests).await,
+            Self::Tasks => tasks(data_dir, requests).await.map(drop),
             Self::Workshop => {
                 everything(data_dir, requests).await?;
                 crate::workshop::write_qa_workshop(data_dir).await?;
@@ -76,7 +89,8 @@ impl Profile {
     }
 }
 
-async fn tasks(data_dir: &Path, requests: &BusRpcContext) -> Result<(), YachError> {
+/// Returns the QA project and the task schema attached to it.
+async fn tasks(data_dir: &Path, requests: &BusRpcContext) -> Result<(ProjectId, TaskSchemaId), YachError> {
     // Just do it tickets come from the built-in set, which needs a harness.
     crate::workshop::dispatch_set_just_do_it_provider(
         requests,
@@ -265,7 +279,7 @@ async fn tasks(data_dir: &Path, requests: &BusRpcContext) -> Result<(), YachErro
         )
         .await?;
     }
-    Ok(())
+    Ok((project_id, schema_id))
 }
 
 fn task_payload(acceptance: &str, files: &[&str], agent: Option<&str>) -> BTreeMap<String, Value> {
@@ -416,6 +430,11 @@ fn seed_qa_project(data_dir: &Path) -> Result<PathBuf, YachError> {
             "pub fn greeting() -> &'static str {\n    \"Hello from QA\"\n}\n",
         ),
         ("config/project.toml", "[project]\nname = \"QA project\"\n"),
+        // The showcase's `test` build fails on its first run and passes after.
+        (
+            "Makefile",
+            "test:\n\t@if [ -f .tmp/first-run ]; then echo 'test result: ok. 42 passed; 0 failed'; \\\n\telse mkdir -p .tmp && touch .tmp/first-run && \\\n\techo \"FAILED parse_duration: unknown unit 's' in '90s'\" && exit 1; fi\n",
+        ),
     ];
     let mut tree = repo
         .edit_tree(gix::ObjectId::empty_tree(repo.object_hash()))

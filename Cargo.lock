@@ -1704,9 +1704,9 @@ dependencies = [
 
 [[package]]
 name = "aves"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2e1ffa4fac301d872863446b79cd5c392e64c18e0a905cc005056ab181cb789"
+checksum = "08599b00583b55ca662bceeb9d235c98b7451f335483789f146042a82e7f45e4"
 dependencies = [
  "android-native-keyring-store",
  "apple-native-keyring-store",
@@ -1767,9 +1767,9 @@ dependencies = [
 
 [[package]]
 name = "aves-corv"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "64b05c93db71b05e1363b23bbd7fdc024b4160398183d988468f525d060c0406"
+checksum = "9f55584a26f7033f8ff51226f92dd248f38595f0a9fa147fa55d6a40fab91191"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -1799,9 +1799,9 @@ dependencies = [
 
 [[package]]
 name = "aves-kea"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd3b273bbda316fba20783ddf41fbd0229b4ab5c313fb9e54b92ed2e743220f8"
+checksum = "c8d9b7b26a9d7dd7ae25a3b89e06c601cfa17ed0c0b778cd7a309a8a25aa9d20"
 dependencies = [
  "aves",
  "chrono",
@@ -1823,9 +1823,9 @@ dependencies = [
 
 [[package]]
 name = "aves-tyto"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e61d6223ce1a2ff019ece83360505e9557fac8fe70e66925c253c0564f979283"
+checksum = "fbf97ad22cc2209c17859308cffb795e91d82c465501f51f09fd66aa484a40ca"
 dependencies = [
  "async-imap",
  "async-trait",
@@ -1856,8 +1856,8 @@ dependencies = [
 
 [[package]]
 name = "aves-utils"
-version = "0.36.0"
-source = "git+https://github.com/aves-rs/aves?tag=v0.36.0#f67540695b0d05d8888c410674fdaa3cb91fb723"
+version = "0.37.0"
+source = "git+https://github.com/aves-rs/aves?tag=v0.37.0#fc0c33e58d879801166118a7b6061aeb1d949df2"
 dependencies = [
  "aes 0.9.4",
  "async-trait",
@@ -1879,9 +1879,9 @@ dependencies = [
 
 [[package]]
 name = "aves_macros"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "afa00a289e5d0933ac5e17118cde2094b66ff9aa764d867f473112a5b2dc17df"
+checksum = "67379237b7a39e0befdf2c4c099fc28faa2823c90cc4f654140b5fa01f8440fc"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -15065,6 +15065,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "objc2-ui-kit 0.3.2",
+ "rmcp",
  "serde",
  "serde_json",
  "slint",
@@ -16243,6 +16244,8 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "rustls-platform-verifier",
+ "serde",
+ "serde_json",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
@@ -16479,6 +16482,7 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "rand 0.10.4",
+ "reqwest 0.13.5",
  "rmcp-macros",
  "schemars 1.2.3",
  "serde",

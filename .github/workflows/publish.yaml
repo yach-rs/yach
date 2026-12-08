@@ -1,0 +1,195 @@
+name: Publish
+
+on:
+  release:
+    types:
+      - published
+  # pull_request:
+  #   types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TARGET_DIR: target
+
+jobs:
+  linux-x86_64:
+    name: Package Linux (x86-64)
+    environment: desktop-builder
+    runs-on: ubuntu-24.04
+
+    steps:
+      - &checkout
+        name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # TODO: read the tag when we're done testing
+      - &package-version
+        name: Read version
+        shell: bash
+        run: |
+          version=$(awk '/^\[workspace\.package\]/{inside=1;next} /^\[/{inside=0} inside && /^version = /{split($0, fields, "\"");print fields[2];exit}' Cargo.toml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "YACH_PACKAGE_VERSION=$version" >> "$GITHUB_ENV"
+
+      - &install-nix
+        name: Install Nix
+        uses: cachix/install-nix-action@v32
+
+      - name: Install dependencies
+        run: |
+          sudo rm -rf -- /usr/local/lib/android/sdk
+          sudo apt-get install --update --yes --no-install-recommends direnv
+          sudo snap install snapcraft --classic --channel=8.x/stable
+          direnv allow pkg/poseidon/packaging/linux/desktop
+
+      - name: Build
+        run: |
+          make build_linux_production
+
+      - name: Package
+        run: |
+          make package_linux
+
+      - &upload-packages
+        name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: yach-${{ env.YACH_PACKAGE_VERSION }}-${{ github.job }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+
+  android-arm64:
+    name: Package Android (arm64)
+    environment: mobile-builder
+    runs-on: ubuntu-24.04
+
+    steps:
+      - *checkout
+
+      - *package-version
+
+      - *install-nix
+
+      - name: Install dependencies
+        run: |
+          sudo rm -rf -- /usr/local/lib/android/sdk
+          sudo apt-get install --update --yes --no-install-recommends direnv
+          direnv allow pkg/poseidon/packaging/linux/android
+
+      - name: Build & Package
+        run: |
+          make package_android
+
+      - name: Position
+        run: |
+          mkdir -p dist
+          cp pkg/poseidon/packaging/linux/android/app/build/outputs/apk/debug/app-debug.apk \
+            "dist/yach-$YACH_PACKAGE_VERSION-android-arm64.apk"
+
+      - *upload-packages
+
+  macos-arm64:
+    name: Package macOS (Apple Silicon)
+    environment: desktop-builder
+    runs-on: macos-15
+
+    steps:
+      - *checkout
+
+      - *package-version
+
+      - *install-nix
+
+      - name: Install dependencies
+        run: |
+          brew install direnv
+          direnv allow .
+          direnv allow pkg/poseidon/packaging/macos/desktop
+
+      - name: Build
+        run: |
+          direnv exec pkg/poseidon/packaging/macos/desktop make build_desktop DESKTOP_ENV=
+
+      - name: Package
+        run: |
+          make package_macos
+
+      - *upload-packages
+
+  ios-arm64:
+    name: Package iOS (arm64)
+    environment: mobile-builder
+    runs-on: macos-15
+    # Temporarily skip until Aves can use the upstream iOS-compatible netdev.
+    if: ${{ false }}
+
+    steps:
+      - *checkout
+
+      - *package-version
+
+      - *install-nix
+
+      - name: Install dependencies
+        run: |
+          brew install direnv
+          direnv allow pkg/poseidon/packaging/macos/ios
+
+      # TODO: add signing and remove the env var
+      - name: Build & Package
+        run: |
+          make package_ios IOS_ARCHIVE_ONLY=1
+
+      - *upload-packages
+
+  windows-x86_64:
+    name: Package Windows (x86-64)
+    environment: desktop-builder
+    runs-on: windows-2025
+
+    steps:
+      - name: Enable checkout of brand asset symlinks
+        run: git config --global core.symlinks true
+
+      - *checkout
+
+      - *package-version
+
+      - name: Set up Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rustflags: ""
+          cache: false
+
+      - name: Install dependencies
+        run: |
+          choco install make nsis 7zip --yes --no-progress
+
+      - name: Build
+        run: |
+          if ((Get-Item pkg/content/logos/yach_tray.png).LinkType -ne 'SymbolicLink') {
+            throw "Git did not check out the Yach asset symlinks"
+          }
+          make build_desktop DESKTOP_ENV=
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -Type Directory dist
+          $package = "$PWD\dist\yach-$env:YACH_PACKAGE_VERSION-windows-x86_64.exe"
+          $binary = "$PWD\target\release\yach.exe"
+          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          & $nsis /WX "/DOUTPUT=$package" "/DBINARY=$binary" "/DVERSION=$env:YACH_PACKAGE_VERSION" pkg/poseidon/packaging/windows/installer.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $entries = & "$env:ProgramFiles\7-Zip\7z.exe" l -slt $package
+          if ($LASTEXITCODE -ne 0 -or -not ($entries -match '^Path = (?:.*[\\/])?yach\.exe$')) {
+            throw "Could not inspect the Yach installer payload"
+          }
+
+      - *upload-packages

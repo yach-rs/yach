@@ -33,9 +33,9 @@ export struct FileViewerModel {
     reason: Reason,
     empty-message: string,
     empty: bool,
-        markdown: bool,
-        is-image: bool,
-        raster: image,
+    markdown: bool,
+    is-image: bool,
+    raster: image,
     blocks: [FileBlock],
     lines: [FileLine],
     has-grammar: bool,
@@ -81,17 +81,17 @@ export component FileViewer inherits Rectangle {
     callback request-blame();
     callback retry-blame();
     private property <bool> settings-open: false;
-        in property <bool> line-numbers: true;
-        in property <bool> show-blame: false;
-        in property <float> content-width: 100;
-        callback line-numbers-changed(bool);
-        callback show-blame-changed(bool);
-        callback content-width-changed(float);
-        private property <bool> needs-blame: root.show-blame && !root.model.markdown
-            && root.model.has-git-provenance && root.model.status == LoadStatus.populated
-            && root.model.blame-status == LoadStatus.idle;
-        init => { if root.needs-blame { root.request-blame(); } }
-        changed needs-blame => { if root.needs-blame { root.request-blame(); } }
+    in property <bool> line-numbers: true;
+    in property <bool> show-blame: false;
+    in property <float> content-width: 100;
+    callback line-numbers-changed(bool);
+    callback show-blame-changed(bool);
+    callback content-width-changed(float);
+    private property <bool> needs-blame: root.show-blame && !root.model.markdown
+        && root.model.has-git-provenance && root.model.status == LoadStatus.populated
+        && root.model.blame-status == LoadStatus.idle;
+    init => { if root.needs-blame { root.request-blame(); } }
+    changed needs-blame => { if root.needs-blame { root.request-blame(); } }
     background: MobileTheme.canvas;
 
     VerticalLayout {
@@ -148,10 +148,10 @@ export component FileViewer inherits Rectangle {
 
                             USwitch {
                                 accessible-label: MobileLabels.file-line-numbers;
-                                    checked: root.line-numbers;
-                                    changed checked => {
-                                        if self.checked != root.line-numbers { root.line-numbers-changed(self.checked); }
-                                    }
+                                checked: root.line-numbers;
+                                changed checked => {
+                                    if self.checked != root.line-numbers { root.line-numbers-changed(self.checked); }
+                                }
                             }
                         }
                     }
@@ -171,9 +171,9 @@ export component FileViewer inherits Rectangle {
 
                             USwitch {
                                 accessible-label: MobileLabels.file-blame;
-                                    checked: root.show-blame;
-                                    changed checked => {
-                                        if self.checked != root.show-blame { root.show-blame-changed(self.checked); }
+                                checked: root.show-blame;
+                                changed checked => {
+                                    if self.checked != root.show-blame { root.show-blame-changed(self.checked); }
                                 }
                             }
                         }
@@ -211,10 +211,10 @@ export component FileViewer inherits Rectangle {
                             min-value: 5;
                             max-value: 100;
                             step: 5;
-                                value: root.content-width;
-                                changed value => {
-                                    if self.value != root.content-width { root.content-width-changed(self.value); }
-                                }
+                            value: root.content-width;
+                            changed value => {
+                                if self.value != root.content-width { root.content-width-changed(self.value); }
+                            }
                         }
                     }
                 }
@@ -230,27 +230,31 @@ export component FileViewer inherits Rectangle {
             reason: root.model.reason;
         }
         if root.model.status == LoadStatus.error-with-retry: VerticalLayout {
+            vertical-stretch: 0;
+            alignment: start;
+            spacing: 4px;
+
             ErrorLine {
+                vertical-stretch: 0;
                 message: MobileLabels.file-error;
                 retry => { root.retry(); }
             }
-
-            ReasonLine {
-                reason: root.model.reason;
-            }
+        }
+        if root.model.status != LoadStatus.populated: Rectangle {
+            vertical-stretch: 1;
         }
         if root.model.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
         if root.model.status == LoadStatus.populated && root.model.empty: EmptyLine {
             message: root.model.empty-message;
         }
-            if root.model.status == LoadStatus.populated && root.model.is-image: Image {
-                source: root.model.raster;
-                image-fit: contain;
-                min-height: 0px;
-                min-width: 0px;
-                vertical-stretch: 1;
-            }
-            if root.model.status == LoadStatus.populated && !root.model.empty && !root.model.is-image: file-area := VerticalLayout {
+        if root.model.status == LoadStatus.populated && root.model.is-image: Image {
+            source: root.model.raster;
+            image-fit: contain;
+            min-height: 0px;
+            min-width: 0px;
+            vertical-stretch: 1;
+        }
+        if root.model.status == LoadStatus.populated && !root.model.empty && !root.model.is-image: file-area := VerticalLayout {
             vertical-stretch: 1;
             min-width: 0px;
             spacing: 8px;

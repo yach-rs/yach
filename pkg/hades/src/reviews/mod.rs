@@ -15,6 +15,7 @@ mod types;
 mod write_findings;
 mod write_review;
 
+pub use crate::labels::reviews::finalized_message;
 pub use domain::{ReviewDomain, ReviewSudoService};
 pub use messages::{
     CreateReviewAsUserInput, DecideFindingAsUserInput, DeleteReviewSchemaInput, FinalizeReviewAsUserInput,

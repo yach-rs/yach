@@ -1404,10 +1404,17 @@ impl Actor {
         {
             return Err(TicketError::LaunchAmbiguous);
         }
+        Self::marked_workbook_message(context, &ticket).await
+    }
+
+    pub(super) async fn marked_workbook_message(
+        context: &BusRpcContext,
+        ticket: &Ticket,
+    ) -> Result<Option<String>, TicketError> {
         let bundle = dispatch_get_ticket_bundle(
             context,
             GetTicketBundleInput {
-                ticket_id: ticket_id.clone(),
+                ticket_id: ticket.id.clone(),
             },
         )
         .await
@@ -1419,7 +1426,7 @@ impl Actor {
         let text = dispatch_read_ticket_document_versions(
             context,
             ReadTicketDocumentVersionsInput {
-                ticket_id,
+                ticket_id: ticket.id.clone(),
                 document_id: document.document_id,
                 version: document.current_version,
                 compare_with: None,
@@ -1429,11 +1436,16 @@ impl Actor {
         .map_err(Self::documents_read_error)?
         .version
         .content;
-        let project = dispatch_get_project(context, GetProjectInput { project_id })
-            .await
-            .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
-            .project;
-        Ok(Self::render_workbook_message(&text, &ticket, &project))
+        let project = dispatch_get_project(
+            context,
+            GetProjectInput {
+                project_id: ticket.project_id.0.clone(),
+            },
+        )
+        .await
+        .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+        .project;
+        Ok(Self::render_workbook_message(&text, ticket, &project))
     }
 
     fn documents_read_error(error: crate::documents::DocumentsError) -> TicketError {

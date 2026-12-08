@@ -301,9 +301,8 @@ impl PipeHost {
                                 (rows, queue.accepted_submissions())
                             });
                             let recipients = self.store.messageable_recipients(*session);
-                            if signals
-                                .get(session)
-                                .is_some_and(|(events, rows, held, accepted): &(Vec<_>, Vec<_>, Vec<_>, Vec<_>)| {
+                            if signals.get(session).is_some_and(
+                                |(events, rows, held, accepted): &(Vec<_>, Vec<_>, Vec<_>, Vec<_>)| {
                                     rows == &queue
                                         && held == &recipients
                                         && accepted == &accepted_submissions
@@ -312,11 +311,19 @@ impl PipeHost {
                                             .iter()
                                             .zip(&pending)
                                             .all(|(left, right)| Arc::ptr_eq(left, right))
-                                })
-                            {
+                                },
+                            ) {
                                 continue;
                             }
-                            signals.insert(*session, (pending.clone(), queue.clone(), recipients.clone(), accepted_submissions.clone()));
+                            signals.insert(
+                                *session,
+                                (
+                                    pending.clone(),
+                                    queue.clone(),
+                                    recipients.clone(),
+                                    accepted_submissions.clone(),
+                                ),
+                            );
                             let pending = pending.into_iter().map(|event| (*event).clone()).collect();
                             if sender
                                 .send(FeedUpdate::Signals {

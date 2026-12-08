@@ -1,4 +1,11 @@
 //! Yach's executable: the entry point and the desktop and mobile launches.
+#![cfg_attr(
+    target_os = "ios",
+    expect(
+        unused_crate_dependencies,
+        reason = "The iOS executable carries only the mobile entry; the desktop launch uses the package's other dependencies."
+    )
+)]
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod desktop;

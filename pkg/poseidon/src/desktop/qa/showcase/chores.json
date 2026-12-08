@@ -1,0 +1,39 @@
+[
+  {
+    "prompt": "Expose the project docs as MCP resources.",
+    "steps": [
+      { "type": "thought", "text": "Find where docs are indexed and which MCP server should list them." },
+      { "type": "message", "text": "The docs index already has stable paths, so each document becomes one `docs://` resource on the project's MCP server. I'll write the plan next." }
+    ]
+  },
+  {
+    "prompt": "Build one viewer for documents and vaults.",
+    "steps": [
+      { "type": "message", "text": "Documents open in three places today, each with its own renderer. One shared viewer replaces all three; Markdown renders as in chat, everything else as highlighted source." }
+    ]
+  },
+  {
+    "prompt": "Add reusable permission sets for agents.",
+    "steps": [
+      { "type": "message", "text": "Permission sets become named, reusable rules you attach to an agent or a team. Nothing is applied until you assign one." }
+    ]
+  },
+  {
+    "prompt": "Commit once per finished task.",
+    "steps": [
+      { "type": "message", "text": "Each task that reaches Completed gets its own commit with the task title as the subject, so review follows the plan." }
+    ]
+  },
+  {
+    "prompt": "Make ticket archives searchable.",
+    "steps": [
+      { "type": "message", "text": "Archived tickets keep their title, stages and landed commits. I'll index those three, not the transcripts." }
+    ]
+  },
+  {
+    "prompt": "Shorten the first five minutes.",
+    "steps": [
+      { "type": "message", "text": "Onboarding asks four questions before you see a project. Two of them can wait until they matter." }
+    ]
+  }
+]

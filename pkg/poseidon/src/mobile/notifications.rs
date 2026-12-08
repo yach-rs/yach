@@ -1,4 +1,9 @@
-//! Android notifications over the selected host's existing pipe.
+//! Notifications over the selected host's existing pipe.
+
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "ios")]
+mod ios;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -8,16 +13,16 @@ use hades::gate::{GateBroadcast, GateEvaluation};
 use hades::ticket::{EntryStatus, FinishedStage, LaunchFailure, Ticket, TicketBroadcast, TicketId, TicketState};
 use hades::utils::events::YachBroadcast;
 use hermes::{ConnectionPhase, DecisionId, HostSelection, NotificationSignal, PipeClient};
-use jni::{
-    EnvUnowned, JValue, jni_sig, jni_str,
-    objects::{JClass, JString},
-    sys::{JNI_FALSE, JNI_TRUE, jboolean},
-};
 use tokio::sync::broadcast::error::RecvError;
 use uranus::{ComponentHandle, Interaction, MobileApp, NotificationControls};
 
+#[cfg(target_os = "android")]
+use self::android as delivery;
+use self::delivery::{cancel, clear};
+#[cfg(target_os = "ios")]
+use self::ios as delivery;
 use super::labels;
-use super::platform::{Context, with_activity};
+use super::platform::Context;
 
 type OpenView = (slint::Weak<MobileApp>, Interaction);
 static OPEN_VIEW: Mutex<Option<OpenView>> = Mutex::new(None);
@@ -26,70 +31,32 @@ pub(super) fn bind_open(app: &MobileApp, interaction: Interaction) {
     if let Ok(mut open) = OPEN_VIEW.lock() {
         *open = Some((app.as_weak(), interaction));
     }
+    #[cfg(target_os = "ios")]
+    delivery::bind();
 }
 
-#[unsafe(no_mangle)]
-extern "system" fn Java_me_yach_mobile_YachActivity_openNotification<'local>(
-    mut env: EnvUnowned<'local>,
-    _: JClass<'local>,
-    host: JString<'local>,
-    target: JString<'local>,
-) -> jboolean {
-    env.with_env(|env| -> jni::errors::Result<jboolean> {
-        let host = host.try_to_string(env)?;
-        let target = target.try_to_string(env)?;
-        let Some((view, interaction)) = OPEN_VIEW.lock().ok().and_then(|view| view.clone()) else {
-            return Ok(JNI_FALSE);
-        };
-        let snapshot = interaction.state().snapshot();
-        if snapshot.connection != ConnectionPhase::ConnectedProof
-            || !snapshot
-                .selected_host
-                .is_some_and(|selected| selected.id.to_string() == host)
-        {
-            return Ok(JNI_FALSE);
-        }
-        Ok(flag(
-            view.upgrade_in_event_loop(move |app| interaction.open_host_notification(&app, &host, &target))
-                .is_ok(),
-        ))
-    })
-    .resolve::<jni::errors::LogErrorAndDefault>()
-}
-
-fn flag(value: bool) -> jboolean {
-    if value { JNI_TRUE } else { JNI_FALSE }
+/// Opens a tapped notification's target when its host is the connected one.
+fn open(host: String, target: String) -> bool {
+    let Some((view, interaction)) = OPEN_VIEW.lock().ok().and_then(|view| view.clone()) else {
+        return false;
+    };
+    let snapshot = interaction.state().snapshot();
+    if snapshot.connection != ConnectionPhase::ConnectedProof
+        || !snapshot
+            .selected_host
+            .is_some_and(|selected| selected.id.to_string() == host)
+    {
+        return false;
+    }
+    view.upgrade_in_event_loop(move |app| interaction.open_host_notification(&app, &host, &target))
+        .is_ok()
 }
 
 pub(super) fn controls(context: Context) -> NotificationControls {
     let reader = context.clone();
     NotificationControls {
-        read: Rc::new(move |key, fallback| {
-            with_activity(&reader, |env, activity| {
-                let key = JString::from_str(env, key)?;
-                env.call_method(
-                    activity,
-                    jni_str!("notificationPreference"),
-                    jni_sig!("(Ljava/lang/String;Z)Z"),
-                    &[JValue::Object(key.as_ref()), JValue::Bool(flag(fallback))],
-                )?
-                .z()
-            })
-            .unwrap_or(fallback)
-        }),
-        write: Rc::new(move |key, value| {
-            with_activity(&context, |env, activity| {
-                let key = JString::from_str(env, key)?;
-                env.call_method(
-                    activity,
-                    jni_str!("setNotificationPreference"),
-                    jni_sig!("(Ljava/lang/String;Z)Z"),
-                    &[JValue::Object(key.as_ref()), JValue::Bool(flag(value))],
-                )?
-                .z()
-            })
-            .unwrap_or(false)
-        }),
+        read: Rc::new(move |key, fallback| delivery::preference(&reader, key, fallback)),
+        write: Rc::new(move |key, value| delivery::set_preference(&context, key, value)),
     }
 }
 
@@ -98,32 +65,7 @@ struct Route(&'static str, bool, &'static str);
 
 impl Route {
     fn post(self, context: &Context, host: &str, target: &str, tag: &str) {
-        let result = with_activity(context, |env, activity| {
-            let event = JString::from_str(env, self.0)?;
-            let host = JString::from_str(env, host)?;
-            let target = JString::from_str(env, target)?;
-            let tag = JString::from_str(env, tag)?;
-            let title = JString::from_str(env, self.2)?;
-            env.call_method(
-                activity,
-                jni_str!("postHostNotification"),
-                jni_sig!(
-                    "(Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"
-                ),
-                &[
-                    JValue::Object(event.as_ref()),
-                    JValue::Bool(flag(self.1)),
-                    JValue::Object(host.as_ref()),
-                    JValue::Object(target.as_ref()),
-                    JValue::Object(tag.as_ref()),
-                    JValue::Object(title.as_ref()),
-                ],
-            )?;
-            Ok(())
-        });
-        if let Err(error) = result {
-            tracing::warn!(%error, "Could not post Android notification");
-        }
+        delivery::post(context, self.0, self.1, host, target, tag, self.2);
     }
 }
 
@@ -166,27 +108,6 @@ fn signal(context: &Context, host: &str, signal: NotificationSignal) {
         ),
     }
 }
-
-fn cancel(context: &Context, tag: &str) {
-    let _ = with_activity(context, |env, activity| {
-        let tag = JString::from_str(env, tag)?;
-        env.call_method(
-            activity,
-            jni_str!("cancelHostNotification"),
-            jni_sig!("(Ljava/lang/String;)V"),
-            &[JValue::Object(tag.as_ref())],
-        )?;
-        Ok(())
-    });
-}
-
-fn clear(context: &Context) {
-    let _ = with_activity(context, |env, activity| {
-        env.call_method(activity, jni_str!("clearHostNotifications"), jni_sig!("()V"), &[])?;
-        Ok(())
-    });
-}
-
 #[derive(Default)]
 struct Tickets {
     marks: HashMap<TicketId, TicketMark>,
@@ -315,10 +236,7 @@ pub(super) async fn run(context: Context, state: HostSelection, client: PipeClie
         if let (None, Some(_), Some(store)) = (&broadcasts, &active, client.store()) {
             broadcasts = Some(store.subscribe_broadcasts());
             client.follow_notifications().await;
-            let _ = with_activity(&context, |env, activity| {
-                env.call_method(activity, jni_str!("openPendingNotification"), jni_sig!("()V"), &[])?;
-                Ok(())
-            });
+            delivery::open_pending(&context);
         }
         if !primed && let Some(Ok(held)) = client.store().and_then(|store| store.tickets()) {
             for ticket in held {

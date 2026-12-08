@@ -22,6 +22,7 @@ use crate::project::{
 };
 use crate::utils::database::open_local_db;
 
+use super::actor::Actor;
 use super::compose::single_node;
 use super::queries::{self, MergeBackPreparation};
 use super::storage_error::TicketStorageError;
@@ -490,6 +491,13 @@ async fn direct_merge_eligible(
         .clone()
         .ok_or(TicketError::LaunchAmbiguous)?;
     let phase = ["yach/", ticket.id.0.as_str(), "/", &record.stage_number.to_string()].concat();
+    let message = match Actor::marked_workbook_message(context, ticket).await {
+        Ok(message) => message,
+        Err(_) => {
+            tracing::warn!(ticket_id = %ticket.id.0, "Could not resolve workbook message for direct merge");
+            None
+        }
+    };
     let result = project
         .apply_direct_merge(ApplyDirectMergeInput {
             project_id: ticket.project_id.0.clone(),
@@ -504,6 +512,7 @@ async fn direct_merge_eligible(
                 .phase_ref_oid
                 .clone()
                 .ok_or(TicketError::LaunchAmbiguous)?,
+            message,
         })
         .await
         .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?;

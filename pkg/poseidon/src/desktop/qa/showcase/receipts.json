@@ -1,0 +1,48 @@
+[
+  {
+    "prompt": "Plan the move from polling to push notifications.",
+    "steps": [
+      {
+        "type": "message",
+        "text": "I'll write the plan and the decision behind it where reviewers will find them."
+      }
+    ]
+  },
+  {
+    "prompt": "Write it up on the ticket.",
+    "steps": [
+      {
+        "type": "thought",
+        "text": "Write the plan and the decision down where the next agent and the reviewer will find them."
+      },
+      {
+        "type": "tool",
+        "title": "File the plan",
+        "kind": "edit",
+        "tool": "fileTicketDocument",
+        "arguments": {
+          "kind": "plan",
+          "title": "Push notifications plan",
+          "contentType": "Markdown",
+          "content": "## Goal\n\nReplace the 30-second status poll with pushed updates.\n\n## Steps\n\n1. Publish a change event from the status owner.\n2. Subscribe the dashboard to it.\n3. Remove the poll timer.\n\n## Out of scope\n\nMobile delivery."
+        }
+      },
+      {
+        "type": "tool",
+        "title": "File the decision",
+        "kind": "edit",
+        "tool": "fileTicketDocument",
+        "arguments": {
+          "kind": "decision",
+          "title": "Why events, not a shorter poll",
+          "contentType": "Markdown",
+          "content": "## Decision\n\nPush change events from the owner.\n\n## Why\n\nA shorter poll still wastes work when nothing changed and still lags when something did.\n\n## Rejected\n\n- A 5-second poll\n- Client-side diffing"
+        }
+      },
+      {
+        "type": "message",
+        "text": "The plan and the decision behind it are filed on this ticket. Anyone asking *why events?* later can read the answer here."
+      }
+    ]
+  }
+]

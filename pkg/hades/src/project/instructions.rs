@@ -53,7 +53,11 @@ pub fn read_provider_image_bytes(root: &Path, path: &Path, limit: u64) -> Result
     let invalid = || RepositoryTextError::Project(ProjectError::InvalidContextPath);
     let io = |error: io::Error| RepositoryTextError::Project(error.into());
     let relative = path.strip_prefix(root).map_err(|_| invalid())?;
-    if !root.is_absolute() || !relative.components().all(|part| matches!(part, Component::Normal(_))) {
+    if !root.is_absolute()
+        || !relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
         return Err(invalid());
     }
     let mut dir = Dir::open_ambient_dir(root, ambient_authority()).map_err(io)?;
@@ -62,12 +66,16 @@ pub fn read_provider_image_bytes(root: &Path, path: &Path, limit: u64) -> Result
     }
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No).nonblock(true);
-    let file = dir.open_with(relative.file_name().ok_or_else(invalid)?, &options).map_err(io)?;
+    let file = dir
+        .open_with(relative.file_name().ok_or_else(invalid)?, &options)
+        .map_err(io)?;
     if !file.metadata().map_err(io)?.is_file() {
         return Err(invalid());
     }
     let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1)).read_to_end(&mut bytes).map_err(io)?;
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(io)?;
     if bytes.len() as u64 > limit {
         return Err(RepositoryTextError::Oversized);
     }
@@ -408,7 +416,10 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use super::{ProjectError, RepositoryTextError, index_workspace_files, labels, list_workspace_files, read_provider_image_bytes};
+    use super::{
+        ProjectError, RepositoryTextError, index_workspace_files, labels, list_workspace_files,
+        read_provider_image_bytes,
+    };
 
     #[test]
     fn provider_image_read_is_bounded_to_its_directory_and_size_limit() {
@@ -422,7 +433,10 @@ mod tests {
         fs::write(&outside, header).unwrap();
 
         assert_eq!(read_provider_image_bytes(&root, &inside, 8).unwrap(), header);
-        assert!(matches!(read_provider_image_bytes(&root, &inside, 7), Err(RepositoryTextError::Oversized)));
+        assert!(matches!(
+            read_provider_image_bytes(&root, &inside, 7),
+            Err(RepositoryTextError::Oversized)
+        ));
         assert!(read_provider_image_bytes(&root, &outside, 8).is_err());
         #[cfg(unix)]
         {

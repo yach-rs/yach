@@ -115,6 +115,7 @@ pub(super) async fn run_merge_back(
                 phase,
                 destination_tip: pinned_destination_tip,
                 phase_tip: pinned_phase_tip,
+                message,
                 ..
             } => {
                 let parent = direct_parent
@@ -157,6 +158,7 @@ pub(super) async fn run_merge_back(
                         &phase,
                         &pinned_destination_tip,
                         &pinned_phase_tip,
+                        message.as_deref(),
                     )?;
                     Ok(match applied {
                         merge_back::DirectMergeApplied::Merged(tip, fast_forward) => {

@@ -590,7 +590,7 @@ impl ReviewsRail {
             view = view.child(rail_empty(labels::NO_FINDINGS_YET, cx));
         }
         let mut findings = div().flex().flex_col().pl_6();
-        for item in &detail.findings {
+        for (index, item) in detail.findings.iter().enumerate() {
             let finding = &item.finding;
             let id = finding.id;
             let word = if finding.verified_by.is_empty() {
@@ -600,7 +600,10 @@ impl ReviewsRail {
             };
             findings = findings.child(
                 reviews::mark_finding(
-                    RailRow::new(id.0.to_string(), finding.title.clone()),
+                    RailRow::new(
+                        id.0.to_string(),
+                        labels::finding_preview(item.finding_number.unwrap_or(index + 1), &finding.title),
+                    ),
                     finding.effective,
                     cx,
                 )
@@ -702,10 +705,12 @@ impl ReviewsRail {
                 cx,
             ));
         }
-        for (index, (name, value)) in reviews::finding_fields(&item.finding, item.schema.as_ref())
+        let title = compact_markdown("finding-title", item.finding.title.clone());
+        let fields = reviews::finding_fields(&item.finding, item.schema.as_ref())
             .into_iter()
             .enumerate()
-        {
+            .map(|(index, (name, value))| (name, self.finding_value(item, name, index, value)));
+        for (name, value) in std::iter::once((labels::FINDING, title)).chain(fields) {
             view = view.child(
                 div()
                     .flex()
@@ -719,7 +724,7 @@ impl ReviewsRail {
                             .font_semibold()
                             .child(name.to_owned()),
                     )
-                    .child(self.finding_value(item, name, index, value)),
+                    .child(value),
             );
         }
         if !item.finding.tasks.is_empty() {
@@ -931,9 +936,15 @@ impl RailDetail for ReviewsRail {
     fn detail_title(&self) -> Option<SharedString> {
         let detail = self.detail.as_ref().filter(|_| self.selected.is_some());
         if let Some(id) = self.finding
-            && let Some(item) = detail.and_then(|detail| detail.findings.iter().find(|item| item.finding.id == id))
+            && let Some((index, item)) = detail.and_then(|detail| {
+                detail
+                    .findings
+                    .iter()
+                    .enumerate()
+                    .find(|(_, item)| item.finding.id == id)
+            })
         {
-            return Some(item.finding.title.clone().into());
+            return Some(labels::finding_heading(item.finding_number.unwrap_or(index + 1)).into());
         }
         self.selected?;
         Some(

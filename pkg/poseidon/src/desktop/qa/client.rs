@@ -18,7 +18,8 @@ use super::profiles::Profile;
 use super::protocol::{Reply, Request};
 use hades::utils::error::QaError;
 
-const START_TIMEOUT: Duration = Duration::from_secs(60);
+/// Covers seeding, including the showcase profile's scripted agent turns.
+const START_TIMEOUT: Duration = Duration::from_secs(600);
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(100);
 
@@ -53,6 +54,11 @@ impl SessionPaths {
             config,
             root,
         })
+    }
+
+    /// The session directory name.
+    pub(super) fn name(&self) -> &str {
+        &self.name
     }
 }
 

@@ -94,7 +94,11 @@ pub fn restore_mobile_preferences(app: &MobileApp, saved: MobilePreferences) {
         .get_palettes()
         .iter()
         .position(|palette| palette.name.as_str() == saved.palette.as_str());
-    theme.set_palette_index(palette.and_then(|index| i32::try_from(index).ok()).unwrap_or_default());
+    theme.set_palette_index(
+        palette
+            .and_then(|index| i32::try_from(index).ok())
+            .unwrap_or_default(),
+    );
     theme.set_typography(saved.typography);
     theme.invoke_apply();
     app.set_file_line_numbers(saved.line_numbers);
@@ -121,7 +125,10 @@ fn viewing_preferences(app: &MobileApp, preferences: &Preferences) -> MobilePref
         tool_calls: preferences.tool_calls.into(),
         subagents: preferences.subagents.into(),
         thinking: preferences.thinking.into(),
-        palette: app.global::<crate::MobileTheme>().get_palette_name().to_string(),
+        palette: app
+            .global::<crate::MobileTheme>()
+            .get_palette_name()
+            .to_string(),
         typography: preferences.reading.typography,
         text_scale: preferences.reading.text_scale,
         line_height: preferences.reading.line_height,
@@ -377,12 +384,10 @@ impl Interaction {
         }
         let weak = app.as_weak();
         app.on_me_display_changed(move |field, value| {
-            prefer_viewing(&weak, |preferences| {
-                match field {
-                    MeDisplayField::ToolCalls => preferences.tool_calls = value,
-                    MeDisplayField::Subagents => preferences.subagents = value,
-                    MeDisplayField::Thinking => preferences.thinking = value,
-                }
+            prefer_viewing(&weak, |preferences| match field {
+                MeDisplayField::ToolCalls => preferences.tool_calls = value,
+                MeDisplayField::Subagents => preferences.subagents = value,
+                MeDisplayField::Thinking => preferences.thinking = value,
             });
         });
         let weak = app.as_weak();
@@ -390,7 +395,9 @@ impl Interaction {
             prefer_viewing(&weak, |preferences| preferences.reading.typography = value);
         });
         let weak = app.as_weak();
-        app.on_me_text_size_changed(move |value| prefer_viewing(&weak, |preferences| preferences.reading.text_scale = value));
+        app.on_me_text_size_changed(move |value| {
+            prefer_viewing(&weak, |preferences| preferences.reading.text_scale = value)
+        });
         let weak = app.as_weak();
         app.on_me_line_height_changed(move |value| {
             prefer_viewing(&weak, |preferences| preferences.reading.line_height = value)

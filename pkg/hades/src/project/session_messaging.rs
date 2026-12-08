@@ -155,7 +155,12 @@ impl SessionMessaging {
             Ok(StageOutcome::Absent(_)) => return refused(SessionMessageRefusal::SenderUnresolved),
             Err(_) => return refused(SessionMessageRefusal::ResolverFailed),
         };
-        let labeled = labels::session_message_text(&identity.agent_name, &sender.source, &text);
+        let display_agent = identity
+            .active_agent
+            .as_deref()
+            .filter(|label| !label.contains(char::is_control) && !label.contains(" · ") && !label.contains(']'));
+        let labeled =
+            labels::session_message_text(display_agent.unwrap_or(&identity.agent_name), &sender.source, &text);
         match destination {
             SessionMessageDestination::ProjectSonya => {
                 if sender.ticket.is_none() {

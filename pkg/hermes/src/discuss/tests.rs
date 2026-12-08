@@ -185,18 +185,22 @@ async fn recipient_stream_watch_does_not_tick_for_content_chunks() {
         async move { bridge.start_discuss_bridge(stream_rx, broadcast_rx).await }
     });
     for _ in 0..64 {
-        stream_tx.send(DiscussStreamEvent::AgentMessage {
-            discuss_session_id: id,
-            acp_session_id: "provider-session".into(),
-            turn_usage: None,
-            payload: corv::AcpAgentMessagePayload::Dispatch {
-                session_id: "provider-session".into(),
-                dispatch: corv::AcpDispatchPayload::Notification {
-                    method: "session/update".into(),
-                    params: json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "x"}}}),
+        stream_tx
+            .send(DiscussStreamEvent::AgentMessage {
+                discuss_session_id: id,
+                acp_session_id: "provider-session".into(),
+                turn_usage: None,
+                turn_author: None,
+                payload: corv::AcpAgentMessagePayload::Dispatch {
+                    session_id: "provider-session".into(),
+                    dispatch: corv::AcpDispatchPayload::Notification {
+                        method: "session/update".into(),
+                        params: json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "x"}}}),
+                    },
                 },
-            },
-        }).await.unwrap();
+            })
+            .await
+            .unwrap();
     }
     loop {
         if bridge
@@ -1268,8 +1272,15 @@ fn accepted_submission_remains_known_after_its_queue_row_is_gone() {
     assert!(bridge.delete_queued_turn(session, 1));
     assert!(bridge.enqueue_submission(session, Some(id), "once".to_owned(), Vec::new(), None));
 
-    assert_eq!(bridge.read_turn_queue(session, |queue| queue.accepted_submissions()), vec![id]);
-    assert!(bridge.read_turn_queue(session, |queue| queue.pending_rows()).is_empty());
+    assert_eq!(
+        bridge.read_turn_queue(session, |queue| queue.accepted_submissions()),
+        vec![id]
+    );
+    assert!(
+        bridge
+            .read_turn_queue(session, |queue| queue.pending_rows())
+            .is_empty()
+    );
 }
 
 #[tokio::test]

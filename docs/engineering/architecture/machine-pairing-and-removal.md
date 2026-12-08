@@ -55,7 +55,7 @@ Desktop `PeerProof` drives the celebration in that panel, which appears only if 
 
 ### Sequence
 
-1. The host shows the QR. The phone scans it. Android uses Google Code Scanner; iOS reports the scanner as unavailable (`bridges/ios.rs`). Only decoded text enters Yach.
+1. The host shows the QR. The phone scans it. Android uses Google Code Scanner; iOS uses VisionKit through the Swift bridge (`bridges/ios.rs`). Only decoded text enters Yach.
 2. The phone requires root to be neither plaintext nor locked, enables peer connectivity, and runs first contact. It shows **Confirm host** with the host key. **Cancel** is available on this screen.
 3. The user taps **Confirm**. The phone checks root again, confirms the host as `SameUser`, and writes `paired-host.json`, which pins the host.
 4. The phone stages adoption. Until the host user confirms the phone on the desktop, the phone shows **Waiting for host confirmation** and retries adoption.
@@ -77,7 +77,7 @@ Two independent retry loops exist. The **adoption retry** belongs to the pairing
 
 | Condition | Source behavior |
 |---|---|
-| iOS scanner | Always "The scanner is unavailable on this device." |
+| Scanner unsupported, or camera access denied | "The scanner is unavailable on this device." |
 | Invalid invitation | "This invitation is invalid or expired. Please scan another." |
 | Root plaintext or locked | "Pairing could not be completed: this phone's identity is locked or unprotected." |
 | Adoption error (adoption retry) | Pinned state retries automatically up to 24 times, 5 s apart, then the pairing failure with the step name. Retry starts a new cycle. |

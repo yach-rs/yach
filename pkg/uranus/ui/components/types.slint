@@ -102,11 +102,15 @@ export struct ChatPageRow {
             detail: string,
             mark: StateMark,
             depth: int,
+            has-children: bool,
+            expanded: bool,
         }
 
 
 export struct PageDetail {
             review: bool,
+            review-editable: bool,
+            review-finalize-label: string,
             id: string,
             title: string,
             status: LoadStatus,

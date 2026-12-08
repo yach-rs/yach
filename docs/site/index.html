@@ -1,18 +1,174 @@
 {% extends "base.html" %}
-{% block title %}{{ site.title }}{% endblock %}
+{% block title %}{% if page.collection %}{{ page.title }} · Yach Docs{% else %}Yach · The loop orchestrator for those who craft code{% endif %}{% endblock %}
+{% block head %}{% if not page.collection %}{% include "helpers/landing.html" %}{% endif %}{% endblock %}
 {% block body_class %}{% if not page.collection %}landing{% endif %}{% endblock %}
 {% block header %}{% if page.collection %}{{ super() }}{% endif %}{% endblock %}
 {% block content %}
 {% if page.collection is not defined or not page.collection %}
-<div class="bookplate">
-  <header class="lander-identity">{% include "helpers/logo.html" %}<h1>Yach</h1></header>
-  <section class="lander-directory" aria-label="Documentation">
-  {% include "seite/search.html" %}
-<nav class="collection-buttons" aria-label="Collections">
-  {% for collection in collections %}<a href="{{ lang_prefix }}/{{ collection.name }}/">{{ collection.label }}</a>{% endfor %}
-</nav>
-  </section>
-</div>
+{% set release = "https://github.com/yach-rs/yach/releases/latest" %}
+{% set shot = "/product" %}
+
+<section class="hero">
+  <h1>Build the right thing.<br><em>The right way.</em></h1>
+  <p class="lede">Yach is the loop orchestrator for those who craft code. Keep Claude Code, Codex, OpenCode or any ACP harness. Yach runs the loop around it: what gets worked on, by which agent, in what order, and who signs off.</p>
+  <div class="downloads" data-downloads>
+    <a class="btn btn-primary" data-os="mac" href="{{ release }}">Download for macOS<small>Apple Silicon · .dmg</small></a>
+    <a class="btn" data-os="win" href="{{ release }}">Download for Windows<small>x86-64 · .exe</small></a>
+    <a class="btn" data-os="linux" href="{{ release }}">Download for Linux<small>.deb · .rpm · Flatpak · Snap</small></a>
+  </div>
+  <p class="fine">Runs on your machine. Your code stays there.</p>
+  <figure class="shot shot-hero">
+    <img src="/marketing/hero.png" width="2000" height="1188" alt="A Yach project: its tickets, each with its stages drawn as one line of flows and gates">
+  </figure>
+</section>
+
+<section class="problem">
+  <h2>Agents write the code. You still run the process.</h2>
+  <div class="problem-body">
+    <p>Coding agents are fast, but nothing manages the work around them. Every session starts from zero, so you re-explain your standards, paste failures from one session into another, and review big diffs to find out whether the agent built the right thing.</p>
+    <p>The process lives in your head: what to work on, which agent does it, in what order, and what "done" means. <strong>You became the project manager for the robots.</strong></p>
+  </div>
+</section>
+
+<section class="stack" aria-labelledby="stack-title">
+  <h2 id="stack-title">Not a model. Not a harness.<br>A loop orchestrator.</h2>
+  <div class="nest" role="group" aria-label="Yach contains your harness, which contains the model">
+    <div class="layer layer-yach">
+      <div class="layer-head"><b>Yach</b><span>One ticket → many sessions</span><p>Decides what happens next, who does it, and when it's good enough to ship.</p></div>
+      <div class="layer layer-harness">
+        <div class="layer-head"><b>Your harness</b><span>One session → many calls</span><p>Reads and edits your code, runs tools, keeps memory.</p></div>
+        <div class="layer layer-model">
+          <div class="layer-head"><b>Your model</b><span>One call → one answer</span><p>Intelligence, logic, talent.</p></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="features" id="why">
+  <article class="feature">
+    <div class="feature-copy">
+      <h2>Describe it once. Yach runs it forever.</h2>
+      <p>Agents have too much entropy to be good at process, so stop asking them to follow it. Set up your phases, agents, instructions and checks once. Every ticket follows them, and every improvement reaches every future ticket.</p>
+      <p class="kicker-line">Your process is an asset, not a prompt. Assets compound.</p>
+    </div>
+    <figure class="shot"><img loading="lazy" src="/marketing/describe.png" width="2000" height="1250" alt="The Workshop's phase editor, defining the steps every ticket moves through"></figure>
+  </article>
+
+  <article class="feature">
+    <div class="feature-copy">
+      <h2>Stop being the glue.</h2>
+      <p>Copy the error from terminal A. Paste it into B. Wait. Check the build. Repeat until you question your life choices. Yach chains the steps, runs the builds the way you defined them, and routes failures back to the right agent.</p>
+      <p class="kicker-line">No more spinners you can't read, no more stray files in <code>/tmp</code>.</p>
+    </div>
+    <figure class="shot"><img loading="lazy" src="/marketing/builds.png" width="2000" height="931" alt="A conversation beside a live build run, its output streaming in the side panel"></figure>
+  </article>
+
+  <article class="feature">
+    <div class="feature-copy">
+      <h2>Big jobs, without the 2am diff.</h2>
+      <p>Break complex work into ordered tasks. Loop builds until they pass. Chain reviews and rework. Gates decide when work moves on: when your reviewers vote yes, when you approve, or when you overrule them.</p>
+      <p class="kicker-line">The speed of delegation, with judgment codified.</p>
+    </div>
+    <figure class="shot"><img loading="lazy" src="/marketing/tasks.png" width="2000" height="931" alt="A ticket's task list beside the agent conversation working through it"></figure>
+  </article>
+
+  <article class="feature">
+    <div class="feature-copy">
+      <h2>It keeps the receipts.</h2>
+      <p>"Why did you build it like that?" From any ticket, open the full record and see, down to the turn, why an agent did what it did. Bad plan? Did you approve it? Every session, decision and result stays linked, not buried in a commit with 74 unrelated changes.</p>
+    </div>
+    <figure class="shot"><img loading="lazy" src="/marketing/receipts.png" width="2000" height="931" alt="A ticket's context: the documents and decisions its agents worked from"></figure>
+  </article>
+
+  <article class="feature">
+    <div class="feature-copy">
+      <h2>Your process gets better on its own.</h2>
+      <p>The Workshop is your lab for skills, agents and phases. Its research agents read your finished tickets and come back with evidence:</p>
+      <ul class="quotes">
+        <li>"Every build re-downloads the same dependencies. Cache them and save four minutes a ticket."</li>
+        <li>"You've never accepted a docs review finding. Drop the step."</li>
+        <li>"Your most expensive model is renaming files. Route that to a cheaper one."</li>
+      </ul>
+      <p>Approve it, change it or dismiss it. Nothing changes without you.</p>
+    </div>
+    <figure class="shot"><img loading="lazy" src="/marketing/research.png" width="950" height="1100" alt="The Workshop with a research agent conversation open"></figure>
+  </article>
+</section>
+
+<section class="pillars" aria-label="Principles">
+  <div><h3>Keep your harness</h3><p>Yach finds the coding agents you already have and connects them. Your skills, agents and commands work the same whichever one runs.</p></div>
+  <div><h3>Never wanders your disk</h3><p>Yach and every agent it runs touch only Yach's own folders and the projects you hand over. Nothing else, ever.</p></div>
+  <div><h3>Peer to peer, no cloud</h3><p>Pair your phone or send heavy builds to a droplet over encrypted peer-to-peer links. No server you don't own.</p></div>
+  <div><h3>Control without ceremony</h3><p>Steer whenever you want. Approve only where you choose to. "Should work" and "checked and works" never look the same.</p></div>
+</section>
+
+<section class="start" id="tour">
+  <div class="start-copy">
+    <h2>Your first five minutes.</h2>
+    <ol class="steps">
+      <li><span><b>Launch Yach</b> and pick the coding harness you already use.</span></li>
+      <li><span><b>Tell Sonya,</b> your built-in chief of staff, where your project lives.</span></li>
+      <li><span><b>Open the Just do it ticket</b> she made and say hello.</span></li>
+      <li><span><b>Press Approve</b> and find the work in your repository.</span></li>
+    </ol>
+    <p>That's the whole loop in miniature. Everything else is that loop, grown to fit how you work.</p>
+  </div>
+  <figure class="shot"><img loading="lazy" src="{{ shot }}/onboarding/choose-provider.png" width="3840" height="2160" alt="Yach's first screen, listing the coding harnesses it found on this machine"></figure>
+</section>
+
+<blockquote class="founder">
+  <p>"Coding agents help me push lots of code. They don't help me go faster, because so often they build the wrong thing, or the right thing the wrong way. Yach operates at a different level: more structure within and around your loops, for better results."</p>
+  <footer><a href="/engineering/guides/founders-note">Read the founder's note</a></footer>
+</blockquote>
+
+<section class="cta" id="download">
+  {% include "helpers/logo.html" %}
+  <h2>Stop babysitting. Start building.</h2>
+  <div class="downloads" data-downloads>
+    <a class="btn btn-primary" data-os="mac" href="{{ release }}">Download for macOS<small>Apple Silicon · .dmg</small></a>
+    <a class="btn" data-os="win" href="{{ release }}">Download for Windows<small>x86-64 · .exe</small></a>
+    <a class="btn" data-os="linux" href="{{ release }}">Download for Linux<small>.deb · .rpm · Flatpak · Snap</small></a>
+  </div>
+  <p class="fine">Early-stage software, used every day to build itself. <a href="{{ release }}">All release files</a></p>
+</section>
+
+<footer class="site-foot">
+  <span>Yach · The loop orchestrator for those who craft code</span>
+  <nav aria-label="Documentation">
+    <a href="/#tour">Tour</a>
+    <a href="/engineering/">Docs</a>
+    <a href="/overview/">Product</a>
+    <a href="/planning/">Roadmap</a>
+    <a href="https://github.com/yach-rs/yach">GitHub</a>
+  </nav>
+</footer>
+
+<dialog id="lightbox" aria-label="Screenshot"><img alt=""></dialog>
+<script>
+(() => {
+  const box = document.getElementById('lightbox');
+  const big = box.querySelector('img');
+  document.querySelectorAll('.shot img').forEach(img => {
+    img.tabIndex = 0;
+    img.setAttribute('role', 'button');
+    const open = () => { big.src = img.currentSrc || img.src; big.alt = img.alt; box.showModal(); };
+    img.addEventListener('click', open);
+    img.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
+  });
+  box.addEventListener('click', () => box.close());
+})();
+(() => {
+  const ua = navigator.userAgent;
+  const os = /Mac/.test(ua) ? 'mac' : /Win/.test(ua) ? 'win' : /Linux|X11/.test(ua) ? 'linux' : null;
+  if (!os) return;
+  document.querySelectorAll('[data-downloads]').forEach(group => {
+    const mine = group.querySelector(`[data-os="${os}"]`);
+    group.querySelectorAll('.btn').forEach(btn => btn.classList.toggle('btn-primary', btn === mine));
+    group.prepend(mine);
+  });
+})();
+</script>
 {% else %}
 <h1>{{ page.title }}</h1>
 <ul>

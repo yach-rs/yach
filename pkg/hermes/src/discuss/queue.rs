@@ -41,6 +41,7 @@ pub enum QueueOutcome {
         text: String,
         count: usize,
         entry_ids: Vec<u64>,
+        image_count: u64,
     },
     Deferred,
 }
@@ -102,8 +103,6 @@ pub(super) struct Send {
     boundary: Boundary,
     text: String,
     attachments: Vec<QueuedAttachment>,
-    image_numbers: Vec<Option<u64>>,
-    removed_numbers: Vec<u64>,
     count: usize,
 }
 
@@ -119,7 +118,6 @@ pub enum QueuedAttachment {
 pub struct PendingTurnQueue {
     entries: VecDeque<Entry>,
     next_id: u64,
-    next_image_number: u64,
     claimed: Vec<u64>,
     dispatching: bool,
     failed: bool,
@@ -137,6 +135,54 @@ struct Entry {
     attachments: Vec<QueuedAttachment>,
     image_numbers: Vec<Option<u64>>,
     removed_numbers: Vec<u64>,
+}
+
+impl Entry {
+    fn numbered_text(&self, ordinal: &mut u64) -> String {
+        let mapping: Vec<_> = self
+            .attachments
+            .iter()
+            .zip(&self.image_numbers)
+            .filter_map(|(attachment, number)| {
+                let position = image_ordinal(attachment, ordinal)?;
+                number.map(|number| (number, position))
+            })
+            .collect();
+        let mut text = String::with_capacity(self.text.len());
+        let mut copied = 0;
+        for (start, prefix) in self.text.match_indices("(image ") {
+            let suffix = &self.text[start + prefix.len()..];
+            let digits = suffix.bytes().take_while(u8::is_ascii_digit).count();
+            if !suffix[digits..].starts_with(')') {
+                continue;
+            }
+            let Ok(number) = suffix[..digits].parse::<u64>() else {
+                continue;
+            };
+            let replacement = mapping.iter().find(|(draft, _)| *draft == number);
+            if replacement.is_none() && !self.removed_numbers.contains(&number) {
+                continue;
+            }
+            text.push_str(&self.text[copied..start]);
+            if let Some((_, position)) = replacement {
+                let _ = write!(text, "(image {position})");
+            } else {
+                text.push_str("(image removed)");
+            }
+            copied = start + prefix.len() + digits + 1;
+        }
+        text.push_str(&self.text[copied..]);
+        text
+    }
+}
+
+fn image_ordinal(attachment: &QueuedAttachment, ordinal: &mut u64) -> Option<u64> {
+    if matches!(attachment, QueuedAttachment::Image(_)) {
+        *ordinal += 1;
+        Some(*ordinal)
+    } else {
+        None
+    }
 }
 
 impl PendingTurnQueue {
@@ -202,14 +248,6 @@ impl PendingTurnQueue {
             boundary: Boundary::at(session),
             text,
             attachments: self.batch_attachments(count),
-            image_numbers: self
-                .batch(count)
-                .flat_map(|entry| entry.image_numbers.iter().copied())
-                .collect(),
-            removed_numbers: self
-                .batch(count)
-                .flat_map(|entry| entry.removed_numbers.iter().copied())
-                .collect(),
             count,
         }))
     }
@@ -257,17 +295,12 @@ impl PendingTurnQueue {
     }
 
     pub fn enqueue(&mut self, text: String, attachments: Vec<QueuedAttachment>) {
-        let numbers = vec![None; attachments.len()];
+        let mut ordinal = 0;
+        let numbers = attachments
+            .iter()
+            .map(|attachment| image_ordinal(attachment, &mut ordinal))
+            .collect();
         self.enqueue_numbered(text, attachments, numbers, Vec::new());
-    }
-
-    /// Allocate an image identity that is never reused by this session's queue.
-    pub fn next_image_number(&mut self) -> u64 {
-        self.next_image_number = self
-            .next_image_number
-            .checked_add(1)
-            .expect("image identity exhausted");
-        self.next_image_number
     }
 
     fn enqueue_numbered(
@@ -307,17 +340,7 @@ impl PendingTurnQueue {
             && !ids.is_empty()
             && self.claimed == ids
         {
-            if self.matches_batch(&text, ids.len()) {
-                if let Some(entry) = self
-                    .entries
-                    .iter_mut()
-                    .filter(|entry| ids.contains(&entry.id))
-                    .last()
-                {
-                    entry.attachments.extend(attachments);
-                    entry.image_numbers.extend(image_numbers);
-                    entry.removed_numbers.extend(removed_numbers);
-                }
+            if attachments.is_empty() && removed_numbers.is_empty() && self.matches_batch(&text, ids.len()) {
                 return false;
             }
             let position = self
@@ -326,22 +349,22 @@ impl PendingTurnQueue {
                 .position(|entry| ids.contains(&entry.id))
                 .unwrap();
             let mut combined = Vec::new();
-            let mut numbers = Vec::new();
-            let mut removed = Vec::new();
             self.entries.retain(|entry| {
                 if ids.contains(&entry.id) {
                     combined.extend(entry.attachments.iter().cloned());
-                    numbers.extend(entry.image_numbers.iter().copied());
-                    removed.extend(entry.removed_numbers.iter().copied());
                     false
                 } else {
                     true
                 }
             });
+            let mut ordinal = 0;
+            let mut numbers: Vec<_> = combined
+                .iter()
+                .map(|attachment| image_ordinal(attachment, &mut ordinal))
+                .collect();
             combined.extend(attachments);
             numbers.extend(image_numbers);
-            removed.extend(removed_numbers);
-            self.enqueue_numbered(text, combined, numbers, removed);
+            self.enqueue_numbered(text, combined, numbers, removed_numbers);
             let replacement = self.entries.pop_back().unwrap();
             self.claimed = vec![replacement.id];
             self.entries.insert(position, replacement);
@@ -405,8 +428,9 @@ impl PendingTurnQueue {
     }
 
     pub fn batch_text(&self, count: usize) -> String {
+        let mut ordinal = 0;
         self.batch(count)
-            .map(|entry| entry.text.as_str())
+            .map(|entry| entry.numbered_text(&mut ordinal))
             .collect::<Vec<_>>()
             .join("\n\n")
     }
@@ -512,12 +536,9 @@ impl Send {
             boundary,
             text,
             attachments,
-            image_numbers,
-            removed_numbers,
             count,
         } = self;
         let raw_text = text;
-        let text = dispatch_text(&raw_text, &attachments, &image_numbers, &removed_numbers);
         let Boundary { generation, offset, .. } = boundary;
         let (mut images, mut links) = (Vec::new(), Vec::new());
         for attachment in attachments {
@@ -526,6 +547,7 @@ impl Send {
                 QueuedAttachment::Resource(link) => links.push(link),
             }
         }
+        let text = dispatch_text(&raw_text, images.len());
         bridge.publish_queue_event(
             session,
             QueueEvent::Started {
@@ -561,6 +583,7 @@ impl Send {
                     text: raw_text,
                     count,
                     entry_ids: queue.claimed.clone(),
+                    image_count: images.len() as u64,
                 }
             }
         });
@@ -577,13 +600,8 @@ impl Send {
 }
 
 /// Compose the machine-readable image map only over the final claimed batch.
-fn dispatch_text(raw: &str, attachments: &[QueuedAttachment], numbers: &[Option<u64>], removed: &[u64]) -> String {
-    let images: Vec<_> = attachments
-        .iter()
-        .zip(numbers)
-        .filter_map(|(attachment, number)| matches!(attachment, QueuedAttachment::Image(_)).then_some(*number))
-        .collect();
-    if !images.iter().any(Option::is_some) {
+fn dispatch_text(raw: &str, image_count: usize) -> String {
+    if image_count == 0 {
         return raw.to_owned();
     }
     let mut text = raw.to_owned();
@@ -591,28 +609,13 @@ fn dispatch_text(raw: &str, attachments: &[QueuedAttachment], numbers: &[Option<
         text.push_str("\n\n");
     }
     text.push_str("Attached images, in order: ");
-    for (index, number) in images.iter().enumerate() {
-        if index > 0 {
+    for number in 1..=image_count {
+        if number > 1 {
             text.push_str("; ");
         }
-        let _ = write!(text, "{}) ", index + 1);
-        if let Some(number) = number {
-            let _ = write!(text, "image {number}");
-        } else {
-            text.push_str("unnumbered");
-        }
+        let _ = write!(text, "{number}) image {number}");
     }
     text.push('.');
-    if !removed.is_empty() {
-        text.push_str("\nRemoved before sending: ");
-        for (index, number) in removed.iter().enumerate() {
-            if index > 0 {
-                text.push_str("; ");
-            }
-            let _ = write!(text, "image {number}");
-        }
-        text.push('.');
-    }
     text
 }
 
@@ -629,22 +632,32 @@ mod tests {
     }
 
     #[test]
-    fn numbers_are_session_scoped_and_never_reused() {
-        let mut first = PendingTurnQueue::default();
-        let mut second = PendingTurnQueue::default();
-        assert_eq!(first.next_image_number(), 1);
-        assert_eq!(first.next_image_number(), 2);
-        assert_eq!(second.next_image_number(), 1);
+    fn coalesced_drafts_map_their_local_markers_to_the_sent_image_order() {
+        let mut queue = PendingTurnQueue::default();
+        queue.enqueue_numbered(
+            "removed (image 1), kept (image 2)".into(),
+            vec![image()],
+            vec![Some(2)],
+            vec![1],
+        );
+        queue.enqueue("phone (image 1)".into(), vec![image()]);
+        queue.enqueue_numbered("desktop (image 1)".into(), vec![image()], vec![Some(1)], vec![]);
+        let (text, _) = queue.begin().unwrap();
+        assert_eq!(
+            text,
+            "removed (image removed), kept (image 1)\n\nphone (image 2)\n\ndesktop (image 3)"
+        );
+        queue.finish();
+        queue.enqueue("next (image 1)".into(), vec![image()]);
+        assert_eq!(queue.begin().unwrap().0, "next (image 1)");
     }
 
     #[test]
-    fn manifest_is_conditional_and_uses_final_image_order() {
-        let images = vec![image(), image()];
-        assert_eq!(dispatch_text("raw", &images, &[None, None], &[1]), "raw");
-        assert_eq!(dispatch_text("raw", &[], &[], &[1]), "raw");
+    fn manifest_lists_only_attached_images_in_turn_order() {
+        assert_eq!(dispatch_text("raw", 0), "raw");
         assert_eq!(
-            dispatch_text("raw", &images, &[Some(2), None], &[1]),
-            "raw\n\nAttached images, in order: 1) image 2; 2) unnumbered.\nRemoved before sending: image 1."
+            dispatch_text("raw", 2),
+            "raw\n\nAttached images, in order: 1) image 1; 2) image 2."
         );
     }
 
@@ -654,7 +667,7 @@ mod tests {
         queue.enqueue_numbered("look (image 2)".into(), vec![image()], vec![Some(2)], vec![]);
         let (raw, count) = queue.begin().unwrap();
         let attachments = queue.batch_attachments(count);
-        let dispatched = dispatch_text(&raw, &attachments, &[Some(2)], &[]);
+        let dispatched = dispatch_text(&raw, 1);
         let images = attachments
             .into_iter()
             .filter_map(|attachment| match attachment {
@@ -675,8 +688,8 @@ mod tests {
         let QueueOutcome::Accepted { text, raw_text, images } = outcome else {
             panic!("expected accepted outcome");
         };
-        assert_eq!(text, "look (image 2)\n\nAttached images, in order: 1) image 2.");
-        assert_eq!(raw_text, "look (image 2)");
+        assert_eq!(text, "look (image 1)\n\nAttached images, in order: 1) image 1.");
+        assert_eq!(raw_text, "look (image 1)");
         assert_eq!(images.len(), 1);
         assert!(queue.is_empty());
         assert!(queue.awaiting_turn());
@@ -689,15 +702,11 @@ mod tests {
         queue.enqueue_numbered("second".into(), vec![image()], vec![Some(2)], vec![]);
         assert!(queue.claim_one(2));
         let (raw, count) = queue.begin().unwrap();
-        let attachments = queue.batch_attachments(count);
-        let numbers: Vec<_> = queue
-            .batch(count)
-            .flat_map(|entry| entry.image_numbers.iter().copied())
-            .collect();
+        assert_eq!(queue.batch_attachments(count).len(), 1);
         assert_eq!(raw, "second");
         assert_eq!(
-            dispatch_text(&raw, &attachments, &numbers, &[]),
-            "second\n\nAttached images, in order: 1) image 2."
+            dispatch_text(&raw, 1),
+            "second\n\nAttached images, in order: 1) image 1."
         );
         assert_eq!(queue.pending_rows()[1].1, "second");
     }
@@ -705,19 +714,20 @@ mod tests {
     #[test]
     fn exact_and_edited_restores_keep_one_claimed_batch() {
         let mut queue = PendingTurnQueue::default();
-        queue.enqueue_numbered("one".into(), vec![image()], vec![Some(1)], vec![]);
-        queue.enqueue("two".into(), vec![]);
-        queue.begin().unwrap();
+        queue.enqueue_numbered("one (image 3)".into(), vec![image()], vec![Some(3)], vec![]);
+        queue.enqueue("two (image 1)".into(), vec![image()]);
+        let (raw, _) = queue.begin().unwrap();
         queue.mark_failed();
-        assert!(!queue.resubmit("one\n\ntwo".into(), vec![image()], vec![Some(2)], vec![], Some(&[1, 2])));
+        assert!(!queue.resubmit(raw, vec![], vec![], vec![], Some(&[1, 2])));
         assert_eq!(queue.batch_attachments(2).len(), 2);
-        assert!(queue.resubmit("edited".into(), vec![image()], vec![Some(3)], vec![4], Some(&[1, 2])));
+        let edited = "edited (image 1), (image 2), (image 3)";
+        assert!(queue.resubmit(edited.into(), vec![image()], vec![Some(3)], vec![], Some(&[1, 2])));
         assert_eq!(queue.pending_rows().len(), 1);
-        assert_eq!(queue.batch_text(1), "edited");
+        assert_eq!(queue.batch_text(1), edited);
         assert_eq!(queue.batch_attachments(1).len(), 3);
         assert_eq!(queue.claimed, vec![3]);
         assert!(queue.resubmit("stale".into(), vec![], vec![], vec![], Some(&[1, 2])));
         assert_eq!(queue.pending_rows().len(), 2);
-        assert_eq!(queue.batch_text(1), "edited");
+        assert_eq!(queue.batch_text(1), edited);
     }
 }

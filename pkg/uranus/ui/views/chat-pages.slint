@@ -7,6 +7,7 @@ import {
 import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
 import {
+    ButtonStyle,
     ChatPageRow,
     LoadStatus,
     PageDetail,
@@ -77,11 +78,15 @@ export component ChatPages inherits Rectangle {
     in property <[OutputLine]> stderr-lines;
     in property <LoadStatus> mutation-status: LoadStatus.idle;
     in property <string> mutation-message;
+    in property <LoadStatus> review-status: LoadStatus.idle;
 
     callback open-document(string);
     callback open-link(string);
     callback open-task(string);
     callback open-review(string);
+    callback toggle-review(string);
+    callback decide-finding(string, string, string);
+    callback finalize-review();
     callback run-build(string);
     callback select-run(string);
     callback cancel-run(string);
@@ -140,10 +145,30 @@ export component ChatPages inherits Rectangle {
                     retry => { root.retry(root.page); }
                 }
                 if root.detail.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+                if root.page == 3 && root.review-status == LoadStatus.loading: LoadingLine { }
+                if root.page == 3 && root.review-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+                if root.page == 3 && (root.review-status == LoadStatus.error-with-retry || root.review-status == LoadStatus.unavailable): UText {
+                    text: MobileLabels.reviews-action-failed;
+                    color: MobileTheme.failed;
+                    wrap: word-wrap;
+                }
                 if root.detail.status == LoadStatus.populated: VerticalLayout {
                     spacing: 8px;
+                    if root.page == 3 && root.detail.review-finalize-label != "": HorizontalLayout {
+                        alignment: end;
+
+                        MobileButton {
+                            label: root.detail.review-finalize-label;
+                            style: ButtonStyle.filled;
+                            enabled: root.review-status != LoadStatus.loading && root.review-status != LoadStatus.outcome-unknown;
+                            clicked => { root.finalize-review(); }
+                        }
+                    }
                     if root.page != 4: DetailFields {
                         rows: root.detail.rows;
+                        review-editable: root.detail.review-editable;
+                        review-busy: root.review-status == LoadStatus.loading || root.review-status == LoadStatus.outcome-unknown;
+                        decide-finding(id, decision, reason) => { root.decide-finding(id, decision, reason); }
                         open-link(link) => { root.open-link(link); }
                     }
                     for item in root.page == 4 ? root.detail.rows : []: PageRow {
@@ -251,11 +276,22 @@ export component ChatPages inherits Rectangle {
                     illustration: @image-url("../../../content/logos/bill/bill-empty-reviews.png");
                     message: MobileLabels.reviews-empty;
                 }
-                for item in root.reviews: PageRow {
-                    data: item;
-                    opens: true;
-                    ring-failure: true;
-                    opened => { root.open-review(item.id); }
+                for item in root.reviews: HorizontalLayout {
+                    Rectangle {
+                        width: min(item.depth, 6) * 12px;
+                    }
+
+                    PageRow {
+                        data: item;
+                        opens: true;
+                        ring-failure: true;
+                        horizontal-stretch: 1;
+                        chevron-width: 36px;
+                        expandable: item.has-children;
+                        expanded: item.expanded;
+                        opened => { root.open-review(item.id); }
+                        toggled => { root.toggle-review(item.id); }
+                    }
                 }
             }
             if root.detail.id == "" && root.page == 4 && (root.status == LoadStatus.populated || root.builds-other-phase): VerticalLayout {

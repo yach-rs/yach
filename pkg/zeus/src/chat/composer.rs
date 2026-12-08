@@ -11,7 +11,7 @@ use gpui::{
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Selectable as _,
-    input::{InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState},
+    input::{Enter, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState},
     popover::Popover,
 };
 use hades::ticket::{ProjectId, TicketId};
@@ -107,6 +107,7 @@ pub(super) struct Composer {
     compact: bool,
     /// Page-owned agent and model controls in the footer.
     leading: Vec<AnyView>,
+    provider_options_loading: bool,
     selected_command: usize,
     command_scroll: ScrollHandle,
     command_search_text: String,
@@ -116,6 +117,7 @@ pub(super) struct Composer {
     /// Images attached to the next message.
     attachments: Vec<ComposerImage>,
     removed_image_numbers: Vec<u64>,
+    draft_image_number: u64,
     _input_subscription: Subscription,
     _search_subscription: Subscription,
     /// Last processed revision of this composer's session.
@@ -145,6 +147,13 @@ impl Composer {
     /// Draws page-owned controls beside Commands in the footer.
     pub(super) fn set_leading(&mut self, views: Vec<AnyView>) {
         self.leading = views;
+    }
+
+    pub(super) fn set_provider_options_loading(&mut self, loading: bool, cx: &mut Context<Self>) {
+        if self.provider_options_loading != loading {
+            self.provider_options_loading = loading;
+            cx.notify();
+        }
     }
 
     /// Builds retained per-session input, command and inspector state.
@@ -239,6 +248,7 @@ impl Composer {
             commands_open: false,
             compact: false,
             leading: Vec::new(),
+            provider_options_loading: false,
             selected_command: 0,
             command_scroll: ScrollHandle::new(),
             command_search_text: String::new(),
@@ -247,6 +257,7 @@ impl Composer {
             responses: responses::ResponsesList::default(),
             attachments: Vec::new(),
             removed_image_numbers: Vec::new(),
+            draft_image_number: 0,
             _input_subscription: input_subscription,
             _search_subscription: search_subscription,
             bridge_revision: None,
@@ -340,9 +351,7 @@ impl Composer {
                 if self.read_only {
                     return;
                 }
-                if picker_key(self.mention_is_open(cx), "enter") == PickerKey::Choose {
-                    self.choose_mention(window, cx);
-                } else if self.commands_open || self.slash_query.is_some() {
+                if self.commands_open || self.slash_query.is_some() {
                     if !self.choose_command(window, cx) && !self.commands_open {
                         self.submit_draft(window, cx);
                     }
@@ -583,16 +592,22 @@ impl Composer {
             return;
         }
         match event.keystroke.key.as_str() {
-            "enter" if picker_key(self.mention_is_open(cx), "enter") == PickerKey::Choose => {
-                self.choose_mention(window, cx);
-                cx.stop_propagation();
-            }
+            "enter" => self.choose_mention_on_enter(window, cx),
             "escape" if picker_key(self.mention_is_open(cx), "escape") == PickerKey::Dismiss => {
                 self.dismiss_mentions(cx);
                 cx.stop_propagation();
                 cx.notify();
             }
             _ => {}
+        }
+    }
+
+    fn choose_mention_on_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if picker_key(self.mention_is_open(cx), "enter") == PickerKey::Choose {
+            cx.stop_propagation();
+            self.choose_mention(window, cx);
+        } else {
+            cx.propagate();
         }
     }
 
@@ -681,7 +696,18 @@ impl Render for Composer {
         } else {
             self.input.read(cx).focus_handle(cx)
         };
-        let utilities = div().flex().items_center().children(self.leading.clone());
+        let utilities = div().flex().items_center();
+        let utilities = if self.provider_options_loading {
+            utilities.min_w_0().child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(labels::OPTIONS_LOADING),
+            )
+        } else {
+            utilities.children(self.leading.clone())
+        };
         let command_picker = Popover::new("chat-commands-menu")
             .anchor(Anchor::BottomLeft)
             .open(show_commands)
@@ -727,7 +753,7 @@ impl Render for Composer {
         let footer_actions = self
             .queue
             .footer_actions(!input_text.trim().is_empty() || !self.attachments.is_empty());
-        // Every status line sits in the footer just before Attach, muted, so nothing appears under the agent picker.
+        // Dispatch status sits in the footer just before Attach.
         let muted = cx.theme().muted_foreground;
         let status = |text: &'static str| div().text_size(px(12.0)).text_color(muted).child(text);
         let mut actions = div().flex().items_center().gap_2();
@@ -812,6 +838,13 @@ impl Render for Composer {
                     .capture_action(cx.listener(Self::paste_images))
                     .capture_action(cx.listener(|this, _: &MoveUp, window, cx| this.move_vertical(false, window, cx)))
                     .capture_action(cx.listener(|this, _: &MoveDown, window, cx| this.move_vertical(true, window, cx)))
+                    .capture_action(cx.listener(|this, action: &Enter, window, cx| {
+                        if action.shift {
+                            cx.propagate();
+                        } else {
+                            this.choose_mention_on_enter(window, cx);
+                        }
+                    }))
                     .capture_key_down(cx.listener(Self::handle_key_down))
                     .rounded(cx.theme().radius)
                     .border_1()

@@ -885,6 +885,7 @@ pub enum ProjectRequestPayload {
         phase: String,
         destination_tip: String,
         phase_tip: String,
+        message: Option<String>,
     },
     #[privileged(reason = "Ticket rolls back an unpinned merge location")]
     #[serde(skip)]

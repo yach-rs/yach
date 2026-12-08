@@ -57,7 +57,12 @@ pub(super) fn run(
             if let Some(profile) = profile {
                 runtime
                     .executor
-                    .block_on(profile.seed(&paths.data, &runtime.bus_requests()))?;
+                    .block_on(profile.seed(
+                        paths.name(),
+                        &paths.data,
+                        &runtime.bus_requests(),
+                        runtime.backend(),
+                    ))?;
             }
             serve(runtime, paths, size(px(width as f32), px(height as f32)))
         },

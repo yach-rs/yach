@@ -1892,6 +1892,48 @@ async fn selected_root_rejects_symlinked_execution_parent() {
 }
 
 #[tokio::test]
+async fn local_legacy_landing_keeps_workspace_files_outside_the_capture() {
+    use super::super::landing::{decode_identity, read_row};
+    use super::super::task_capture::{read_close, write_close};
+
+    let (temp, project_root, context, hook, base) = workspace_fixture().await;
+    let database = open_local_db(temp.path()).await.unwrap();
+    let connection = connect_database(&database).await.unwrap();
+    let execution = context.execution_id.to_string();
+    // A frozen capture with none of the subsequent workspace edits.
+    write_close(&connection, &execution, Some(&base), 1).await.unwrap();
+    fs::write(context.execution_root.join("outside-task-list.rs"), "// reviewed\n").unwrap();
+    hook.landing(FlowAppLandingContext {
+        execution: context.clone(),
+        status: FlowExecutionStatus::Succeeded,
+        correlations: Vec::new(),
+        workspace_mappings: Vec::new(),
+        imported_workspace_root: None,
+    })
+    .await
+    .unwrap();
+    LandingWorkerFixture::new(hook, temp.path())
+        .decide(context.execution_id, LandingOutcome::Accepted, true, false)
+        .await
+        .unwrap();
+
+    let row = read_row(temp.path(), context.execution_id).await.unwrap().unwrap();
+    let identity = decode_identity(row.identity.as_deref().unwrap()).unwrap();
+    let landed = gix::ObjectId::from_hex(identity.commit_id().hex().as_bytes()).unwrap();
+    let repository = gix::open(project_root).unwrap();
+    let entry = repository
+        .find_commit(landed)
+        .unwrap()
+        .tree()
+        .unwrap()
+        .lookup_entry_by_path("outside-task-list.rs")
+        .unwrap()
+        .expect("landing must include the reviewed workspace file");
+    assert_eq!(entry.object().unwrap().data.as_slice(), b"// reviewed\n");
+    assert_eq!(read_close(&connection, &execution).await.unwrap(), Some(Some(base)));
+}
+
+#[tokio::test]
 async fn landing_notifies_project_only_after_record_is_durable() {
     let (temp, project_root, context, hook, _) = workspace_fixture().await;
     let database = open_local_db(temp.path()).await.unwrap();

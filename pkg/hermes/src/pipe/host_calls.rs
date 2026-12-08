@@ -16,15 +16,70 @@ use hades::project::{
     ApproveWorkspaceSetupCommandInput, ProjectError, ProjectSudoService, ReadLandedFileInput, ReadWorkLocationInput,
     SonyaScope, index_workspace_files, list_workspace_files, read_provider_image_bytes, read_repository_text,
 };
-use hades::reviews::{CreateReviewAsUserInput, ReviewSudoService};
+use hades::reviews::{
+    CreateReviewAsUserInput, DecideFindingAsUserInput, FinalizeReviewAsUserInput, ReviewFinalizationMessage, ReviewId,
+    ReviewResult, ReviewSudoService, ReviewSummary, finalized_message,
+};
 use hades::ticket::{
     ApproveStageInput, ArchiveTicketInput, CancelBuildRunInput, CancelTicketInput, GetRecordedSessionRootInput,
     ListBuildRunsInput, ReadBuildRunInput, RunBuildAsUserInput, TicketId, TicketSudoService,
 };
 use hades::utils::config::load_provider_image_dirs;
+use hades::utils::response_template::{ResponseContext, expand};
 
 use super::types::{BlameSource, Call, CallReply, CallRequest, CallResult, CallSuccess};
 use crate::{DiscussBridge, Store};
+
+/// Queue the same phase-chat notice for a user finalization from either interface.
+pub async fn notify_review_finalized(store: &Store, bridge: &DiscussBridge, ticket: &TicketId, review: &ReviewSummary) {
+    if !matches!(review.result, ReviewResult::Pass | ReviewResult::Fail) {
+        return;
+    }
+    let Some(stage) = review.stage_number else { return };
+    let Ok(detail) = store.ticket_detail(ticket).await else {
+        return;
+    };
+    let Some(session) = detail.stages.as_ref().and_then(|stages| {
+        stages
+            .iter()
+            .find(|entry| entry.stage_number == stage)?
+            .session_id
+    }) else {
+        return;
+    };
+    let message = crate::shared::review(ticket, review.id)
+        .ask(store)
+        .await
+        .ok()
+        .and_then(|output| output.detail.schema.as_ref()?.finalization_message.clone());
+    let addition = match message {
+        Some(ReviewFinalizationMessage::Prompt(prompt)) => Some(prompt),
+        Some(ReviewFinalizationMessage::Command(id)) => {
+            store
+                .saved_responses()
+                .and_then(Result::ok)
+                .and_then(|commands| {
+                    let command = commands.iter().find(|command| command.id == id)?;
+                    let ticket = &detail.view.ticket;
+                    let projects = store.projects().and_then(Result::ok);
+                    let project = projects.as_ref().and_then(|projects| {
+                        projects
+                            .iter()
+                            .find(|project| project.id == ticket.project_id.0)
+                    });
+                    Some(expand(
+                        &command.message,
+                        &ResponseContext {
+                            ticket: Some(ticket),
+                            project,
+                        },
+                    ))
+                })
+        }
+        None => None,
+    };
+    bridge.enqueue_turn(session, finalized_message(review.id, addition.as_deref()), Vec::new());
+}
 
 /// A session's confined workspace files, or an empty list when authority cannot be established.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -158,14 +213,20 @@ impl<E: std::error::Error> From<E> for Failed {
 
 impl PipeHost {
     async fn chat_image(&self, session: DiscussSessionId, path: String) -> Result<String, Failed> {
-        let sessions = crate::shared::sessions().ask(&self.store).await.map_err(|_| Failed)?;
+        let sessions = crate::shared::sessions()
+            .ask(&self.store)
+            .await
+            .map_err(|_| Failed)?;
         let provider = &sessions
             .sessions
             .iter()
             .find(|info| info.discuss_session_id == session)
             .ok_or(Failed)?
             .agent_name;
-        let root = load_provider_image_dirs(&self.requests).await?.remove(provider).ok_or(Failed)?;
+        let root = load_provider_image_dirs(&self.requests)
+            .await?
+            .remove(provider)
+            .ok_or(Failed)?;
         // Base64 encoding four MiB leaves room for the envelope within the six MiB pipe frame.
         tokio::task::spawn_blocking(move || {
             let bytes = read_provider_image_bytes(&root, Path::new(&path), 4 * 1024 * 1024)?;
@@ -291,6 +352,23 @@ impl PipeHost {
                 .await
                 .map_err(|_| ProjectError::ContextUnavailable)??;
         Ok(CallSuccess::Blame { result })
+    }
+
+    async fn finalize_review(&self, ticket: &TicketId, review_id: ReviewId) -> Result<(), Failed> {
+        let detail = crate::shared::review(ticket, review_id)
+            .ask(&self.store)
+            .await
+            .map_err(|_| Failed)?;
+        if &detail.detail.ticket_id != ticket {
+            return Err(Failed);
+        }
+        let review = self
+            .reviews
+            .finalize_review_as_user(FinalizeReviewAsUserInput { review_id })
+            .await?
+            .review;
+        notify_review_finalized(&self.store, &self.bridge, ticket, &review).await;
+        Ok(())
     }
 
     async fn call(&self, call: Call) -> Result<CallSuccess, Failed> {
@@ -433,6 +511,24 @@ impl PipeHost {
                     review: self.reviews.create_review_as_user(input).await?.review,
                 }
             }
+            Call::DecideFindingAsUser {
+                finding_id,
+                decision,
+                reason,
+            } => {
+                self.reviews
+                    .decide_finding_as_user(DecideFindingAsUserInput {
+                        finding_id,
+                        decision,
+                        reason,
+                    })
+                    .await?;
+                CallSuccess::ReviewActionRecorded
+            }
+            Call::FinalizeReviewAsUser { ticket_id, review_id } => {
+                self.finalize_review(&ticket_id, review_id).await?;
+                CallSuccess::ReviewActionRecorded
+            }
             Call::SendUserTurn { session, text, images } => {
                 bridge
                     .send_user_turn_with_images(session, text, images)
@@ -472,7 +568,10 @@ impl PipeHost {
             } => {
                 let attachments = attachments.into_iter().map(Into::into).collect();
                 let enqueued = bridge.enqueue_submission(session, submission, text, attachments, restored_count);
-                CallSuccess::Enqueued { enqueued, submission: submission.filter(|_| enqueued) }
+                CallSuccess::Enqueued {
+                    enqueued,
+                    submission: submission.filter(|_| enqueued),
+                }
             }
             Call::EditQueuedTurn { session, id, text } => CallSuccess::QueuedTurnEdited {
                 edited: bridge.edit_queued_turn(session, id, text),

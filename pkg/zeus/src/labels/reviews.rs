@@ -14,29 +14,21 @@ pub(crate) const VERIFIED: &str = "Verified";
 pub(crate) const VERIFIED_BY: &str = "Verified by";
 pub(crate) const OPEN_VERIFYING_REVIEW: &str = "Open verifying review";
 
-pub(crate) fn finalized_message(id: hades::reviews::ReviewId, addition: Option<&str>) -> String {
-    let mut message = format!("Review {} is finalized by the User", id.0);
-    if let Some(addition) = addition.map(str::trim).filter(|text| !text.is_empty()) {
-        message.push_str("\n\n");
-        message.push_str(addition);
-    }
-    message
-}
-
 #[cfg(test)]
 mod tests {
-    use hades::reviews::ReviewId;
-    use uuid::Uuid;
-
-    use super::finalized_message;
+    use super::{finding_heading, finding_preview};
 
     #[test]
-    fn finalization_addition_follows_the_notice_after_one_blank_line() {
-        let id = ReviewId(Uuid::nil());
+    fn finding_list_previews_at_most_three_words() {
         assert_eq!(
-            finalized_message(id, Some("Address the findings.\nRun the checks.")),
-            "Review 00000000-0000-0000-0000-000000000000 is finalized by the User\n\nAddress the findings.\nRun the checks."
+            finding_preview(1, "Kraken symbol translation breaks"),
+            "Finding 01: Kraken symbol translation…"
         );
+        assert_eq!(
+            finding_preview(12, "Missing request timeout"),
+            "Finding 12: Missing request timeout"
+        );
+        assert_eq!(finding_heading(1), "Finding 01");
     }
 }
 
@@ -57,6 +49,18 @@ pub(crate) const REVIEW_CREATE_FAILED: &str = "The review could not be created."
 
 pub(crate) const NO_FINDINGS_YET: &str = "No findings yet.";
 pub(crate) const FINDINGS: &str = "Findings";
+pub(crate) const FINDING: &str = "Finding:";
+
+pub(crate) fn finding_heading(number: usize) -> String {
+    format!("Finding {number:02}")
+}
+
+pub(crate) fn finding_preview(number: usize, title: &str) -> String {
+    let mut words = title.split_whitespace();
+    let preview = words.by_ref().take(3).collect::<Vec<_>>().join(" ");
+    let suffix = if words.next().is_some() { "…" } else { "" };
+    format!("{}: {preview}{suffix}", finding_heading(number))
+}
 
 pub(crate) const FIX: &str = "Fix";
 pub(crate) const NO_FIX: &str = "No fix";

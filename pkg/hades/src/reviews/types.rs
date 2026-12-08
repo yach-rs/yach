@@ -355,6 +355,10 @@ pub struct AdoptedReviewTask {
 #[serde(rename_all = "camelCase")]
 pub struct FindingDetail {
     pub finding: Finding,
+    /// One-based number shown to the user in this review, e.g. 7 means “Finding 07”.
+    /// Absent only in older stored review details. Use `finding.id` for writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding_number: Option<usize>,
     #[serde(default)]
     pub schema: Option<ReviewSchema>,
     pub remediation: Option<ReviewTaskRef>,

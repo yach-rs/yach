@@ -312,7 +312,11 @@ async fn assemble_registry(
             uvx = runners.1,
             "Checked ACP package runners on PATH"
         );
-        let binary_path = if cfg!(target_os = "macos") { path.as_deref() } else { None };
+        let binary_path = if cfg!(target_os = "macos") {
+            path.as_deref()
+        } else {
+            None
+        };
         resolve(catalog, runners, binary_path)
     })
     .await

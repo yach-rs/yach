@@ -141,8 +141,12 @@ pub async fn write_qa_workshop(config_dir: &Path) -> Result<(), WorkshopError> {
     let database = open_local_db(config_dir).await?;
     let mut connection = connect_database(&database).await?;
     let transaction = connection.transaction().await?;
+    // The built-in Just do it set exists as soon as a harness is chosen; it is not seeded work.
     let mut rows = transaction
-        .query("SELECT 1 FROM workshop_work_items LIMIT 1", ())
+        .query(
+            "SELECT 1 FROM workshop_work_items WHERE id <> ?1 LIMIT 1",
+            (JUST_DO_IT_SET.to_string(),),
+        )
         .await?;
     if rows.next().await?.is_some() {
         return Ok(());

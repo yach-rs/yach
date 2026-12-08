@@ -92,14 +92,24 @@ impl ChatPage {
                 })
                 .into_any_element();
         }
-        if self
+        let restoring_agent = self
             .pending_session_agent
             .as_ref()
             .is_some_and(|(session, _)| *session == id)
             && !self.embedded_read_only
             && !self.harness_driven.contains(&id)
-            && !self.reconnect_errors.contains_key(&id)
-        {
+            && !self.reconnect_errors.contains_key(&id);
+        let composer = composer.filter(|_| attached);
+        let loading = restoring_agent && self.options.error.is_none() && self.action_error.is_none();
+        if let Some(composer) = &composer {
+            composer.update(cx, |composer, cx| {
+                composer.set_provider_options_loading(loading, cx);
+            });
+            if loading {
+                return composer.clone().into_any_element();
+            }
+        }
+        if restoring_agent {
             let error = self
                 .options
                 .error
@@ -132,13 +142,13 @@ impl ChatPage {
                             )
                         }),
                 )
-                .when_some(composer.filter(|_| attached), |column, composer| column.child(composer))
+                .when_some(composer, |column, composer| column.child(composer))
                 .into_any_element();
         }
         if self.read_only(id) {
             return note(canvas::HARNESS_DRIVING).into_any_element();
         }
-        if let Some(composer) = composer.filter(|_| attached) {
+        if let Some(composer) = composer {
             return composer.into_any_element();
         }
         if !has_provider_session && !self.created_sessions.contains(&id) {

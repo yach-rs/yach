@@ -45,7 +45,7 @@ Owns the retained chat page, persistent conversation tabs, per-session composers
 - **Send now** cancels the active turn, then dispatches only after the old generation shows a terminal stop reason. A cancel call that returns is not evidence of a stop, and a cancel error or timeout is never terminal evidence.
 - **F9 accepted limitation:** inactive composers are not pruned and projection caches are not evicted.
 - **Gap at 84690d0.** `composer.rs` routes Up and Down to `recall_history`, whose reader calls `TranscriptProjection::recall_history`, and `composer/queue.rs` calls `AcknowledgedUserTurn::with_raw_text`. `view_model.rs` defines neither at that revision. Desktop recall is not working there; do not document it as working or document manifest stripping from persisted turns.
-- **Image identity.** Numbers come from Hermes (`next_image_number`, per session, never reused). `composer/attachments.rs` writes the `(image N)` marker only for pasted images. Only Hermes `dispatch_text` composes the manifest; Zeus must not.
+- **Image identity.** Draft numbers start at one in each composer draft. `composer/attachments.rs` inserts `(image N)` only for pasted images. Hermes remaps draft numbers to the final batch's attachment order and writes the manifest; Zeus must not.
 
 ## Mention picker: recipients and references
 
@@ -53,7 +53,7 @@ Owns the retained chat page, persistent conversation tabs, per-session composers
 - Recipient rows are advisory. The `queueSessionMessage` call re-verifies each recipient at send time. No check there covers file or workbook rows.
 - Recipient rows refresh on the store's session notification; keystrokes make no bus call. File and workbook lists load once per opened `@` anchor on a spawned task. The load fence (`load_is_current`) applies a result only when session, generation and anchor still match.
 - The desktop picker searches the entire confined file listing, then limits rendered suggestions to the best matches.
-- The picker never sends. Enter is taken in `handle_key_down` (key-down capture) before the textarea sees it. While the picker is open it chooses and stops propagation; the draft is never submitted.
+- The picker never sends. The composer consumes the textarea's Enter action before it reaches the submit handler; raw key-down covers Enter when no action handled it. Both captures use one insertion path and stop propagation when they choose a mention.
 - Click inserts only. Both paths reach one insertion funnel, `insert_mention`, which replaces the `@` token in place.
 - Insert exact text only. Recipients: `@{label} [ticketId={id}]` or `@Sonya [destination=ProjectSonya]`. References: `file_reference_token` (`[path=…]`) and `workbook_reference_token` (`[workbookId=…]`), escaping `\` and `]`. No session id goes into the draft.
 

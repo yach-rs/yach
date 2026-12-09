@@ -5,7 +5,7 @@ pkgdesc='The loop orchestrator for those who craft code'
 arch=('x86_64')
 url='https://yach.fun'
 license=('Apache-2.0')
-depends=('dbus' 'fontconfig' 'freetype2' 'gcc-libs' 'git' 'glibc>=2.39'
+depends=('dbus' 'fontconfig' 'freetype2' 'gcc-libs' 'git' 'glibc>=2.43'
          'libx11' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'systemd-libs'
          'vulkan-icd-loader' 'wayland')
 provides=("yach=$pkgver")

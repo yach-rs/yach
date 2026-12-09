@@ -1,7 +1,7 @@
 ---
 title: Install Yach
 type: guide
-updated: 2026-12-08
+updated: 2026-12-09
 references:
   - .github/workflows/publish.yaml
   - Makefile
@@ -17,7 +17,7 @@ Open [GitHub Releases](https://github.com/yach-rs/yach/releases/latest) and choo
 
 ## Linux (x86-64)
 
-Replace `<version>` with the version in the downloaded filename. The Linux binary uses an Ubuntu 24.04 build baseline; the AppImage does not lower its glibc requirement.
+Replace `<version>` with the version in the downloaded filename.
 
 | Package | Install or run |
 |---|---|

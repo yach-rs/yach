@@ -42,7 +42,8 @@ clean_android:
 	rm --recursive --force pkg/poseidon/packaging/linux/android/build
 	rm --recursive --force pkg/poseidon/packaging/linux/android/.gradle
 
-.PHONY: build_linux_production package_linux package_macos package_android package_android_bundle package_ios
+.PHONY: build_linux_production package_linux sign_linux_desktop package_macos package_android package_android_bundle package_ios
+.PHONY: deploy_linux_repositories prep_release release
 LINUX_PACKAGING_DIR := pkg/poseidon/packaging/linux
 MACOS_PACKAGING_DIR := pkg/poseidon/packaging/macos
 LINUX_ENV = direnv exec $(LINUX_PACKAGING_DIR)
@@ -52,6 +53,12 @@ build_linux_production:
 
 package_linux:
 	$(LINUX_ENV)/desktop bash $(LINUX_PACKAGING_DIR)/desktop/package-desktop.sh
+
+sign_linux_desktop:
+	$(LINUX_ENV)/desktop bash $(LINUX_PACKAGING_DIR)/desktop/sign-desktop.sh
+
+deploy_linux_repositories:
+	$(LINUX_ENV)/desktop bash $(LINUX_PACKAGING_DIR)/desktop/deploy-repositories.sh
 
 package_macos:
 	$(DESKTOP_ENV) bash $(MACOS_PACKAGING_DIR)/desktop/package-desktop.sh
@@ -65,7 +72,13 @@ package_android_bundle:
 package_ios:
 	direnv exec $(MACOS_PACKAGING_DIR)/ios bash $(MACOS_PACKAGING_DIR)/ios/package-ios.sh
 
-.PHONY: qa-start qa-stop qa-move qa-click qa-key qa-type qa-capture
+prep_release:
+	$(LINUX_ENV)/desktop bash $(LINUX_PACKAGING_DIR)/desktop/release.sh prep_release
+
+release:
+	$(LINUX_ENV)/desktop bash $(LINUX_PACKAGING_DIR)/desktop/release.sh release
+
+.PHONY: qa-start qa-stop qa-move qa-click qa-key qa-type qa-capture qa-showcase
 QA = direnv exec . target/debug/yach qa --session "$(SESSION_DIR)"
 
 qa-start:
@@ -73,10 +86,6 @@ qa-start:
 
 qa-stop:
 	$(QA) stop
-
-.PHONY: qa-showcase
-qa-showcase:
-	bash scripts/qa-showcase.sh
 
 qa-move:
 	$(QA) move "$(X)" "$(Y)"
@@ -92,3 +101,6 @@ qa-type:
 
 qa-capture:
 	$(QA) capture $(if $(LABEL),--label "$(LABEL)") $(if $(DELAY),--delay-ms "$(DELAY)")
+
+qa-showcase:
+	$(LINUX_ENV)/desktop bash $(LINUX_PACKAGING_DIR)/desktop//qa-showcase.sh

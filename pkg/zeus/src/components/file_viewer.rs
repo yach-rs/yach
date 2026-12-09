@@ -461,6 +461,7 @@ impl ViewerHost {
                     .right_0()
                     .w(px(width))
                     .flex()
+                    .occlude()
                     .bg(background)
                     .border_l_1()
                     .border_color(border)

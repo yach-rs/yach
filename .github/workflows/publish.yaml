@@ -227,68 +227,6 @@ jobs:
 
       - *upload-packages
 
-  release-assets:
-    name: Attach distribution packages
-    runs-on: ubuntu-latest
-    environment: packager
-    permissions:
-      contents: write
-    needs:
-      - linux-x86_64
-      - macos-arm64
-      - windows-x86_64
-      - android-arm64
-
-    steps:
-      - name: Download packages
-        uses: actions/download-artifact@v8
-        with:
-          pattern: yach-*
-          path: dist
-          merge-multiple: true
-
-      # - name: Sign RPM
-      #   shell: bash
-      #   working-directory: dist
-      #   env:
-      #     RPM_SIGNING_KEY: ${{ secrets.RPM_SIGNING_KEY }}
-      #     RPM_SIGNING_FINGERPRINT: ${{ vars.RPM_SIGNING_FINGERPRINT }}
-      #   run: |
-      #     # Use a dedicated, unprotected CI signing subkey in an isolated keyring.
-      #     : "${RPM_SIGNING_KEY:?Set the RPM_SIGNING_KEY secret}"
-      #     [[ "$RPM_SIGNING_FINGERPRINT" =~ ^[[:xdigit:]]{40}$ ]]
-      #     sudo apt-get install --update --yes --no-install-recommends rpm
-      #     export GNUPGHOME
-      #     GNUPGHOME=$(mktemp -d)
-      #     trap 'gpgconf --kill all; rm -rf -- "$GNUPGHOME"' EXIT
-      #     printf '%s\n' "$RPM_SIGNING_KEY" | gpg --batch --import
-      #     unset RPM_SIGNING_KEY
-      #     rpm="yach-${RELEASE_TAG#v}-linux-x86_64.rpm"
-      #     rpmsign --define "_gpg_name $RPM_SIGNING_FINGERPRINT" \
-      #       --define "__gpg $(command -v gpg)" --addsign "$rpm"
-
-      - name: Upload packages and SHA-256 checksums
-        shell: bash
-        working-directory: dist
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          version=${RELEASE_TAG#v}
-          packages=(
-            "yach-$version-linux-x86_64.deb"
-            "yach-$version-linux-x86_64.rpm"
-            "yach-$version-linux-x86_64.AppImage"
-            "yach-$version-linux-x86_64.tar.gz"
-            "yach-bin-$version-PKGBUILD.tar.gz"
-            "yach-$version-macos-arm64.dmg"
-            "yach-$version-windows-x86_64.exe"
-            "yach-$version-winget.zip"
-            "yach.$version.nupkg"
-            "yach-$version-android-arm64.apk"
-          )
-          sha256sum "${packages[@]}" > SHA256SUMS
-          gh release upload "$RELEASE_TAG" "${packages[@]}" SHA256SUMS --repo "$GITHUB_REPOSITORY"
-
   nix-linux-x86_64:
     name: Build Nix package (Linux x86-64)
     runs-on: ubuntu-latest
@@ -333,3 +271,97 @@ jobs:
       - *build-nix
 
       - *push-cachix
+
+  release-assets:
+    name: Attach distribution packages
+    runs-on: ubuntu-latest
+    environment: packager
+    permissions:
+      contents: write
+    needs:
+      - linux-x86_64
+      - macos-arm64
+      - windows-x86_64
+      - android-arm64
+
+    steps:
+      - name: Checkout release signing public key
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: yach-*
+          path: dist
+          merge-multiple: true
+
+      - name: Install Linux repository tools
+        run: sudo apt-get install --update --yes --no-install-recommends apt-utils createrepo-c rpm
+
+      - name: Sign RPM and Linux repository metadata
+        shell: bash
+        env:
+          LINUX_SIGNING_SECRET_KEY: ${{ secrets.LINUX_SIGNING_SECRET_KEY }}
+          LINUX_SIGNING_PASSPHRASE: ${{ secrets.LINUX_SIGNING_PASSPHRASE }}
+        run: |
+          YACH_PACKAGE_VERSION="${RELEASE_TAG#v}" make sign_linux_desktop
+
+      - name: Upload packages and SHA-256 checksums
+        shell: bash
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=${RELEASE_TAG#v}
+          packages=(
+            "yach-$version-linux-x86_64.deb"
+            "yach-$version-linux-x86_64.rpm"
+            "yach-$version-linux-x86_64.AppImage"
+            "yach-$version-linux-x86_64.tar.gz"
+            "yach-bin-$version-PKGBUILD.tar.gz"
+            "yach-$version-macos-arm64.dmg"
+            "yach-$version-windows-x86_64.exe"
+            "yach-$version-winget.zip"
+            "yach.$version.nupkg"
+            "yach-$version-android-arm64.apk"
+          )
+          sha256sum "${packages[@]}" > SHA256SUMS
+          gh release upload "$RELEASE_TAG" "${packages[@]}" SHA256SUMS --repo "$GITHUB_REPOSITORY"
+
+      - name: Upload signed Linux repository metadata
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-repositories
+          path: dist/linux-repositories/
+          if-no-files-found: error
+
+  deploy-linux-repositories:
+    name: Deploy Linux repositories
+    runs-on: ubuntu-latest
+    environment: packager
+    needs: release-assets
+
+    steps:
+      - *checkout
+
+      - name: Download signed Linux repository metadata
+        uses: actions/download-artifact@v8
+        with:
+          name: linux-repositories
+          path: dist/linux-repositories
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Deploy install.yach.fun
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        run: |
+          make deploy_linux_repositories

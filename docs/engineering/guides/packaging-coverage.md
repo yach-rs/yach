@@ -4,6 +4,7 @@ type: reference
 updated: 2026-12-08
 references:
   - .github/workflows/publish.yaml
+  - wrangler.install.jsonc
   - flake.nix
   - pkg/poseidon/packaging/linux/desktop/package-desktop.sh
   - pkg/poseidon/packaging/linux/desktop/PKGBUILD.in
@@ -19,8 +20,8 @@ One row per packaging mechanism, not per repository or distro release. A build c
 
 | Mechanism | Targets | Build | Distribution |
 |---|---|---|---|
-| DEB | Debian-family, AOSC, WakeMeOps | ✓ | Signed APT feed on Cloudflare; DEB on GitHub Releases |
-| RPM | Fedora-family, ALT, openSUSE, ROSA | ✓ | Signed RPM on GitHub Releases; signed YUM/DNF feed on Cloudflare |
+| DEB | Debian-family, AOSC, WakeMeOps | ✓ | Signed APT feed at `install.yach.fun/apt/`; DEB on GitHub Releases |
+| RPM | Fedora-family, ALT, openSUSE, ROSA | ✓ | Signed DNF feed at `install.yach.fun/rpm/`; signed RPM on GitHub Releases |
 | Flatpak | Linux | ✓ | Flathub submission |
 | Snap | Linux | ✓ | Snap Store submission |
 | AppImage | Linux | ✓ | GitHub Release asset |
@@ -35,6 +36,8 @@ One row per packaging mechanism, not per repository or distro release. A build c
 | Google Play | Android | ✓ | Sign with upload key and upload to Play Console after identity verification |
 
 The next tagged release will use the corrected upload workflow, which takes package versions from the release tag and attaches the files with `SHA256SUMS`. No backfill is planned for `v0.3.2`.
+
+After release upload, CI uses Wrangler to deploy only the signed Linux indexes, package redirects, and public key (`https://install.yach.fun/yach-linux-release.asc`). Give the `packager` job access to the `CF_API_TOKEN` and `CF_ACCOUNT_ID` GitHub Actions secrets. Release packages remain on GitHub.
 
 ## Google Play handoff
 

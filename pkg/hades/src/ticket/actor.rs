@@ -149,6 +149,7 @@ pub(super) struct Actor {
     pub(super) gate: ServiceReader<dyn GateSudoService>,
     pub(super) discuss: ServiceReader<dyn DiscussStreamingService>,
     pub(super) project: ServiceReader<dyn ProjectSudoService>,
+    documents: Option<ServiceReader<dyn crate::documents::DocumentsSudoService>>,
     service: Arc<dyn TicketSudoService>,
     pub(super) interactive_failure_recording_failed: bool,
     sequence_sender: mpsc::Sender<SequenceEvent>,
@@ -180,6 +181,7 @@ impl Actor {
             gate: readers.gate,
             discuss: readers.discuss,
             project: readers.project,
+            documents: readers.documents,
             service,
             interactive_failure_recording_failed: false,
             sequence_sender,
@@ -357,6 +359,25 @@ impl Actor {
     async fn answer_message(&mut self, payload: TicketRequestPayload) -> Result<TicketResponse, TicketError> {
         async {
             match payload {
+                TicketRequestPayload::ListArchivedTickets { project_id } => {
+                    let tickets = super::archived::list(&self.config_dir, &project_id).await?;
+                    Ok(TicketResponse::ArchivedTicketsListed { tickets })
+                }
+                TicketRequestPayload::ShareArchivedTicket { ticket_id } => {
+                    let project = self.project.get().ok_or(TicketError::NotFound)?;
+                    let (change_id, state) =
+                        super::collaborator_share::share(&self.config_dir, project.as_ref(), &ticket_id).await?;
+                    Ok(TicketResponse::ArchivedTicketShared { change_id, state })
+                }
+                TicketRequestPayload::ReadArchivedTicket { ticket_id } => {
+                    let archive = if super::archive_artifact::is_indexed(&self.config_dir, &ticket_id.0).await? {
+                        let ticket = shape::read_ticket(&self.config_dir, &ticket_id, &self.ready_sessions).await?;
+                        super::archived::read(&self.config_dir, ticket).await?
+                    } else {
+                        super::types::ArchivedTicketRead::Legacy
+                    };
+                    Ok(TicketResponse::ArchivedTicketRead { archive })
+                }
                 TicketRequestPayload::CreateTicket {
                     project_id,
                     title,
@@ -1027,6 +1048,9 @@ impl Actor {
         let cleanups = self.archive_cleanups.clone();
         let config_dir = self.config_dir.clone();
         let context = self.bus_context.clone();
+        let project = self.project.clone();
+        let discuss = self.discuss.clone();
+        let documents = self.documents.clone();
         tokio::spawn(async move {
             loop {
                 match archive::status(&config_dir, &ticket_id).await {
@@ -1034,10 +1058,19 @@ impl Actor {
                     Ok(Some(false)) => {}
                     Err(error) => tracing::warn!(%error, "Archive status recovery failed"),
                 }
-                match archive::cleanup(&config_dir, Some(&context), &ticket_id).await {
+                match super::archive_artifact::pipeline::run(
+                    &config_dir,
+                    &context,
+                    project.get(),
+                    discuss.get(),
+                    documents.as_ref().and_then(ServiceReader::get),
+                    &ticket_id,
+                )
+                .await
+                {
                     Ok(true) => break,
                     Ok(false) => {}
-                    Err(error) => tracing::warn!(%error, "Archive session cleanup left pending"),
+                    Err(error) => tracing::warn!(%error, "Archive pipeline left pending"),
                 }
                 tokio::time::sleep(LANDING_RETRY_DELAY).await;
             }

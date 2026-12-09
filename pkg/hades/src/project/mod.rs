@@ -5,6 +5,7 @@ mod blame;
 mod branches;
 mod build_remote;
 mod canvas_context;
+mod change_publish;
 mod delegation_ops;
 mod doc_inspector;
 mod instructions;
@@ -17,6 +18,7 @@ mod project_crud;
 mod promotion;
 mod prompts;
 mod session_messaging;
+pub(crate) mod share_coverage;
 mod sharing_invitation_ops;
 mod sharing_member_ops;
 mod sharing_recovery;
@@ -42,11 +44,14 @@ pub(crate) mod knowledge_summary;
 )]
 mod message_responses;
 mod messages;
+mod received_changes;
 mod records;
+mod remote_changes;
 mod remote_records;
 mod removal;
 mod repository_tree;
 mod shared_records;
+pub use received_changes::ReceivedChange;
 pub use shared_records::{ReceivedAttestation, ReceivedCacheState, ReceivedStory, ReceivedStoryNotice};
 mod rotation_delivery;
 pub use removal::RemovalStatus;
@@ -73,6 +78,9 @@ pub use workspace::{RecordColumnError, RecordColumns};
 pub use canvas::CanvasErrorReason;
 pub use delegation::{DelegationError, client::DelegationClientError, launch::ReceiverPreparationError};
 pub use domain::{ProjectDomain, ProjectSudoService};
+pub(crate) use messages::PublishCollaboratorChangeInput;
+pub(crate) use messages::PurgePreservedSourceInput;
+pub(crate) use messages::RegisterPrivateArchiveInput;
 pub use messages::{
     EnsureSonyaScopeSessionInput, GetSonyaScopeForSessionInput, ListSonyaScopeSessionsInput, SonyaScopeSession,
     dispatch_ensure_sonya_scope_session, dispatch_get_sonya_scope_for_session, dispatch_list_sonya_scope_sessions,
@@ -156,6 +164,13 @@ pub use messages::{
     dispatch_invite_sharing_member, dispatch_list_sharing_acceptances, dispatch_read_my_collective_participation,
     dispatch_register_member_machine, dispatch_remove_sharing_member, dispatch_set_chain_policy,
     dispatch_set_member_power, dispatch_set_my_validator_split, dispatch_set_share_grant,
+};
+pub use messages::{
+    DeleteReceivedChangeInput, DismissReceivedChangeNoticeInput, ListReceivedChangesInput, OpenReceivedChangeInput,
+    ReadReceivedChangeInput, ReceivedChangeDeletedOutput, ReceivedChangeNoticeDismissedOutput,
+    ReceivedChangeOpenedOutput, ReceivedChangeReadOutput, ReceivedChangesListedOutput, dispatch_delete_received_change,
+    dispatch_dismiss_received_change_notice, dispatch_list_received_changes, dispatch_open_received_change,
+    dispatch_read_received_change,
 };
 pub use messages::{
     DeleteWorkbookInput, ListWorkbooksInput, LocateWorkbookFileInput, ResolveWorkbooksInput, SaveWorkbookInput,

@@ -1,6 +1,11 @@
 mod actor;
 pub(crate) mod approve;
 mod archive;
+pub(crate) mod archive_artifact;
+pub use archive_artifact::collaborator::{
+    CollaboratorArtifact, CollaboratorDocument, CollaboratorFile, CollaboratorPatches, CollaboratorTask,
+    CollaboratorTree,
+};
 mod archived;
 mod arrangement;
 mod build_attribution;
@@ -9,6 +14,7 @@ mod build_remote;
 mod build_runs;
 mod build_store;
 mod capture;
+mod collaborator_share;
 mod completion;
 pub(crate) mod compose;
 mod decisions;
@@ -69,6 +75,12 @@ pub(crate) use read_model::StageReceipts;
 pub use read_model::{TicketCanvasScripts, archived_detail};
 pub use types::BuildGrant;
 pub(crate) use types::BuildNameMatch;
+pub use types::{
+    ArchivedBuild, ArchivedChat, ArchivedChatEvent, ArchivedChatEventKind, ArchivedDocument, ArchivedDocumentVersion,
+    ArchivedField, ArchivedGalleryImage, ArchivedLogAvailability, ArchivedProvenance, ArchivedReceipt, ArchivedReopen,
+    ArchivedReview, ArchivedShape, ArchivedStagePlan, ArchivedTask, ArchivedTicketDetail, ArchivedTicketRead,
+    ArchivedTicketSummary,
+};
 pub use types::{BuildFailure, BuildRun, BuildRunState, DEFAULT_BUILD_LOG_DIR, build_log_paths};
 pub use types::{
     CloseReason, CurrentFactText, LandingNote, LaunchFailure, RecordNote, ReopenReason, ReopenSource,
@@ -78,8 +90,11 @@ pub(crate) use values::canvas_fields;
 
 pub use domain::{TicketDomain, TicketSudoService};
 pub use messages::GetRecordedSessionRootInput;
+pub use messages::ListArchivedTicketsInput;
+pub use messages::ReadArchivedTicketInput;
 pub use messages::ReadPublicationContextInput;
 pub use messages::ReadWorkbookMessageInput;
+pub use messages::ShareArchivedTicketInput;
 pub use messages::{
     AddTicketTagInput, ApproveStageInput, ArchiveTicketInput, CancelTicketInput, CaptureLandingInput,
     CaptureTicketValuesInput, CreateJustDoItInput, CurrentGateTargetInput, GetInteractiveSessionRootInput,

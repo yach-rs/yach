@@ -1899,10 +1899,13 @@ mod forwarder_tests {
             &self,
             _input: ResolveSessionIdentityInput,
         ) -> Result<SessionIdentityResolvedOutput, DiscussError> {
-            Ok(SessionIdentityResolvedOutput { active_agent: None, discuss_session_id: self.session.parse().unwrap(),
-            agent_provider: "test-provider".into(),
-            agent_name: self.agent.into(),
-            node_execution_id: None, })
+            Ok(SessionIdentityResolvedOutput {
+                active_agent: None,
+                discuss_session_id: self.session.parse().unwrap(),
+                agent_provider: "test-provider".into(),
+                agent_name: self.agent.into(),
+                node_execution_id: None,
+            })
         }
     }
 

@@ -36,6 +36,479 @@ use crate::utils::session_attribution::UnresolvedSessionClass;
 use crate::utils::session_enqueue::{EnqueueOutcome, EnqueueRefusal, SessionEligibility, SessionEnqueue};
 use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
 
+async fn received_change_fixture() -> (TempDir, aves::coordination::ChangeRecord, BusRpcContext, MockBus) {
+    use aves::coordination::{
+        BlobHash, ChangeRecord, ChangeRegistered, DomainId, EnvelopeRef, Height, MachineId, RecordHash, UserId,
+    };
+    use aves::machine::{ContentEnvelope, ContentHash};
+    let dir = TempDir::new().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let machine = MachineIssuerId::from(iroh::SecretKey::from_bytes(&[19; 32]).public());
+    let hash = blake3::hash(b"ciphertext");
+    let envelope = ContentEnvelope {
+        signer: machine.clone(),
+        recipient: machine.clone(),
+        ciphertext_hash: ContentHash((*hash.as_bytes()).into()),
+        encapsulated_key: [0; 32],
+        wrapped_key: vec![0; 48],
+        signature: [0; 64],
+    };
+    let bytes = serde_json::to_vec(&envelope).unwrap();
+    let envelope_hash = blake3::hash(&bytes);
+    let domain = DomainId([1; 32]);
+    let id = Uuid::new_v4();
+    let publisher = MachineId(*machine.public_key().as_bytes());
+    let record = ChangeRecord {
+        change: ChangeRegistered {
+            domain,
+            owner: UserId([2; 32]),
+            publisher,
+            change_id: *id.as_bytes(),
+            blob: BlobHash(*hash.as_bytes()),
+            format_version: 1041,
+            envelopes: vec![EnvelopeRef {
+                target_machine: publisher,
+                certificate_revision: 1,
+                envelope_reference: envelope_hash.to_hex().to_string(),
+                envelope_digest: RecordHash(*envelope_hash.as_bytes()),
+            }],
+        },
+        height: Height(42),
+    };
+    let database = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&database).await.unwrap();
+    let domain_json = serde_json::to_string(&domain).unwrap();
+    connection.execute("INSERT INTO received_changes (collective_domain_id, change_id, descriptor, envelopes, committed_height, pin_name, cache_state) VALUES (?1, ?2, ?3, ?4, 42, 'pin', 'ready')", (domain_json, id.to_string(), serde_json::to_vec(&record).unwrap(), serde_json::to_vec(&vec![envelope]).unwrap())).await.unwrap();
+    let (sender, bus) = MockBus::new(8);
+    let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("received-change-test".into()));
+    (dir, record, context, bus)
+}
+
+#[tokio::test]
+async fn received_change_rejects_tampered_ciphertext_before_decrypt() {
+    use aves::coordination::{
+        CoordinationDomain,
+        messages::{CoordinationRequest, CoordinationResponse},
+    };
+    use aves::machine::{
+        MachineDomain,
+        messages::{MachineRequest, MachineRequestPayload, MachineResponse},
+    };
+    let (dir, record, context, mut bus) = received_change_fixture().await;
+    let open = crate::project::received_changes::open(
+        dir.path(),
+        &context,
+        None,
+        record.change.domain,
+        Uuid::from_bytes(record.change.change_id),
+    );
+    let responder = async {
+        let request = bus
+            .expect_request::<CoordinationDomain, CoordinationRequest>(Duration::from_secs(5))
+            .await;
+        request
+            .reply_to
+            .send(Ok(CoordinationResponse::Changes {
+                records: vec![record.clone()],
+            }))
+            .unwrap();
+        let request = bus
+            .expect_request::<MachineDomain, MachineRequest>(Duration::from_secs(5))
+            .await;
+        assert!(matches!(request.payload, MachineRequestPayload::ReadContent { .. }));
+        request
+            .reply_to
+            .send(Ok(MachineResponse::ContentBytes {
+                bytes: b"tampered".to_vec(),
+            }))
+            .unwrap();
+    };
+    let (result, ()) = tokio::join!(open, responder);
+    assert!(matches!(result, Err(ProjectError::SharedRecordMismatch)));
+    bus.assert_no_request(Duration::from_millis(20)).await;
+}
+
+#[tokio::test]
+async fn received_change_rejects_wrong_artifact_identity_after_decrypt() {
+    use crate::ticket::archive_artifact::collaborator::{CollaboratorArtifact, encode};
+    use arrow::datatypes::Schema;
+    use arrow::record_batch::RecordBatch;
+    use aves::coordination::{
+        CoordinationDomain,
+        messages::{CoordinationRequest, CoordinationResponse},
+    };
+    use aves::machine::{
+        MachineDomain,
+        messages::{MachineRequest, MachineRequestPayload, MachineResponse},
+    };
+    use parquet::arrow::{ArrowWriter, arrow_reader::ParquetRecordBatchReaderBuilder};
+    use std::sync::Arc;
+
+    let value = CollaboratorArtifact {
+        project_id: "project".into(),
+        ticket_id: "ticket".into(),
+        title: "Title".into(),
+        patches: Vec::new(),
+        accepted_tree: None,
+        tasks: Vec::new(),
+        documents: Vec::new(),
+    };
+    let bytes = encode(&value).unwrap();
+    let mut file = tempfile::tempfile().unwrap();
+    std::io::Write::write_all(&mut file, &bytes).unwrap();
+    let mut reader = ParquetRecordBatchReaderBuilder::try_new(file)
+        .unwrap()
+        .build()
+        .unwrap();
+    let batch = reader.next().unwrap().unwrap();
+    let original = batch.schema();
+    let mut metadata = original.metadata().clone();
+    metadata.insert(
+        "yach.collaborator_archive.ticket_id".to_owned(),
+        "other-ticket".to_owned(),
+    );
+    let schema = Arc::new(Schema::new_with_metadata(original.fields().clone(), metadata));
+    let batch = RecordBatch::try_new(schema.clone(), batch.columns().to_vec()).unwrap();
+    let mut plaintext = Vec::new();
+    let mut writer = ArrowWriter::try_new(&mut plaintext, schema, None).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+
+    let (dir, record, context, mut bus) = received_change_fixture().await;
+    let open = crate::project::received_changes::open(
+        dir.path(),
+        &context,
+        None,
+        record.change.domain,
+        Uuid::from_bytes(record.change.change_id),
+    );
+    let responder = async {
+        let request = bus
+            .expect_request::<CoordinationDomain, CoordinationRequest>(Duration::from_secs(5))
+            .await;
+        request
+            .reply_to
+            .send(Ok(CoordinationResponse::Changes {
+                records: vec![record.clone()],
+            }))
+            .unwrap();
+        let request = bus
+            .expect_request::<MachineDomain, MachineRequest>(Duration::from_secs(5))
+            .await;
+        assert!(matches!(request.payload, MachineRequestPayload::ReadContent { .. }));
+        request
+            .reply_to
+            .send(Ok(MachineResponse::ContentBytes {
+                bytes: b"ciphertext".to_vec(),
+            }))
+            .unwrap();
+        let request = bus
+            .expect_request::<MachineDomain, MachineRequest>(Duration::from_secs(5))
+            .await;
+        assert!(matches!(request.payload, MachineRequestPayload::DecryptContent { .. }));
+        request
+            .reply_to
+            .send(Ok(MachineResponse::ContentDecrypted { plaintext }))
+            .unwrap();
+    };
+    let (result, ()) = tokio::join!(open, responder);
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn received_change_list_keeps_cached_rows_without_a_peer() {
+    use crate::project::received_changes;
+    use crate::project::shared_records::ReceivedCacheState;
+    use aves::coordination::{BlobHash, ChangeRecord, ChangeRegistered, DomainId, Height, MachineId, UserId};
+
+    let dir = TempDir::new().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let database = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&database).await.unwrap();
+    let domain = DomainId([1; 32]);
+    let owner = UserId([2; 32]);
+    let domain_json = serde_json::to_string(&domain).unwrap();
+    let owner_json = serde_json::to_string(&owner).unwrap();
+    connection
+        .execute(
+            "INSERT INTO projects (id, name, created_at) VALUES ('p', 'Project', 1)",
+            (),
+        )
+        .await
+        .unwrap();
+    connection.execute("INSERT INTO project_collective_bindings (project_id, collective_domain_id, owner_user_id, genesis_fingerprint, enabled_state) VALUES ('p', ?1, ?2, 'fixture', 'enabled')", (domain_json.as_str(), owner_json.as_str())).await.unwrap();
+    let id = Uuid::new_v4();
+    let record = ChangeRecord {
+        change: ChangeRegistered {
+            domain,
+            owner,
+            publisher: MachineId([3; 32]),
+            change_id: *id.as_bytes(),
+            blob: BlobHash([4; 32]),
+            format_version: 1041,
+            envelopes: Vec::new(),
+        },
+        height: Height(42),
+    };
+    let descriptor = serde_json::to_vec(&record).unwrap();
+    connection.execute("INSERT INTO received_changes (collective_domain_id, change_id, descriptor, envelopes, committed_height, pin_name, cache_state) VALUES (?1, ?2, ?3, ?4, 42, 'pin', 'pending')", (domain_json.as_str(), id.to_string(), descriptor, &b"[]"[..])).await.unwrap();
+    let (_sender, requests) = mpsc::channel(4);
+    let (broadcasts, _receiver) = mpsc::channel(4);
+    let mut actor = Actor::new(
+        ProfileRoots::new(dir.path().to_path_buf(), dir.path().join("cache")),
+        fixture_settings(),
+        requests,
+        broadcasts,
+        ServiceReader::from_published_test_service(crate::ticket::unavailable_test_service()),
+        BusRpcContext::unavailable(),
+    );
+    let (reply_to, reply) = oneshot::channel();
+    let mut captures = JoinSet::new();
+    let mut reads = JoinSet::new();
+    let mut attaches = JoinSet::new();
+    actor
+        .handle_message(
+            ProjectRequest {
+                payload: ProjectRequestPayload::ListReceivedChanges { project_id: "p".into() },
+                reply_to,
+            },
+            &mut captures,
+            &mut reads,
+            &mut attaches,
+        )
+        .await;
+    let crate::project::ProjectResponse::ReceivedChangesListed { changes } = reply.await.unwrap().unwrap() else {
+        panic!("expected changes")
+    };
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].change_id, id);
+    assert_eq!(changes[0].last_committed_height, 42);
+    assert!(matches!(changes[0].cache_state, ReceivedCacheState::Pending));
+    assert!(changes[0].unseen);
+    received_changes::dismiss(dir.path(), "p", id)
+        .await
+        .unwrap();
+    let changes = received_changes::list(dir.path(), &BusRpcContext::unavailable(), None, "p")
+        .await
+        .unwrap();
+    assert!(!changes[0].unseen);
+
+    let mut wrong_version = record;
+    wrong_version.change.format_version = 6;
+    let descriptor = serde_json::to_vec(&wrong_version).unwrap();
+    connection
+        .execute(
+            "UPDATE received_changes SET descriptor = ?1 WHERE collective_domain_id = ?2 AND change_id = ?3",
+            (descriptor, domain_json.as_str(), id.to_string()),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        received_changes::open(dir.path(), &BusRpcContext::unavailable(), None, domain, id).await,
+        Err(ProjectError::SharedRecordMismatch)
+    ));
+}
+
+#[test]
+fn change_recovery_marks_commit_only_after_observation() {
+    use crate::project::workspace::change_registration::{ChangeAction, change_action};
+    use aves::coordination::Height;
+    use aves::coordination::messages::SubmissionStatus;
+
+    assert_eq!(change_action(&SubmissionStatus::Absent), ChangeAction::Submit);
+    assert_eq!(change_action(&SubmissionStatus::Pending), ChangeAction::Wait);
+    assert_eq!(
+        change_action(&SubmissionStatus::Committed { height: Height(1) }),
+        ChangeAction::Commit
+    );
+}
+
+#[tokio::test]
+async fn unhosted_chain_preserves_unsigned_private_registration() {
+    use crate::project::workspace::YachWorkspaceHook;
+    use aves::coordination::DomainId;
+
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let database = open_local_db(temp.path()).await.unwrap();
+    let connection = connect_database(&database).await.unwrap();
+    connection.execute("INSERT INTO tickets(id, project_id, title, state, current_stage, shape_path) VALUES ('ticket', 'project', 'fixture', 'completed', 1, 'shape')", ()).await.unwrap();
+    let id = Uuid::new_v4().to_string();
+    let domain = serde_json::to_string(&DomainId([1; 32])).unwrap();
+    connection.execute("INSERT INTO ticket_archive_changes(change_id, ticket_id, kind, content_digest, domain, descriptor, blob_hash, format_version) VALUES (?1, 'ticket', 'private', 'digest', ?2, NULL, 'blob', 1)", (id.as_str(), domain.as_str())).await.unwrap();
+    let hook = YachWorkspaceHook::new(temp.path().to_path_buf(), fixture_settings());
+    hook.reconcile_change_registrations().await.unwrap();
+    let mut rows = connection
+        .query(
+            "SELECT state, descriptor, signed_bytes, event_id FROM ticket_archive_changes WHERE change_id = ?1",
+            (id.as_str(),),
+        )
+        .await
+        .unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    assert_eq!(row.get::<String>(0).unwrap(), "none");
+    assert!(row.get::<Option<String>>(1).unwrap().is_none());
+    assert!(row.get::<Option<Vec<u8>>>(2).unwrap().is_none());
+    assert!(row.get::<Option<String>>(3).unwrap().is_none());
+}
+
+struct ChangeTestSigner(std::sync::atomic::AtomicUsize);
+
+#[async_trait::async_trait]
+impl aves::coordination::CoordinationSigningService for ChangeTestSigner {
+    async fn sign_machine_record(
+        &self,
+        input: aves::coordination::messages::SignMachineRecordInput,
+    ) -> Result<aves::coordination::messages::SignedMachineRecordOutput, aves::coordination::CoordinationError> {
+        use aves::coordination::{CoordinationEventId, PublicKey, SignableMachineRecord, SignedBody};
+        self.0.fetch_add(1, Ordering::SeqCst);
+        let SignableMachineRecord::ChangeRegistered(body) = input.record else {
+            panic!("unexpected record")
+        };
+        Ok(aves::coordination::messages::SignedMachineRecordOutput {
+            signed_bytes: serde_json::to_vec(&SignedBody {
+                body,
+                signer: PublicKey([7; 32]),
+                sig: [8; 64],
+            })
+            .unwrap(),
+            event_id: CoordinationEventId::from_bytes([9; 32]),
+        })
+    }
+}
+
+async fn exercise_change_recovery(observe_commit: bool) {
+    use crate::project::workspace::YachWorkspaceHook;
+    use aves::coordination::messages::{
+        CoordinationRequest, CoordinationRequestPayload, CoordinationResponse, SubmissionStatus,
+    };
+    use aves::coordination::{
+        BlobHash, ChangeRegistered, CoordinationEventId, DomainId, Height, MachineId, SignedBody, UserId,
+    };
+
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let db = open_local_db(temp.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection.execute("INSERT INTO tickets(id, project_id, title, state, current_stage, shape_path) VALUES ('change-test', 'project', 'fixture', 'completed', 1, 'shape')", ()).await.unwrap();
+    let domain = DomainId([1; 32]);
+    let id = Uuid::new_v4();
+    let record = ChangeRegistered {
+        domain,
+        owner: UserId([2; 32]),
+        publisher: MachineId([3; 32]),
+        change_id: *id.as_bytes(),
+        blob: BlobHash([4; 32]),
+        format_version: 1,
+        envelopes: vec![],
+    };
+    let (sender, mut bus) = MockBus::new(8);
+    let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("change-test".into()));
+    let signer = Arc::new(ChangeTestSigner(std::sync::atomic::AtomicUsize::new(0)));
+    let hook = YachWorkspaceHook::new(temp.path().to_path_buf(), fixture_settings());
+    hook.set_execution_chain(
+        context,
+        ServiceReader::from_published_test_service(signer.clone()),
+        ServiceReader::from_published_test_service(crate::enclave::certificate_anchor_test_service(domain)),
+    );
+    hook.register_change("change-test", "collaborator", "digest", &record)
+        .await
+        .unwrap();
+    let id_text = id.to_string();
+    let server_id = id_text.clone();
+    let server = tokio::spawn(async move {
+        let mut previous: Option<Vec<u8>> = None;
+        let rounds = if observe_commit { 3 } else { 2 };
+        for round in 0..rounds {
+            let envelope = bus.recv_request().await.unwrap();
+            let request = envelope
+                .test_downcast::<CoordinationRequest>()
+                .ok()
+                .unwrap();
+            assert!(matches!(
+                request.payload,
+                CoordinationRequestPayload::GetSubmissionStatus { .. }
+            ));
+            let status = if observe_commit && round == 2 {
+                SubmissionStatus::Committed { height: Height(1) }
+            } else {
+                SubmissionStatus::Absent
+            };
+            request
+                .reply_to
+                .send(Ok(CoordinationResponse::SubmissionStatus { status }))
+                .unwrap();
+            if observe_commit && round == 2 {
+                break;
+            }
+            let envelope = bus.recv_request().await.unwrap();
+            let request = envelope
+                .test_downcast::<CoordinationRequest>()
+                .ok()
+                .unwrap();
+            let CoordinationRequestPayload::SubmitChangeRegistered { record, .. } = request.payload else {
+                panic!("expected submit")
+            };
+            let bytes = serde_json::to_vec(&record).unwrap();
+            let mut rows = connection
+                .query(
+                    "SELECT signed_bytes, event_id, state FROM ticket_archive_changes WHERE change_id = ?1",
+                    (server_id.as_str(),),
+                )
+                .await
+                .unwrap();
+            let row = rows.next().await.unwrap().unwrap();
+            let persisted: Vec<u8> = row.get(0).unwrap();
+            let event: String = row.get(1).unwrap();
+            assert_eq!(persisted, bytes);
+            assert_eq!(
+                serde_json::from_str::<CoordinationEventId>(&event).unwrap(),
+                CoordinationEventId::from_bytes([9; 32])
+            );
+            assert_ne!(row.get::<String>(2).unwrap(), "committed");
+            if let Some(previous) = &previous {
+                assert_eq!(&bytes, previous);
+            }
+            let decoded: SignedBody<ChangeRegistered> = serde_json::from_slice(&persisted).unwrap();
+            assert_eq!(decoded, record);
+            previous = Some(bytes);
+            request
+                .reply_to
+                .send(Ok(CoordinationResponse::TransactionSubmitted {
+                    event_id: CoordinationEventId::from_bytes([9; 32]),
+                }))
+                .unwrap();
+        }
+    });
+    hook.reconcile_change_registrations().await.unwrap();
+    hook.reconcile_change_registrations().await.unwrap();
+    if observe_commit {
+        hook.reconcile_change_registrations().await.unwrap();
+    }
+    server.await.unwrap();
+    assert_eq!(signer.0.load(Ordering::SeqCst), 1);
+    let connection = connect_database(&db).await.unwrap();
+    let mut rows = connection
+        .query(
+            "SELECT state FROM ticket_archive_changes WHERE change_id = ?1",
+            (id_text.as_str(),),
+        )
+        .await
+        .unwrap();
+    let state: String = rows.next().await.unwrap().unwrap().get(0).unwrap();
+    assert_eq!(state, if observe_commit { "committed" } else { "pending-commit" });
+}
+
+#[tokio::test]
+async fn change_signature_is_durable_before_submit_and_reused() {
+    exercise_change_recovery(false).await;
+}
+
+#[tokio::test]
+async fn change_is_committed_only_after_chain_observes_commit() {
+    exercise_change_recovery(true).await;
+}
+
 struct PromotionMock {
     source_error: Option<kea::KnowledgeError>,
     target_error: Option<kea::KnowledgeError>,
@@ -731,10 +1204,13 @@ async fn project_sonya_sender_requires_live_admitted_session_before_any_ticket_r
         ) -> Result<SessionIdentityResolvedOutput, DiscussError> {
             assert_eq!(input.subject, "sender");
             self.calls.fetch_add(1, Ordering::SeqCst);
-            Ok(SessionIdentityResolvedOutput { active_agent: None, discuss_session_id: self.session,
-            agent_provider: "provider".into(),
-            agent_name: "agent".into(),
-            node_execution_id: None, })
+            Ok(SessionIdentityResolvedOutput {
+                active_agent: None,
+                discuss_session_id: self.session,
+                agent_provider: "provider".into(),
+                agent_name: "agent".into(),
+                node_execution_id: None,
+            })
         }
     }
     struct Stages;
@@ -858,12 +1334,15 @@ impl corv::DiscussIdentityService for MessageIdentity {
         if self.unbound {
             return Err(corv::DiscussError::SessionIdentityUnknown);
         }
-        Ok(corv::SessionIdentityResolvedOutput { active_agent: None, discuss_session_id: self.session,
-        agent_provider: "provider".into(),
-        agent_name: "agent".into(),
-        node_execution_id: self
-            .flow_node
-            .then(|| aves::flow::NodeExecutionId(Uuid::nil())), })
+        Ok(corv::SessionIdentityResolvedOutput {
+            active_agent: None,
+            discuss_session_id: self.session,
+            agent_provider: "provider".into(),
+            agent_name: "agent".into(),
+            node_execution_id: self
+                .flow_node
+                .then(|| aves::flow::NodeExecutionId(Uuid::nil())),
+        })
     }
 }
 
@@ -3277,6 +3756,19 @@ fn pairing_actor(temp: &TempDir) -> Actor {
         context,
     )
     .with_auth(ServiceReader::from_published_test_service(auth))
+}
+
+#[tokio::test]
+async fn staging_purge_operation_refuses_unindexed_ticket() {
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let mut actor = pairing_actor(&temp);
+    let result = actor
+        .handle_payload(ProjectRequestPayload::PurgePreservedSource {
+            ticket_id: TicketId("unindexed".into()),
+        })
+        .await;
+    assert!(result.is_err());
 }
 
 #[tokio::test]

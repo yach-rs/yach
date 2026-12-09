@@ -6,6 +6,7 @@ mod finalize;
 mod forwarder;
 mod handle;
 mod messages;
+mod purge;
 mod read;
 mod references;
 mod revise;
@@ -25,6 +26,7 @@ pub use messages::{
     review_operation_descriptors_with_root_error,
 };
 pub use messages::{ReviewReadOutput, ReviewsListedOutput};
+pub(crate) use purge::purge_ticket_reviews;
 pub use types::{
     AdoptedReviewTask, Decision, DecisionKind, EffectiveState, Finding, FindingDetail, FindingDraft, FindingId, Review,
     ReviewActor, ReviewDetail, ReviewError, ReviewField, ReviewFieldKind, ReviewFieldValue, ReviewFinalizationMessage,

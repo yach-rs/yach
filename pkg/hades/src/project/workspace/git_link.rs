@@ -8,7 +8,7 @@ use gix::ObjectId;
 use gix::index::entry::Flags;
 use gix::open::Options as GitOpenOptions;
 use gix::progress::Discard;
-use gix::refs::transaction::PreviousValue;
+use gix::refs::transaction::{PreviousValue, RefEdit};
 use gix::worktree::add::Head;
 use gix::worktree::remove::Error as RemoveWorktreeError;
 use gix::worktree::remove::Force;
@@ -24,19 +24,24 @@ fn phase_ref_name(branch: &str) -> Result<String, WorkspaceError> {
     Ok(["refs/heads/", branch].concat())
 }
 
-/// Create or replace only the generated phase ref at the pinned parent.
+/// Opens the source repository with the user's committer for ref reflogs.
+fn open_for_phase_ref(root: &Path, settings: &UserSettings) -> Result<gix::Repository, WorkspaceError> {
+    let options = GitOpenOptions::default().config_overrides([
+        ["committer.name=", settings.user_name()].concat(),
+        ["committer.email=", settings.user_email()].concat(),
+    ]);
+    gix::open_opts(root, options).map_err(git_link_error)
+}
+
+/// Create or replace only the generated phase ref at the pinned parent, returning its previous target.
 pub(super) fn create_phase_ref(
     root: &Path,
     branch: &str,
     parent: &str,
     settings: &UserSettings,
-) -> Result<(), WorkspaceError> {
+) -> Result<Option<ObjectId>, WorkspaceError> {
     let name = phase_ref_name(branch)?;
-    let options = GitOpenOptions::default().config_overrides([
-        ["committer.name=", settings.user_name()].concat(),
-        ["committer.email=", settings.user_email()].concat(),
-    ]);
-    let repo = gix::open_opts(root, options).map_err(git_link_error)?;
+    let repo = open_for_phase_ref(root, settings)?;
     let id = ObjectId::from_hex(parent.as_bytes()).map_err(git_link_error)?;
     repo.find_commit(id).map_err(git_link_error)?;
     let main = repo.main_repo().map_err(git_link_error)?;
@@ -60,8 +65,44 @@ pub(super) fn create_phase_ref(
             return Err(WorkspaceError::CommitBackIdentityMismatch);
         }
     }
+    let previous = repo
+        .try_find_reference(name.as_str())
+        .map_err(git_link_error)?
+        .and_then(|reference| reference.try_id().map(|id| id.detach()));
     repo.reference(name.as_str(), id, PreviousValue::Any, "initialize phase branch")
         .map_err(git_link_error)?;
+    Ok(previous)
+}
+
+/// Undo `create_phase_ref` after a failed takeoff, only while the ref still holds the takeoff's parent.
+pub(super) fn restore_phase_ref(
+    root: &Path,
+    branch: &str,
+    parent: &str,
+    previous: Option<ObjectId>,
+    settings: &UserSettings,
+) -> Result<(), WorkspaceError> {
+    let name = phase_ref_name(branch)?;
+    let repo = open_for_phase_ref(root, settings)?;
+    let created = ObjectId::from_hex(parent.as_bytes()).map_err(git_link_error)?;
+    let expected = PreviousValue::MustExistAndMatch(created.into());
+    match previous {
+        Some(previous) if previous == created => {}
+        Some(previous) => {
+            repo.reference(
+                name.as_str(),
+                previous,
+                expected,
+                "restore phase branch after failed takeoff",
+            )
+            .map_err(git_link_error)?;
+        }
+        None => {
+            let full_name = name.as_str().try_into().map_err(git_link_error)?;
+            repo.edit_reference(RefEdit::delete(full_name, expected))
+                .map_err(git_link_error)?;
+        }
+    }
     Ok(())
 }
 

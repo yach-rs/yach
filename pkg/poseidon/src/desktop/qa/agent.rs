@@ -10,8 +10,8 @@ use agent_client_protocol::v1::schema::{
     AgentCapabilities, CancelNotification, ContentBlock, ContentChunk, InitializeRequest, InitializeResponse,
     LoadSessionRequest, LoadSessionResponse, McpCapabilities, McpServer, McpServerHttp, NewSessionRequest,
     NewSessionResponse, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, PromptRequest, PromptResponse,
-    SessionCapabilities, SessionId, SessionNotification, SessionSystemPromptCapabilities, SessionUpdate, StopReason, ToolCall, ToolCallStatus, ToolCallUpdate,
-    ToolCallUpdateFields, ToolKind,
+    SessionCapabilities, SessionId, SessionNotification, SessionSystemPromptCapabilities, SessionUpdate, StopReason,
+    ToolCall, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::{Agent, Stdio};
 use hades::utils::error::{QaError, YachError};
@@ -213,7 +213,9 @@ async fn play(
                 let state = sessions.get(session);
                 (
                     state.map(|state| state.servers.clone()).unwrap_or_default(),
-                    state.map(|state| state.bindings.clone()).unwrap_or_default(),
+                    state
+                        .map(|state| state.bindings.clone())
+                        .unwrap_or_default(),
                 )
             };
             let arguments: serde_json::Map<String, Value> = arguments
@@ -233,7 +235,9 @@ async fn play(
             if let Some(state) = lock(sessions).get_mut(session) {
                 for (name, pointer) in bind {
                     if let Some(value) = select(&output, pointer) {
-                        let text = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+                        let text = value
+                            .as_str()
+                            .map_or_else(|| value.to_string(), str::to_owned);
                         state.bindings.insert(name.clone(), text);
                     }
                 }
@@ -260,14 +264,19 @@ async fn call_tool(
         let mut headers = HashMap::new();
         for header in &server.headers {
             if header.name.eq_ignore_ascii_case("authorization") {
-                let token = header.value.strip_prefix("Bearer ").unwrap_or(&header.value);
+                let token = header
+                    .value
+                    .strip_prefix("Bearer ")
+                    .unwrap_or(&header.value);
                 config = config.auth_header(token.to_owned());
             } else if let (Ok(name), Ok(value)) = (header.name.parse(), header.value.parse()) {
                 headers.insert(name, value);
             }
         }
         let client = ()
-            .serve(StreamableHttpClientTransport::from_config(config.custom_headers(headers)))
+            .serve(StreamableHttpClientTransport::from_config(
+                config.custom_headers(headers),
+            ))
             .await
             .map_err(|error| error.to_string())?;
         let listed = client
@@ -319,8 +328,11 @@ fn select<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
             Some((name, filter)) => {
                 let (key, wanted) = filter.strip_suffix(']')?.split_once('=')?;
                 value.get(name)?.as_array()?.iter().find(|item| {
-                    item.get(key)
-                        .is_some_and(|field| field.as_str().map_or_else(|| field.to_string() == wanted, |text| text == wanted))
+                    item.get(key).is_some_and(|field| {
+                        field
+                            .as_str()
+                            .map_or_else(|| field.to_string() == wanted, |text| text == wanted)
+                    })
                 })
             }
             None => match value {
@@ -332,12 +344,15 @@ fn select<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
 
 fn substitute(value: &Value, bindings: &BTreeMap<String, String>) -> Value {
     match value {
-        Value::String(text) => Value::String(
-            bindings
+        Value::String(text) => Value::String(bindings.iter().fold(text.clone(), |text, (name, bound)| {
+            text.replace(&format!("{{{{{name}}}}}"), bound)
+        })),
+        Value::Array(items) => Value::Array(
+            items
                 .iter()
-                .fold(text.clone(), |text, (name, bound)| text.replace(&format!("{{{{{name}}}}}"), bound)),
+                .map(|item| substitute(item, bindings))
+                .collect(),
         ),
-        Value::Array(items) => Value::Array(items.iter().map(|item| substitute(item, bindings)).collect()),
         Value::Object(fields) => Value::Object(
             fields
                 .iter()

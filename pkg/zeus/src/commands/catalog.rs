@@ -124,6 +124,11 @@ pub(crate) fn install_handler<C: Command>(root: Div, cx: &mut Context<YachUserIn
                     ..
                 },
             ) if ticket_id == active && project_id == active_project => current,
+            (CommandContext::Ticket { project_id, .. }, CommandContext::Project(active_project))
+                if action.id() == crate::ticket::commands::EXPORT_ARCHIVE_ID && project_id == active_project =>
+            {
+                requested
+            }
             (CommandContext::Ticket { .. }, _) => return,
             _ => requested,
         };

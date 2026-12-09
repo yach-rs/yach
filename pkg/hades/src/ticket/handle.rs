@@ -18,6 +18,7 @@ pub(super) struct ServiceReaders {
     pub(super) gate: ServiceReader<dyn GateSudoService>,
     pub(super) discuss: ServiceReader<dyn DiscussStreamingService>,
     pub(super) project: ServiceReader<dyn ProjectSudoService>,
+    pub(super) documents: Option<ServiceReader<dyn crate::documents::DocumentsSudoService>>,
 }
 
 pub(super) async fn new(

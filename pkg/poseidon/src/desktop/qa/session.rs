@@ -55,14 +55,12 @@ pub(super) fn run(
         LoggingConfig::from_startup(verbose, false),
         |runtime, _, _| {
             if let Some(profile) = profile {
-                runtime
-                    .executor
-                    .block_on(profile.seed(
-                        paths.name(),
-                        &paths.data,
-                        &runtime.bus_requests(),
-                        runtime.backend(),
-                    ))?;
+                runtime.executor.block_on(profile.seed(
+                    paths.name(),
+                    &paths.data,
+                    &runtime.bus_requests(),
+                    runtime.backend(),
+                ))?;
             }
             serve(runtime, paths, size(px(width as f32), px(height as f32)))
         },

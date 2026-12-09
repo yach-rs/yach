@@ -26,6 +26,7 @@ use aves::bus::BusRpcContext;
 
 const LIST_EXECUTION_RECORDS: &str = include_str!("queries/list_execution_records.sql");
 const EXECUTION_RECORD_BELONGS: &str = include_str!("queries/execution_record_belongs.sql");
+const INDEXED_ARCHIVE_FOR_EXECUTION: &str = include_str!("queries/indexed_archive_for_execution.sql");
 const LIST_DELEGATED_EXECUTION_RECORDS: &str = include_str!("queries/list_delegated_execution_records.sql");
 pub(super) const PUBLICATION_SNAPSHOT_RECORDS: &str = include_str!("queries/publication_snapshot_records.sql");
 pub(super) const PUBLICATION_SNAPSHOT_ATTESTATION: &str = include_str!("queries/publication_snapshot_attestation.sql");
@@ -779,11 +780,23 @@ impl Actor {
             return Ok(ProjectResponse::ExecutionRecordOpened { columns, detail });
         }
         drop(rows);
+        let mut archive_rows = connection
+            .query(
+                INDEXED_ARCHIVE_FOR_EXECUTION,
+                (project_id.as_str(), flow_id.to_string(), execution_id.to_string()),
+            )
+            .await?;
+        let indexed_archive = archive_rows.next().await?.is_some();
+        drop(archive_rows);
         let columns = JobRecordStore::new(&self.config_dir)
             .read_columns(&self.context, flow_id, execution_id)
             .await?
             .ok_or(ProjectError::NotFound)?;
-        let detail = crate::ticket::archived_detail(columns.clone(), &project.id, project.name, flow_id, execution_id);
+        let detail = if indexed_archive {
+            None
+        } else {
+            crate::ticket::archived_detail(columns.clone(), &project.id, project.name, flow_id, execution_id)
+        };
         Ok(ProjectResponse::ExecutionRecordOpened { columns, detail })
     }
 }

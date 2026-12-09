@@ -2,7 +2,7 @@
 title: Project Sharing
 description: End-to-end architecture of opt-in project sharing between Yach users over personal and per-project Coordination chains.
 type: architecture
-updated: 2026-11-20
+updated: 2026-12-09
 references:
   - pkg/hades/src/publishing/providers/yach_share.rs
   - pkg/hades/src/publishing/providers.rs
@@ -87,5 +87,6 @@ Recovery runs at startup and on `ChainAdvanced` (`pkg/hades/src/publishing/actor
 
 ## Related
 
+- [Ticket archives](ticket-archives.md) — collaborator exports of archived tickets use this path.
 - [Sharing trust model](../concepts/sharing-trust-model.md)
 - [Coordination chains](coordination-chains.md)

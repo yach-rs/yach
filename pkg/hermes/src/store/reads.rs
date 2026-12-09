@@ -533,7 +533,9 @@ impl Store {
                 });
             }
             Err(TicketError::NotFound) => slot.ticket = None,
-            Err(_) => {}
+            Err(error) => {
+                tracing::warn!(ticket_id = %ticket_id.0, %error, "Ticket read failed; the store keeps its last read");
+            }
         }
         let project_id = slot
             .ticket

@@ -1026,9 +1026,179 @@ pub enum TicketShapeError {
     Gate(#[from] GateError),
 }
 
+/// Private archive sections read independently of execution records.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ArchivedTicketSummary {
+    pub ticket_id: TicketId,
+    pub title: String,
+    pub state: TicketState,
+}
+
+/// Private archive sections read independently of execution records.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ArchivedTicketDetail {
+    pub detail: super::read_model::TicketDetail,
+    pub fields: Vec<ArchivedField>,
+    pub shapes: Vec<ArchivedShape>,
+    pub reopen_history: Vec<ArchivedReopen>,
+    pub provenance: Vec<ArchivedProvenance>,
+    pub receipts: Vec<ArchivedReceipt>,
+    pub tasks: Vec<ArchivedTask>,
+    pub stage_plans: Vec<ArchivedStagePlan>,
+    pub reviews: Vec<ArchivedReview>,
+    pub builds: Vec<ArchivedBuild>,
+    pub documents: Vec<ArchivedDocument>,
+    pub gallery: Vec<ArchivedGalleryImage>,
+    pub chats: Vec<ArchivedChat>,
+}
+
+/// An indexed artifact or an archive created before ticket-level artifacts existed.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum ArchivedTicketRead {
+    Artifact(Box<ArchivedTicketDetail>),
+    Legacy,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ArchivedField {
+    pub name: String,
+    pub schema: serde_json::Value,
+    pub value: serde_json::Value,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ArchivedShape {
+    pub revision: i64,
+    pub created_at: Option<i64>,
+    pub shape: serde_json::Value,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ArchivedReopen {
+    pub stage: u32,
+    pub reason: String,
+    pub created_at: Option<i64>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ArchivedProvenance {
+    pub stage: u32,
+    pub takeoff_branch: Option<String>,
+    pub takeoff_commit: Option<String>,
+    pub branch_override: Option<String>,
+    pub landing_destination_override: Option<String>,
+    pub merge_back_destination: Option<String>,
+    pub merge_back_outcome: Option<String>,
+    pub returned_commit: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ArchivedReceipt {
+    pub stage: u32,
+    pub provider: String,
+    pub destination: String,
+    pub outcome: String,
+    pub items: Vec<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ArchivedTask {
+    pub id: String,
+    pub stage: Option<u32>,
+    pub title: String,
+    pub fields: serde_json::Value,
+    pub progress: String,
+    pub dependencies: Vec<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ArchivedStagePlan {
+    pub stage: u32,
+    pub plan: serde_json::Value,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ArchivedReview {
+    pub id: String,
+    pub stage: Option<u32>,
+    pub request: String,
+    pub result: String,
+    pub findings: serde_json::Value,
+    pub attempts: serde_json::Value,
+    pub created_at: i64,
+    pub finalized_at: Option<i64>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ArchivedBuild {
+    pub id: String,
+    pub stage: Option<u32>,
+    pub name: String,
+    pub outcome: String,
+    pub exit_code: Option<i32>,
+    pub started_at: i64,
+    pub finished_at: i64,
+    pub logs: Option<ArchivedLogAvailability>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum ArchivedLogAvailability {
+    Present {
+        stdout: Option<Vec<u8>>,
+        stderr: Option<Vec<u8>>,
+    },
+    Absent {
+        reason: String,
+    },
+}
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ArchivedDocument {
+    pub id: String,
+    pub title: String,
+    pub versions: Vec<ArchivedDocumentVersion>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ArchivedDocumentVersion {
+    pub version: i64,
+    pub content: Vec<u8>,
+    pub created_at: i64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ArchivedGalleryImage {
+    pub id: String,
+    pub label: String,
+    pub caption: String,
+    pub image: Vec<u8>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ArchivedChat {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub recovery: bool,
+    pub provider: String,
+    pub session_metadata: serde_json::Value,
+    pub messages: Vec<ArchivedChatEvent>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ArchivedChatEvent {
+    pub kind: ArchivedChatEventKind,
+    pub position: i64,
+    pub timestamp: Option<i64>,
+    pub content: serde_json::Value,
+    pub attachments: Vec<Vec<u8>>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum ArchivedChatEventKind {
+    Message,
+    ToolActivity,
+    Question,
+    Permission,
+    ElicitationAnswer,
+}
+
 /// Failures validating or persisting a ticket and its immutable shape.
 #[derive(Debug, Error, specta::Type)]
 pub enum TicketError {
+    /// An indexed private archive could not be verified or read.
+    #[error("{}", crate::labels::ticket_archive_artifact::INVALID)]
+    ArchiveArtifactUnavailable,
+    /// A private archive operation failed, retaining its internal cause.
+    #[error("{}", crate::labels::ticket_archive_artifact::INVALID)]
+    #[specta(skip)]
+    ArchiveSource(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The tag is empty, too long, or contains a control character.
     #[error("{}", labels::INVALID_TAG)]
     InvalidTag,
@@ -1286,8 +1456,13 @@ impl rspc::Error for TicketError {
 }
 
 impl TicketError {
+    pub(super) fn archive_source(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::ArchiveSource(Box::new(error))
+    }
+
     pub(crate) fn rpc_code(&self) -> &'static str {
         match self {
+            Self::ArchiveArtifactUnavailable | Self::ArchiveSource(_) => "archive_artifact_unavailable",
             Self::InvalidTag => "invalid_tag",
             Self::TooManyTags => "too_many_tags",
             Self::BuildAttributionDenied => "build_attribution_denied",

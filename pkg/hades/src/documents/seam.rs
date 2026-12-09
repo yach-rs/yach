@@ -7,6 +7,20 @@ use crate::ticket::TicketId;
 const INSERT_PIN: &str = include_str!("queries/pin_insert.sql");
 const WORKBOOK_ENTRIES: &str = include_str!("queries/pin_workbook_entries.sql");
 const INSERT_SLOT: &str = include_str!("queries/pin_insert_slot.sql");
+const PURGE_TICKET_WORKBOOK: &str = include_str!("queries/purge_ticket_workbook.sql");
+
+/// Remove only the ticket's filed versions, documents and gallery images in the caller's transaction.
+pub(crate) async fn purge_ticket_workbook(tx: &Connection, ticket_id: &TicketId) -> Result<[u64; 3], TursoError> {
+    let mut counts = [0; 3];
+    for (count, statement) in counts.iter_mut().zip(
+        PURGE_TICKET_WORKBOOK
+            .split(';')
+            .filter(|s| !s.trim().is_empty()),
+    ) {
+        *count = tx.execute(statement, (ticket_id.0.as_str(),)).await?;
+    }
+    Ok(counts)
+}
 
 /// Pins the current entries of every workbook the ticket's phases use, merged by kind (the first workbook naming
 /// a kind wins), inside the caller's ticket transaction. A ticket whose phases use none stays unattached; a

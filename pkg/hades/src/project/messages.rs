@@ -1,8 +1,8 @@
 use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
 use aves::coordination::{
-    BlobHash, CoordinationEventId, DomainId, InvitationId, MachineBound, MachineId, MachineUnbound, PublicKey,
-    ScopedPublicationKey, ShareScope, SharingNoticeKey, SignedBody, UserId,
+    BlobHash, ChangeRegistered, CoordinationEventId, DomainId, InvitationId, MachineBound, MachineId, MachineUnbound,
+    PublicKey, ScopedPublicationKey, ShareScope, SharingNoticeKey, SignedBody, UserId,
 };
 use aves::flow::{FlowDefinition, FlowExecutionId, FlowId, FlowTimestamp};
 use corv::{DiscussSessionId, SessionLaunchConfig};
@@ -29,6 +29,7 @@ use super::workbooks::{WorkbookFileRef, WorkbookFileRole, WorkbookLevel};
 use crate::enclave::certificates::{Anchor, RotationLink};
 use crate::project::workspace::WorkspaceCancelMode;
 use crate::tasks::TaskId;
+use crate::ticket::CollaboratorArtifact;
 use crate::ticket::{ProjectId, TicketId};
 use crate::user::WorkshopRoom;
 
@@ -175,6 +176,32 @@ pub struct ExecutorDelegation {
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ProjectRequestPayload {
+    /// Publish only the reduced collaborator artifact assembled by Ticket.
+    #[privileged(reason = "only the internal archive lifecycle may publish collaborator artifacts")]
+    #[serde(skip)]
+    PublishCollaboratorChange { artifact: CollaboratorArtifact },
+    /// Purge preserved staging only after the ticket artifact is indexed.
+    #[privileged(reason = "only the internal archive lifecycle may purge staging")]
+    #[serde(skip)]
+    PurgePreservedSource { ticket_id: TicketId },
+    /// Prepare and retain the owner's private archive change.
+    #[privileged(reason = "only internal archive lifecycle may register private changes")]
+    #[serde(skip)]
+    RegisterPrivateArchive {
+        ticket_id: TicketId,
+        content_digest: String,
+        change_id: Uuid,
+        format_version: u32,
+    },
+    /// Persist a change association and enqueue chain registration.
+    #[privileged(reason = "only internal archive lifecycle may register changes")]
+    #[serde(skip)]
+    RegisterArchiveChange {
+        ticket_id: TicketId,
+        kind: String,
+        content_digest: String,
+        record: ChangeRegistered,
+    },
     /// Read the immutable file from the current stage landing.
     #[privileged(reason = "Only the user's viewer may read landed file content")]
     #[serde(skip)]
@@ -265,6 +292,26 @@ pub enum ProjectRequestPayload {
         scope: ShareScope,
         revoke: bool,
     },
+    /// Discover committed collaborator changes currently granted to the authenticated machine.
+    #[operation(name = "listSharedChanges", kind = "query", response = SharedChangesListedOutput, response_variant = "SharedChangesListed")]
+    ListSharedChanges {
+        collective_domain: DomainId,
+        requester: MachineIssuerId,
+    },
+    /// Open a committed collaborator change descriptor.
+    #[operation(name = "openSharedChange", kind = "query", response = SharedChangeOpenedOutput, response_variant = "SharedChangeOpened")]
+    OpenSharedChange {
+        collective_domain: DomainId,
+        change_id: Uuid,
+        requester: MachineIssuerId,
+    },
+    /// Read the committed recipient envelope for a collaborator change.
+    #[operation(name = "readSharedChangeEnvelope", kind = "query", response = SharedChangeEnvelopeReadOutput, response_variant = "SharedChangeEnvelopeRead")]
+    ReadSharedChangeEnvelope {
+        collective_domain: DomainId,
+        change_id: Uuid,
+        requester: MachineIssuerId,
+    },
     #[operation(name = "listSharedStories", kind = "query", response = SharedStoriesListedOutput, response_variant = "SharedStoriesListed")]
     ListSharedStories {
         collective_domain: DomainId,
@@ -300,6 +347,21 @@ pub enum ProjectRequestPayload {
         key: ScopedPublicationKey,
         execution_id: FlowExecutionId,
     },
+    /// List collaborator changes available in a shared project.
+    #[operation(name = "listReceivedChanges", kind = "query", response = ReceivedChangesListedOutput, response_variant = "ReceivedChangesListed")]
+    ListReceivedChanges { project_id: String },
+    /// Fetch and verify a collaborator change.
+    #[operation(name = "openReceivedChange", kind = "query", response = ReceivedChangeOpenedOutput, response_variant = "ReceivedChangeOpened")]
+    OpenReceivedChange { project_id: String, change_id: Uuid },
+    /// Read the verified collaborator artifact.
+    #[operation(name = "readReceivedChange", kind = "query", response = ReceivedChangeReadOutput, response_variant = "ReceivedChangeRead")]
+    ReadReceivedChange { project_id: String, change_id: Uuid },
+    /// Dismiss a collaborator change notice.
+    #[operation(name = "dismissReceivedChangeNotice", kind = "mutation", response = ReceivedChangeNoticeDismissedOutput, response_variant = "ReceivedChangeNoticeDismissed")]
+    DismissReceivedChangeNotice { project_id: String, change_id: Uuid },
+    /// Delete a locally cached collaborator change.
+    #[operation(name = "deleteReceivedChange", kind = "mutation", response = ReceivedChangeDeletedOutput, response_variant = "ReceivedChangeDeleted")]
+    DeleteReceivedChange { project_id: String, change_id: Uuid },
     #[operation(name = "readSharingIdentity", kind = "query", response = SharingIdentityReadOutput, response_variant = "SharingIdentityRead")]
     ReadSharingIdentity,
     #[operation(name = "deliverSharingInvitation", kind = "mutation", response = SharingInvitationDeliveredOutput, response_variant = "SharingInvitationDelivered")]
@@ -1040,43 +1102,47 @@ pub enum ProjectRequestPayload {
 }
 
 pub use super::message_responses::{
-    AddressedSharingStatusReadOutput, BranchChangedOutput, BuildAuthorizationGrantedOutput, BuildRunAuthorizedOutput,
-    CanvasScriptResolvedOutput, CommitInstructionsReadOutput, CommitInstructionsSetOutput, ConnectionConfirmedOutput,
-    CurrentScriptsReadOutput, DelegatedExecutionRecordOpenedOutput, DelegatedExecutionRecordsListedOutput,
-    DelegatedStageLandedOutput, DelegationForFlowReadOutput, DelegationReviewReadOutput, DelegationUpdatedOutput,
-    DirectMergeAppliedOutput, DirectMergeLocationPreparedOutput, DocumentWorkbooksSetOutput,
-    ExecutionRecordOpenedOutput, ExecutionRecordsListedOutput, ExecutorDelegationsListedOutput,
-    GlobalCanvasScriptsUploadedOutput, KnownProjectRegisteredOutput, LandedAttributionReadOutput,
-    LandedExecutionReleasedOutput, LandedFileReadOutput, LandingColumnsReadOutput, LandingExecutedOutput,
-    MachineRemovalStartedOutput, MachineRemovalsListedOutput, MachineUnbindingAppliedOutput,
+    AddressedSharingStatusReadOutput, ArchiveChangeRegisteredOutput, BranchChangedOutput,
+    BuildAuthorizationGrantedOutput, BuildRunAuthorizedOutput, CanvasScriptResolvedOutput,
+    CollaboratorChangePublishedOutput, CommitInstructionsReadOutput, CommitInstructionsSetOutput,
+    ConnectionConfirmedOutput, CurrentScriptsReadOutput, DelegatedExecutionRecordOpenedOutput,
+    DelegatedExecutionRecordsListedOutput, DelegatedStageLandedOutput, DelegationForFlowReadOutput,
+    DelegationReviewReadOutput, DelegationUpdatedOutput, DirectMergeAppliedOutput, DirectMergeLocationPreparedOutput,
+    DocumentWorkbooksSetOutput, ExecutionRecordOpenedOutput, ExecutionRecordsListedOutput,
+    ExecutorDelegationsListedOutput, GlobalCanvasScriptsUploadedOutput, KnownProjectRegisteredOutput,
+    LandedAttributionReadOutput, LandedExecutionReleasedOutput, LandedFileReadOutput, LandingColumnsReadOutput,
+    LandingExecutedOutput, MachineRemovalStartedOutput, MachineRemovalsListedOutput, MachineUnbindingAppliedOutput,
     MemberMachineRegisteredOutput, MergeBackCleanedUpOutput, MergeBackEligibilityReadOutput,
     MergeBackResultVerifiedOutput, MergeBackResultWrittenOutput, MergeBackWorktreePreparedOutput,
     MissingResearcherSessionHandledOutput, MyCollectiveParticipationReadOutput, MyValidatorSplitSetOutput,
-    PairingAdoptionStagedOutput, PairingBundleReadOutput, ProjectBindingChangedOutput, ProjectCanvasContextFoundOutput,
-    ProjectCanvasScriptsUploadedOutput, ProjectChecksReadOutput, ProjectCreatedOutput, ProjectDirtyCountReadOutput,
-    ProjectDocInspectedOutput, ProjectFoundOutput, ProjectGitHistoryReadOutput, ProjectInstructionReadOutput,
-    ProjectInstructionsListedOutput, ProjectLogoReadOutput, ProjectRenamedOutput, ProjectResponse,
-    ProjectRootValidatedOutput, ProjectSharingReadOutput, ProjectSlotDefinitionUpsertedOutput,
-    ProjectSlotDefinitionsListedOutput, ProjectSlotValueUpsertedOutput, ProjectSlotValuesListedOutput,
-    ProjectTaskAttachedOutput, ProjectTaskHandedOffOutput, ProjectTasksListedOutput, ProjectTicketOrderListedOutput,
-    ProjectTicketOrderSetOutput, ProjectTicketRefComparedOutput, ProjectTicketsListedOutput,
-    ProjectUserCopyComparedOutput, ProjectVaultFoundOutput, ProjectVaultRootSetOutput, ProjectsListedOutput,
-    PublicationContextReadOutput, PublicationRecordsReadOutput, ReceivedStoriesListedOutput,
-    ReceivedStoryDeletedOutput, ReceivedStoryNoticeDismissedOutput, ReceivedStoryNoticesListedOutput,
-    ReceivedStoryOpenedOutput, RecordDependencyCheckedOutput, RepositoryPackPublishedOutput,
-    ResearcherProjectEnsuredOutput, RotatedCertificatesAppliedOutput, RotationDeliveriesListedOutput,
-    RuntimeStartedOutput, SessionMessageResultOutput, ShareGrantSetOutput, SharedRecipientEnvelopeReadOutput,
-    SharedStoriesListedOutput, SharedStoryOpenedOutput, SharingAcceptanceSubmittedOutput,
-    SharingAcceptancesListedOutput, SharingChainPolicySetOutput, SharingDecisionDeliveredOutput,
-    SharingIdentityReadOutput, SharingInvitationDeliveredOutput, SharingInvitationRespondedOutput,
-    SharingMemberDecisionOutput, SharingMemberInvitedOutput, SharingMemberPowerSetOutput, SharingMemberRemovedOutput,
-    SharingReceiptsListedOutput, SonyaScopeForSessionFoundOutput, SonyaScopeSessionEnsuredOutput,
-    SonyaScopeSessionsListedOutput, StageCommittedBackOutput, StageLandingReadOutput,
-    StageReviewWorkspacePreparedOutput, TaskAdoptedOutput, TaskCaptureAdmittedOutput, TaskRevisionAppliedOutput,
-    TaskRevisionRestoredOutput, TicketCanvasScriptsUploadedOutput, TicketCommitResolvedOutput,
-    UnpinnedMergeLocationRolledBackOutput, VaultNotePromotedOutput, WorkLocationReadOutput, WorkbookDeletedOutput,
-    WorkbookFileLocatedOutput, WorkbookSavedOutput, WorkbooksListedOutput, WorkbooksResolvedOutput,
-    WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput, WorkspaceSetupApprovedOutput, WorkspaceSetupListedOutput,
+    PairingAdoptionStagedOutput, PairingBundleReadOutput, PreservedSourcePurgedOutput, PrivateArchiveRegisteredOutput,
+    ProjectBindingChangedOutput, ProjectCanvasContextFoundOutput, ProjectCanvasScriptsUploadedOutput,
+    ProjectChecksReadOutput, ProjectCreatedOutput, ProjectDirtyCountReadOutput, ProjectDocInspectedOutput,
+    ProjectFoundOutput, ProjectGitHistoryReadOutput, ProjectInstructionReadOutput, ProjectInstructionsListedOutput,
+    ProjectLogoReadOutput, ProjectRenamedOutput, ProjectResponse, ProjectRootValidatedOutput, ProjectSharingReadOutput,
+    ProjectSlotDefinitionUpsertedOutput, ProjectSlotDefinitionsListedOutput, ProjectSlotValueUpsertedOutput,
+    ProjectSlotValuesListedOutput, ProjectTaskAttachedOutput, ProjectTaskHandedOffOutput, ProjectTasksListedOutput,
+    ProjectTicketOrderListedOutput, ProjectTicketOrderSetOutput, ProjectTicketRefComparedOutput,
+    ProjectTicketsListedOutput, ProjectUserCopyComparedOutput, ProjectVaultFoundOutput, ProjectVaultRootSetOutput,
+    ProjectsListedOutput, PublicationContextReadOutput, PublicationRecordsReadOutput, ReceivedChangeDeletedOutput,
+    ReceivedChangeNoticeDismissedOutput, ReceivedChangeOpenedOutput, ReceivedChangeReadOutput,
+    ReceivedChangesListedOutput, ReceivedStoriesListedOutput, ReceivedStoryDeletedOutput,
+    ReceivedStoryNoticeDismissedOutput, ReceivedStoryNoticesListedOutput, ReceivedStoryOpenedOutput,
+    RecordDependencyCheckedOutput, RepositoryPackPublishedOutput, ResearcherProjectEnsuredOutput,
+    RotatedCertificatesAppliedOutput, RotationDeliveriesListedOutput, RuntimeStartedOutput, SessionMessageResultOutput,
+    ShareGrantSetOutput, SharedChangeEnvelopeReadOutput, SharedChangeOpenedOutput, SharedChangesListedOutput,
+    SharedRecipientEnvelopeReadOutput, SharedStoriesListedOutput, SharedStoryOpenedOutput,
+    SharingAcceptanceSubmittedOutput, SharingAcceptancesListedOutput, SharingChainPolicySetOutput,
+    SharingDecisionDeliveredOutput, SharingIdentityReadOutput, SharingInvitationDeliveredOutput,
+    SharingInvitationRespondedOutput, SharingMemberDecisionOutput, SharingMemberInvitedOutput,
+    SharingMemberPowerSetOutput, SharingMemberRemovedOutput, SharingReceiptsListedOutput,
+    SonyaScopeForSessionFoundOutput, SonyaScopeSessionEnsuredOutput, SonyaScopeSessionsListedOutput,
+    StageCommittedBackOutput, StageLandingReadOutput, StageReviewWorkspacePreparedOutput, TaskAdoptedOutput,
+    TaskCaptureAdmittedOutput, TaskRevisionAppliedOutput, TaskRevisionRestoredOutput,
+    TicketCanvasScriptsUploadedOutput, TicketCommitResolvedOutput, UnpinnedMergeLocationRolledBackOutput,
+    VaultNotePromotedOutput, WorkLocationReadOutput, WorkbookDeletedOutput, WorkbookFileLocatedOutput,
+    WorkbookSavedOutput, WorkbooksListedOutput, WorkbooksResolvedOutput, WorkspaceCancelModeSetOutput,
+    WorkspaceIntentSavedOutput, WorkspaceSetupApprovedOutput, WorkspaceSetupListedOutput,
 };
 
 /// Project state changes for application-local observers.

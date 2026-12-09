@@ -705,6 +705,10 @@ impl TicketDetail {
     /// Select current or captured scripts without confusing missing capture with no script.
     pub fn canvas_scripts(&self, selected: Option<&CanvasSelection>) -> TicketCanvasScripts<'_> {
         if self.archived {
+            // Ticket artifacts retain fields but do not capture canvas scripts.
+            if self.view.record.files.is_empty() {
+                return TicketCanvasScripts::Unavailable;
+            }
             return match self.historical_stage(selected) {
                 Some(Some(stage)) => stage
                     .captured
@@ -859,6 +863,104 @@ fn decode_capture(record: &RecordColumns) -> Option<TicketCapturedCanvas> {
         fields,
         scripts,
     })
+}
+
+/// Construct the archived canvas from its retained skeleton and captured fields.
+pub(super) fn artifact_detail(
+    ticket: Ticket,
+    project_name: String,
+    fields: Vec<TicketField>,
+    shape: Option<serde_json::Value>,
+) -> TicketDetail {
+    let schemas = fields
+        .iter()
+        .map(|field| (field.name.clone(), field.schema.clone()))
+        .collect();
+    let capture = TicketCapturedCanvas {
+        schema_version_id: None,
+        schemas,
+        fields,
+        scripts: None,
+    };
+    let gates = ticket
+        .entries
+        .iter()
+        .map(|entry| match &entry.definition {
+            SequenceDefinition::Stage { stage } => Some(GateReadView {
+                rule: stage.gate.clone(),
+                historical_rule: None,
+                state: None,
+                history: Vec::new(),
+                progress: None,
+                rule_progress: Vec::new(),
+                reviews: Vec::new(),
+                reconciliation: None,
+                flow_completed: false,
+                flow_failed: false,
+                approvable_now: false,
+            }),
+            SequenceDefinition::Publication { .. } => None,
+        })
+        .collect();
+    let stages = ticket
+        .entries
+        .iter()
+        .map(|entry| TicketStageDetail {
+            stage_number: entry.stage_number,
+            delegation_id: None,
+            delegation_phase: None,
+            review_available: None,
+            placement_machine: None,
+            known_base_commit: None,
+            approval_behavior: None,
+            flow_name: Some(entry.definition.step_name(entry.stage_number)),
+            actor: None,
+            session_id: None,
+            session_state: None,
+            controller: None,
+            capabilities: None,
+            landing: None,
+            blocked_reason: None,
+            merge_back_state: None,
+            merge_back_attempt_id: None,
+            merge_back_session_id: None,
+            merge_back_automated_session_id: None,
+            merge_back_destination: None,
+            merge_back_destination_replaceable: false,
+            merge_back_returned_commit: None,
+            merge_back_refusal_reason: None,
+            merge_back_fenced: false,
+            captured: Some(capture.clone()),
+            receipts: stage_receipts(None, entry.execution_id),
+        })
+        .collect();
+    TicketDetail {
+        archived: true,
+        next_shape_revision: None,
+        view: TicketReadView {
+            ticket,
+            project_name,
+            gates,
+            current_fact: CurrentFact {
+                kind: CurrentFactKind::Closed,
+                text: CurrentFactText::Archived,
+                instruction_uncertain: false,
+            },
+            record: TicketRecordView {
+                level: RecordDisplayLevel::Full,
+                reason: None,
+                shape,
+                files: Vec::new(),
+                commits: Vec::new(),
+                scripts: None,
+            },
+            placements: Vec::new(),
+        },
+        stages: Some(stages),
+        commits: Vec::new(),
+        current_fields: None,
+        current_scripts: None,
+    }
 }
 
 /// Reconstructs only a verified version-6 snapshot, without consulting live Ticket state.

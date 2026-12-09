@@ -62,6 +62,7 @@ jobs:
             libxcb-xfixes0-dev \
             libxkbcommon-x11-dev
           sudo snap install snapcraft --classic --channel=9.x/stable
+          sudo snap install core26
           direnv allow pkg/poseidon/packaging/linux/desktop
 
       - name: Build

@@ -48,7 +48,7 @@ use super::vaults::VaultRegistry;
 use super::workspace::{
     ExecutionLandingRequest, JobRecordStore, LandingWork, WorkspaceError, YachWorkspaceHook, read_history,
 };
-use super::{remote_records, routine_revision, scripts, shared_records, stage_review};
+use super::{remote_changes, remote_records, routine_revision, scripts, shared_records, stage_review};
 
 pub(super) const INSERT_COMPARISON_BASE_SQL: &str = include_str!("queries/insert_comparison_base.sql");
 pub(super) const UPSERT_LOCAL_BINDING_SQL: &str = include_str!("queries/upsert_local_binding.sql");
@@ -471,7 +471,66 @@ impl Actor {
         }
         if matches!(
             &request.payload,
+            ProjectRequestPayload::ListReceivedChanges { .. }
+                | ProjectRequestPayload::OpenReceivedChange { .. }
+                | ProjectRequestPayload::ReadReceivedChange { .. }
+                | ProjectRequestPayload::DismissReceivedChangeNotice { .. }
+                | ProjectRequestPayload::DeleteReceivedChange { .. }
+        ) {
+            let config_dir = self.config_dir.clone();
+            let context = self.context.clone();
+            let peer = self.delegation_peer.clone();
+            let broadcasts = self.broadcasts.clone();
+            reads.spawn(async move {
+                let result = async {
+                    match request.payload {
+                        ProjectRequestPayload::ListReceivedChanges { project_id } => {
+                            let changes =
+                                super::received_changes::list(&config_dir, &context, peer.as_ref(), &project_id)
+                                    .await?;
+                            Ok(ProjectResponse::ReceivedChangesListed { changes })
+                        }
+                        ProjectRequestPayload::OpenReceivedChange { project_id, change_id } => {
+                            let (domain, _) = shared_records::read_binding(&config_dir, &project_id).await?;
+                            let artifact =
+                                super::received_changes::open(&config_dir, &context, peer.as_ref(), domain, change_id)
+                                    .await?;
+                            Ok(ProjectResponse::ReceivedChangeOpened { artifact })
+                        }
+                        ProjectRequestPayload::ReadReceivedChange { project_id, change_id } => {
+                            let (domain, _) = shared_records::read_binding(&config_dir, &project_id).await?;
+                            let artifact =
+                                super::received_changes::open(&config_dir, &context, None, domain, change_id).await?;
+                            Ok(ProjectResponse::ReceivedChangeRead { artifact })
+                        }
+                        ProjectRequestPayload::DismissReceivedChangeNotice { project_id, change_id } => {
+                            super::received_changes::dismiss(&config_dir, &project_id, change_id).await?;
+                            let _ = broadcasts
+                                .send(ProjectBroadcast::ProjectChanged { project_id })
+                                .await;
+                            Ok(ProjectResponse::ReceivedChangeNoticeDismissed)
+                        }
+                        ProjectRequestPayload::DeleteReceivedChange { project_id, change_id } => {
+                            super::received_changes::delete(&config_dir, &context, &project_id, change_id).await?;
+                            let _ = broadcasts
+                                .send(ProjectBroadcast::ProjectChanged { project_id })
+                                .await;
+                            Ok(ProjectResponse::ReceivedChangeDeleted)
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                .await;
+                let _ = request.reply_to.send(result);
+            });
+            return;
+        }
+        if matches!(
+            &request.payload,
             ProjectRequestPayload::SetShareGrant { .. }
+                | ProjectRequestPayload::ListSharedChanges { .. }
+                | ProjectRequestPayload::OpenSharedChange { .. }
+                | ProjectRequestPayload::ReadSharedChangeEnvelope { .. }
                 | ProjectRequestPayload::ListSharedStories { .. }
                 | ProjectRequestPayload::OpenSharedStory { .. }
                 | ProjectRequestPayload::ReadSharedRecipientEnvelope { .. }
@@ -488,6 +547,43 @@ impl Actor {
             reads.spawn(async move {
                 let result = async {
                     match request.payload {
+                        ProjectRequestPayload::ListSharedChanges {
+                            collective_domain,
+                            requester,
+                        } => {
+                            let changes =
+                                remote_changes::list(&config_dir, &context, collective_domain, &requester).await?;
+                            Ok(ProjectResponse::SharedChangesListed { changes })
+                        }
+                        ProjectRequestPayload::OpenSharedChange {
+                            collective_domain,
+                            change_id,
+                            requester,
+                        } => {
+                            let change =
+                                remote_changes::open(&config_dir, &context, collective_domain, change_id, &requester)
+                                    .await?;
+                            Ok(ProjectResponse::SharedChangeOpened { change })
+                        }
+                        ProjectRequestPayload::ReadSharedChangeEnvelope {
+                            collective_domain,
+                            change_id,
+                            requester,
+                        } => {
+                            let (envelope_reference, envelope_digest, envelope_bytes) = remote_changes::read_envelope(
+                                &config_dir,
+                                &context,
+                                collective_domain,
+                                change_id,
+                                &requester,
+                            )
+                            .await?;
+                            Ok(ProjectResponse::SharedChangeEnvelopeRead {
+                                envelope_reference,
+                                envelope_digest,
+                                envelope_bytes,
+                            })
+                        }
                         ProjectRequestPayload::SetShareGrant {
                             project_id,
                             recipient,

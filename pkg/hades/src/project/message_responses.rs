@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use aves::auth::MachineIssuerId;
-use aves::coordination::InvitationRecord;
+use aves::coordination::{ChangeRecord, InvitationRecord};
 use aves::flow::{FlowExecutionId, FlowId};
 use aves::machine::ContentEnvelope;
 use corv::DiscussSessionId;
@@ -23,6 +23,7 @@ use super::instructions::{InstructionInventory, ProjectText};
 use super::messages::{
     DirectMergeLocation, DirectMergeResult, ExecutorDelegation, LandedReleaseStatus, SignedEffect, SonyaScopeSession,
 };
+use super::received_changes::ReceivedChange;
 use super::records::{
     DelegatedExecutionRecord, ProjectExecutionRecord, PublicationSnapshot, SharedStory, SharedStoryDescriptor,
 };
@@ -39,11 +40,20 @@ use super::types::{
 };
 use super::workbooks::{ResolvedWorkbooks, Workbook, WorkbookFileRef};
 use super::workspace::WorkspaceSetupCommand;
+use crate::ticket::CollaboratorArtifact;
 
 /// Responses to Project actor requests.
 #[aves::bus_responses]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ProjectResponse {
+    CollaboratorChangePublished {
+        change_id: Uuid,
+        state: String,
+    },
+    /// Project-owned preserved staging was purged.
+    PreservedSourcePurged {},
+    PrivateArchiveRegistered {},
+    ArchiveChangeRegistered {},
     LandedFileRead {
         content: String,
         binding: LandedSnapshotBinding,
@@ -100,6 +110,17 @@ pub enum ProjectResponse {
     ShareGrantSet {
         committed_height: Option<u64>,
     },
+    SharedChangesListed {
+        changes: Vec<ChangeRecord>,
+    },
+    SharedChangeOpened {
+        change: ChangeRecord,
+    },
+    SharedChangeEnvelopeRead {
+        envelope_reference: Vec<u8>,
+        envelope_digest: Vec<u8>,
+        envelope_bytes: Vec<u8>,
+    },
     SharedStoriesListed {
         stories: Vec<SharedStory>,
     },
@@ -122,6 +143,17 @@ pub enum ProjectResponse {
         record: ReceivedStoryRecord,
     },
     ReceivedStoryDeleted,
+    ReceivedChangesListed {
+        changes: Vec<ReceivedChange>,
+    },
+    ReceivedChangeOpened {
+        artifact: CollaboratorArtifact,
+    },
+    ReceivedChangeRead {
+        artifact: CollaboratorArtifact,
+    },
+    ReceivedChangeNoticeDismissed,
+    ReceivedChangeDeleted,
     SharingIdentityRead {
         proof: SharingIdentityProof,
     },

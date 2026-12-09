@@ -1901,7 +1901,9 @@ async fn local_legacy_landing_keeps_workspace_files_outside_the_capture() {
     let connection = connect_database(&database).await.unwrap();
     let execution = context.execution_id.to_string();
     // A frozen capture with none of the subsequent workspace edits.
-    write_close(&connection, &execution, Some(&base), 1).await.unwrap();
+    write_close(&connection, &execution, Some(&base), 1)
+        .await
+        .unwrap();
     fs::write(context.execution_root.join("outside-task-list.rs"), "// reviewed\n").unwrap();
     hook.landing(FlowAppLandingContext {
         execution: context.clone(),
@@ -1917,7 +1919,10 @@ async fn local_legacy_landing_keeps_workspace_files_outside_the_capture() {
         .await
         .unwrap();
 
-    let row = read_row(temp.path(), context.execution_id).await.unwrap().unwrap();
+    let row = read_row(temp.path(), context.execution_id)
+        .await
+        .unwrap()
+        .unwrap();
     let identity = decode_identity(row.identity.as_deref().unwrap()).unwrap();
     let landed = gix::ObjectId::from_hex(identity.commit_id().hex().as_bytes()).unwrap();
     let repository = gix::open(project_root).unwrap();

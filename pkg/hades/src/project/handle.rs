@@ -193,6 +193,7 @@ where
     let flow_events = facade.bus_mut().subscribe();
     let rotation_events = facade.bus_mut().subscribe();
     let sharing_events = facade.bus_mut().subscribe();
+    let change_events = facade.bus_mut().subscribe();
     after_start(
         started.clone(),
         reconcile_rotations(config_dir.clone(), context.clone(), enclave.clone(), rotation_events),
@@ -225,6 +226,10 @@ where
         actor_broadcast_tx.clone(),
     ));
     let (landing_tx, landing_rx) = mpsc::unbounded_channel::<crate::project::workspace::LandingWork>();
+    after_start(
+        started.clone(),
+        wake_change_registrations(change_events, landing_tx.downgrade()),
+    );
     let (disable_tx, disable_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
     let landing_for_actor = landing_tx.clone();
     match hook.clone() {
@@ -311,6 +316,23 @@ where
         actor_broadcast_rx,
         service_rx,
     )
+}
+
+async fn wake_change_registrations(
+    mut events: broadcast::Receiver<YachBroadcast>,
+    sender: mpsc::WeakUnboundedSender<crate::project::workspace::LandingWork>,
+) {
+    loop {
+        match events.recv().await {
+            Ok(YachBroadcast::User(crate::user::UserBroadcast::StateChanged))
+            | Err(broadcast::error::RecvError::Lagged(_)) => {
+                let Some(sender) = sender.upgrade() else { break };
+                let _ = sender.send(crate::project::workspace::LandingWork::ReconcileChanges);
+            }
+            Err(broadcast::error::RecvError::Closed) => break,
+            _ => {}
+        }
+    }
 }
 
 /// Refreshes received story notices on startup and committed chain changes.

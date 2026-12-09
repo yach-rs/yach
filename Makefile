@@ -42,10 +42,12 @@ clean_android:
 	rm --recursive --force pkg/poseidon/packaging/linux/android/build
 	rm --recursive --force pkg/poseidon/packaging/linux/android/.gradle
 
-.PHONY: build_linux_production package_linux sign_linux_desktop package_macos package_android package_android_bundle package_ios
-.PHONY: deploy_linux_repositories prep_release release
+.PHONY: build_linux_production package_deb package_rpm sign_rpm package_appimage package_flatpak package_snap package_tarball
+.PHONY: package_dmg package_windows_installer package_winget package_chocolatey package_android package_android_bundle package_ios
+.PHONY: distribute_apt distribute_dnf prep_release release
 LINUX_PACKAGING_DIR := pkg/poseidon/packaging/linux
 MACOS_PACKAGING_DIR := pkg/poseidon/packaging/macos
+WINDOWS_PACKAGING_DIR := pkg/poseidon/packaging/windows
 
 LINUX_DESKTOP_ENV = direnv exec $(LINUX_PACKAGING_DIR)/desktop
 ANDROID_DESKTOP_ENV = direnv exec $(LINUX_PACKAGING_DIR)/android
@@ -54,17 +56,44 @@ IOS_ENV = direnv exec $(MACOS_PACKAGING_DIR)/ios
 build_linux_production:
 	$(MAKE) build_desktop DESKTOP_ENV= DESKTOP_TARGET=x86_64-unknown-linux-gnu
 
-package_linux:
-	$(LINUX_DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/desktop/package-desktop.sh
+package_deb:
+	$(LINUX_DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/desktop/package-deb.sh
 
-sign_linux_desktop:
-	$(LINUX_DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/desktop/sign-desktop.sh
+package_rpm:
+	$(LINUX_DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/desktop/package-rpm.sh
 
-deploy_linux_repositories:
-	$(LINUX_DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/desktop/deploy-repositories.sh
+sign_rpm:
+	$(LINUX_DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/desktop/sign-rpm.sh
 
-package_macos:
+package_appimage:
+	$(LINUX_DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/desktop/package-appimage.sh
+
+package_flatpak:
+	$(LINUX_DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/desktop/package-flatpak.sh
+
+package_snap:
+	bash $(LINUX_PACKAGING_DIR)/desktop/package-snap.sh
+
+package_tarball:
+	$(LINUX_DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/desktop/package-tarball.sh
+
+distribute_apt:
+	bash $(LINUX_PACKAGING_DIR)/desktop/distribute-apt.sh
+
+distribute_dnf:
+	bash $(LINUX_PACKAGING_DIR)/desktop/distribute-dnf.sh
+
+package_dmg:
 	$(DESKTOP_ENV) bash $(MACOS_PACKAGING_DIR)/desktop/package-desktop.sh
+
+package_windows_installer:
+	pwsh -NoProfile -File $(WINDOWS_PACKAGING_DIR)/package-installer.ps1
+
+package_winget:
+	pwsh -NoProfile -File $(WINDOWS_PACKAGING_DIR)/package-winget.ps1
+
+package_chocolatey:
+	pwsh -NoProfile -File $(WINDOWS_PACKAGING_DIR)/package-chocolatey.ps1
 
 package_android:
 	$(ANDROID_DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/android/package-android.sh

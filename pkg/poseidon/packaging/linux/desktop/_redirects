@@ -1,2 +1,0 @@
-/apt/pool/:tag/:asset https://github.com/yach-rs/yach/releases/download/:tag/:asset 302
-/rpm/Packages/:tag/:asset https://github.com/yach-rs/yach/releases/download/:tag/:asset 302

@@ -5,7 +5,7 @@ use chrono::DateTime;
 use gif::{ColorOutput, DecodeOptions};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
     PathPromptOptions, Render, RenderImage, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     Task, Window, div, img, px,
 };

@@ -4,7 +4,6 @@ use gpui::{
     Context, Div, Entity, IntoElement, ParentElement as _, PathPromptOptions, Render, Styled as _, Window, div,
     prelude::*,
 };
-use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::Disableable as _;
 use linkme::distributed_slice;
 

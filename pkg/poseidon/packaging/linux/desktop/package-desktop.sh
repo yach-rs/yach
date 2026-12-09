@@ -66,14 +66,13 @@ package_arch() {
 
 package_appimage() {
     local appdir="$stage/Yach.AppDir" archive="$stage/appimage.squashfs" pixels=256
-    local lib_dir=${YACH_APPIMAGE_LIB_DIR:?}
+    local lib_dir=/usr/lib/x86_64-linux-gnu
     cp -a "$payload" "$appdir"
     install -m 644 "$desktop" "$appdir/me.yach.desktop"
     magick pkg/content/logos/yach_dark_tile.png -resize "${pixels}x${pixels}" "PNG32:$appdir/me.yach.png"
     ln -s me.yach.png "$appdir/.DirIcon"
 
-    # Use the release sysroot's libraries, not whatever happens to be on the builder.
-    # Leave glibc and the graphics driver stack to the host.
+    # Bundle the build host's libraries; leave glibc and the graphics driver stack to the host.
     mkdir -p "$appdir/usr/lib"
     local library
     for library in libdbus-1.so.3 libfontconfig.so.1 libfreetype.so.6 libudev.so.1 \

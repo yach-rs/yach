@@ -49,7 +49,7 @@ MACOS_PACKAGING_DIR := pkg/poseidon/packaging/macos
 LINUX_ENV = direnv exec $(LINUX_PACKAGING_DIR)
 
 build_linux_production:
-	$(LINUX_ENV)/desktop $(MAKE) build_desktop DESKTOP_ENV= DESKTOP_TARGET=x86_64-unknown-linux-gnu
+	$(MAKE) build_desktop DESKTOP_ENV= DESKTOP_TARGET=x86_64-unknown-linux-gnu
 
 package_linux:
 	$(LINUX_ENV)/desktop bash $(LINUX_PACKAGING_DIR)/desktop/package-desktop.sh

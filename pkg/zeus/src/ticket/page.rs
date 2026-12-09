@@ -20,7 +20,7 @@ use hades::project::canvas::{CanvasBuiltins, CanvasSelection, CanvasSelectionKin
 use hades::project::{EnsureMode, EnsureSonyaScopeSessionInput, SonyaScope, dispatch_ensure_sonya_scope_session};
 use hades::tasks::{SetTaskPayloadInput, TaskId, dispatch_set_task_payload};
 use hades::ticket::{
-    AddTicketTagInput, EntryStatus, LaunchCurrentStageInput, LaunchFailure, RemoveTicketTagInput, RenameStageInput,
+    AddTicketTagInput, EntryStatus, LaunchCurrentStageInput, RemoveTicketTagInput, RenameStageInput,
     RenameTicketInput, SequenceDefinition, Ticket, TicketDetail, TicketEntry, TicketError, TicketId, TicketState,
     dispatch_add_ticket_tag, dispatch_launch_current_stage, dispatch_remove_ticket_tag, dispatch_rename_stage,
     dispatch_rename_ticket,
@@ -537,7 +537,6 @@ impl TicketPage {
             && entry.stage_number == ticket.current_stage
             && entry.status == EntryStatus::LaunchFailed
             && entry.execution_id.is_none()
-            && entry.launch_failure == Some(LaunchFailure::SetupFailed)
     }
 
     fn retry_setup(&mut self, stage_number: u32, window: &mut Window, cx: &mut Context<Self>) {
@@ -581,7 +580,7 @@ impl TicketPage {
             let error = match result {
                 Ok(Ok(_)) => None,
                 Ok(Err(TicketError::SetupNotApproved)) => None,
-                Ok(Err(TicketError::StartFailed(_))) | Err(_) => Some(labels::SETUP_FAILED.to_owned()),
+                Err(_) => Some(labels::START_FAILED.to_owned()),
                 Ok(Err(error)) => Some(error.to_string()),
             };
             let _ = weak.update_in(cx, |page, window, cx| {

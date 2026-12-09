@@ -51,7 +51,7 @@ The Config section `execution_workspace` holds `{ "parent": "/absolute/path" }`.
 - A created root's `managed_parent` is stored in its root record at takeoff. Later decisions use that recorded value, not the current setting.
 - The only managed root is the exact direct child `<parent>/<execution_id>` (`managed_root`). Its canonical child path must not overlap the project root in either direction, and symlinks are refused.
 - Destructive work on a managed root validates the recorded parent. A missing parent refuses destruction. A root without a recorded parent (legacy) is refused for destructive work with `JobRecordPathInvalid`.
-- Recorded roots are cleaned by `cleanup_execution_workspace` on discard, release and landing. Takeoff recovery of an incomplete directory uses `clear_incomplete_takeoff` under the same canonical-child rule. Explicit, borrowed and Flow-owned roots keep their existing paths.
+- Recorded roots are cleaned by `cleanup_execution_workspace` on discard, release and landing. Takeoff recovery of an incomplete directory uses `clear_incomplete_takeoff` under the same canonical-child rule. A fresh takeoff that fails at any step rolls back in `rollback_takeoff`: it removes the worktree registration and directory, releases the root record, and returns the generated phase ref to its previous target (deleting it if it was new), only while the ref still holds the takeoff's parent. Explicit, borrowed and Flow-owned roots keep their existing paths.
 
 ## Gotchas
 

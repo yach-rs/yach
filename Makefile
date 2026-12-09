@@ -46,40 +46,43 @@ clean_android:
 .PHONY: deploy_linux_repositories prep_release release
 LINUX_PACKAGING_DIR := pkg/poseidon/packaging/linux
 MACOS_PACKAGING_DIR := pkg/poseidon/packaging/macos
-LINUX_ENV = direnv exec $(LINUX_PACKAGING_DIR)
+
+LINUX_DESKTOP_ENV = direnv exec $(LINUX_PACKAGING_DIR)/desktop
+ANDROID_DESKTOP_ENV = direnv exec $(LINUX_PACKAGING_DIR)/android
+IOS_ENV = direnv exec $(MACOS_PACKAGING_DIR)/ios
 
 build_linux_production:
 	$(MAKE) build_desktop DESKTOP_ENV= DESKTOP_TARGET=x86_64-unknown-linux-gnu
 
 package_linux:
-	$(LINUX_ENV)/desktop bash $(LINUX_PACKAGING_DIR)/desktop/package-desktop.sh
+	$(LINUX_DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/desktop/package-desktop.sh
 
 sign_linux_desktop:
-	$(LINUX_ENV)/desktop bash $(LINUX_PACKAGING_DIR)/desktop/sign-desktop.sh
+	$(LINUX_DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/desktop/sign-desktop.sh
 
 deploy_linux_repositories:
-	$(LINUX_ENV)/desktop bash $(LINUX_PACKAGING_DIR)/desktop/deploy-repositories.sh
+	$(LINUX_DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/desktop/deploy-repositories.sh
 
 package_macos:
 	$(DESKTOP_ENV) bash $(MACOS_PACKAGING_DIR)/desktop/package-desktop.sh
 
 package_android:
-	$(LINUX_ENV)/android bash $(LINUX_PACKAGING_DIR)/android/package-android.sh
+	$(ANDROID_DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/android/package-android.sh
 
 package_android_bundle:
-	$(LINUX_ENV)/android bash $(LINUX_PACKAGING_DIR)/android/package-android.sh bundle
+	$(ANDROID_DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/android/package-android.sh bundle
 
 package_ios:
-	direnv exec $(MACOS_PACKAGING_DIR)/ios bash $(MACOS_PACKAGING_DIR)/ios/package-ios.sh
+	$(IOS_ENV) bash $(MACOS_PACKAGING_DIR)/ios/package-ios.sh
 
 prep_release:
-	$(LINUX_ENV)/desktop bash $(LINUX_PACKAGING_DIR)/desktop/release.sh prep_release
+	$(DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/desktop/release.sh prep_release
 
 release:
-	$(LINUX_ENV)/desktop bash $(LINUX_PACKAGING_DIR)/desktop/release.sh release
+	$(DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/desktop/release.sh release
 
 .PHONY: qa-start qa-stop qa-move qa-click qa-key qa-type qa-capture qa-showcase
-QA = direnv exec . target/debug/yach qa --session "$(SESSION_DIR)"
+QA = $(DESKTOP_ENV) target/debug/yach qa --session "$(SESSION_DIR)"
 
 qa-start:
 	$(QA) start $(if $(WIDTH),--width "$(WIDTH)") $(if $(HEIGHT),--height "$(HEIGHT)") $(if $(PROFILE),--profile "$(PROFILE)")
@@ -103,4 +106,4 @@ qa-capture:
 	$(QA) capture $(if $(LABEL),--label "$(LABEL)") $(if $(DELAY),--delay-ms "$(DELAY)")
 
 qa-showcase:
-	$(LINUX_ENV)/desktop bash $(LINUX_PACKAGING_DIR)/desktop//qa-showcase.sh
+	$(DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/desktop/qa-showcase.sh

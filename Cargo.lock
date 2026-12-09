@@ -8101,7 +8101,7 @@ dependencies = [
 
 [[package]]
 name = "hades"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -8377,7 +8377,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hermes"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "async-trait",
  "aves",
@@ -15040,7 +15040,7 @@ dependencies = [
 
 [[package]]
 name = "poseidon"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "agent-client-protocol",
  "android-native-keyring-store",
@@ -20818,7 +20818,7 @@ checksum = "e497bb1f828cc9fb236722c2eaa100dcf201563f38f4da6252357a59037adf31"
 
 [[package]]
 name = "uranus"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "agent-client-protocol",
  "aves",
@@ -23746,7 +23746,7 @@ dependencies = [
 
 [[package]]
 name = "zeus"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "agent-client-protocol",
  "ansi-to-tui",

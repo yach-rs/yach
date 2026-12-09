@@ -187,16 +187,14 @@ jobs:
             throw "Could not inspect the Yach installer payload"
           }
 
-      - name: Package WinGet and Scoop manifests
+      - name: Package WinGet manifests
         shell: pwsh
         run: |
           $version = $env:YACH_PACKAGE_VERSION
           $tag = $env:RELEASE_TAG
           if ($tag -notmatch '^v?\d+\.\d+\.\d+$') { throw "Invalid release tag: $tag" }
           $package = "dist/yach-$version-windows-x86_64"
-          Compress-Archive -LiteralPath target/release/yach.exe -DestinationPath "$package.zip"
           $installerHash = (Get-FileHash "$package.exe" -Algorithm SHA256).Hash
-          $zipHash = (Get-FileHash "$package.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
           $templates = 'pkg/poseidon/packaging/windows'
           New-Item -ItemType Directory -Path winget | Out-Null
           foreach ($template in Get-ChildItem "$templates/winget/*.yaml") {
@@ -205,9 +203,6 @@ jobs:
               Set-Content -LiteralPath "winget/$($template.Name)" -Encoding utf8
           }
           Compress-Archive -Path 'winget/*.yaml' -DestinationPath "dist/yach-$version-winget.zip"
-          $manifest = Get-Content -LiteralPath "$templates/scoop/yach.json" -Raw
-          $manifest.Replace('@VERSION@', $version).Replace('@TAG@', $tag).Replace('@ZIP_SHA256@', $zipHash) |
-            Set-Content -LiteralPath "dist/yach-$version-scoop.json" -Encoding utf8
 
       - name: Package Chocolatey
         shell: pwsh
@@ -287,9 +282,7 @@ jobs:
             "yach-bin-$version-PKGBUILD.tar.gz"
             "yach-$version-macos-arm64.dmg"
             "yach-$version-windows-x86_64.exe"
-            "yach-$version-windows-x86_64.zip"
             "yach-$version-winget.zip"
-            "yach-$version-scoop.json"
             "yach.$version.nupkg"
             "yach-$version-android-arm64.apk"
           )

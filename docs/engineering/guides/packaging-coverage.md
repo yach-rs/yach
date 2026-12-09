@@ -10,7 +10,6 @@ references:
   - pkg/poseidon/packaging/macos/desktop/package-desktop.sh
   - pkg/poseidon/packaging/linux/android/package-android.sh
   - pkg/poseidon/packaging/windows/winget/Yach.Yach.installer.yaml
-  - pkg/poseidon/packaging/windows/scoop/yach.json
   - pkg/poseidon/packaging/windows/chocolatey/yach.nuspec
 ---
 
@@ -28,13 +27,11 @@ One row per packaging mechanism, not per repository or distro release. A build c
 | DMG | macOS (Apple Silicon) | ✓ | GitHub Release asset; signing and notarization pending |
 | NSIS installer | Windows (x86-64) | ✓ | GitHub Release asset |
 | Android APK | Android (arm64) | ✓ | GitHub Release asset for sideloading |
-| Alpine APK | Alpine | `APKBUILD` and musl support | Alpine package submission |
 | PKGBUILD | Arch, AUR, Artix, Manjaro | ✓ | GitHub Release assets; generate `.SRCINFO` for AUR submission |
 | Nix | Linux, macOS | ✓ | [Yach Cachix cache](https://app.cachix.org/cache/yach); `llm-agents.nix` and Nixpkgs submissions pending |
-| Homebrew | macOS | Cask for the existing DMG | Publish tap; use signed, notarized release DMG |
+| Homebrew | macOS | ✓ | Sign and notarize the DMG; add `Casks/yach.rb` to the main repo |
 | WinGet | Windows | ✓ | Submit to `winget-pkgs` |
 | Chocolatey | Windows | ✓ | Submit to Chocolatey Community Repository |
-| Scoop | Windows | ✓ | Publish to a Scoop bucket |
 | Google Play | Android | ✓ | Sign with upload key and upload to Play Console after identity verification |
 
 The next tagged release will use the corrected upload workflow, which takes package versions from the release tag and attaches the files with `SHA256SUMS`. No backfill is planned for `v0.3.2`.

@@ -39,13 +39,50 @@ Run `yach-<version>-windows-x86_64.exe`. If it isn't attached to the release, ch
 
 ## Nix
 
-The flake defines a source package for `x86_64-linux` and `aarch64-darwin`. Cachix is not configured. From a checkout containing the package definition, run:
+The flake provides Yach for `x86_64-linux` and `aarch64-darwin`. No token is needed to download from the public [Yach Cachix cache](https://app.cachix.org/cache/yach).
+
+### Install from a NixOS or nix-darwin flake
+
+Add Yach to your existing `flake.nix` inputs:
+
+```nix
+inputs.yach.url = "github:yach-rs/yach";
+```
+
+Pass `inputs` to your system modules with `specialArgs = { inherit inputs; };` if you don't already. In a system module that receives `{ inputs, pkgs, ... }`, add the package and configure the cache URL and public signing key:
+
+```nix
+nix.settings = {
+  extra-substituters = [ "https://yach.cachix.org" ];
+  extra-trusted-public-keys = [ "yach.cachix.org-1:6tg0OCOsSqHff/DTv1DcJVCtyEZtNtr1y1LWlRPyPCw=" ];
+};
+environment.systemPackages = [ inputs.yach.packages.${pkgs.stdenv.hostPlatform.system}.yach ];
+```
+
+Apply your system configuration. If the cache is not yet trusted by your Nix daemon, the first rebuild may compile from source. Subsequent builds use the cache when it has a matching package.
+
+### Install into a Nix profile
+
+If you don't manage your packages declaratively, add the cache and install into your profile:
+
+```sh
+cachix use yach
+nix profile install github:yach-rs/yach#yach
+```
+
+Pin a release by using `github:yach-rs/yach/<release-tag>#yach` instead.
+
+### Build a local Nix checkout
+
+From a checkout containing the package definition, run:
 
 ```sh
 nix build .#yach
 ```
 
-Launch with `./result/bin/yach`. On macOS the build also places the bundle at `result/Applications/Yach.app`. For nix-darwin, add the Yach flake as an input and select its `packages.aarch64-darwin.yach` in `environment.systemPackages`.
+Launch with `./result/bin/yach`. On macOS the build also places the bundle at `result/Applications/Yach.app`.
+
+If the cache has no build for that revision and platform, Nix builds it from source.
 
 ## Build the desktop app from source
 
@@ -68,27 +105,6 @@ make package_android
 ```
 
 Find the APK at `pkg/poseidon/packaging/linux/android/app/build/outputs/apk/debug/app-debug.apk`. Transfer it to the phone and open it there to install. The project does not currently publish an iOS IPA.
-
-## Other distribution channels
-
-These channels do not currently offer an official Yach install. Use the downloads or source instructions above in the meantime.
-
-| Channel | Package or distribution mechanism |
-|---|---|
-| APT and YUM/DNF feeds | Signed indexes for DEB and RPM downloads; local package files are separate from the feeds. |
-| Flathub and Snap Store | Store listings for Flatpak and Snap; local bundles do not require a Yach store listing. |
-| Homebrew, MacPorts | macOS cask and Portfile, respectively. |
-| WinGet, Chocolatey, Scoop | WinGet and Scoop manifests, plus a Chocolatey package for the Windows installer. |
-| Cachix, Nixpkgs, `llm-agents.nix` | Binary cache and downstream Nix package sets; separate from building our flake. |
-| Arch, AUR, Artix, Manjaro | `PKGBUILD` / `makepkg`. |
-| Alpine, Chimera Linux | Alpine `APKBUILD` and Chimera cports recipes. |
-| aerynOS, Chromebrew | Boulder/Stone and Chromebrew recipes. |
-| CRUX, Exherbo, Gentoo/GURU, LiGurOS | CRUX ports, exheres, and Portage ebuilds. |
-| FreeBSD Ports, pkgsrc, Ravenports | Native ports and package recipes. |
-| Solus, stal/IX, T2 SDE, Void Linux | eopkg, IX, T2, and XBPS recipes. |
-| ALT, openSUSE, ROSA | Downstream RPM packages. |
-| AOSC, WakeMeOps | Downstream DEB packages. |
-| Termux | Native Termux DEB; the Android APK is not a substitute. |
 
 ## Related
 

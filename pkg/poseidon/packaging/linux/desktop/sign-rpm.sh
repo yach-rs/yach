@@ -7,4 +7,4 @@ rpmsign --define "_gpg_name $fingerprint" --define "__gpg $(command -v gpg)" \
 rpmkeys --dbpath "$GNUPGHOME/rpmdb" --import "$public_key"
 verification=$(rpmkeys --dbpath "$GNUPGHOME/rpmdb" --checksig --verbose "$rpm")
 printf '%s\n' "$verification"
-grep -q 'Signature.*: OK' <<< "$verification"
+grep -qi 'signature.*: OK' <<< "$verification"

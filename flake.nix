@@ -119,7 +119,7 @@
             ubuntu = pkgs.vmTools.debDistros.ubuntu2604x86_64;
 
             closure = pkgs.vmTools.debClosureGenerator {
-              name = "yach-ubuntu-noble-amd64-packages";
+              name = "yach-ubuntu-2604-amd64-packages";
               inherit (ubuntu) packagesLists urlPrefix;
               packages = [
                 "libc6-dev"
@@ -140,7 +140,7 @@
             debs = pkgs.lib.flatten (import closure { inherit (pkgs) fetchurl; });
 
             sysroot =
-              pkgs.runCommand "yach-ubuntu-noble-amd64-sysroot"
+              pkgs.runCommand "yach-ubuntu-2604-amd64-sysroot"
                 {
                   nativeBuildInputs = [ pkgs.dpkg ];
                   inherit debs;

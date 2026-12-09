@@ -39,7 +39,7 @@ jobs:
         run: |
           sudo rm -rf -- /usr/local/lib/android/sdk
           sudo apt-get install --update --yes --no-install-recommends direnv
-          sudo snap install snapcraft --classic --channel=8.x/stable
+          sudo snap install snapcraft --classic --channel=9.x/stable
           direnv allow pkg/poseidon/packaging/linux/desktop
 
       - name: Build

@@ -33,7 +33,7 @@ Architecture: amd64
 Maintainer: Yach
 Section: devel
 Priority: optional
-Depends: git, libc6 (>= 2.39), libgcc-s1, libstdc++6, libdbus-1-3, libfontconfig1, libfreetype6, libudev1, libvulkan1, libwayland-client0, libx11-6, libxcb1, libxcb-render0, libxcb-shape0, libxcb-xfixes0, libxkbcommon0, libxkbcommon-x11-0
+Depends: git, libc6 (>= 2.43), libgcc-s1, libstdc++6, libdbus-1-3, libfontconfig1, libfreetype6, libudev1, libvulkan1, libwayland-client0, libx11-6, libxcb1, libxcb-render0, libxcb-shape0, libxcb-xfixes0, libxkbcommon0, libxkbcommon-x11-0
 Description: The loop orchestrator for those who craft code
  Guide people and coding agents through project work using your existing harnesses.
 EOF
@@ -133,11 +133,11 @@ package_flatpak() {
 package_snap() (
     cd "$stage"
     mkdir -p snap snap-output
-    # Use Snapcraft to stage libraries and adapt the shared binary to the core24 loader.
+    # Use Snapcraft to stage libraries and adapt the shared binary to the core26 loader.
     sed -i 's|^Icon=.*|Icon=${SNAP}/usr/share/icons/hicolor/scalable/apps/me.yach.svg|' "$desktop"
     cat > snap/snapcraft.yaml <<EOF
 name: yach
-base: core24
+base: core26
 version: '$version'
 summary: The loop orchestrator for those who craft code
 description: Guide people and coding agents through project work using your existing harnesses.

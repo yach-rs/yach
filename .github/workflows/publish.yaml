@@ -10,12 +10,13 @@ permissions:
 
 env:
   CARGO_TARGET_DIR: target
+  RELEASE_TAG: ${{ github.event.release.tag_name }}
 
 jobs:
   linux-x86_64:
     name: Package Linux (x86-64)
+    runs-on: ubuntu-latest
     environment: desktop-builder
-    runs-on: ubuntu-24.04
 
     steps:
       - &checkout
@@ -25,14 +26,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # TODO: read the tag when we're done testing
       - &package-version
-        name: Read version
+        name: Set package version from tag
         shell: bash
-        run: |
-          version=$(awk '/^\[workspace\.package\]/{inside=1;next} /^\[/{inside=0} inside && /^version = /{split($0, fields, "\"");print fields[2];exit}' Cargo.toml)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          echo "YACH_PACKAGE_VERSION=$version" >> "$GITHUB_ENV"
+        run: echo "YACH_PACKAGE_VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
 
       - &install-nix
         name: Install Nix
@@ -64,8 +61,8 @@ jobs:
 
   android-arm64:
     name: Package Android (arm64)
+    runs-on: ubuntu-latest
     environment: mobile-builder
-    runs-on: ubuntu-24.04
 
     steps:
       - *checkout
@@ -94,8 +91,8 @@ jobs:
 
   macos-arm64:
     name: Package macOS (Apple Silicon)
+    runs-on: macos-latest
     environment: desktop-builder
-    runs-on: macos-15
 
     steps:
       - *checkout
@@ -122,8 +119,8 @@ jobs:
 
   ios-arm64:
     name: Package iOS (arm64)
+    runs-on: macos-latest
     environment: mobile-builder
-    runs-on: macos-15
     # Temporarily skip until Aves can use the upstream iOS-compatible netdev.
     if: ${{ false }}
 
@@ -148,8 +145,8 @@ jobs:
 
   windows-x86_64:
     name: Package Windows (x86-64)
+    runs-on: windows-latest
     environment: desktop-builder
-    runs-on: windows-2025
 
     steps:
       - name: Enable checkout of brand asset symlinks
@@ -190,30 +187,68 @@ jobs:
             throw "Could not inspect the Yach installer payload"
           }
 
+      - name: Package WinGet and Scoop manifests
+        shell: pwsh
+        run: |
+          $version = $env:YACH_PACKAGE_VERSION
+          $tag = $env:RELEASE_TAG
+          if ($tag -notmatch '^v?\d+\.\d+\.\d+$') { throw "Invalid release tag: $tag" }
+          $package = "dist/yach-$version-windows-x86_64"
+          Compress-Archive -LiteralPath target/release/yach.exe -DestinationPath "$package.zip"
+          $installerHash = (Get-FileHash "$package.exe" -Algorithm SHA256).Hash
+          $zipHash = (Get-FileHash "$package.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $templates = 'pkg/poseidon/packaging/windows'
+          New-Item -ItemType Directory -Path winget | Out-Null
+          foreach ($template in Get-ChildItem "$templates/winget/*.yaml") {
+            $manifest = Get-Content -LiteralPath $template.FullName -Raw
+            $manifest.Replace('@VERSION@', $version).Replace('@TAG@', $tag).Replace('@INSTALLER_SHA256@', $installerHash) |
+              Set-Content -LiteralPath "winget/$($template.Name)" -Encoding utf8
+          }
+          Compress-Archive -Path 'winget/*.yaml' -DestinationPath "dist/yach-$version-winget.zip"
+          $manifest = Get-Content -LiteralPath "$templates/scoop/yach.json" -Raw
+          $manifest.Replace('@VERSION@', $version).Replace('@TAG@', $tag).Replace('@ZIP_SHA256@', $zipHash) |
+            Set-Content -LiteralPath "dist/yach-$version-scoop.json" -Encoding utf8
+
+      - name: Package Chocolatey
+        shell: pwsh
+        run: |
+          $version = $env:YACH_PACKAGE_VERSION
+          $tag = $env:RELEASE_TAG
+          $dist = (Resolve-Path dist).Path
+          $hash = (Get-FileHash "$dist/yach-$version-windows-x86_64.exe" -Algorithm SHA256).Hash
+          $source = 'pkg/poseidon/packaging/windows/chocolatey'
+          $stage = Join-Path $env:RUNNER_TEMP 'yach-chocolatey'
+          New-Item -ItemType Directory -Path "$stage/tools" | Out-Null
+          foreach ($file in @('yach.nuspec', 'tools/chocolateyInstall.ps1', 'tools/chocolateyUninstall.ps1')) {
+            $template = Get-Content -LiteralPath "$source/$file" -Raw
+            $template.Replace('@VERSION@', $version).Replace('@TAG@', $tag).Replace('@INSTALLER_SHA256@', $hash) |
+              Set-Content -LiteralPath "$stage/$file" -Encoding utf8
+          }
+          choco pack "$stage/yach.nuspec" --output-directory "$dist"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path -LiteralPath "$dist/yach.$version.nupkg" -PathType Leaf)) {
+            throw 'Chocolatey package was not created'
+          }
+
       - *upload-packages
 
   release-assets:
     name: Attach distribution packages
+    runs-on: ubuntu-latest
     environment: packager
-    runs-on: ubuntu-24.04
     permissions:
       contents: write
     needs:
       - linux-x86_64
       - macos-arm64
+      - windows-x86_64
+      - android-arm64
 
     steps:
-      - name: Download Linux packages
-        uses: actions/download-artifact@v4
+      - name: Download packages
+        uses: actions/download-artifact@v8
         with:
-          pattern: yach-*-linux-x86_64
-          path: dist
-          merge-multiple: true
-
-      - name: Download macOS package
-        uses: actions/download-artifact@v4
-        with:
-          pattern: yach-*-macos-arm64
+          pattern: yach-*
           path: dist
           merge-multiple: true
 
@@ -248,7 +283,60 @@ jobs:
             "yach-$version-linux-x86_64.deb"
             "yach-$version-linux-x86_64.rpm"
             "yach-$version-linux-x86_64.AppImage"
+            "yach-$version-linux-x86_64.tar.gz"
+            "yach-bin-$version-PKGBUILD.tar.gz"
             "yach-$version-macos-arm64.dmg"
+            "yach-$version-windows-x86_64.exe"
+            "yach-$version-windows-x86_64.zip"
+            "yach-$version-winget.zip"
+            "yach-$version-scoop.json"
+            "yach.$version.nupkg"
+            "yach-$version-android-arm64.apk"
           )
           sha256sum "${packages[@]}" > SHA256SUMS
           gh release upload "$RELEASE_TAG" "${packages[@]}" SHA256SUMS --repo "$GITHUB_REPOSITORY"
+
+  nix-linux-x86_64:
+    name: Build Nix package (Linux x86-64)
+    runs-on: ubuntu-latest
+    environment: packager
+
+    steps:
+      - *checkout
+
+      - *install-nix
+
+      - &use-cachix
+        name: Set up yach binary cache
+        uses: cachix/cachix-action@v18.0.0
+        with:
+          name: yach
+          skipPush: true
+
+      - &build-nix
+        name: Build Yach
+        run: nix build .#yach
+
+      - &push-cachix
+        name: Publish Yach to Cachix
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: |
+          : "${CACHIX_AUTH_TOKEN:?Set the Cachix push token}"
+          cachix push yach ./result
+
+  nix-macos-arm64:
+    name: Build Nix package (macOS Apple Silicon)
+    runs-on: macos-latest
+    environment: packager
+
+    steps:
+      - *checkout
+
+      - *install-nix
+
+      - *use-cachix
+
+      - *build-nix
+
+      - *push-cachix

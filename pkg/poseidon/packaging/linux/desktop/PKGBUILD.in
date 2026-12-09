@@ -1,0 +1,23 @@
+pkgname=yach-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='The loop orchestrator for those who craft code'
+arch=('x86_64')
+url='https://yach.fun'
+license=('Apache-2.0')
+depends=('dbus' 'fontconfig' 'freetype2' 'gcc-libs' 'git' 'glibc>=2.39'
+         'libx11' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'systemd-libs'
+         'vulkan-icd-loader' 'wayland')
+provides=("yach=$pkgver")
+conflicts=('yach')
+options=('!strip')
+source=("https://github.com/yach-rs/yach/releases/download/@TAG@/yach-$pkgver-linux-x86_64.tar.gz")
+sha256sums=('@SHA256@')
+
+package() {
+    install -Dm755 "$srcdir/usr/bin/yach" "$pkgdir/usr/bin/yach"
+    install -Dm644 "$srcdir/usr/share/applications/me.yach.desktop" \
+        "$pkgdir/usr/share/applications/me.yach.desktop"
+    install -Dm644 "$srcdir/usr/share/icons/hicolor/scalable/apps/me.yach.svg" \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/me.yach.svg"
+}

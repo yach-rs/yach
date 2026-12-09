@@ -23,9 +23,21 @@ public final class YachActivity extends NativeActivity {
     private static final String NOTIFICATION_CHANNEL = "connected-host";
     private static final String NOTIFICATION_TARGET = "me.yach.mobile.NOTIFICATION_TARGET";
     private static final String NOTIFICATION_HOST = "me.yach.mobile.NOTIFICATION_HOST";
+    private static final int LOCAL_NETWORK_REQUEST = 1702;
 
     private boolean canNavigateBack;
+    private boolean requestedLocalNetwork;
     private OnBackInvokedCallback backCallback;
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (Build.VERSION.SDK_INT >= 37 && !requestedLocalNetwork
+                && checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) {
+            requestedLocalNetwork = true;
+            requestPermissions(new String[] { Manifest.permission.ACCESS_LOCAL_NETWORK }, LOCAL_NETWORK_REQUEST);
+        }
+    }
 
     public void setCanNavigateBack(boolean enabled) {
         runOnUiThread(() -> {

@@ -2,16 +2,23 @@ plugins {
     id("com.android.application")
 }
 
-// From the repository root, run direnv exec . make build_mobile_android.
-// Gradle packages the resulting ABI-specific libposeidon.so files from that directory.
+val releaseVersionCode = providers.gradleProperty("yachVersionCode")
+val releaseVersionName = providers.gradleProperty("yachVersionName")
+
 android {
     namespace = "me.yach.mobile"
-    compileSdk = 35
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "me.yach.mobile"
         minSdk = 21
-        targetSdk = 35
+        targetSdk = 37
+        releaseVersionCode.orNull?.let {
+            val code = it.toIntOrNull()
+            require(code != null && code in 1..2_100_000_000) { "Invalid Play version code: $it" }
+            versionCode = code
+        }
+        releaseVersionName.orNull?.let { versionName = it }
     }
 }
 

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>yach</id>
+    <version>@VERSION@</version>
+    <title>Yach</title>
+    <authors>Yach</authors>
+    <owners>Yach</owners>
+    <projectUrl>https://yach.fun</projectUrl>
+    <packageSourceUrl>https://github.com/yach-rs/yach/tree/@TAG@/pkg/poseidon/packaging/windows/chocolatey</packageSourceUrl>
+    <licenseUrl>https://github.com/yach-rs/yach/blob/@TAG@/LICENSE</licenseUrl>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <description>The loop orchestrator for those who craft code. Installs for the current Windows user.</description>
+  </metadata>
+  <files>
+    <file src="tools\**" target="tools" />
+  </files>
+</package>

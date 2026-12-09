@@ -60,7 +60,7 @@ Launch `./target/release/yach` on Linux or macOS, or `target\release\yach.exe` o
 
 ## Android companion
 
-Use the arm64 debug APK from the Android workflow artifact, or build it from the repository root on Linux with Nix, direnv, and Make:
+Download `yach-<version>-android-arm64.apk` from GitHub Releases, or build the arm64 debug APK from the repository root on Linux with Nix, direnv, and Make:
 
 ```sh
 direnv allow pkg/poseidon/packaging/linux/android

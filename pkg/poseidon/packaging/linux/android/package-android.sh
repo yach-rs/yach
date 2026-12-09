@@ -9,9 +9,16 @@ case ${1:-apk} in
     apk) task=:app:assembleDebug ;;
     bundle)
         task=:app:bundleRelease
+        version=${YACH_PACKAGE_VERSION:?Set the release version name}
+        if [[ ! $version =~ ^([0-9]+)\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
+            printf 'Cannot derive a Play version code from %s\n' "$version" >&2
+            exit 1
+        fi
+        # MAJOR.MINOR.PATCH -> MAJOR*1000000 + MINOR*1000 + PATCH, so every release tag increases it.
+        code=$((10#${BASH_REMATCH[1]} * 1000000 + 10#${BASH_REMATCH[2]} * 1000 + 10#${BASH_REMATCH[3]}))
         gradle_args+=(
-            --project-prop "yachVersionCode=${YACH_ANDROID_VERSION_CODE:?Set an increasing Play version code}"
-            --project-prop "yachVersionName=${YACH_PACKAGE_VERSION:?Set the release version name}"
+            --project-prop "yachVersionCode=$code"
+            --project-prop "yachVersionName=$version"
         )
         ;;
     *) printf 'Usage: %s [apk|bundle]\n' "$0" >&2; exit 1 ;;

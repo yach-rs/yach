@@ -1,10 +1,10 @@
 // The signed yum/DNF feed: metadata and public key only; packages redirect to GitHub Releases.
+// yum.yach.fun is attached in the Cloudflare dashboard; the CI token can only deploy the Worker.
 {
   "name": "yach-yum",
   "compatibility_date": "2026-12-01",
   "workers_dev": false,
   "preview_urls": false,
-  "routes": [{ "pattern": "yum.yach.fun", "custom_domain": true }],
   "assets": {
     "directory": "dist/yum",
     "html_handling": "none"

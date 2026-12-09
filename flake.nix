@@ -116,7 +116,7 @@
 
         devShells.${if system == "x86_64-linux" then "linux-packaging" else null} =
           let
-            ubuntu = pkgs.vmTools.debDistros.ubuntu2404x86_64;
+            ubuntu = pkgs.vmTools.debDistros.ubuntu2604x86_64;
 
             closure = pkgs.vmTools.debClosureGenerator {
               name = "yach-ubuntu-noble-amd64-packages";

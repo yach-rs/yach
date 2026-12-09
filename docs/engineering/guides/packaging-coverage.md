@@ -34,7 +34,7 @@ One row per packaging mechanism, not per repository or distro release. A build c
 | Homebrew | macOS | ✓ | Sign and notarize the DMG; add `Casks/yach.rb` to the main repo |
 | WinGet | Windows | ✓ | Submit to `winget-pkgs` |
 | Chocolatey | Windows | ✓ | Submit to Chocolatey Community Repository |
-| Google Play | Android | ✓ | Sign with upload key and upload to Play Console after identity verification |
+| Google Play | Android | ✓ | CI signs the bundle and uploads it to the Internal testing track; promote to production in Play Console |
 
 Release CI runs in three stages: `build-*` jobs (environment `builder`) produce raw binaries; one `package-*` job per format (environment `packager`) uploads its package and `.sha256` to the release; `distribute-*` jobs (environment `distributor`) publish `SHA256SUMS` and deploy the signed APT and yum/DNF feeds with Wrangler. Each feed serves only its signed indexes, redirects and the public key; packages stay on GitHub Releases.
 
@@ -43,9 +43,9 @@ Release CI runs in three stages: `build-*` jobs (environment `builder`) produce 
 Build the unsigned release bundle locally after allowing the Android packaging shell:
 
 ```sh
-make package_android_bundle YACH_PACKAGE_VERSION=0.3.0 YACH_ANDROID_VERSION_CODE=1
+make package_android_bundle YACH_PACKAGE_VERSION=0.3.10
 ```
 
-Use the intended release version and increase the version code for each Play upload. The build checks the Rust library's ELF load segments for 16 KB alignment. The unsigned output is `pkg/poseidon/packaging/linux/android/app/build/outputs/bundle/release/app-release.aab`.
+The Play version code is derived from the version: `MAJOR*1000000 + MINOR*1000 + PATCH` (0.3.10 is 3010), so minor and patch stay below 1000. The build checks the Rust library's ELF load segments for 16 KB alignment. The unsigned output is `pkg/poseidon/packaging/linux/android/app/build/outputs/bundle/release/app-release.aab`.
 
-Play Console work is paused until Google completes developer identity verification. Then confirm `me.yach.mobile`, sign the bundle with the upload key, set up Play App Signing, and manually upload to Internal testing. Keep the debug APK for sideloading. Before production, prepare the listing, privacy policy, Data safety answers, and instructions for reviewers to pair with a desktop host. If the account is subject to [Google's personal-account testing requirement](https://support.google.com/googleplay/android-developer/answer/14151465), run the closed test with 12 testers opted in continuously for 14 days.
+`me.yach.mobile` is on Play with Play App Signing, and v0.3.10 (code 2) was uploaded manually. Release CI's `package-aab` job signs the bundle with the upload key (`make sign_aab`) and attaches it to the release; `distribute-play` uploads it to Internal testing. Keep the debug APK for sideloading. Before production, prepare the listing, privacy policy, Data safety answers, and instructions for reviewers to pair with a desktop host. If the account is subject to [Google's personal-account testing requirement](https://support.google.com/googleplay/android-developer/answer/14151465), run the closed test with 12 testers opted in continuously for 14 days.

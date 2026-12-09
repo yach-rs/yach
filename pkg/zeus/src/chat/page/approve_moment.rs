@@ -13,8 +13,8 @@ use gpui::{
 use gpui_kit::component::{ActiveTheme as _, button::ButtonVariants as _};
 
 use hades::ticket::{
-    ChildSource, EntryStatus, InteractiveSessionState, MergeBackState, SequenceDefinition, TicketId, TicketReadView,
-    TicketStageDetail, TicketState,
+    ChildSource, EntryStatus, InteractiveSessionState, MergeBackState, SequenceDefinition, TicketId,
+    TicketReadView, TicketStageDetail, TicketState,
 };
 use hades::user::BillScene;
 
@@ -62,6 +62,10 @@ pub(super) struct ApproveMoment {
     next_session: Option<DiscussSessionId>,
     /// The conversations list was asked for again so the next phase's chat can be shown.
     sessions_requested: bool,
+    /// The next phase waits on workspace setup approval.
+    setup_due: bool,
+    /// The setup approval dialog was opened once for this wait; reopening is left to the button.
+    setup_opened: bool,
     _settle: Option<Task<()>>,
 }
 
@@ -87,6 +91,7 @@ struct Progress {
     started: bool,
     ready: Option<DiscussSessionId>,
     failed: bool,
+    setup_due: bool,
 }
 
 impl ChatPage {
@@ -129,6 +134,8 @@ impl ChatPage {
             failure: None,
             next_session: None,
             sessions_requested: false,
+            setup_due: false,
+            setup_opened: false,
             _settle: None,
         };
         let approved = &view.ticket.entries[approved];
@@ -209,6 +216,10 @@ impl ChatPage {
         if let Some(moment) = self.approve_moment.as_mut() {
             moment.failure = failure;
             moment.next_session = progress.ready;
+            moment.setup_due = progress.setup_due;
+            if !progress.setup_due {
+                moment.setup_opened = false;
+            }
         }
         if progress.failed || !progress.started {
             cx.notify();
@@ -292,7 +303,21 @@ impl ChatPage {
             started,
             ready,
             failed: entry.status == EntryStatus::LaunchFailed,
+            setup_due: view.ticket.setup_approval_due() && entry.stage_number == view.ticket.current_stage,
         })
+    }
+
+    /// Opens the workspace setup approval for the next phase; approving it launches that phase.
+    fn open_moment_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(moment) = self.approve_moment.as_mut() else {
+            return;
+        };
+        moment.setup_opened = true;
+        let ticket = moment.ticket.clone();
+        let (Some(domains), Some(view)) = (self.workshop_domains.clone(), self.moment_ticket(&ticket)) else {
+            return;
+        };
+        crate::project::workspace_setup::open(window, cx, domains, view.ticket.project_id, Some(ticket));
     }
 
     /// Slides the shown layer up and `target` down from above; a chat layer ends the moment once it lands.
@@ -335,6 +360,14 @@ impl ChatPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        // A next phase waiting on setup approval asks for it once, as Start does elsewhere.
+        if self
+            .approve_moment
+            .as_mut()
+            .is_some_and(|moment| moment.setup_due && !std::mem::replace(&mut moment.setup_opened, true))
+        {
+            cx.defer_in(window, |this, window, cx| this.open_moment_setup(window, cx));
+        }
         let moment = self.approve_moment.as_ref()?;
         let owned = moment.previous == shown || moment.next_session == Some(shown);
         if !owned {
@@ -422,6 +455,7 @@ impl ChatPage {
             return div().into_any_element();
         };
         let failure = moment.failure.clone();
+        let setup_due = moment.setup_due;
         let progress = self
             .moment_ticket(&moment.ticket)
             .and_then(|view| self.moment_progress(&view));
@@ -471,6 +505,15 @@ impl ChatPage {
             .text_color(cx.theme().muted_foreground)
             .child(labels::moment_step_line(labels_in_order[current.min(count - 1)]))
             .into_any_element();
+        let setup = setup_due.then(|| StepFailure {
+            what: crate::labels::project_view::SETUP_APPROVAL_TITLE.into(),
+            why: SharedString::default(),
+            action: Button::new("chat-moment-approve-setup")
+                .primary()
+                .label(crate::labels::project_view::SETUP_APPROVE_SETUP)
+                .on_click(cx.listener(|this, _, window, cx| this.open_moment_setup(window, cx)))
+                .into_any_element(),
+        });
         let failure = failure.map(|why| StepFailure {
             what: if returning {
                 crate::labels::ticket::MB_FAILED
@@ -493,7 +536,7 @@ impl ChatPage {
                 labels::moment_getting_ready(&name).into()
             },
             line,
-            failure,
+            failure.or(setup),
             &steps,
             cx,
         )

@@ -43,7 +43,7 @@ clean_android:
 	rm --recursive --force pkg/poseidon/packaging/linux/android/.gradle
 
 .PHONY: build_linux_production package_deb package_rpm sign_rpm package_appimage package_flatpak package_snap package_tarball
-.PHONY: package_dmg package_windows_installer package_winget package_chocolatey package_android package_android_bundle package_ios
+.PHONY: package_dmg package_windows_installer package_winget package_chocolatey package_android package_android_bundle sign_aab package_ios
 .PHONY: distribute_apt distribute_dnf prep_release release
 LINUX_PACKAGING_DIR := pkg/poseidon/packaging/linux
 MACOS_PACKAGING_DIR := pkg/poseidon/packaging/macos
@@ -100,6 +100,9 @@ package_android:
 
 package_android_bundle:
 	$(ANDROID_DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/android/package-android.sh bundle
+
+sign_aab:
+	$(ANDROID_DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/android/sign-aab.sh
 
 package_ios:
 	$(IOS_ENV) bash $(MACOS_PACKAGING_DIR)/ios/package-ios.sh

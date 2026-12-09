@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+PackageIdentifier: Yach.Yach
+PackageVersion: '@VERSION@'
+InstallerType: nullsoft
+Scope: user
+AppsAndFeaturesEntries:
+  - DisplayName: Yach
+    ProductCode: Yach
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/yach-rs/yach/releases/download/@TAG@/yach-@VERSION@-windows-x86_64.exe
+    InstallerSha256: '@INSTALLER_SHA256@'
+ManifestType: installer
+ManifestVersion: 1.6.0

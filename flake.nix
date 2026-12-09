@@ -236,9 +236,9 @@
               includeNDK = true;
               includeCmake = false;
 
-              # AGP 8.9.2 in pkg/poseidon/packaging/linux/android/build.gradle.kts requires 35.0.0.
-              platformVersions = [ "35" ];
-              buildToolsVersions = [ "35.0.0" ];
+              # AGP 9.2 uses Build Tools 36.0.0 with the API 37 platform.
+              platformVersions = [ "37" ];
+              buildToolsVersions = [ "36.0.0" ];
             };
 
             sdkRoot = "${androidPackages.androidsdk}/libexec/android-sdk";
@@ -252,14 +252,14 @@
               androidRust
               pkgs.jdk17
               pkgs.cargo-ndk
-              pkgs.gradle
+              pkgs.gradle_9
               pkgs.android-tools
             ];
 
             JAVA_HOME = "${pkgs.jdk17}";
             ANDROID_HOME = sdkRoot;
             ANDROID_SDK_ROOT = sdkRoot;
-            ANDROID_JAR = "${sdkRoot}/platforms/android-35/android.jar";
+            ANDROID_JAR = "${sdkRoot}/platforms/android-37.0/android.jar";
             ANDROID_NDK_HOME = "${sdkRoot}/ndk/${androidPackages.ndk-bundle.version}";
             GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${sdkRoot}/build-tools/${(builtins.head androidPackages.build-tools).version}/aapt2 \"-Dorg.gradle.jvmargs=-Xmx4g -XX:-HeapDumpOnOutOfMemoryError\"";
 

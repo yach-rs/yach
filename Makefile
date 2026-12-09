@@ -42,7 +42,7 @@ clean_android:
 	rm --recursive --force pkg/poseidon/packaging/linux/android/build
 	rm --recursive --force pkg/poseidon/packaging/linux/android/.gradle
 
-.PHONY: build_linux_production package_linux package_macos package_android package_ios
+.PHONY: build_linux_production package_linux package_macos package_android package_android_bundle package_ios
 LINUX_PACKAGING_DIR := pkg/poseidon/packaging/linux
 MACOS_PACKAGING_DIR := pkg/poseidon/packaging/macos
 LINUX_ENV = direnv exec $(LINUX_PACKAGING_DIR)
@@ -58,6 +58,9 @@ package_macos:
 
 package_android:
 	$(LINUX_ENV)/android bash $(LINUX_PACKAGING_DIR)/android/package-android.sh
+
+package_android_bundle:
+	$(LINUX_ENV)/android bash $(LINUX_PACKAGING_DIR)/android/package-android.sh bundle
 
 package_ios:
 	direnv exec $(MACOS_PACKAGING_DIR)/ios bash $(MACOS_PACKAGING_DIR)/ios/package-ios.sh

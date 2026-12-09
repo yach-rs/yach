@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: Yach.Yach
+PackageVersion: '@VERSION@'
+PackageLocale: en-US
+Publisher: Yach
+PublisherUrl: https://yach.fun
+PackageName: Yach
+PackageUrl: https://yach.fun
+License: Apache-2.0
+LicenseUrl: https://github.com/yach-rs/yach/blob/@TAG@/LICENSE
+ShortDescription: The loop orchestrator for those who craft code.
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

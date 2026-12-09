@@ -17,7 +17,9 @@ use tokio::{
 };
 
 use crate::components::file_reader::{Document, DocumentError, ReaderDocument, ReaderInputs};
-use crate::components::file_viewer::{AttributionLoad, FileLoad, FileSnapshot, FileSource};
+use crate::components::file_viewer::{
+    ArchivedEntry, AttributionLoad, FileLoad, FileSnapshot, FileSource, ReceivedEntry,
+};
 use crate::components::reading_settings::ReadingSettingsInputs;
 use crate::components::vault_search::SearchVault;
 use crate::settings::store::{ReaderScope, save_reader_settings};
@@ -32,12 +34,15 @@ use hades::project::{
     repository_directory as list_repository_directory, repository_tree as walk_repository_tree,
 };
 use hades::project::{
-    ListWorkbooksInput, ProjectSudoService, ReadLandedAttributionInput, ReadLandedFileInput, ReadWorkLocationInput,
-    ResolveWorkbooksInput, Workbook, WorkbookLevel, dispatch_list_workbooks, dispatch_resolve_workbooks,
+    ListWorkbooksInput, ProjectSudoService, ReadLandedAttributionInput, ReadLandedFileInput, ReadReceivedChangeInput,
+    ReadWorkLocationInput, ResolveWorkbooksInput, Workbook, WorkbookLevel, dispatch_list_workbooks,
+    dispatch_read_received_change, dispatch_resolve_workbooks,
 };
 use hades::reviews::ReviewSudoService;
 use hades::tasks::TaskSudoService;
-use hades::ticket::{TicketId, TicketSudoService};
+use hades::ticket::{
+    ArchivedLogAvailability, ArchivedTicketRead, ReadArchivedTicketInput, TicketId, TicketSudoService,
+};
 use hades::user::{UserSudoService, WorkshopRoom};
 use hades::utils::credentials::{CredentialOwner, CredentialSupplyState};
 use hades::utils::events::YachBroadcast;
@@ -268,6 +273,7 @@ pub(crate) fn file_loader(domains: DomainServices) -> FileLoad {
     Rc::new(move |source| {
         let store = domains.store.clone();
         let project_service = domains.project.clone();
+        let ticket_service = domains.ticket.clone();
         domains.runtime.spawn(async move {
             let content = match source {
                 FileSource::Linked { root, path, .. } => read_confined_file(&root, &path).await.map_err(|_| ()),
@@ -356,6 +362,89 @@ pub(crate) fn file_loader(domains: DomainServices) -> FileLoad {
                         .await
                         .map(|output| output.version.content.clone())
                         .map_err(|_| ())
+                }
+                FileSource::Received {
+                    project, change, entry, ..
+                } => {
+                    let key = change.to_string();
+                    let output = store
+                        .query(Scope::Project, &project, &key, |requests| {
+                            let project_id = project.clone();
+                            async move {
+                                dispatch_read_received_change(
+                                    &requests,
+                                    ReadReceivedChangeInput {
+                                        project_id,
+                                        change_id: change,
+                                    },
+                                )
+                                .await
+                            }
+                        })
+                        .await
+                        .map_err(|_| ())?;
+                    let artifact = &output.artifact;
+                    let bytes = match entry {
+                        ReceivedEntry::Patch { stage, index } => artifact
+                            .patches
+                            .iter()
+                            .find(|series| series.stage == stage)
+                            .and_then(|series| series.patches.get(index)),
+                        ReceivedEntry::TreeFile(path) => artifact
+                            .accepted_tree
+                            .as_ref()
+                            .and_then(|tree| tree.files.iter().find(|file| file.path == path))
+                            .map(|file| &file.bytes),
+                        ReceivedEntry::Document(id) => artifact
+                            .documents
+                            .iter()
+                            .find(|doc| doc.id == id)
+                            .map(|doc| &doc.content),
+                    }
+                    .ok_or(())?;
+                    String::from_utf8(bytes.clone()).map_err(|_| ())
+                }
+                FileSource::Archived { ticket, entry, .. } => {
+                    let output = ticket_service
+                        .read_archived_ticket(ReadArchivedTicketInput { ticket_id: ticket })
+                        .await
+                        .map_err(|_| ())?;
+                    let ArchivedTicketRead::Artifact(archive) = output.archive else {
+                        return Err(());
+                    };
+                    match entry {
+                        ArchivedEntry::Document { id, version } => {
+                            let bytes = archive
+                                .documents
+                                .iter()
+                                .find(|doc| doc.id == id)
+                                .and_then(|doc| doc.versions.iter().find(|item| item.version == version))
+                                .map(|item| &item.content)
+                                .ok_or(())?;
+                            String::from_utf8(bytes.clone()).map_err(|_| ())
+                        }
+                        ArchivedEntry::BuildStdout { ref id } | ArchivedEntry::BuildStderr { ref id } => {
+                            let stdout = matches!(entry, ArchivedEntry::BuildStdout { .. });
+                            let logs = archive
+                                .builds
+                                .iter()
+                                .find(|build| &build.id == id)
+                                .and_then(|build| build.logs.as_ref())
+                                .ok_or(())?;
+                            let ArchivedLogAvailability::Present {
+                                stdout: out,
+                                stderr: err,
+                            } = logs
+                            else {
+                                return Err(());
+                            };
+                            String::from_utf8(if stdout { out } else { err }.clone().ok_or(())?).map_err(|_| ())
+                        }
+                        ArchivedEntry::Chat { id } => {
+                            let chat = archive.chats.iter().find(|chat| chat.id == id).ok_or(())?;
+                            serde_json::to_string_pretty(&chat.messages).map_err(|_| ())
+                        }
+                    }
                 }
             }?;
             Ok(FileSnapshot { content, binding: None })

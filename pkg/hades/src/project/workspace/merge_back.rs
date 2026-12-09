@@ -148,7 +148,9 @@ pub(in crate::project) enum DirectMergeApplied {
 
 fn direct_merge_command(location: &Path, phase: &str, message: Option<&str>) -> GitCommand {
     let mut command = GitCommand::new();
-    command.current_dir(location).args(["merge", "--no-overwrite-ignore"]);
+    command
+        .current_dir(location)
+        .args(["merge", "--no-overwrite-ignore"]);
     if let Some(message) = message {
         command.args(["-m", message]);
     }

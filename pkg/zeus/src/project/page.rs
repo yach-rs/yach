@@ -14,7 +14,7 @@ use gpui_kit::component::{
 use crate::application::shell::services::{file_loader, reader_settings};
 use crate::chat::EmbeddedAction;
 use crate::chat::{ChatPage, ChatPageEvent};
-use crate::components::file_viewer::{FileSource, HostsFileViewer, ViewerHost, ViewerInputs};
+use crate::components::file_viewer::{ArchivedEntry, FileSource, HostsFileViewer, ViewerHost, ViewerInputs};
 use crate::components::layout;
 use crate::components::project_store::ProjectStore;
 use crate::components::sonya_bar::SonyaBar;
@@ -32,7 +32,10 @@ use hades::project::{
     ScriptSurface, SetProjectTicketOrderInput, SonyaScope, dispatch_ensure_sonya_scope_session,
     dispatch_list_execution_records, dispatch_open_execution_record, dispatch_set_project_ticket_order,
 };
-use hades::ticket::{ProjectId, TicketDetail, TicketError, TicketId, TicketReadView};
+use hades::ticket::{
+    ArchivedTicketDetail, ArchivedTicketRead, ArchivedTicketSummary, ListArchivedTicketsInput, ProjectId,
+    ReadArchivedTicketInput, TicketDetail, TicketError, TicketId, TicketReadView,
+};
 use hades::user::{MarkViewVisitedInput, UserState, ViewKey};
 use hermes::{Scope, UserUnit};
 use {
@@ -69,15 +72,18 @@ impl CanvasHost for ArchivedCanvasHost {
 
 enum RecordsView {
     Loading,
-    Failed,
     List(Vec<ProjectExecutionRecord>),
     Opening(Vec<ProjectExecutionRecord>),
     Open(Vec<ProjectExecutionRecord>, RecordColumns, Option<Box<ArchivedRecord>>),
     OpenFailed(Vec<ProjectExecutionRecord>, String),
+    ArtifactOpening(Vec<ProjectExecutionRecord>),
+    ArtifactFailed(Vec<ProjectExecutionRecord>, TicketId),
+    ArtifactOpen(Vec<ProjectExecutionRecord>, Box<ArchivedRecord>),
 }
 
 struct ArchivedRecord {
     detail: TicketDetail,
+    artifact: Option<ArchivedTicketDetail>,
     selected: CanvasSelection,
     tab: TicketTab,
     canvas: Entity<CanvasView>,
@@ -172,6 +178,8 @@ pub(crate) struct ProjectView {
     records_generation: u64,
     records_unavailable_peers: Vec<aves::auth::MachineIssuerId>,
     records_truncated: bool,
+    records_failed: bool,
+    archived_tickets: Option<Result<Vec<ArchivedTicketSummary>, ()>>,
     shared_stories: shared_stories::State,
     pub(crate) sharing: Entity<crate::project::machines::sharing::View>,
     _sharing_events: Subscription,
@@ -311,6 +319,8 @@ impl ProjectView {
             records_generation: 0,
             records_unavailable_peers: Vec::new(),
             records_truncated: false,
+            records_failed: false,
+            archived_tickets: None,
             shared_stories: shared_stories::State::default(),
             sharing,
             _sharing_events: sharing_events,
@@ -480,6 +490,31 @@ impl ProjectView {
         self.records_generation = self.records_generation.wrapping_add(1);
         let generation = self.records_generation;
         self.records = Some(RecordsView::Loading);
+        self.records_failed = false;
+        self.archived_tickets = None;
+        let service = self.domains.ticket.clone();
+        let archive_project = self.project_id.0.clone();
+        let archives = self.domains.runtime.spawn(async move {
+            service
+                .list_archived_tickets(ListArchivedTicketsInput {
+                    project_id: archive_project,
+                })
+                .await
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = archives.await;
+            let _ = weak.update(cx, |view, cx| {
+                if view.records_generation != generation {
+                    return;
+                }
+                view.archived_tickets = Some(match result {
+                    Ok(Ok(output)) => Ok(output.tickets),
+                    _ => Err(()),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
         let store = self.domains.store.clone();
         let project_id = self.project_id.0.clone();
         let task = self.domains.runtime.spawn(async move {
@@ -504,7 +539,10 @@ impl ProjectView {
                         view.records_truncated = output.truncated;
                         RecordsView::List(output.records.clone())
                     }
-                    _ => RecordsView::Failed,
+                    _ => {
+                        view.records_failed = true;
+                        RecordsView::List(Vec::new())
+                    }
                 });
                 cx.notify();
             });
@@ -521,8 +559,24 @@ impl ProjectView {
         let generation = self.records_generation;
         self.records = Some(RecordsView::Opening(records.clone()));
         let requests = self.domains.requests.clone();
+        let ticket_service = self.domains.ticket.clone();
         let project_id = self.project_id.0.clone();
         let task = self.domains.runtime.spawn(async move {
+            let archive = if let Some(ticket_id) = record.ticket_id.clone() {
+                Some(
+                    ticket_service
+                        .read_archived_ticket(ReadArchivedTicketInput {
+                            ticket_id: TicketId(ticket_id),
+                        })
+                        .await,
+                )
+            } else {
+                None
+            };
+            if archive.as_ref().is_some_and(Result::is_err) {
+                return Err(crate::labels::ticket::ARCHIVE_UNREADABLE);
+            }
+            let archive = archive.and_then(Result::ok).map(|output| output.archive);
             dispatch_open_execution_record(
                 &requests,
                 OpenExecutionRecordInput {
@@ -532,6 +586,8 @@ impl ProjectView {
                 },
             )
             .await
+            .map(|output| (output, archive))
+            .map_err(|_| labels::RECORDS_OPEN_FAILED)
         });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
@@ -540,18 +596,104 @@ impl ProjectView {
                     return;
                 }
                 view.records = Some(match result {
-                    Ok(Ok(output)) => {
-                        let archived = output.detail.and_then(|detail| {
-                            let stage = output
-                                .columns
-                                .columns
-                                .get("stage_number")?
-                                .first()?
-                                .as_ref()?
-                                .parse::<usize>()
-                                .ok()?;
+                    Ok(Ok((output, archive))) => {
+                        let artifact = match archive {
+                            Some(ArchivedTicketRead::Artifact(archive)) => Some(*archive),
+                            _ => None,
+                        };
+                        let archived = artifact
+                            .as_ref()
+                            .map(|archive| archive.detail.clone())
+                            .or(output.detail)
+                            .and_then(|detail| {
+                                let stage = output
+                                    .columns
+                                    .columns
+                                    .get("stage_number")
+                                    .and_then(|values| values.first())
+                                    .and_then(Option::as_ref)
+                                    .and_then(|value| value.parse::<usize>().ok())
+                                    .or_else(|| {
+                                        detail
+                                            .view
+                                            .ticket
+                                            .entries
+                                            .first()
+                                            .map(|entry| entry.stage_number as usize)
+                                    })?;
+                                let selected = CanvasSelection {
+                                    stage_number: stage,
+                                    kind: CanvasSelectionKind::Flow,
+                                };
+                                let builtins = detail.canvas_builtins(CanvasSurface::Page, 0.0, Some(selected.clone()));
+                                let canvas = cx.new(|_| {
+                                    CanvasView::new(
+                                        None,
+                                        builtins,
+                                        Workspace::Ticket,
+                                        CommandContext::None,
+                                        Rc::new(ArchivedCanvasHost),
+                                    )
+                                    .read_only()
+                                });
+                                let mut archived = ArchivedRecord {
+                                    detail,
+                                    artifact,
+                                    selected,
+                                    tab: TicketTab::Flows,
+                                    canvas,
+                                    capture_unavailable: false,
+                                };
+                                Self::sync_archived(&mut archived, cx);
+                                Some(Box::new(archived))
+                            });
+                        RecordsView::Open(records, output.columns, archived)
+                    }
+                    Ok(Err(error)) => RecordsView::OpenFailed(records, error.to_owned()),
+                    Err(_) => RecordsView::OpenFailed(records, labels::RECORDS_OPEN_FAILED.to_owned()),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn open_archived_ticket(&mut self, ticket_id: TicketId, cx: &mut Context<Self>) {
+        let records = match self.records.take() {
+            Some(RecordsView::List(records) | RecordsView::ArtifactFailed(records, _)) => records,
+            other => {
+                self.records = other;
+                return;
+            }
+        };
+        self.records_generation = self.records_generation.wrapping_add(1);
+        let generation = self.records_generation;
+        self.records = Some(RecordsView::ArtifactOpening(records.clone()));
+        let service = self.domains.ticket.clone();
+        let requested = ticket_id.clone();
+        let task = self.domains.runtime.spawn(async move {
+            service
+                .read_archived_ticket(ReadArchivedTicketInput { ticket_id })
+                .await
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |view, cx| {
+                if view.records_generation != generation {
+                    return;
+                }
+                view.records = Some(match result {
+                    Ok(Ok(output)) => match output.archive {
+                        ArchivedTicketRead::Artifact(artifact) => {
+                            let detail = artifact.detail.clone();
                             let selected = CanvasSelection {
-                                stage_number: stage,
+                                stage_number: detail
+                                    .view
+                                    .ticket
+                                    .entries
+                                    .first()
+                                    .map_or(1, |entry| entry.stage_number as usize),
                                 kind: CanvasSelectionKind::Flow,
                             };
                             let builtins = detail.canvas_builtins(CanvasSurface::Page, 0.0, Some(selected.clone()));
@@ -567,18 +709,18 @@ impl ProjectView {
                             });
                             let mut archived = ArchivedRecord {
                                 detail,
+                                artifact: Some(*artifact),
                                 selected,
                                 tab: TicketTab::Flows,
                                 canvas,
                                 capture_unavailable: false,
                             };
                             Self::sync_archived(&mut archived, cx);
-                            Some(Box::new(archived))
-                        });
-                        RecordsView::Open(records, output.columns, archived)
-                    }
-                    Ok(Err(error)) => RecordsView::OpenFailed(records, error.to_string()),
-                    Err(_) => RecordsView::OpenFailed(records, labels::RECORDS_OPEN_FAILED.to_owned()),
+                            RecordsView::ArtifactOpen(records, Box::new(archived))
+                        }
+                        ArchivedTicketRead::Legacy => RecordsView::ArtifactFailed(records, requested),
+                    },
+                    _ => RecordsView::ArtifactFailed(records, requested),
                 });
                 cx.notify();
             });
@@ -588,14 +730,18 @@ impl ProjectView {
     }
 
     pub(crate) fn select_archived(&mut self, selected: CanvasSelection, cx: &mut Context<Self>) {
-        if let Some(RecordsView::Open(_, _, Some(archived))) = &mut self.records {
+        if let Some(RecordsView::Open(_, _, Some(archived)) | RecordsView::ArtifactOpen(_, archived)) =
+            &mut self.records
+        {
             archived.selected = selected;
             Self::sync_archived(archived, cx);
         }
     }
 
     fn select_archived_tab(&mut self, tab: TicketTab, cx: &mut Context<Self>) {
-        if let Some(RecordsView::Open(_, _, Some(archived))) = &mut self.records {
+        if let Some(RecordsView::Open(_, _, Some(archived)) | RecordsView::ArtifactOpen(_, archived)) =
+            &mut self.records
+        {
             archived.tab = tab;
             Self::sync_archived(archived, cx);
         }
@@ -1142,9 +1288,45 @@ impl ProjectView {
         };
         match state {
             RecordsView::Loading => body = body.child(labels::RECORDS_LOADING),
-            RecordsView::Failed => body = body.child(labels::RECORDS_FAILED),
             RecordsView::List(records) => {
-                if records.is_empty() && self.records_unavailable_peers.is_empty() && !self.records_truncated {
+                match &self.archived_tickets {
+                    None => body = body.child(crate::labels::ticket::ARCHIVES_LOADING),
+                    Some(Err(())) => {
+                        body = body
+                            .child(crate::labels::ticket::ARCHIVES_LOAD_FAILED)
+                            .child(
+                                Button::new("archived-list-retry")
+                                    .label(crate::labels::tickets_ui::RETRY)
+                                    .on_click(cx.listener(|view, _, _, cx| view.open_records(cx))),
+                            );
+                    }
+                    Some(Ok(tickets)) => {
+                        for (index, ticket) in tickets.iter().enumerate() {
+                            let ticket_id = ticket.ticket_id.clone();
+                            let button = Button::new(("open-archived-ticket", index))
+                                .label(crate::labels::ticket::ARCHIVE_OPEN)
+                                .ghost()
+                                .on_click(
+                                    cx.listener(move |view, _, _, cx| view.open_archived_ticket(ticket_id.clone(), cx)),
+                                );
+                            body = body.child(crate::components::library::list_row(
+                                index == 0,
+                                ticket.title.clone(),
+                                Some(crate::labels::ticket::archive_state(ticket.state).into()),
+                                Some(button.into_any_element()),
+                                cx,
+                            ));
+                        }
+                    }
+                }
+                if self.records_failed {
+                    body = body.child(labels::RECORDS_FAILED);
+                }
+                if records.is_empty()
+                    && self.records_unavailable_peers.is_empty()
+                    && !self.records_truncated
+                    && matches!(&self.archived_tickets, Some(Ok(tickets)) if tickets.is_empty())
+                {
                     body = body.child(labels::RECORDS_EMPTY);
                 }
                 for peer in &self.records_unavailable_peers {
@@ -1207,6 +1389,24 @@ impl ProjectView {
                 }
             }
             RecordsView::Opening(_) => body = body.child(labels::RECORDS_OPENING),
+            RecordsView::ArtifactOpening(_) => body = body.child(labels::RECORDS_OPENING),
+            RecordsView::ArtifactFailed(_, ticket_id) => {
+                let ticket_id = ticket_id.clone();
+                body = body
+                    .child(
+                        div()
+                            .text_color(cx.theme().danger)
+                            .child(crate::labels::ticket::ARCHIVE_UNREADABLE),
+                    )
+                    .child(
+                        Button::new("archived-ticket-retry")
+                            .label(crate::labels::tickets_ui::RETRY)
+                            .on_click(
+                                cx.listener(move |view, _, _, cx| view.open_archived_ticket(ticket_id.clone(), cx)),
+                            ),
+                    );
+            }
+            RecordsView::ArtifactOpen(_, _) => {}
             RecordsView::Open(_, columns, canvas) => {
                 body = body.child(labels::RECORDS_READ_ONLY);
                 if let Some(archived) = canvas {
@@ -1241,7 +1441,12 @@ impl ProjectView {
         body = body.child(self.shared_stories_body(cx));
         let in_record = matches!(
             state,
-            RecordsView::Opening(_) | RecordsView::Open(_, _, _) | RecordsView::OpenFailed(_, _)
+            RecordsView::Opening(_)
+                | RecordsView::Open(_, _, _)
+                | RecordsView::OpenFailed(_, _)
+                | RecordsView::ArtifactOpening(_)
+                | RecordsView::ArtifactFailed(_, _)
+                | RecordsView::ArtifactOpen(_, _)
         );
         body = body.children(in_record.then(|| {
             nav_button("records-back", Destination::Previous, labels::RECORDS_LIST).on_click(cx.listener(
@@ -1251,7 +1456,10 @@ impl ProjectView {
                         Some(
                             RecordsView::Opening(records)
                             | RecordsView::Open(records, _, _)
-                            | RecordsView::OpenFailed(records, _),
+                            | RecordsView::OpenFailed(records, _)
+                            | RecordsView::ArtifactOpening(records)
+                            | RecordsView::ArtifactFailed(records, _)
+                            | RecordsView::ArtifactOpen(records, _),
                         ) => Some(RecordsView::List(records)),
                         _ => None,
                     };
@@ -1285,6 +1493,143 @@ impl ProjectView {
         } else {
             div().child(archived.canvas.clone()).into_any_element()
         };
+        let mut sections = div().flex().flex_col().gap_3();
+        if let Some(artifact) = &archived.artifact {
+            sections = sections.child(crate::labels::ticket::ARCHIVE_TASKS);
+            for (index, task) in artifact.tasks.iter().enumerate() {
+                sections = sections.child(crate::components::library::list_row(
+                    index == 0,
+                    task.title.clone(),
+                    Some(task.progress.clone().into()),
+                    None,
+                    cx,
+                ));
+            }
+            sections = sections.child(crate::labels::ticket::ARCHIVE_REVIEWS);
+            for (index, review) in artifact.reviews.iter().enumerate() {
+                sections = sections.child(crate::components::library::list_row(
+                    index == 0,
+                    review.request.clone(),
+                    Some(review.result.clone().into()),
+                    None,
+                    cx,
+                ));
+            }
+            sections = sections.child(crate::labels::ticket::ARCHIVE_BUILDS);
+            for (index, build) in artifact.builds.iter().enumerate() {
+                let mut actions = div().flex().gap_2();
+                if let Some(hades::ticket::ArchivedLogAvailability::Present { stdout, stderr }) = &build.logs {
+                    for (is_stdout, exists, label) in [
+                        (true, stdout.is_some(), crate::labels::ticket::ARCHIVE_STDOUT),
+                        (false, stderr.is_some(), crate::labels::ticket::ARCHIVE_STDERR),
+                    ] {
+                        if exists {
+                            let entry = if is_stdout {
+                                ArchivedEntry::BuildStdout { id: build.id.clone() }
+                            } else {
+                                ArchivedEntry::BuildStderr { id: build.id.clone() }
+                            };
+                            let source = FileSource::Archived {
+                                ticket: ticket.id.clone(),
+                                path: [build.id.as_str(), if is_stdout { ".stdout.txt" } else { ".stderr.txt" }]
+                                    .concat(),
+                                entry,
+                            };
+                            actions = actions.child(
+                                Button::new((if is_stdout { "archive-stdout" } else { "archive-stderr" }, index))
+                                    .label(label)
+                                    .ghost()
+                                    .on_click(cx.listener(move |view, _, _, cx| view.open_file(source.clone(), cx))),
+                            );
+                        }
+                    }
+                }
+                sections = sections.child(crate::components::library::list_row(
+                    index == 0,
+                    build.name.clone(),
+                    Some(build.outcome.clone().into()),
+                    Some(actions.into_any_element()),
+                    cx,
+                ));
+            }
+            sections = sections.child(crate::labels::ticket::ARCHIVE_DOCUMENTS);
+            for (index, document) in artifact.documents.iter().enumerate() {
+                let mut versions = div().flex().gap_2();
+                for version in &document.versions {
+                    let source = FileSource::Archived {
+                        ticket: ticket.id.clone(),
+                        path: [document.title.as_str(), ".md"].concat(),
+                        entry: ArchivedEntry::Document {
+                            id: document.id.clone(),
+                            version: version.version,
+                        },
+                    };
+                    versions = versions.child(
+                        Button::new(
+                            [
+                                "archive-document-version:",
+                                document.id.as_str(),
+                                ":",
+                                &version.version.to_string(),
+                            ]
+                            .concat(),
+                        )
+                        .label(crate::labels::ticket::archive_document_version(version.version))
+                        .ghost()
+                        .on_click(cx.listener(move |view, _, _, cx| view.open_file(source.clone(), cx))),
+                    );
+                }
+                sections = sections.child(crate::components::library::list_row(
+                    index == 0,
+                    document.title.clone(),
+                    None,
+                    Some(versions.into_any_element()),
+                    cx,
+                ));
+            }
+            sections = sections.child(crate::labels::ticket::ARCHIVE_CHATS);
+            for (index, chat) in artifact.chats.iter().enumerate() {
+                let source = FileSource::Archived {
+                    ticket: ticket.id.clone(),
+                    path: [chat.id.as_str(), ".json"].concat(),
+                    entry: ArchivedEntry::Chat { id: chat.id.clone() },
+                };
+                let open = Button::new(("archive-chat", index))
+                    .label(crate::labels::ticket::ARCHIVE_OPEN)
+                    .ghost()
+                    .on_click(cx.listener(move |view, _, _, cx| view.open_file(source.clone(), cx)));
+                sections = sections.child(crate::components::library::list_row(
+                    index == 0,
+                    chat.id.clone(),
+                    Some(chat.provider.clone().into()),
+                    Some(open.into_any_element()),
+                    cx,
+                ));
+            }
+        }
+        let weak = cx.weak_entity();
+        let context = CommandContext::Ticket {
+            ticket_id: ticket.id.clone(),
+            project_id: ticket.project_id.clone(),
+            gate_controls: Some(crate::ticket::commands::gate_controls(&archived.detail)),
+        };
+        let actions = crate::components::library::header_picker(
+            "archived-actions",
+            "⋯",
+            vec![(
+                crate::labels::ticket::EXPORT_ARCHIVE.into(),
+                Rc::new(move |_, cx| {
+                    let _ = weak.update(cx, |view, cx| {
+                        let _ = view;
+                        cx.emit(ProjectViewEvent::ExecuteCommand(
+                            crate::ticket::commands::EXPORT_ARCHIVE_ID,
+                            context.clone(),
+                        ));
+                    });
+                }),
+            )],
+            false,
+        );
         div()
             .size_full()
             .flex()
@@ -1293,8 +1638,11 @@ impl ProjectView {
             .child(
                 nav_button("archived-back-to-records", Destination::Previous, labels::RECORDS_LIST).on_click(
                     cx.listener(|view, _, _, cx| {
+                        view.records_generation = view.records_generation.wrapping_add(1);
                         view.records = match view.records.take() {
-                            Some(RecordsView::Open(records, _, _)) => Some(RecordsView::List(records)),
+                            Some(RecordsView::Open(records, _, _) | RecordsView::ArtifactOpen(records, _)) => {
+                                Some(RecordsView::List(records))
+                            }
                             other => other,
                         };
                         cx.notify();
@@ -1302,6 +1650,7 @@ impl ProjectView {
                 ),
             )
             .child(theme::page_heading(ticket.title.clone()))
+            .children(archived.artifact.as_ref().map(|_| actions))
             .child(labels::RECORDS_READ_ONLY)
             .child(labels::record_ticket_project(
                 &archived.detail.view.project_name,
@@ -1315,7 +1664,8 @@ impl ProjectView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(content),
+                    .child(content)
+                    .child(sections),
             )
             .into_any_element()
     }
@@ -1462,14 +1812,18 @@ struct ArchiveDialog {
 }
 
 impl Render for ArchiveDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.project
             .update(cx, |project, cx| {
-                if let Some(RecordsView::Open(_, _, Some(archived))) = &project.records {
-                    project.archived_frame(archived, cx)
-                } else {
-                    project.records_body(cx)
-                }
+                let body =
+                    if let Some(RecordsView::Open(_, _, Some(archived)) | RecordsView::ArtifactOpen(_, archived)) =
+                        &project.records
+                    {
+                        project.archived_frame(archived, cx)
+                    } else {
+                        project.records_body(cx)
+                    };
+                ViewerHost::overlay(project, div().size_full().child(body), window, cx).into_any_element()
             })
             .unwrap_or_else(|_| div().into_any_element())
     }

@@ -110,7 +110,7 @@ struct Row {
 }
 
 /// Select admitted peers certified by the current authority of each story origin.
-async fn origin_machines(
+pub(super) async fn origin_machines(
     context: &BusRpcContext,
     domain: DomainId,
     origins: &[UserId],
@@ -655,7 +655,7 @@ async fn pinned_root_exists(context: &BusRpcContext, row: &Row) -> bool {
     .is_ok()
 }
 
-async fn fetch_ciphertext_pin(
+pub(super) async fn fetch_ciphertext_pin(
     context: &BusRpcContext,
     peer: ContentPeer,
     root: ContentRoot,
@@ -719,7 +719,7 @@ pub(crate) async fn delete_received(
     Ok(())
 }
 
-async fn read_binding(config_dir: &Path, project_id: &str) -> Result<(DomainId, UserId), ProjectError> {
+pub(super) async fn read_binding(config_dir: &Path, project_id: &str) -> Result<(DomainId, UserId), ProjectError> {
     let database = open_local_db(config_dir).await?;
     let connection = connect_database(&database).await?;
     let mut rows = connection.query(READ_BINDING_SQL, (project_id,)).await?;

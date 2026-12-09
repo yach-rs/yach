@@ -79,6 +79,695 @@ use uuid::Uuid;
 
 const SEED_ACTIVE_TICKET: &str = "INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES ('ticket-1', 'project-1', 'ticket', '\"active\"', 1, '')";
 
+async fn archive_purge_fixture(root: &Path) -> turso::Connection {
+    apply_all_migrations(root).await.unwrap();
+    let database = open_local_db(root).await.unwrap();
+    let connection = connect_database(&database).await.unwrap();
+    for id in ["ticket-1", "ticket-2"] {
+        connection.execute("INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES (?1, 'project-1', 'ticket', '\"active\"', 1, '')", (id,)).await.unwrap();
+        connection.execute("INSERT INTO ticket_stages (ticket_id, stage_number, definition, status) VALUES (?1, 1, '{}', '\"upcoming\"')", (id,)).await.unwrap();
+        connection.execute("INSERT INTO ticket_stage_sequence_state (ticket_id, stage_number, flow_id, execution_id, landing, gate_state) VALUES (?1, 1, ?1, ?1, 'pending', 'pending')", (id,)).await.unwrap();
+        connection
+            .execute(
+                "INSERT INTO ticket_values (ticket_id, name, value) VALUES (?1, 'field', '\"value\"')",
+                (id,),
+            )
+            .await
+            .unwrap();
+        connection.execute("INSERT INTO ticket_commit_messages (ticket_id, stage_number, execution_id, state, fenced) VALUES (?1, 1, ?1, 'ready', 1)", (id,)).await.unwrap();
+        connection.execute("INSERT INTO gate_decisions (id, ticket_id, stage_number, kind, signer, recorded_at) VALUES (?1, ?1, 1, 'override', 'user', 1)", (id,)).await.unwrap();
+    }
+    connection
+        .execute("INSERT INTO ticket_archives (ticket_id) VALUES ('ticket-1')", ())
+        .await
+        .unwrap();
+    connection
+}
+
+async fn archive_purge_index(root: &Path, connection: &turso::Connection) {
+    let (locator, digest) = super::super::archive_artifact::write_test_artifact(root);
+    connection.execute("INSERT INTO ticket_archive_index (ticket_id, artifact_locator, artifact_digest, change_id) VALUES ('ticket-1', ?1, ?2, 'archive-change')", (locator, digest)).await.unwrap();
+}
+
+async fn pipeline_fixture(root: &Path) -> turso::Connection {
+    apply_all_migrations(root).await.unwrap();
+    let database = open_local_db(root).await.unwrap();
+    let connection = connect_database(&database).await.unwrap();
+    let state = serde_json::to_string(&TicketState::Closed {
+        reason: CloseReason::Completed,
+    })
+    .unwrap();
+    connection.execute(
+        "INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES ('ticket-1', 'project-1', 'ticket', ?1, 1, '')",
+        (state,),
+    ).await.unwrap();
+    connection
+        .execute(
+            "INSERT INTO ticket_values (ticket_id, name, value) VALUES ('ticket-1', 'field', '\"value\"')",
+            (),
+        )
+        .await
+        .unwrap();
+    assert!(
+        super::super::archive::request(root, &TicketId("ticket-1".into()))
+            .await
+            .unwrap()
+    );
+    connection
+}
+
+fn pipeline_project(
+    root: &Path,
+    fail_registration: bool,
+) -> (
+    std::sync::Arc<dyn crate::project::ProjectSudoService>,
+    tokio::task::JoinHandle<Vec<String>>,
+) {
+    use crate::project::{ProjectError, ProjectRequestPayload, ProjectResponse};
+    let (service, mut requests) = crate::project::recording_test_service();
+    let root = root.to_path_buf();
+    let task = tokio::spawn(async move {
+        let mut calls = Vec::new();
+        while let Some(request) = requests.recv().await {
+            match request.payload {
+                ProjectRequestPayload::RegisterPrivateArchive {
+                    ticket_id,
+                    content_digest,
+                    change_id,
+                    format_version,
+                } => {
+                    calls.push("register".to_owned());
+                    if !fail_registration {
+                        let database = open_local_db(&root).await.unwrap();
+                        let connection = connect_database(&database).await.unwrap();
+                        connection.execute("INSERT INTO ticket_archive_changes(change_id,ticket_id,kind,content_digest,domain,format_version) VALUES (?1,?2,'private',?3,'personal',?4)", (change_id.to_string(), ticket_id.0, content_digest, i64::from(format_version))).await.unwrap();
+                    }
+                    let result = if fail_registration {
+                        Err(ProjectError::NotFound)
+                    } else {
+                        Ok(ProjectResponse::PrivateArchiveRegistered {})
+                    };
+                    request.reply_to.send(result).unwrap();
+                }
+                ProjectRequestPayload::PurgePreservedSource { .. } => {
+                    calls.push("purge".to_owned());
+                    request
+                        .reply_to
+                        .send(Ok(ProjectResponse::PreservedSourcePurged {}))
+                        .unwrap();
+                    break;
+                }
+                _ => panic!("unexpected project operation"),
+            }
+        }
+        calls
+    });
+    (service, task)
+}
+
+async fn pipeline_run(
+    root: &Path,
+    project: Option<std::sync::Arc<dyn crate::project::ProjectSudoService>>,
+) -> Result<bool, crate::ticket::TicketError> {
+    super::super::archive_artifact::pipeline::run(
+        root,
+        &aves::bus::BusRpcContext::unavailable(),
+        project,
+        None,
+        None,
+        &TicketId("ticket-1".into()),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn pipeline_writes_registers_purges_and_finalizes_with_unavailable_collectors() {
+    let dir = tempdir().unwrap();
+    let connection = pipeline_fixture(dir.path()).await;
+    let (project, task) = pipeline_project(dir.path(), false);
+    assert!(pipeline_run(dir.path(), Some(project)).await.unwrap());
+    assert_eq!(task.await.unwrap(), ["register", "purge"]);
+    let mut registration = connection
+        .query(
+            "SELECT state FROM ticket_archive_changes WHERE ticket_id = 'ticket-1' AND kind = 'private'",
+            (),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        registration
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap(),
+        "none"
+    );
+    let mut rows = connection.query("SELECT artifact_locator, source_unreadable, sessions_done, ticket_data_done, documents_done, tasks_done, reviews_done, builds_done, staging_done FROM ticket_archive_index WHERE ticket_id = 'ticket-1'", ()).await.unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    let locator: String = row.get(0).unwrap();
+    assert!(dir.path().join("ticket_archives").join(locator).is_file());
+    for column in 1..9 {
+        assert_eq!(row.get::<i64>(column).unwrap(), 1);
+    }
+    drop(rows);
+    let mut rows = connection
+        .query("SELECT finalized FROM ticket_archives WHERE ticket_id = 'ticket-1'", ())
+        .await
+        .unwrap();
+    assert_eq!(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(), 1);
+    let mut values = connection
+        .query("SELECT 1 FROM ticket_values WHERE ticket_id = 'ticket-1'", ())
+        .await
+        .unwrap();
+    assert!(values.next().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn pipeline_reuses_index_after_missing_project_without_recollecting() {
+    let dir = tempdir().unwrap();
+    let connection = pipeline_fixture(dir.path()).await;
+    assert!(!pipeline_run(dir.path(), None).await.unwrap());
+    let mut rows = connection
+        .query(
+            "SELECT artifact_locator, artifact_digest FROM ticket_archive_index WHERE ticket_id = 'ticket-1'",
+            (),
+        )
+        .await
+        .unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    let original: (String, String) = (row.get(0).unwrap(), row.get(1).unwrap());
+    drop(rows);
+    let mut rows = connection
+        .query("SELECT finalized FROM ticket_archives WHERE ticket_id = 'ticket-1'", ())
+        .await
+        .unwrap();
+    assert_eq!(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(), 0);
+    drop(rows);
+    connection.execute("INSERT INTO preserved_source_staging(ticket_id,item_id,item_kind,state) VALUES ('ticket-1','pending','logs','pending')", ()).await.unwrap();
+    let (project, task) = pipeline_project(dir.path(), false);
+    assert!(pipeline_run(dir.path(), Some(project)).await.unwrap());
+    assert_eq!(task.await.unwrap(), ["register", "purge"]);
+    let mut rows = connection
+        .query(
+            "SELECT artifact_locator, artifact_digest FROM ticket_archive_index WHERE ticket_id = 'ticket-1'",
+            (),
+        )
+        .await
+        .unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    assert_eq!((row.get::<String>(0).unwrap(), row.get::<String>(1).unwrap()), original);
+}
+
+#[tokio::test]
+async fn pipeline_tolerates_registration_failure_without_a_second_artifact() {
+    let dir = tempdir().unwrap();
+    let connection = pipeline_fixture(dir.path()).await;
+    assert!(!pipeline_run(dir.path(), None).await.unwrap());
+    let mut rows = connection
+        .query(
+            "SELECT artifact_locator, change_id FROM ticket_archive_index WHERE ticket_id = 'ticket-1'",
+            (),
+        )
+        .await
+        .unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    let original: (String, String) = (row.get(0).unwrap(), row.get(1).unwrap());
+    drop(rows);
+    let (project, task) = pipeline_project(dir.path(), true);
+    assert!(pipeline_run(dir.path(), Some(project)).await.unwrap());
+    assert_eq!(task.await.unwrap(), ["register", "purge"]);
+    let mut rows = connection
+        .query(
+            "SELECT artifact_locator, change_id FROM ticket_archive_index WHERE ticket_id = 'ticket-1'",
+            (),
+        )
+        .await
+        .unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    assert_eq!((row.get::<String>(0).unwrap(), row.get::<String>(1).unwrap()), original);
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("ticket_archives"))
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn pipeline_corrupt_existing_artifact_authorizes_no_purge() {
+    let dir = tempdir().unwrap();
+    let connection = pipeline_fixture(dir.path()).await;
+    let (locator, digest) = super::super::archive_artifact::write_test_artifact(dir.path());
+    connection.execute("INSERT INTO ticket_archive_index(ticket_id,artifact_locator,artifact_digest,change_id) VALUES ('ticket-1',?1,?2,'change')", (locator.as_str(), digest.as_str())).await.unwrap();
+    std::fs::write(dir.path().join("ticket_archives").join(locator), b"corrupt").unwrap();
+    assert!(pipeline_run(dir.path(), None).await.is_err());
+    let mut rows = connection.query("SELECT sessions_done,ticket_data_done,documents_done,tasks_done,reviews_done,builds_done,staging_done FROM ticket_archive_index WHERE ticket_id='ticket-1'", ()).await.unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    for column in 0..7 {
+        assert_eq!(row.get::<i64>(column).unwrap(), 0);
+    }
+    let mut rows = connection
+        .query("SELECT 1 FROM ticket_values WHERE ticket_id='ticket-1'", ())
+        .await
+        .unwrap();
+    assert!(rows.next().await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn pipeline_removes_original_build_logs_after_folder_change() {
+    pipeline_relative_build_logs(false).await;
+}
+
+#[tokio::test]
+async fn pipeline_tolerates_missing_recorded_build_log() {
+    pipeline_relative_build_logs(true).await;
+}
+
+async fn pipeline_relative_build_logs(missing: bool) {
+    let dir = tempdir().unwrap();
+    let connection = pipeline_fixture(dir.path()).await;
+    let workspace = dir.path().join("workspace");
+    let original = dir.path().join("build-logs");
+    let changed = dir.path().join("logs-b");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&original).unwrap();
+    std::fs::create_dir_all(&changed).unwrap();
+    connection
+        .execute(
+            "INSERT INTO projects (id, name, created_at, build_log_dir) VALUES ('project-1', 'Project', 1, ?1)",
+            ("../build-logs",),
+        )
+        .await
+        .unwrap();
+    let run = Uuid::new_v4();
+    let (stdout, stderr) = crate::ticket::build_log_paths(&workspace, Some("../build-logs"), run);
+    let (new_stdout, new_stderr) = crate::ticket::build_log_paths(&workspace, changed.to_str(), run);
+    for path in [&stdout, &stderr, &new_stdout, &new_stderr] {
+        std::fs::write(path, b"log").unwrap();
+    }
+    connection.execute("INSERT INTO ticket_build_runs (run_id, ticket_id, stage_number, machine_id, workspace_identity, build_work_item_id, build_name, state, started_at, finished_at) VALUES (?1, 'ticket-1', 1, 'machine', ?2, ?1, 'build', 'succeeded', 1, 2)", (run.to_string(), workspace.to_string_lossy().into_owned())).await.unwrap();
+    crate::project::workspace::prepare_build_logs(dir.path(), "ticket-1", run, Some(1), &stdout, &stderr)
+        .await
+        .unwrap();
+    crate::project::workspace::stage_build_logs(dir.path(), "ticket-1", run, Some(1), &stdout, &stderr)
+        .await
+        .unwrap();
+    if missing {
+        std::fs::remove_file(&stdout).unwrap();
+    }
+    connection
+        .execute(
+            "UPDATE projects SET build_log_dir = ?1 WHERE id = 'project-1'",
+            (changed.to_string_lossy().into_owned(),),
+        )
+        .await
+        .unwrap();
+    let (project, task) = pipeline_project(dir.path(), false);
+    assert!(pipeline_run(dir.path(), Some(project)).await.unwrap());
+    assert_eq!(task.await.unwrap(), ["register", "purge"]);
+    assert!(!stdout.exists() && !stderr.exists());
+    assert!(new_stdout.exists() && new_stderr.exists());
+    let mut rows = connection
+        .query(
+            "SELECT builds_done FROM ticket_archive_index WHERE ticket_id='ticket-1'",
+            (),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(), 1);
+    let mut finalized = connection
+        .query("SELECT finalized FROM ticket_archives WHERE ticket_id='ticket-1'", ())
+        .await
+        .unwrap();
+    assert_eq!(
+        finalized
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<i64>(0)
+            .unwrap(),
+        1
+    );
+    let mut rows = connection
+        .query("SELECT 1 FROM ticket_build_runs WHERE ticket_id='ticket-1'", ())
+        .await
+        .unwrap();
+    assert!(rows.next().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn archive_purge_requires_verified_index_for_every_step() {
+    use crate::ticket::archive_artifact::PurgeTest;
+    use aves::bus::BusRpcContext;
+    let dir = tempdir().unwrap();
+    let connection = archive_purge_fixture(dir.path()).await;
+    let _actor = task_test_actor(dir.path());
+    let ticket = TicketId("ticket-1".into());
+    let context = BusRpcContext::unavailable();
+    let project = crate::project::unavailable_test_service();
+    for invalid_index in [false, true] {
+        if invalid_index {
+            connection.execute("INSERT INTO ticket_archive_index (ticket_id, artifact_locator, artifact_digest, change_id) VALUES ('ticket-1', 'absent', 'bad', 'bad-change')", ()).await.unwrap();
+        }
+        assert!(PurgeTest::sessions(dir.path(), &ticket).await.is_err());
+        assert!(PurgeTest::data(dir.path(), &ticket).await.is_err());
+        for step in 0..3 {
+            assert!(PurgeTest::store(dir.path(), &ticket, step).await.is_err());
+        }
+        assert!(
+            PurgeTest::builds(dir.path(), &context, &ticket)
+                .await
+                .is_err()
+        );
+        assert!(
+            PurgeTest::staging(dir.path(), project.as_ref(), &ticket)
+                .await
+                .is_err()
+        );
+        let mut rows = connection
+            .query("SELECT value FROM ticket_values WHERE ticket_id = 'ticket-1'", ())
+            .await
+            .unwrap();
+        assert!(rows.next().await.unwrap().is_some());
+    }
+}
+
+#[tokio::test]
+async fn archive_purge_failure_is_durable_and_retryable() {
+    use crate::ticket::archive_artifact::PurgeTest;
+    let dir = tempdir().unwrap();
+    let connection = archive_purge_fixture(dir.path()).await;
+    let _actor = task_test_actor(dir.path());
+    archive_purge_index(dir.path(), &connection).await;
+    let ticket = TicketId("ticket-1".into());
+    assert!(PurgeTest::sessions(dir.path(), &ticket).await.unwrap());
+    connection.execute("CREATE TRIGGER test_purge_failure BEFORE DELETE ON ticket_values BEGIN SELECT RAISE(ABORT, 'failure'); END", ()).await.unwrap();
+    assert!(PurgeTest::data(dir.path(), &ticket).await.is_err());
+    let mut rows = connection
+        .query(
+            "SELECT destructive_failed, ticket_data_done FROM ticket_archive_index WHERE ticket_id = 'ticket-1'",
+            (),
+        )
+        .await
+        .unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    assert_eq!((row.get::<i64>(0).unwrap(), row.get::<i64>(1).unwrap()), (1, 0));
+    drop(rows);
+    connection
+        .execute("DROP TRIGGER test_purge_failure", ())
+        .await
+        .unwrap();
+    PurgeTest::data(dir.path(), &ticket).await.unwrap();
+}
+
+#[tokio::test]
+async fn archive_purge_is_idempotent_and_preserves_other_and_fenced_rows() {
+    use crate::project::{
+        Project, ProjectDomain, ProjectMachineKind, ProjectRequest, ProjectRequestPayload, ProjectResponse,
+    };
+    use crate::ticket::archive_artifact::PurgeTest;
+    use aves::{auth::Jwt, bus::BusRpcContext, utils::test_support::MockBus};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let dir = tempdir().unwrap();
+    let connection = archive_purge_fixture(dir.path()).await;
+    let _actor = task_test_actor(dir.path());
+    let workspace = dir.path().join("workspace");
+    let original_log_dir = dir.path().join("logs-a");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&original_log_dir).unwrap();
+    let run = Uuid::from_u128(1);
+    let other_run = Uuid::from_u128(2);
+    let (stdout, stderr) = crate::ticket::build_log_paths(&workspace, original_log_dir.to_str(), run);
+    std::fs::write(&stdout, b"stdout").unwrap();
+    std::fs::write(&stderr, b"stderr").unwrap();
+    for (owner, id) in [("ticket-1", run), ("ticket-2", other_run)] {
+        connection.execute("INSERT INTO ticket_build_runs (run_id, ticket_id, stage_number, machine_id, workspace_identity, build_work_item_id, build_name, state, started_at, finished_at) VALUES (?1, ?2, 1, 'machine', ?3, ?1, 'build', 'succeeded', 1, 2)", (id.to_string(), owner, workspace.to_string_lossy().into_owned())).await.unwrap();
+    }
+    crate::project::workspace::prepare_build_logs(dir.path(), "ticket-1", run, Some(1), &stdout, &stderr)
+        .await
+        .unwrap();
+    crate::project::workspace::stage_build_logs(dir.path(), "ticket-1", run, Some(1), &stdout, &stderr)
+        .await
+        .unwrap();
+    archive_purge_index(dir.path(), &connection).await;
+
+    let (sender, mut bus) = MockBus::new(4);
+    let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test".into()));
+    let bus_task = tokio::spawn(async move {
+        while let Some(envelope) = bus.recv_request().await {
+            assert_eq!(envelope.test_target(), std::any::TypeId::of::<ProjectDomain>());
+            let request = envelope.test_downcast::<ProjectRequest>().ok().unwrap();
+            let ProjectRequestPayload::GetProject { project_id } = request.payload else {
+                panic!("unexpected request")
+            };
+            request
+                .reply_to
+                .send(Ok(ProjectResponse::ProjectFound {
+                    project: Project {
+                        id: project_id,
+                        name: "Project".into(),
+                        local_binding: None,
+                        created_at: 0,
+                        machine_kind: ProjectMachineKind::UserRepository,
+                        build_log_dir: Some("logs-b".into()),
+                    },
+                }))
+                .unwrap();
+        }
+    });
+    let (service, mut requests) = crate::project::recording_test_service();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let recorded = calls.clone();
+    let service_task = tokio::spawn(async move {
+        while let Some(request) = requests.recv().await {
+            assert!(matches!(
+                request.payload,
+                ProjectRequestPayload::PurgePreservedSource { .. }
+            ));
+            recorded.fetch_add(1, Ordering::SeqCst);
+            request
+                .reply_to
+                .send(Ok(ProjectResponse::PreservedSourcePurged {}))
+                .unwrap();
+        }
+    });
+    let ticket = TicketId("ticket-1".into());
+    for _ in 0..2 {
+        assert!(PurgeTest::sessions(dir.path(), &ticket).await.unwrap());
+        PurgeTest::data(dir.path(), &ticket).await.unwrap();
+        PurgeTest::stores(dir.path(), &ticket).await.unwrap();
+        PurgeTest::builds(dir.path(), &context, &ticket)
+            .await
+            .unwrap();
+        PurgeTest::staging(dir.path(), service.as_ref(), &ticket)
+            .await
+            .unwrap();
+        PurgeTest::clear(dir.path(), &ticket).await.unwrap();
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(!stdout.exists() && !stderr.exists());
+    for sql in [
+        "SELECT id FROM tickets WHERE id = 'ticket-1'",
+        "SELECT ticket_id FROM ticket_stages WHERE ticket_id = 'ticket-1'",
+        "SELECT ticket_id FROM ticket_stage_sequence_state WHERE ticket_id = 'ticket-1'",
+        "SELECT ticket_id FROM ticket_commit_messages WHERE ticket_id = 'ticket-1' AND fenced = 1",
+        "SELECT ticket_id FROM gate_decisions WHERE ticket_id = 'ticket-1'",
+        "SELECT ticket_id FROM ticket_archives WHERE ticket_id = 'ticket-1'",
+        "SELECT ticket_id FROM ticket_values WHERE ticket_id = 'ticket-2'",
+        "SELECT ticket_id FROM ticket_build_runs WHERE ticket_id = 'ticket-2'",
+    ] {
+        let mut rows = connection.query(sql, ()).await.unwrap();
+        assert!(rows.next().await.unwrap().is_some(), "{sql}");
+    }
+    for sql in [
+        "SELECT ticket_id FROM ticket_values WHERE ticket_id = 'ticket-1'",
+        "SELECT ticket_id FROM ticket_build_runs WHERE ticket_id = 'ticket-1'",
+    ] {
+        let mut rows = connection.query(sql, ()).await.unwrap();
+        assert!(rows.next().await.unwrap().is_none(), "{sql}");
+    }
+    let mut rows = connection.query("SELECT sessions_done, ticket_data_done, documents_done, tasks_done, reviews_done, builds_done, staging_done, destructive_failed FROM ticket_archive_index WHERE ticket_id = 'ticket-1'", ()).await.unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    for index in 0..7 {
+        assert_eq!(row.get::<i64>(index).unwrap(), 1);
+    }
+    assert_eq!(row.get::<i64>(7).unwrap(), 0);
+    bus_task.abort();
+    service_task.abort();
+}
+
+#[tokio::test]
+async fn list_archived_tickets_is_project_scoped_and_indexed_only() {
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let db = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection.execute(SEED_ACTIVE_TICKET, ()).await.unwrap();
+    connection
+        .execute("INSERT INTO ticket_archives (ticket_id) VALUES ('ticket-1')", ())
+        .await
+        .unwrap();
+    let mut actor = task_test_actor(dir.path());
+    let request = |project_id: &str| TicketRequestPayload::ListArchivedTickets {
+        project_id: project_id.into(),
+    };
+    let super::TicketResponse::ArchivedTicketsListed { tickets } =
+        actor.answer_message(request("project-1")).await.unwrap()
+    else {
+        panic!("expected list")
+    };
+    assert!(tickets.is_empty());
+    connection.execute("INSERT INTO ticket_archive_index (ticket_id, artifact_locator, artifact_digest, change_id) VALUES ('ticket-1', 'file', 'digest', 'change')", ()).await.unwrap();
+    let super::TicketResponse::ArchivedTicketsListed { tickets } =
+        actor.answer_message(request("project-1")).await.unwrap()
+    else {
+        panic!("expected list")
+    };
+    assert_eq!(tickets.len(), 1);
+    assert_eq!(tickets[0].ticket_id.0, "ticket-1");
+    let super::TicketResponse::ArchivedTicketsListed { tickets } =
+        actor.answer_message(request("other")).await.unwrap()
+    else {
+        panic!("expected list")
+    };
+    assert!(tickets.is_empty());
+}
+
+#[tokio::test]
+async fn archived_read_uses_index_and_never_falls_back_when_artifact_is_missing() {
+    use crate::ticket::{ArchivedTicketRead, TicketError};
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let db = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection
+        .execute(
+            "INSERT INTO projects (id, name, created_at) VALUES ('project-1', 'Project', 1)",
+            (),
+        )
+        .await
+        .unwrap();
+    connection.execute(SEED_ACTIVE_TICKET, ()).await.unwrap();
+    let mut actor = task_test_actor(dir.path());
+    let request = || TicketRequestPayload::ReadArchivedTicket {
+        ticket_id: TicketId("ticket-1".into()),
+    };
+    assert!(matches!(
+        actor.answer_message(request()).await.unwrap(),
+        super::TicketResponse::ArchivedTicketRead {
+            archive: ArchivedTicketRead::Legacy
+        }
+    ));
+    let (locator, digest) = super::super::archive_artifact::write_test_artifact(dir.path());
+    connection
+        .execute("INSERT INTO ticket_archives (ticket_id) VALUES ('ticket-1')", ())
+        .await
+        .unwrap();
+    connection.execute("INSERT INTO ticket_archive_index (ticket_id, artifact_locator, artifact_digest, change_id) VALUES ('ticket-1', ?1, ?2, 'change-1')", (locator.as_str(), digest.as_str())).await.unwrap();
+    let super::TicketResponse::ArchivedTicketRead {
+        archive: ArchivedTicketRead::Artifact(archive),
+    } = actor.answer_message(request()).await.unwrap()
+    else {
+        panic!("expected artifact")
+    };
+    assert_eq!(archive.detail.view.ticket.title, "Frozen");
+    assert_eq!(archive.fields[0].value, "archived");
+    std::fs::remove_file(dir.path().join("ticket_archives").join(locator)).unwrap();
+    assert!(matches!(
+        actor.answer_message(request()).await,
+        Err(TicketError::ArchiveSource(_))
+    ));
+}
+
+#[tokio::test]
+async fn collaborator_share_requires_finalized_verified_archive_and_passes_only_reduced_value() {
+    use crate::project::{ProjectRequestPayload, ProjectResponse};
+    use crate::ticket::TicketError;
+    use aves::runtime::ServiceReader;
+
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let db = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection.execute(SEED_ACTIVE_TICKET, ()).await.unwrap();
+    let (service, mut requests) = crate::project::recording_test_service();
+    let mut actor = task_test_actor(dir.path());
+    actor.project = ServiceReader::from_published_test_service(service);
+    let request = || TicketRequestPayload::ShareArchivedTicket {
+        ticket_id: TicketId("ticket-1".into()),
+    };
+    assert!(matches!(
+        actor.answer_message(request()).await,
+        Err(TicketError::ArchiveArtifactUnavailable)
+    ));
+    connection
+        .execute("INSERT INTO ticket_archives (ticket_id) VALUES ('ticket-1')", ())
+        .await
+        .unwrap();
+    assert!(matches!(
+        actor.answer_message(request()).await,
+        Err(TicketError::ArchiveArtifactUnavailable)
+    ));
+    let (locator, digest) = super::super::archive_artifact::write_test_artifact(dir.path());
+    connection.execute("INSERT INTO ticket_archive_index (ticket_id, artifact_locator, artifact_digest, change_id) VALUES ('ticket-1', ?1, ?2, 'archive-change')", (locator.as_str(), digest.as_str())).await.unwrap();
+    connection.execute("UPDATE ticket_archive_index SET sessions_done = 1, ticket_data_done = 1, documents_done = 1, tasks_done = 1, reviews_done = 1, builds_done = 1, staging_done = 1 WHERE ticket_id = 'ticket-1'", ()).await.unwrap();
+    connection
+        .execute(
+            "UPDATE ticket_archives SET sessions_stopped = 1, finalized = 1 WHERE ticket_id = 'ticket-1'",
+            (),
+        )
+        .await
+        .unwrap();
+    let change_id = Uuid::new_v4();
+    let receiver = tokio::spawn(async move {
+        for _ in 0..2 {
+            let request = requests.recv().await.unwrap();
+            let ProjectRequestPayload::PublishCollaboratorChange { artifact } = request.payload else {
+                panic!("unexpected project request")
+            };
+            assert_eq!(artifact.ticket_id, "ticket-1");
+            assert_eq!(artifact.project_id, "project-1");
+            assert_eq!(artifact.title, "Frozen");
+            let value = serde_json::to_value(artifact).unwrap();
+            assert!(value.get("fields").is_none());
+            assert!(value.get("chats").is_none());
+            request
+                .reply_to
+                .send(Ok(ProjectResponse::CollaboratorChangePublished {
+                    change_id,
+                    state: "pending-signing".into(),
+                }))
+                .unwrap();
+        }
+    });
+    for _ in 0..2 {
+        assert!(
+            matches!(actor.answer_message(request()).await.unwrap(), super::TicketResponse::ArchivedTicketShared { change_id: id, .. } if id == change_id)
+        );
+    }
+    receiver.await.unwrap();
+    std::fs::remove_file(dir.path().join("ticket_archives").join(locator)).unwrap();
+    assert!(matches!(
+        actor.answer_message(request()).await,
+        Err(TicketError::ArchiveSource(_))
+    ));
+}
+
+#[test]
+fn collaborator_share_is_not_a_public_request() {
+    let request = TicketRequestPayload::ShareArchivedTicket {
+        ticket_id: TicketId("ticket-1".into()),
+    };
+    assert!(serde_json::to_string(&request).is_err());
+}
+
 #[test]
 fn workbook_read_error_preserves_documents_source() {
     use std::error::Error;
@@ -518,10 +1207,13 @@ impl corv::DiscussIdentityService for MyWorkIdentity {
         _: corv::ResolveSessionIdentityInput,
     ) -> Result<corv::SessionIdentityResolvedOutput, DiscussError> {
         let session = self.session.ok_or(DiscussError::SessionIdentityUnknown)?;
-        Ok(corv::SessionIdentityResolvedOutput { active_agent: None, discuss_session_id: session,
-        agent_provider: "provider".into(),
-        agent_name: "agent".into(),
-        node_execution_id: None, })
+        Ok(corv::SessionIdentityResolvedOutput {
+            active_agent: None,
+            discuss_session_id: session,
+            agent_provider: "provider".into(),
+            agent_name: "agent".into(),
+            node_execution_id: None,
+        })
     }
 }
 
@@ -707,6 +1399,7 @@ fn task_test_actor(directory: &Path) -> super::Actor {
     let (_requests, receiver) = mpsc::channel(1);
     let (broadcasts, _events) = mpsc::channel(8);
     let readers = crate::ticket::handle::ServiceReaders {
+        documents: None,
         gate: ServiceReader::from_published_test_service(crate::gate::unavailable_test_service()),
         discuss: ServiceReader::from_published_test_service(Arc::new(UnusedDiscuss)),
         project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
@@ -1502,6 +2195,7 @@ async fn renaming_a_running_stage_preserves_its_execution_definition() {
     let (_requests, receiver) = mpsc::channel(1);
     let (broadcasts, _events) = mpsc::channel(1);
     let readers = ServiceReaders {
+        documents: None,
         gate: ServiceReader::from_published_test_service(crate::gate::unavailable_test_service()),
         discuss: ServiceReader::from_published_test_service(Arc::new(UnusedDiscuss)),
         project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
@@ -1815,13 +2509,28 @@ async fn finalized_archive_is_idempotent_during_unrelated_work() {
         .unwrap();
     let ticket_id = TicketId("ticket-1".to_owned());
     assert!(
-        !crate::ticket::archive::request(directory.path(), &ticket_id)
+        crate::ticket::archive::request(directory.path(), &ticket_id)
+            .await
+            .unwrap()
+    );
+    connection.execute("INSERT INTO ticket_archive_index (ticket_id, artifact_locator, artifact_digest, change_id) VALUES ('ticket-1', 'file', 'digest', 'change')", ()).await.unwrap();
+    connection.execute("UPDATE ticket_archive_index SET sessions_done = 1, ticket_data_done = 1, documents_done = 1, tasks_done = 1, reviews_done = 1, builds_done = 1, staging_done = 1 WHERE ticket_id = 'ticket-1'", ()).await.unwrap();
+    connection
+        .execute(
+            include_str!("../queries/archive_sessions_stopped.sql"),
+            (ticket_id.0.as_str(),),
+        )
+        .await
+        .unwrap();
+    assert!(
+        crate::ticket::archive::finalize(directory.path(), &ticket_id)
             .await
             .unwrap()
     );
     let (_sender, receiver) = mpsc::channel(2);
     let (broadcasts, _events) = mpsc::channel(2);
     let readers = ServiceReaders {
+        documents: None,
         gate: ServiceReader::from_published_test_service(crate::gate::unavailable_test_service()),
         discuss: ServiceReader::from_published_test_service(Arc::new(UnusedDiscuss)),
         project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
@@ -1881,7 +2590,7 @@ async fn finalized_archive_is_idempotent_during_unrelated_work() {
         )
         .await;
     assert!(
-        matches!(reply.await.unwrap(), Ok(super::TicketResponse::TicketArchiveRequested { ticket_id: id, pending: false }) if id == second)
+        matches!(reply.await.unwrap(), Ok(super::TicketResponse::TicketArchiveRequested { ticket_id: id, pending: true }) if id == second)
     );
 }
 
@@ -1941,6 +2650,12 @@ impl DiscussStreamingService for UnusedDiscuss {
         &self,
         _: EnsureAttachedSessionInput,
     ) -> Result<AttachedSessionEnsuredOutput, DiscussError> {
+        unreachable!()
+    }
+    async fn export_session_history(
+        &self,
+        _: corv::ExportSessionHistoryInput,
+    ) -> Result<corv::SessionHistoryOutput, DiscussError> {
         unreachable!()
     }
     async fn reserve_inspector(&self, _: ReserveInspectorInput) -> Result<ReserveInspectorOutput, DiscussError> {
@@ -2022,6 +2737,7 @@ async fn publication_context_reads_and_validates_the_durable_launch() {
     let (_requests, receiver) = mpsc::channel(1);
     let (broadcasts, _events) = mpsc::channel(1);
     let readers = ServiceReaders {
+        documents: None,
         gate: ServiceReader::from_published_test_service(crate::gate::unavailable_test_service()),
         discuss: ServiceReader::from_published_test_service(Arc::new(UnusedDiscuss)),
         project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
@@ -2272,6 +2988,7 @@ async fn publication_context_is_read_from_the_durable_launch() {
     let (_requests, receiver) = mpsc::channel(1);
     let (broadcasts, _events) = mpsc::channel(4);
     let readers = ServiceReaders {
+        documents: None,
         gate: ServiceReader::from_published_test_service(crate::gate::unavailable_test_service()),
         discuss: ServiceReader::from_published_test_service(Arc::new(UnusedDiscuss)),
         project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),

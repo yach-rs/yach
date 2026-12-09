@@ -91,6 +91,34 @@ pub(crate) async fn publish_prepared_record(
     .await
 }
 
+/// Encrypts and imports the reduced artifact associated with a reserved change.
+pub(in crate::project) async fn publish_collaborator_archive(
+    config_dir: &Path,
+    context: &BusRpcContext,
+    change_id: uuid::Uuid,
+    format_version: u32,
+    recipients: Vec<MachineIssuerId>,
+) -> Result<PublishedRecord, WorkspaceError> {
+    let path = config_dir
+        .join("collaborator_changes")
+        .join([change_id.to_string().as_str(), ".parquet"].concat());
+    let metadata = fs::symlink_metadata(&path).map_err(|source| WorkspaceError::WorkspaceIo {
+        path: path.clone(),
+        source,
+    })?;
+    if !metadata.file_type().is_file() {
+        return Err(WorkspaceError::JobRecordPathInvalid);
+    }
+    prepare_and_import(
+        &BusContentMachine { context },
+        FlowExecutionId(change_id),
+        format_version,
+        &path,
+        recipients,
+    )
+    .await
+}
+
 async fn publish_with<M: ContentMachine>(
     machine: &M,
     config_dir: &Path,
@@ -102,6 +130,49 @@ async fn publish_with<M: ContentMachine>(
     if parquet_path.parent() != Some(config_dir.join("job_records").as_path()) {
         return Err(WorkspaceError::JobRecordPathInvalid);
     }
+    prepare_and_import(machine, execution_id, format_version, parquet_path, recipients).await
+}
+
+/// Encrypts a private archive once and reuses its durable ciphertext on retry.
+pub(in crate::project) async fn publish_private_archive(
+    config_dir: &Path,
+    context: &BusRpcContext,
+    ticket_id: &str,
+    change_id: uuid::Uuid,
+    format_version: u32,
+    recipient: MachineIssuerId,
+) -> Result<PublishedRecord, WorkspaceError> {
+    let mut parts = Path::new(ticket_id).components();
+    if !matches!(parts.next(), Some(std::path::Component::Normal(_))) || parts.next().is_some() {
+        return Err(WorkspaceError::JobRecordPathInvalid);
+    }
+    let path = config_dir
+        .join("ticket_archives")
+        .join([ticket_id, ".parquet"].concat());
+    let metadata = fs::symlink_metadata(&path).map_err(|source| WorkspaceError::WorkspaceIo {
+        path: path.clone(),
+        source,
+    })?;
+    if !metadata.file_type().is_file() {
+        return Err(WorkspaceError::JobRecordPathInvalid);
+    }
+    prepare_and_import(
+        &BusContentMachine { context },
+        FlowExecutionId(change_id),
+        format_version,
+        &path,
+        vec![recipient],
+    )
+    .await
+}
+
+async fn prepare_and_import<M: ContentMachine>(
+    machine: &M,
+    execution_id: FlowExecutionId,
+    format_version: u32,
+    parquet_path: &Path,
+    recipients: Vec<MachineIssuerId>,
+) -> Result<PublishedRecord, WorkspaceError> {
     let plaintext = read_plaintext(parquet_path.to_path_buf()).await?;
     let sidecar = parquet_path.with_extension(PREPARED_SUFFIX);
     let identity = PreparedIdentity::new(execution_id, format_version, &plaintext, &recipients);
@@ -297,6 +368,7 @@ mod tests {
     struct MockMachine {
         encrypts: Mutex<usize>,
         imports: Mutex<Vec<(String, Vec<u8>)>>,
+        recipients: Mutex<Vec<Vec<MachineIssuerId>>>,
         fail_encrypt: bool,
     }
 
@@ -306,9 +378,10 @@ mod tests {
             execution_id: String,
             format_version: u32,
             plaintext: Vec<u8>,
-            _recipients: Vec<MachineIssuerId>,
+            recipients: Vec<MachineIssuerId>,
         ) -> Result<EncryptedContent, MachineError> {
             *self.encrypts.lock().unwrap() += 1;
+            self.recipients.lock().unwrap().push(recipients);
             if self.fail_encrypt {
                 return Err(MachineError::ContentAuthentication);
             }
@@ -341,6 +414,23 @@ mod tests {
 
     fn recipients() -> Vec<MachineIssuerId> {
         Vec::new()
+    }
+
+    #[tokio::test]
+    async fn private_preparation_reuses_ciphertext_and_one_recipient() {
+        let temp = TempDir::new().unwrap();
+        let id = FlowExecutionId(Uuid::new_v4());
+        let path = fixture(temp.path(), id, b"private archive");
+        let machine = MockMachine::default();
+        let owner = MachineIssuerId::from(iroh::SecretKey::from_bytes(&[7; 32]).public());
+        for _ in 0..2 {
+            let _ = super::prepare_and_import(&machine, id, 1, &path, vec![owner.clone()]).await;
+        }
+        assert_eq!(*machine.encrypts.lock().unwrap(), 1);
+        assert_eq!(*machine.recipients.lock().unwrap(), vec![vec![owner]]);
+        let imports = machine.imports.lock().unwrap();
+        assert_eq!(imports.len(), 2);
+        assert_eq!(imports[0], imports[1]);
     }
 
     #[tokio::test]

@@ -16,14 +16,15 @@ use corv::{
 };
 use serde_json::json;
 
+use aves::utils::database::{DatabaseError, connect_database};
 use hades::app::YachBackend;
-use hades::gate::StageRunBasis;
-use hades::tasks::{StageTaskSetup, TaskSchemaId, attach_stage_tasks};
 use hades::documents::{SaveWorkbookSchemaInput, StageWorkbook, WorkbookEntry, dispatch_save_workbook_schema};
 use hades::gate::GatePolicySelection;
+use hades::gate::StageRunBasis;
 use hades::project::{
     EnsureMode, EnsureSonyaScopeSessionInput, SetProjectLogoInput, SonyaScope, dispatch_ensure_sonya_scope_session,
 };
+use hades::tasks::{StageTaskSetup, TaskSchemaId, attach_stage_tasks};
 use hades::ticket::{
     ApproveStageInput, CapabilitySubject, ChildSource, CreateJustDoItInput, CreateTicketInput, GetTicketInput,
     InteractiveConfig, LaunchCurrentStageInput, NewChatChoice, NewChatLaunch, ProjectId, SequenceDefinition,
@@ -34,12 +35,11 @@ use hades::user::SetLocalAvatarInput;
 use hades::utils::database::open_local_db;
 use hades::utils::error::{QaError, YachError};
 use hades::workshop::{
-    BuildPayload, BuildStep, JUST_DO_IT_SET, LinkWorkInput, ListLinkedStageDefinitionsInput, ROOM_PAYLOAD_VERSION,
-    ListWorkshopWorkInput, SaveBuildInput, SaveStageSetInput, SetJustDoItProviderInput, SetPayload, StagePayload,
+    BuildPayload, BuildStep, JUST_DO_IT_SET, LinkWorkInput, ListLinkedStageDefinitionsInput, ListWorkshopWorkInput,
+    ROOM_PAYLOAD_VERSION, SaveBuildInput, SaveStageSetInput, SetJustDoItProviderInput, SetPayload, StagePayload,
     StageStep, dispatch_list_linked_stage_definitions, dispatch_list_workshop_work, dispatch_save_build,
     dispatch_save_stage_set, dispatch_set_just_do_it_provider,
 };
-use aves::utils::database::{DatabaseError, connect_database};
 
 use super::agent::{DONE_DIR_ENV, marker};
 
@@ -372,8 +372,16 @@ async fn wait_for_stage(requests: &BusRpcContext, ticket_id: &TicketId, stage: u
 async fn register_provider(session: &str, done: &Path, requests: &BusRpcContext) -> Result<(), YachError> {
     let command = current_exe()?.to_string_lossy().into_owned();
     let server = McpServerStdio::new("Showcase", command)
-        .args(vec!["qa".to_owned(), "--session".to_owned(), session.to_owned(), "agent".to_owned()])
-        .env(vec![EnvVariable::new(DONE_DIR_ENV, done.to_string_lossy().into_owned())]);
+        .args(vec![
+            "qa".to_owned(),
+            "--session".to_owned(),
+            session.to_owned(),
+            "agent".to_owned(),
+        ])
+        .env(vec![EnvVariable::new(
+            DONE_DIR_ENV,
+            done.to_string_lossy().into_owned(),
+        )]);
     // The agent's tool steps need Yach's MCP servers, which Corv passes only to application-MCP providers.
     let mut spec = serde_json::to_value(AcpProvider::from(McpServer::Stdio(server))).map_err(ConfigError::from)?;
     spec["application_mcp_enabled"] = json!(true);
@@ -387,7 +395,9 @@ async fn register_provider(session: &str, done: &Path, requests: &BusRpcContext)
     .await?
     .value;
     let mut settings: DiscussSettings = serde_json::from_value(current).map_err(ConfigError::from)?;
-    settings.agents.insert(PROVIDER.to_owned(), provider.clone());
+    settings
+        .agents
+        .insert(PROVIDER.to_owned(), provider.clone());
     dispatch_save_config_section(
         requests,
         SaveConfigSectionInput {
@@ -528,7 +538,9 @@ async fn follow(
     ticket_id: TicketId,
     text: &str,
 ) -> Result<(), YachError> {
-    let ticket = dispatch_get_ticket(requests, GetTicketInput { ticket_id }).await?.ticket;
+    let ticket = dispatch_get_ticket(requests, GetTicketInput { ticket_id })
+        .await?
+        .ticket;
     let session = ticket
         .entries
         .iter()

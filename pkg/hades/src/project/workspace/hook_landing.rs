@@ -375,6 +375,68 @@ impl YachWorkspaceHook {
                 }
             })
         };
+        if decision == LandingOutcome::Accepted && ticket_stage && intent.controller.is_none() {
+            let frozen = super::landing::frozen_record(self.config_dir(), flow_id, execution_id).await?;
+            if let Some(LandingCapture::Captured {
+                ticket_id: Some(ticket),
+                stage_number: Some(stage),
+                ..
+            }) = frozen.capture
+            {
+                let delegated_capture = if let Some(record) = &delegated {
+                    let capture = record
+                        .result
+                        .as_ref()
+                        .and_then(|result| result.task_capture.as_ref());
+                    let head = capture.map(|capture| capture.head.as_str());
+                    close_delegated_capture(self.config_dir(), execution_id, head).await?;
+                    let valid_head = capture
+                        .filter(|capture| capture.ticket_id == ticket && capture.stage_number == stage)
+                        .map(|capture| capture.head.as_str());
+                    Some((record.manifest.base_commit.as_str(), valid_head))
+                } else {
+                    close_capture(self.config_dir(), execution_id).await?;
+                    None
+                };
+                let archive = self
+                    .config_dir()
+                    .join("work")
+                    .join(execution_id.to_string());
+                let mount = if root.mount_point.join(".jj").exists() {
+                    &root.mount_point
+                } else {
+                    &archive
+                };
+                super::landing::stage_capture_patches(
+                    self.config_dir(),
+                    self.settings(),
+                    mount,
+                    super::landing::PatchCaptureIdentity {
+                        ticket: &ticket,
+                        stage,
+                        execution: execution_id,
+                        base: delegated_capture.map_or(root.commit_id.as_str(), |(base, _)| base),
+                        delegated_head: delegated_capture.map(|(_, head)| head),
+                    },
+                )
+                .await?;
+                let accepted = identity
+                    .as_ref()
+                    .ok_or(WorkspaceError::LandingIncomplete)?
+                    .commit_id()
+                    .hex();
+                super::landing::stage_accepted_tree(
+                    self.config_dir(),
+                    self.settings(),
+                    mount,
+                    &ticket,
+                    stage,
+                    execution_id,
+                    &accepted,
+                )
+                .await?;
+            }
+        }
         if let Some(identity) = &identity
             && row.phase == "decided"
         {

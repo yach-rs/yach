@@ -149,6 +149,21 @@ impl YachWorkspaceHook {
         if intent.is_gate_review() || intent.user_folder().is_some() {
             return Ok(());
         }
+        let ticket = crate::ticket::archive_artifact::ticket_for_stage_flow(self.config_dir(), &flow_id.to_string())
+            .await
+            .map_err(|error| WorkspaceError::RootRecord(Box::new(error)))?;
+        if let Some(ticket) = ticket
+            && !super::preserved::sweep::execution_settled(
+                self.config_dir(),
+                self.settings(),
+                &ticket,
+                &execution_id.to_string(),
+                execution_root,
+            )
+            .await?
+        {
+            return Err(WorkspaceError::LandingIncomplete);
+        }
         let delegated = if intent.controller.is_some() {
             ensure_result_acknowledged(self.config_dir(), context.flow_id, context.execution_id).await?
         } else {

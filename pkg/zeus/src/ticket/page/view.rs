@@ -559,7 +559,10 @@ impl TicketPage {
             continue_in,
             Rc::new(handler),
         )
-        .children(self.setup_retry.map(|_| loading_line(ui_labels::RETRYING_START, cx)))
+        .children(
+            self.setup_retry
+                .map(|_| loading_line(ui_labels::RETRYING_START, cx)),
+        )
     }
 
     fn run_action(&mut self, action: &RowAction, window: &mut Window, cx: &mut Context<Self>) {

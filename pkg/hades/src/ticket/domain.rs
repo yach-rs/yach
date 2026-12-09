@@ -31,6 +31,9 @@ use super::messages::{
     TicketPrivilegedTickInteractiveSession, TicketRequest, TicketRequestPayload, TicketSudoServicePrivilegeMapping,
     TicketValuesCapturedOutput,
 };
+use super::messages::{ArchivedTicketReadOutput, ReadArchivedTicketInput, TicketPrivilegedReadArchivedTicket};
+use super::messages::{ArchivedTicketSharedOutput, ShareArchivedTicketInput, TicketPrivilegedShareArchivedTicket};
+use super::messages::{ArchivedTicketsListedOutput, ListArchivedTicketsInput, TicketPrivilegedListArchivedTickets};
 use super::messages::{BuildCancellationRequestedOutput, CancelBuildRunInput, TicketPrivilegedCancelBuildRun};
 use super::messages::{
     GetRecordedSessionRootInput, RecordedSessionRootFoundOutput, TicketPrivilegedGetRecordedSessionRoot,
@@ -61,6 +64,9 @@ aves::domain! {
     target = "ticket";
 
     pub service TicketSudoService {
+        ListArchivedTickets => ArchivedTicketsListed,
+        ShareArchivedTicket => ArchivedTicketShared,
+        ReadArchivedTicket => ArchivedTicketRead,
         SetTakeoffOverride => TakeoffOverrideSet,
         ResolveMergeBackSession => MergeBackSessionResolved,
         RerunMergeBack => MergeBackRerun,
@@ -164,6 +170,7 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for TicketDomain {
             let discuss = facade.reader::<dyn DiscussStreamingService>();
             let identity = facade.reader::<dyn DiscussIdentityService>();
             let project = facade.reader::<dyn crate::project::ProjectSudoService>();
+            let documents = facade.reader::<dyn crate::documents::DocumentsSudoService>();
             let future = handle::new(
                 facade.bus_mut(),
                 roots,
@@ -171,7 +178,12 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for TicketDomain {
                 service,
                 registrations,
                 identity,
-                handle::ServiceReaders { gate, discuss, project },
+                handle::ServiceReaders {
+                    gate,
+                    discuss,
+                    project,
+                    documents: Some(documents),
+                },
             );
             Box::pin(async move {
                 let handler = future.await;

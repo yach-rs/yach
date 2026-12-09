@@ -179,6 +179,60 @@ async fn seed_ticket(connection: &turso::Connection) {
     connection.execute("INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES ('ticket', 'project', 'Ticket', '\"active\"', 1, 'shape')", ()).await.unwrap();
 }
 
+#[tokio::test]
+async fn archive_purge_removes_owned_versions_and_gallery_only() {
+    use crate::documents::purge_ticket_workbook;
+    let (_dir, actor) = setup().await;
+    let mut conn = connection(&actor).await;
+    seed_ticket(&conn).await;
+    conn.execute("INSERT INTO project_workbooks (id, level, project_id, name, description, created_at, updated_at) VALUES ('shared', 'global', NULL, 'shared', '', 0, 0)", ()).await.unwrap();
+    conn.execute("INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES ('other', 'project', 'Other', '\"active\"', 1, 'shape')", ()).await.unwrap();
+    for id in ["ticket", "other"] {
+        conn.execute(
+            "INSERT INTO ticket_bundle_pins (ticket_id, pin_state, pinned_at) VALUES (?1, 'unattached', 0)",
+            (id,),
+        )
+        .await
+        .unwrap();
+        conn.execute("INSERT INTO ticket_documents (id, ticket_id, kind, title, content_type, filer_agent_name, filer_provider, filer_session_id, stage_number, created_at, updated_at, current_version, excerpt, size_estimate) VALUES (?1, ?1, 'plan', 'title', 'text', 'agent', 'provider', 'session', 1, 0, 0, 1, '', 0)", (id,)).await.unwrap();
+        conn.execute("INSERT INTO ticket_document_versions (document_id, version, content, title, filer_agent_name, filer_provider, filer_session_id, stage_number, created_at, size_estimate) VALUES (?1, 1, 'content', 'title', 'agent', 'provider', 'session', 1, 0, 0)", (id,)).await.unwrap();
+        conn.execute("INSERT INTO ticket_gallery_images (id, ticket_id, label, caption, filer_agent, filer_provider, filer_session, stage_number, created_at, png) VALUES (?1, ?1, 'image', '', 'agent', 'provider', 'session', 1, 0, X'00')", (id,)).await.unwrap();
+    }
+    let tx = conn.transaction().await.unwrap();
+    assert_eq!(
+        purge_ticket_workbook(&tx, &TicketId("ticket".into()))
+            .await
+            .unwrap(),
+        [1, 1, 1]
+    );
+    assert_eq!(
+        purge_ticket_workbook(&tx, &TicketId("ticket".into()))
+            .await
+            .unwrap(),
+        [0, 0, 0]
+    );
+    tx.commit().await.unwrap();
+    let mut rows = conn
+        .query("SELECT ticket_id FROM ticket_documents", ())
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap(),
+        "other"
+    );
+    drop(rows);
+    let mut rows = conn
+        .query("SELECT COUNT(*) FROM project_workbooks WHERE id = 'shared'", ())
+        .await
+        .unwrap();
+    assert_eq!(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(), 1);
+}
+
 async fn pin(connection: &mut turso::Connection, workbooks: &[WorkbookSchemaId]) {
     let tx = connection.transaction().await.unwrap();
     pin_ticket_bundle(&tx, &TicketId("ticket".into()), workbooks, 42)
@@ -1039,10 +1093,13 @@ mod filing_forwarder_tests {
             if self.reject {
                 return Err(DiscussError::SessionIdentityUnknown);
             }
-            Ok(SessionIdentityResolvedOutput { active_agent: None, discuss_session_id: SESSION.parse().unwrap(),
-            agent_provider: "provider".into(),
-            agent_name: "agent".into(),
-            node_execution_id: None, })
+            Ok(SessionIdentityResolvedOutput {
+                active_agent: None,
+                discuss_session_id: SESSION.parse().unwrap(),
+                agent_provider: "provider".into(),
+                agent_name: "agent".into(),
+                node_execution_id: None,
+            })
         }
     }
 

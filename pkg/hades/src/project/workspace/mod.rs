@@ -8,6 +8,7 @@ use thiserror::Error;
 use tokio::task::JoinError;
 
 mod agent_repository;
+pub(in crate::project) mod change_registration;
 pub(crate) mod codeowners;
 mod commit_back;
 mod execution_effects;
@@ -23,9 +24,13 @@ mod landing_record;
 pub(in crate::project) use landing_record::stage_merge_back_eligibility;
 mod landing_worker;
 pub(in crate::project) mod merge_back;
+pub(crate) mod preserved;
 mod publish;
+pub(crate) use preserved::logs::{prepare_build_logs, stage_build_logs};
+pub(crate) use preserved::store::{ItemKind as PreservedKind, StagedItem, StagedValue, read_preserved};
 mod recipient;
 pub(super) use publish::PublishedRecord;
+pub(in crate::project) use publish::publish_collaborator_archive;
 mod record;
 mod retention;
 mod roots;
@@ -160,7 +165,9 @@ pub enum WorkspaceError {
     #[error("The job record location cannot be represented in the local index")]
     JobRecordPathInvalid,
     /// The base commit tracks `.jj`, which jj reserves for its own metadata and cannot check out.
-    #[error("The base commit tracks a `.jj` directory, which jj cannot check out. Untrack `.jj` and add it to .gitignore, then start the phase again")]
+    #[error(
+        "The base commit tracks a `.jj` directory, which jj cannot check out. Untrack `.jj` and add it to .gitignore, then start the phase again"
+    )]
     BaseTracksJjMetadata,
     /// A frozen publication descriptor is unreadable or structurally invalid.
     #[error("The record publication descriptor is unreadable or corrupt")]

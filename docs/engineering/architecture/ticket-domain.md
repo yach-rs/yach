@@ -2,7 +2,7 @@
 title: Ticket Domain
 description: Bus domain owning the durable ordered ticket sequence, its per-run child Flow identity, stage launch, gate review dispatch, and the settle/landing chain that hands finished work to Project.
 type: architecture
-updated: 2026-12-05
+updated: 2026-12-09
 references:
   - pkg/hades/src/ticket/domain.rs
   - pkg/hades/src/ticket/tags.rs
@@ -232,6 +232,7 @@ Durable state lives in the shared Yach database and per-ticket Parquet shape fil
 
 ## Related
 
+- [Ticket archives](ticket-archives.md)
 - [Project domain](project-domain.md)
 - [Gate domain](gate-domain.md)
 - [Tasks domain rules](../../../pkg/hades/src/tasks/AGENTS.md)

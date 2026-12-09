@@ -15,6 +15,58 @@ impl Actor {
         payload: ProjectRequestPayload,
     ) -> Result<ProjectResponse, ProjectError> {
         match payload {
+            ProjectRequestPayload::PublishCollaboratorChange { artifact } => {
+                let hook = self
+                    .workspace_hook
+                    .as_ref()
+                    .ok_or(WorkspaceError::LandingHandoffUnavailable)?;
+                let (change_id, state) = super::change_publish::publish_collaborator_change(
+                    hook,
+                    &self.config_dir,
+                    &self.context,
+                    &artifact,
+                )
+                .await?;
+                Ok(ProjectResponse::CollaboratorChangePublished { change_id, state })
+            }
+            ProjectRequestPayload::PurgePreservedSource { ticket_id } => {
+                super::workspace::preserved::purge::purge(&self.config_dir, &ticket_id.0).await?;
+                Ok(ProjectResponse::PreservedSourcePurged {})
+            }
+            ProjectRequestPayload::RegisterPrivateArchive {
+                ticket_id,
+                content_digest,
+                change_id,
+                format_version,
+            } => {
+                let hook = self
+                    .workspace_hook
+                    .as_ref()
+                    .ok_or(WorkspaceError::LandingHandoffUnavailable)?;
+                hook.register_private_change(&ticket_id.0, &content_digest, change_id, format_version)
+                    .await?;
+                if let Some(landing) = &self.landing {
+                    let _ = landing.send(super::workspace::LandingWork::ReconcileChanges);
+                }
+                Ok(ProjectResponse::PrivateArchiveRegistered {})
+            }
+            ProjectRequestPayload::RegisterArchiveChange {
+                ticket_id,
+                kind,
+                content_digest,
+                record,
+            } => {
+                let hook = self
+                    .workspace_hook
+                    .as_ref()
+                    .ok_or(WorkspaceError::LandingHandoffUnavailable)?;
+                hook.register_change(&ticket_id.0, &kind, &content_digest, &record)
+                    .await?;
+                if let Some(landing) = &self.landing {
+                    let _ = landing.send(super::workspace::LandingWork::ReconcileChanges);
+                }
+                Ok(ProjectResponse::ArchiveChangeRegistered {})
+            }
             ProjectRequestPayload::ReadLandedFile { .. } | ProjectRequestPayload::ReadLandedAttribution { .. } => {
                 unreachable!()
             }
@@ -62,6 +114,9 @@ impl Actor {
                 rules_version,
             } => self.set_chain_policy(project_id, rules_version).await,
             ProjectRequestPayload::SetShareGrant { .. }
+            | ProjectRequestPayload::ListSharedChanges { .. }
+            | ProjectRequestPayload::OpenSharedChange { .. }
+            | ProjectRequestPayload::ReadSharedChangeEnvelope { .. }
             | ProjectRequestPayload::ListSharedStories { .. }
             | ProjectRequestPayload::OpenSharedStory { .. }
             | ProjectRequestPayload::ReadSharedRecipientEnvelope { .. }
@@ -70,6 +125,11 @@ impl Actor {
             | ProjectRequestPayload::DismissReceivedStoryNotice { .. }
             | ProjectRequestPayload::OpenReceivedStory { .. }
             | ProjectRequestPayload::DeleteReceivedStory { .. } => Err(ProjectError::SharedRecordPending),
+            ProjectRequestPayload::ListReceivedChanges { .. }
+            | ProjectRequestPayload::OpenReceivedChange { .. }
+            | ProjectRequestPayload::ReadReceivedChange { .. }
+            | ProjectRequestPayload::DismissReceivedChangeNotice { .. }
+            | ProjectRequestPayload::DeleteReceivedChange { .. } => Err(ProjectError::SharedRecordPending),
             ProjectRequestPayload::ReadSharingIdentity => self.read_sharing_identity().await,
             ProjectRequestPayload::DeliverSharingInvitation { receipt } => {
                 self.deliver_sharing_invitation(receipt).await

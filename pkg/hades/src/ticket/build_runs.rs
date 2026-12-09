@@ -443,13 +443,18 @@ impl Actor {
                 } else {
                     BuildFailure::PhaseChanged
                 };
-                build_store::finish(
+                let (stdout, stderr) = build_log_paths(&workspace, project_record.build_log_dir.as_deref(), run.run_id);
+                build_store::finish_with_logs(
                     &config,
                     run.run_id,
                     BuildRunState::Failed,
                     Some(category),
                     None,
                     Utc::now().timestamp(),
+                    build_store::BuildLogPaths {
+                        stdout: &stdout,
+                        stderr: &stderr,
+                    },
                 )
                 .await?;
                 let _ = broadcasts
@@ -558,15 +563,20 @@ impl BuildExecution {
         let run_id = self.run_id;
         let ticket_id = self.ticket_id.clone();
         let broadcasts = self.broadcasts.clone();
+        let output = self.output.clone();
         if let Err(error) = self.execute(cancelled).await {
             tracing::error!(%error, "Could not persist build run result");
-            if let Err(error) = build_store::finish(
+            if let Err(error) = build_store::finish_with_logs(
                 &config,
                 run_id,
                 BuildRunState::Failed,
                 Some(BuildFailure::RunnerFailed),
                 None,
                 Utc::now().timestamp(),
+                build_store::BuildLogPaths {
+                    stdout: &output.stdout,
+                    stderr: &output.stderr,
+                },
             )
             .await
             {
@@ -648,13 +658,17 @@ impl BuildExecution {
         } else {
             BuildRunState::Succeeded
         };
-        build_store::finish(
+        build_store::finish_with_logs(
             &self.config_dir,
             self.run_id,
             state,
             failure,
             exit_code,
             Utc::now().timestamp(),
+            build_store::BuildLogPaths {
+                stdout: &self.output.stdout,
+                stderr: &self.output.stderr,
+            },
         )
         .await?;
         self.announce().await;

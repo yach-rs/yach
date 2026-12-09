@@ -2,11 +2,13 @@
 title: Workspace Lifecycle
 description: jj-backed execution workspaces attached to a project's Git store, driven by workspace intents and Aves Flow lifecycle callbacks.
 type: architecture
-updated: 2026-11-23
+updated: 2026-12-09
 references:
   - pkg/hades/src/project/workspace/hook.rs
   - pkg/hades/src/project/workspace/hook_landing.rs
   - pkg/hades/src/project/workspace/hook_release.rs
+  - pkg/hades/src/project/workspace/preserved/sweep.rs
+  - pkg/hades/src/project/workspace/preserved/store.rs
   - pkg/hades/src/project/workspace/git_link.rs
   - pkg/hades/src/project/workspace/jj.rs
   - pkg/hades/src/project/workspace/intent.rs
@@ -82,6 +84,7 @@ A **gate-review intent** never lands: the reviewer is not landing the stage's wo
 
 ## Related
 
+- [Ticket archives](ticket-archives.md)
 - [Takeoff, landing and the linked worktree](../concepts/takeoff-landing-jj-git-worktrees.md)
 - [Workspace commit-back](workspace-commit-back.md)
 - [jj shared Git store](../concepts/jj-shared-git-store.md)

@@ -650,7 +650,8 @@ async fn project_opens_frozen_archive_without_an_intent_binding_or_live_ticket()
     };
     let (result, ()) = tokio::join!(open, respond);
     let ProjectResponse::ExecutionRecordOpened {
-        detail: Some(detail), ..
+        columns: original_columns,
+        detail: Some(detail),
     } = result.unwrap()
     else {
         panic!("expected archived projection")
@@ -665,6 +666,38 @@ async fn project_opens_frozen_archive_without_an_intent_binding_or_live_ticket()
             .schema_version_id,
         Some(12)
     );
+    connection.execute("INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES ('ticket-1', 'project-1', 'Ticket', '\"active\"', 1, '')", ()).await.unwrap();
+    connection
+        .execute("INSERT INTO ticket_archives (ticket_id) VALUES ('ticket-1')", ())
+        .await
+        .unwrap();
+    connection.execute("INSERT INTO ticket_archive_index (ticket_id, artifact_locator, artifact_digest, change_id) VALUES ('ticket-1', 'missing.parquet', 'digest', 'change-1')", ()).await.unwrap();
+    let open = actor.open_execution_record("project-1".into(), fixture.flow, fixture.execution);
+    let respond = async {
+        let read = bus
+            .expect_request::<MachineDomain, MachineRequest>(WAIT)
+            .await;
+        read.reply_to
+            .send(Ok(MachineResponse::ContentBytes {
+                bytes: CIPHERTEXT.to_vec(),
+            }))
+            .unwrap();
+        let decrypt = bus
+            .expect_request::<MachineDomain, MachineRequest>(WAIT)
+            .await;
+        decrypt
+            .reply_to
+            .send(Ok(MachineResponse::ContentDecrypted {
+                plaintext: fixture.parquet.clone(),
+            }))
+            .unwrap();
+    };
+    let (result, ()) = tokio::join!(open, respond);
+    let ProjectResponse::ExecutionRecordOpened { columns, detail } = result.unwrap() else {
+        panic!("expected record")
+    };
+    assert_eq!(columns, original_columns);
+    assert!(detail.is_none());
 }
 
 #[tokio::test]

@@ -29,6 +29,59 @@ const READ_DEPENDENCIES: &str = include_str!("queries/seam_read_dependencies.sql
 const DELETE_DEPENDENCIES: &str = include_str!("queries/seam_delete_dependencies.sql");
 const DELETE_TASKS: &str = include_str!("queries/seam_delete_tasks.sql");
 const DELETE_PLAN: &str = include_str!("queries/seam_delete_plan.sql");
+const PURGE_TICKET_TASKS: &str = include_str!("queries/purge_ticket_tasks.sql");
+const ARCHIVE_STAGE_PLANS: &str = include_str!("queries/archive_stage_plans.sql");
+const PURGE_TICKET_TASKS_CROSS_REFERENCE: &str = include_str!("queries/purge_ticket_tasks_cross_reference.sql");
+
+/// Read the exact ticket-owned plan snapshots without consulting the reusable catalog.
+pub(crate) async fn read_ticket_stage_plans(
+    connection: &Connection,
+    ticket: &TicketId,
+) -> Result<Vec<(u32, Value)>, TaskError> {
+    let mut rows = connection
+        .query(ARCHIVE_STAGE_PLANS, (ticket.0.as_str(),))
+        .await?;
+    let mut plans = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let stage = u32::try_from(row.get::<i64>(0)?).map_err(|_| TaskError::InvalidInput)?;
+        let dynamic = row
+            .get::<Option<String>>(3)?
+            .map(|v| serde_json::from_str::<Value>(&v))
+            .transpose()?;
+        let affixed = row
+            .get::<Option<String>>(4)?
+            .map(|v| serde_json::from_str::<Value>(&v))
+            .transpose()?;
+        plans.push((
+            stage,
+            serde_json::json!({
+                "plan_id": row.get::<String>(1)?, "mode": row.get::<String>(2)?,
+                "dynamic_schema": dynamic, "affixed": affixed, "created_at": row.get::<i64>(5)?
+            }),
+        ));
+    }
+    Ok(plans)
+}
+
+/// Remove a ticket's dependencies, tasks and plans inside the caller's archive transaction.
+pub(crate) async fn purge_ticket_tasks(tx: &Connection, ticket_id: &TicketId) -> Result<[u64; 3], TaskError> {
+    let mut rows = tx
+        .query(PURGE_TICKET_TASKS_CROSS_REFERENCE, (ticket_id.0.as_str(),))
+        .await?;
+    if rows.next().await?.is_some() {
+        return Err(TaskError::DependencyNotAllowed);
+    }
+    drop(rows);
+    let mut counts = [0; 3];
+    for (count, statement) in counts.iter_mut().zip(
+        PURGE_TICKET_TASKS
+            .split(';')
+            .filter(|s| !s.trim().is_empty()),
+    ) {
+        *count = tx.execute(statement, (ticket_id.0.as_str(),)).await?;
+    }
+    Ok(counts)
+}
 
 /// The immutable schema revision used by a stage plan.
 #[derive(Serialize, Deserialize)]

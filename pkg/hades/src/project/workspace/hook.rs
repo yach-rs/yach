@@ -320,7 +320,9 @@ impl YachWorkspaceHook {
         created_ref: Option<(String, Option<GitObjectId>)>,
     ) {
         let workspace = async {
-            let destination = self.confined_takeoff_root(context, &record.project_root).await?;
+            let destination = self
+                .confined_takeoff_root(context, &record.project_root)
+                .await?;
             let (source, root) = (source_root.to_path_buf(), destination.clone());
             let deregistered = tokio::task::spawn_blocking(move || remove_worktree(&source, &root))
                 .await
@@ -334,7 +336,11 @@ impl YachWorkspaceHook {
             .await;
         let restored = match created_ref {
             Some((branch, previous)) => {
-                let (source, parent, settings) = (source_root.to_path_buf(), record.commit_id.clone(), self.settings.clone());
+                let (source, parent, settings) = (
+                    source_root.to_path_buf(),
+                    record.commit_id.clone(),
+                    self.settings.clone(),
+                );
                 tokio::task::spawn_blocking(move || restore_phase_ref(&source, &branch, &parent, previous, &settings))
                     .await
                     .map_err(WorkspaceError::JobRecordWorker)
@@ -342,7 +348,10 @@ impl YachWorkspaceHook {
             }
             None => Ok(()),
         };
-        for error in [workspace, released, restored].into_iter().filter_map(Result::err) {
+        for error in [workspace, released, restored]
+            .into_iter()
+            .filter_map(Result::err)
+        {
             tracing::warn!(execution_id = %context.execution_id, %error, "Failed to roll back takeoff");
         }
     }
@@ -715,8 +724,12 @@ impl YachWorkspaceHook {
             let parent_hex = record.commit_id.clone();
             let branch = record.phase_branch.clone();
             if let (Some(branch), true) = (branch.clone(), first_phase) {
-                let (root, name, parent, settings) =
-                    (source_root.clone(), branch.clone(), parent_hex.clone(), settings.clone());
+                let (root, name, parent, settings) = (
+                    source_root.clone(),
+                    branch.clone(),
+                    parent_hex.clone(),
+                    settings.clone(),
+                );
                 let previous = tokio::task::spawn_blocking(move || create_phase_ref(&root, &name, &parent, &settings))
                     .await
                     .map_err(WorkspaceError::JobRecordWorker)??;
@@ -749,10 +762,12 @@ impl YachWorkspaceHook {
                     .map_err(|error| WorkspaceError::RootRecord(Box::new(error)))?;
                 let root = context.execution_root.clone();
                 let library = crate::utils::agents::library();
-                tokio::task::spawn_blocking(move || corv::install_team_at_root(&team.provider, library, &root, &leader))
-                    .await
-                    .map_err(WorkspaceError::JobRecordWorker)?
-                    .map_err(|error| WorkspaceError::RootRecord(Box::new(error)))?;
+                tokio::task::spawn_blocking(move || {
+                    corv::install_team_at_root(&team.provider, library, &root, &leader)
+                })
+                .await
+                .map_err(WorkspaceError::JobRecordWorker)?
+                .map_err(|error| WorkspaceError::RootRecord(Box::new(error)))?;
             }
             roots.save(&record).await?;
             // The project's setup runs once, in the fresh workspace, before the flow's first node.

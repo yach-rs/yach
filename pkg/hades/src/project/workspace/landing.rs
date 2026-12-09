@@ -14,15 +14,19 @@ use serde::{Deserialize, Serialize};
 
 use super::hook::evidence_error;
 use super::jj::JjLanding;
+use super::preserved::store::{Item, ItemKind, ItemState, PreservedStore};
+use super::preserved::{patches, tree};
 use super::publish::PublishedRecord;
 use super::record::{
     ExecutionChainEffect, ExecutionEffectKind, ExecutionEffectSubmissionState, JobRecord, JobRecordStore,
     LandingCapture,
 };
+use super::task_capture::{read_chain, read_close};
 use super::{INSERT_FINISHED_EVIDENCE_SQL, LOAD_FINISHED_EVIDENCE_SQL, WorkspaceError};
 use crate::project::LandingOutcome;
 use crate::project::types::created_at;
 use crate::utils::database::open_local_db;
+use jj_lib::settings::UserSettings;
 
 pub(super) const LANDING_BEGIN_SQL: &str = include_str!("queries/landing_begin.sql");
 pub(super) const LANDING_ROW_GET_SQL: &str = include_str!("queries/landing_row_get.sql");
@@ -37,6 +41,258 @@ const LANDING_DESCRIPTOR_SET_SQL: &str = include_str!("queries/landing_descripto
 const LANDING_LOCAL_DONE_SQL: &str = include_str!("queries/landing_local_done.sql");
 const LANDING_DONE_SQL: &str = include_str!("queries/landing_done.sql");
 const TASK_CAPTURE_ASSOCIATION_UPSERT_SQL: &str = include_str!("queries/task_capture_association_upsert.sql");
+const PRESERVED_PURGED_SQL: &str = include_str!("queries/preserved_staging_state.sql");
+
+async fn preserved_purged(config_dir: &Path, ticket: &str) -> Result<bool, WorkspaceError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection
+        .query(PRESERVED_PURGED_SQL, (ticket,))
+        .await
+        .map_err(landing_error)?;
+    let row = rows
+        .next()
+        .await
+        .map_err(landing_error)?
+        .ok_or(WorkspaceError::JobRecordDescriptorInvalid)?;
+    Ok(row.get::<i64>(0).map_err(landing_error)? != 0)
+}
+
+/// A purge may race either index-first or final staging writes.
+async fn preserved_write(
+    config_dir: &Path,
+    ticket: &str,
+    result: Result<(), WorkspaceError>,
+) -> Result<bool, WorkspaceError> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(_error) if preserved_purged(config_dir, ticket).await? => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn capture_unavailable(error: &WorkspaceError) -> bool {
+    matches!(
+        error,
+        WorkspaceError::LandingIncomplete
+            | WorkspaceError::RootGitCommitKeyInvalid
+            | WorkspaceError::BackingObjectsMissing(_)
+    )
+}
+
+async fn mark_unavailable(store: &PreservedStore, config_dir: &Path, item: &mut Item) -> Result<(), WorkspaceError> {
+    item.state = ItemState::Absent("capture_unavailable".into());
+    preserved_write(config_dir, &item.ticket_id, store.mark(item).await).await?;
+    Ok(())
+}
+
+/// Identity of the capture chain to stage.
+pub(super) struct PatchCaptureIdentity<'a> {
+    pub(super) ticket: &'a str,
+    pub(super) stage: u32,
+    pub(super) execution: FlowExecutionId,
+    pub(super) base: &'a str,
+    pub(super) delegated_head: Option<Option<&'a str>>,
+}
+
+/// Stages the closed capture chain before landing can release its jj workspace.
+pub(super) async fn stage_capture_patches(
+    config_dir: &Path,
+    settings: &UserSettings,
+    mount: &Path,
+    identity: PatchCaptureIdentity<'_>,
+) -> Result<(), WorkspaceError> {
+    let PatchCaptureIdentity {
+        ticket,
+        stage,
+        execution,
+        base,
+        delegated_head,
+    } = identity;
+    if preserved_purged(config_dir, ticket).await? {
+        return Ok(());
+    }
+    let store = PreservedStore::new(config_dir);
+    let execution = execution.to_string();
+    let db = open_local_db(config_dir).await?;
+    let connection = connect_database(&db).await?;
+    let closed = read_close(&connection, &execution)
+        .await
+        .map_err(landing_error)?;
+    if let Some(existing) = store
+        .list(ticket, Some(&execution))
+        .await?
+        .into_iter()
+        .find(|item| item.kind == ItemKind::Patches && item.state != ItemState::Pending)
+    {
+        let mut check = existing;
+        check.state = ItemState::Pending;
+        check.location = None;
+        preserved_write(config_dir, ticket, store.mark(&check).await).await?;
+        return Ok(());
+    }
+    let commits = if let Some(head) = delegated_head {
+        if closed.as_ref().and_then(Option::as_deref) != head || closed.is_none() {
+            None
+        } else if let Some(head) = head {
+            let settings = settings.clone();
+            let mount = mount.to_path_buf();
+            let base = base.to_owned();
+            let head = head.to_owned();
+            let ticket = ticket.to_owned();
+            let runtime = tokio::runtime::Handle::current();
+            let result = tokio::task::spawn_blocking(move || {
+                runtime.block_on(super::jj::delegated_capture_chain(
+                    &settings, &mount, &base, &head, &ticket, stage,
+                ))
+            })
+            .await
+            .map_err(WorkspaceError::JobRecordWorker)?;
+            match result {
+                Ok(chain) => chain,
+                Err(error) if capture_unavailable(&error) => None,
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        }
+    } else {
+        let chain = read_chain(&connection, &execution)
+            .await
+            .map_err(landing_error)?;
+        if closed.is_none()
+            || chain
+                .iter()
+                .any(|row| row.ticket_id != ticket || row.stage_number != i64::from(stage))
+            || closed.as_ref().and_then(Option::as_deref) != chain.last().map(|row| row.commit_id.as_str())
+        {
+            None
+        } else {
+            Some(
+                chain
+                    .into_iter()
+                    .map(|row| row.commit_id)
+                    .collect::<Vec<_>>(),
+            )
+        }
+    };
+    let mut item = Item {
+        ticket_id: ticket.to_owned(),
+        item_id: execution.clone(),
+        execution_id: Some(execution.clone()),
+        stage_number: Some(i64::from(stage)),
+        kind: ItemKind::Patches,
+        state: if commits.is_some() {
+            ItemState::Pending
+        } else {
+            ItemState::Absent("capture_chain_unavailable".into())
+        },
+        base: commits.as_ref().map(|_| base.to_owned()),
+        patch_count: commits
+            .as_ref()
+            .map(|items| i64::try_from(items.len()))
+            .transpose()
+            .map_err(landing_error)?,
+        location: None,
+        accepted_at: None,
+        source: Some(
+            serde_json::to_string(&(
+                mount,
+                base,
+                delegated_head.is_some(),
+                delegated_head.flatten(),
+                ticket,
+                stage,
+            ))
+            .map_err(landing_error)?,
+        ),
+    };
+    // Index first: the store fences this write against a concurrent purge.
+    if !preserved_write(config_dir, ticket, store.mark(&item).await).await? {
+        return Ok(());
+    }
+    let Some(commits) = commits else { return Ok(()) };
+    let settings = settings.clone();
+    let mount = mount.to_path_buf();
+    let base_owned = base.to_owned();
+    let runtime = tokio::runtime::Handle::current();
+    let generated = tokio::task::spawn_blocking(move || {
+        runtime.block_on(super::jj::capture_patches(&settings, &mount, &base_owned, &commits))
+    })
+    .await
+    .map_err(WorkspaceError::JobRecordWorker)?;
+    let generated = match generated {
+        Ok(generated) => generated,
+        Err(error) if capture_unavailable(&error) => return mark_unavailable(&store, config_dir, &mut item).await,
+        Err(error) => return Err(error),
+    };
+    let data = patches::encode(base, &generated)?;
+    item.state = ItemState::Complete;
+    preserved_write(config_dir, ticket, store.stage(&item, &[("data", &data)]).await).await?;
+    Ok(())
+}
+
+/// Stages the accepted commit's tree, retaining the first acceptance time on retry.
+pub(super) async fn stage_accepted_tree(
+    config_dir: &Path,
+    settings: &UserSettings,
+    mount: &Path,
+    ticket: &str,
+    stage: u32,
+    execution: FlowExecutionId,
+    commit: &str,
+) -> Result<(), WorkspaceError> {
+    if preserved_purged(config_dir, ticket).await? {
+        return Ok(());
+    }
+    let store = PreservedStore::new(config_dir);
+    let execution = execution.to_string();
+    let existing = store
+        .list(ticket, Some(&execution))
+        .await?
+        .into_iter()
+        .find(|item| item.kind == ItemKind::Tree && item.item_id == execution);
+    let accepted_at = existing
+        .as_ref()
+        .and_then(|item| item.accepted_at)
+        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+    let mut item = Item {
+        ticket_id: ticket.to_owned(),
+        item_id: execution.clone(),
+        execution_id: Some(execution),
+        stage_number: Some(i64::from(stage)),
+        kind: ItemKind::Tree,
+        state: ItemState::Pending,
+        base: None,
+        patch_count: None,
+        location: None,
+        accepted_at: Some(accepted_at),
+        source: Some(serde_json::to_string(&(mount, commit)).map_err(landing_error)?),
+    };
+    if !preserved_write(config_dir, ticket, store.mark(&item).await).await? {
+        return Ok(());
+    }
+    if existing.is_some_and(|item| item.state != ItemState::Pending) {
+        return Ok(());
+    }
+    let settings = settings.clone();
+    let mount = mount.to_path_buf();
+    let commit_id = commit.to_owned();
+    let runtime = tokio::runtime::Handle::current();
+    let files =
+        tokio::task::spawn_blocking(move || runtime.block_on(tree::committed_files(&settings, &mount, &commit_id)))
+            .await
+            .map_err(WorkspaceError::JobRecordWorker)?;
+    let files = match files {
+        Ok(files) => files,
+        Err(error) if capture_unavailable(&error) => return mark_unavailable(&store, config_dir, &mut item).await,
+        Err(error) => return Err(error),
+    };
+    let data = tree::encode(commit, &files)?;
+    item.state = ItemState::Complete;
+    preserved_write(config_dir, ticket, store.stage(&item, &[("data", &data)]).await).await?;
+    Ok(())
+}
 
 /// Atomically replaces the attribution tuple for the accepted stage execution.
 pub(super) async fn associate_capture(
@@ -479,11 +735,50 @@ mod tests {
     use crate::project::LandingOutcome;
     use crate::project::ProjectLandingState;
     use crate::project::workspace::jj::JjLanding;
+    use crate::project::workspace::preserved::store::{ItemKind, ItemState, PreservedStore};
     use crate::project::workspace::record::LandingCapture;
+    use crate::project::workspace::task_capture::write_close;
     use crate::project::workspace::{JobRecordStore, WorkspaceError};
     use crate::utils::database::open_local_db;
     use crate::utils::migrations::apply_all_migrations;
     use aves::utils::database::connect_database;
+
+    #[tokio::test]
+    async fn delegated_missing_series_is_durable_and_retryable() {
+        let temp = TempDir::new().unwrap();
+        apply_all_migrations(temp.path()).await.unwrap();
+        let execution = FlowExecutionId(Uuid::new_v4());
+        let database = open_local_db(temp.path()).await.unwrap();
+        let connection = connect_database(&database).await.unwrap();
+        write_close(&connection, &execution.to_string(), None, 1)
+            .await
+            .unwrap();
+        let config = jj_lib::config::StackedConfig::with_defaults();
+        let settings = jj_lib::settings::UserSettings::from_config_and_home_dir(config, None).unwrap();
+        for _ in 0..2 {
+            super::stage_capture_patches(
+                temp.path(),
+                &settings,
+                temp.path(),
+                super::PatchCaptureIdentity {
+                    ticket: "ticket",
+                    stage: 1,
+                    execution,
+                    base: "base",
+                    delegated_head: Some(None),
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let items = PreservedStore::new(temp.path())
+            .list("ticket", None)
+            .await
+            .unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, ItemKind::Patches);
+        assert_eq!(items[0].state, ItemState::Absent("capture_chain_unavailable".into()));
+    }
 
     #[test]
     fn legacy_identity_and_git_identity_round_trip() {

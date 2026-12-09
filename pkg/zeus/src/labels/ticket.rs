@@ -42,7 +42,47 @@ pub(crate) const REOPEN_TICKET: &str = "Reopen ticket";
 pub(crate) const REOPEN_FAILED: &str = "The ticket could not be reopened. Try again.";
 pub(crate) const REOPEN_NO_PROVIDER: &str = "Choose a harness for Sonya before reopening the ticket.";
 pub(crate) const ARCHIVE_CONFIRM_TITLE: &str = "Archive this ticket?";
-pub(crate) const ARCHIVE_CONFIRM_BODY: &str = "Hide this ticket from all ticket lists and permanently remove its chats from Yach. The ticket's remaining history becomes read-only. This cannot be undone.";
+pub(crate) const ARCHIVE_CONFIRM_BODY: &str = "Save a private, read-only record of this ticket, including available chats, workbook, tasks, reviews, builds and history. Ticket-owned live data is removed after the record is saved. Nothing is shared with collaborators. This cannot be undone.";
+pub(crate) const EXPORT_ARCHIVE: &str = "Export to collaborators";
+pub(crate) const EXPORT_ARCHIVE_TITLE: &str = "Export this archived ticket?";
+pub(crate) const EXPORT_ARCHIVE_BODY: &str = "Share the available patch series, accepted source snapshot, task list and current ticket-owned workbook documents with authorized collaborators. The private archive is never sent.";
+pub(crate) const EXPORT_ARCHIVE_FAILED: &str = "The collaborator export could not be shared.";
+pub(crate) const ARCHIVE_UNREADABLE: &str = "The private archive is missing or could not be read.";
+pub(crate) const ARCHIVES_LOAD_FAILED: &str = "Archived tickets could not be loaded.";
+pub(crate) const ARCHIVES_LOADING: &str = "Loading archived tickets…";
+pub(crate) const ARCHIVE_OPEN: &str = "Open";
+pub(crate) const ARCHIVE_TASKS: &str = "Tasks";
+pub(crate) const ARCHIVE_REVIEWS: &str = "Reviews";
+pub(crate) const ARCHIVE_BUILDS: &str = "Builds";
+pub(crate) const ARCHIVE_DOCUMENTS: &str = "Workbook documents";
+pub(crate) const ARCHIVE_CHATS: &str = "Chats";
+pub(crate) const ARCHIVE_STDOUT: &str = "Standard output";
+pub(crate) const ARCHIVE_STDERR: &str = "Standard error";
+pub(crate) fn archive_document_version(version: i64) -> String {
+    format!("Version {version}")
+}
+pub(crate) fn archive_state(state: hades::ticket::TicketState) -> &'static str {
+    use hades::ticket::{CloseReason, TicketState};
+    match state {
+        TicketState::Active => "Active",
+        TicketState::Cancelling { .. } => "Cancelling",
+        TicketState::Closed {
+            reason: CloseReason::Completed,
+        } => "Completed",
+        TicketState::Closed {
+            reason: CloseReason::Published,
+        } => "Published",
+        TicketState::Closed {
+            reason: CloseReason::Declined,
+        } => "Declined",
+        TicketState::Closed {
+            reason: CloseReason::Cancelled,
+        } => "Cancelled",
+        TicketState::Closed {
+            reason: CloseReason::PublicationFailed,
+        } => "Publication failed",
+    }
+}
 pub(crate) const ARCHIVE_FAILED: &str = "The ticket could not be archived. Try again.";
 pub(crate) const CANCEL_TICKET: &str = "Cancel ticket";
 pub(crate) const CANCEL_CONFIRM_TITLE: &str = "Cancel this ticket?";

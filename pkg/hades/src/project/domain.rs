@@ -50,6 +50,10 @@ use super::messages::{
     WorkspaceIntentSavedOutput, WorkspaceSetupApprovedOutput,
 };
 use super::messages::{
+    ArchiveChangeRegisteredOutput, PrivateArchiveRegisteredOutput, ProjectPrivilegedRegisterArchiveChange,
+    ProjectPrivilegedRegisterPrivateArchive, RegisterArchiveChangeInput, RegisterPrivateArchiveInput,
+};
+use super::messages::{
     BranchChangedOutput, CheckOutBranchInput, CreateBranchInput, DeleteBranchInput, ProjectPrivilegedCheckOutBranch,
     ProjectPrivilegedCreateBranch, ProjectPrivilegedDeleteBranch,
 };
@@ -64,6 +68,9 @@ use super::messages::{
     MergeBackWorktreePreparedOutput, PrepareMergeBackWorktreeInput, ProjectPrivilegedCleanupMergeBack,
     ProjectPrivilegedPrepareMergeBackWorktree, ProjectPrivilegedVerifyMergeBackResult,
     ProjectPrivilegedWriteMergeBackResult, VerifyMergeBackResultInput, WriteMergeBackResultInput,
+};
+use super::messages::{
+    CollaboratorChangePublishedOutput, ProjectPrivilegedPublishCollaboratorChange, PublishCollaboratorChangeInput,
 };
 use super::messages::{
     CommitInstructionsSetOutput, ProjectPrivilegedSetCommitInstructions, SetCommitInstructionsInput,
@@ -87,6 +94,7 @@ use super::messages::{
 use super::messages::{
     PrepareStageReviewWorkspaceInput, ProjectPrivilegedPrepareStageReviewWorkspace, StageReviewWorkspacePreparedOutput,
 };
+use super::messages::{PreservedSourcePurgedOutput, ProjectPrivilegedPurgePreservedSource, PurgePreservedSourceInput};
 use super::messages::{ProjectPrivilegedPromoteVaultNote, PromoteVaultNoteInput, VaultNotePromotedOutput};
 use super::messages::{
     ProjectPrivilegedReadPublicationContext, ProjectPrivilegedReadPublicationRecords, PublicationContextReadOutput,
@@ -111,6 +119,10 @@ aves::domain! {
     authorization_hook = authorize_project_request;
 
     pub service ProjectSudoService {
+        PublishCollaboratorChange => CollaboratorChangePublished,
+        PurgePreservedSource => PreservedSourcePurged,
+        RegisterPrivateArchive => PrivateArchiveRegistered,
+        RegisterArchiveChange => ArchiveChangeRegistered,
         ReadLandedFile => LandedFileRead,
         ReadLandedAttribution => LandedAttributionRead,
         ConfirmConnection => ConnectionConfirmed,
@@ -221,7 +233,10 @@ pub(super) fn authorize_project_request(
     }
     if let ProjectRequestPayload::ListSharedStories { requester, .. }
     | ProjectRequestPayload::OpenSharedStory { requester, .. }
-    | ProjectRequestPayload::ReadSharedRecipientEnvelope { requester, .. } = payload
+    | ProjectRequestPayload::ReadSharedRecipientEnvelope { requester, .. }
+    | ProjectRequestPayload::ListSharedChanges { requester, .. }
+    | ProjectRequestPayload::OpenSharedChange { requester, .. }
+    | ProjectRequestPayload::ReadSharedChangeEnvelope { requester, .. } = payload
         && requester != &projection.issuer
     {
         return Err(ProjectError::PeerIdentityMismatch);

@@ -295,10 +295,13 @@ async fn completion_forward_resolves_identity_and_passes_other_requests_through(
             if self.reject {
                 return Err(DiscussError::SessionIdentityUnknown);
             }
-            Ok(SessionIdentityResolvedOutput { active_agent: None, discuss_session_id: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
-            agent_provider: "provider".into(),
-            agent_name: "agent".into(),
-            node_execution_id: None, })
+            Ok(SessionIdentityResolvedOutput {
+                active_agent: None,
+                discuss_session_id: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+                agent_provider: "provider".into(),
+                agent_name: "agent".into(),
+                node_execution_id: None,
+            })
         }
     }
     for reject in [false, true] {
@@ -522,6 +525,59 @@ async fn seed(actor: &TaskActor) {
     for stage in [1_i64, 2, 3] {
         conn.execute("INSERT INTO ticket_stages (ticket_id, stage_number, definition, status) VALUES ('ticket', ?1, '{}', '\"upcoming\"')", (stage,)).await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn archive_purge_is_scoped_repeatable_and_rejects_cross_ticket_dependencies() {
+    use crate::tasks::purge_ticket_tasks;
+    let (_dir, actor, _) = setup().await;
+    seed(&actor).await;
+    let db = open_local_db(&actor.config_dir).await.unwrap();
+    let mut conn = connect_database(&db).await.unwrap();
+    conn.execute("INSERT INTO todo_schemas (id, name, current_revision, created_at, updated_at) VALUES ('schema', 'schema', 1, 0, 0)", ()).await.unwrap();
+    conn.execute("INSERT INTO todo_lists (id, name, schema_id, current_revision, created_at, updated_at) VALUES ('list', 'list', 'schema', 1, 0, 0)", ()).await.unwrap();
+    conn.execute("INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES ('other', 'project', 'Other', '\"active\"', 1, 'shape')", ()).await.unwrap();
+    conn.execute("INSERT INTO ticket_stages (ticket_id, stage_number, definition, status) VALUES ('other', 1, '{}', '\"upcoming\"')", ()).await.unwrap();
+    for id in ["ticket", "other"] {
+        conn.execute("INSERT INTO todo_stage_plans (ticket_id, stage_number, plan_id, mode, created_at) VALUES (?1, 1, ?1, 'dynamic', 0)", (id,)).await.unwrap();
+        conn.execute("INSERT INTO todo_todos (id, ticket_id, stage_number, kind, title, payload, progress, created_at, updated_at) VALUES (?1, ?1, 1, 'dynamic', 'task', '{}', 'pending', 0, 0)", (id,)).await.unwrap();
+    }
+    conn.execute("INSERT INTO todo_dependencies VALUES ('other', 'ticket')", ())
+        .await
+        .unwrap();
+    let tx = conn.transaction().await.unwrap();
+    assert!(purge_ticket_tasks(&tx, &ticket()).await.is_err());
+    tx.rollback().await.unwrap();
+    conn.execute("DELETE FROM todo_dependencies", ())
+        .await
+        .unwrap();
+    let tx = conn.transaction().await.unwrap();
+    assert_eq!(purge_ticket_tasks(&tx, &ticket()).await.unwrap(), [0, 1, 1]);
+    assert_eq!(purge_ticket_tasks(&tx, &ticket()).await.unwrap(), [0, 0, 0]);
+    tx.commit().await.unwrap();
+    let mut rows = conn
+        .query("SELECT ticket_id FROM todo_todos", ())
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap(),
+        "other"
+    );
+    drop(rows);
+    let mut rows = conn
+        .query(
+            "SELECT (SELECT COUNT(*) FROM todo_schemas), (SELECT COUNT(*) FROM todo_lists)",
+            (),
+        )
+        .await
+        .unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    assert_eq!((row.get::<i64>(0).unwrap(), row.get::<i64>(1).unwrap()), (1, 1));
 }
 
 async fn attach(actor: &TaskActor, stage: u32, setup: &StageTaskSetup) {

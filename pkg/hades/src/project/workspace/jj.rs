@@ -5,11 +5,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cap_std::{ambient_authority, fs::Dir};
+use futures_util::StreamExt as _;
 use jj_lib::backend::{BackendError, ChangeId, CommitId};
+use jj_lib::conflicts::{
+    ConflictMarkerStyle, ConflictMaterializeOptions, MaterializedTreeValue, materialize_tree_value,
+};
 use jj_lib::default_backend_factories::{default_backend_factories, default_working_copy_factories};
+use jj_lib::diff_presentation::FileContent;
+use jj_lib::diff_presentation::unified::{GitDiffPart, UnifiedDiffError, git_diff_part};
+use jj_lib::files::{FileMergeHunkLevel, MergeOptions};
 use jj_lib::git;
 use jj_lib::gitignore::GitIgnoreFile;
 use jj_lib::matchers::{EverythingMatcher, NothingMatcher};
+use jj_lib::merge::SameChange;
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::ref_name::WorkspaceName;
 use jj_lib::repo::{ReadonlyRepo, Repo as _, StoreFactories};
@@ -20,6 +28,7 @@ use jj_lib::workspace::Workspace;
 use jj_lib::workspace::{DefaultWorkspaceLoaderFactory, WorkingCopyFactories, WorkspaceLoaderFactory};
 use tokio::runtime::Handle;
 
+use super::preserved::patches::{self, PatchFile};
 use super::{WorkspaceError, WorkspaceSource};
 use crate::project::transfer::store_path;
 
@@ -191,6 +200,179 @@ pub(super) async fn load_workspace_for_landing(
         .map_err(jj_error)?;
     let repo = workspace.load_at_head().await.map_err(jj_error)?;
     Ok((workspace, repo))
+}
+
+/// Renders exactly the supplied single-parent capture chain against its recorded base.
+pub(super) async fn capture_patches(
+    settings: &UserSettings,
+    execution_root: &Path,
+    base: &str,
+    commits: &[String],
+) -> Result<Vec<Vec<u8>>, WorkspaceError> {
+    let (_, repo) = load_workspace_for_landing(settings, execution_root).await?;
+    let mut parent = CommitId::try_from_hex(base).ok_or(WorkspaceError::RootGitCommitKeyInvalid)?;
+    let options = ConflictMaterializeOptions {
+        marker_style: ConflictMarkerStyle::Diff,
+        marker_len: None,
+        merge: MergeOptions {
+            hunk_level: FileMergeHunkLevel::Line,
+            same_change: SameChange::Accept,
+        },
+    };
+    let mut patches = Vec::with_capacity(commits.len());
+    for id in commits {
+        let id = CommitId::try_from_hex(id).ok_or(WorkspaceError::RootGitCommitKeyInvalid)?;
+        let commit = repo.store().get_commit_async(&id).await.map_err(jj_error)?;
+        if commit.parent_ids() != [parent.clone()] {
+            return Err(WorkspaceError::LandingIncomplete);
+        }
+        let previous = repo
+            .store()
+            .get_commit_async(&parent)
+            .await
+            .map_err(jj_error)?;
+        let old_tree = previous.tree();
+        let new_tree = commit.tree();
+        let mut stream = old_tree.diff(&new_tree, &EverythingMatcher);
+        let mut files = Vec::new();
+        while let Some(entry) = stream.next().await {
+            let values = entry.values.map_err(jj_error)?;
+            let before = materialize_tree_value(repo.store(), &entry.path, values.before, old_tree.labels())
+                .await
+                .map_err(jj_error)?;
+            let after = materialize_tree_value(repo.store(), &entry.path, values.after, new_tree.labels())
+                .await
+                .map_err(jj_error)?;
+            let before_id = patch_blob_id(&before)?;
+            let after_id = patch_blob_id(&after)?;
+            files.push(PatchFile {
+                path: entry.path.as_internal_file_string().to_owned(),
+                before: patch_part(&entry.path, before, &options).await?,
+                after: patch_part(&entry.path, after, &options).await?,
+                before_id,
+                after_id,
+            });
+        }
+        let signature = commit.author();
+        let offset = chrono::FixedOffset::east_opt(
+            signature
+                .timestamp
+                .tz_offset
+                .checked_mul(60)
+                .ok_or(WorkspaceError::LandingIncomplete)?,
+        )
+        .ok_or(WorkspaceError::LandingIncomplete)?;
+        let date = chrono::DateTime::from_timestamp_millis(signature.timestamp.timestamp.0)
+            .ok_or(WorkspaceError::LandingIncomplete)?
+            .with_timezone(&offset)
+            .to_rfc2822();
+        let author = [signature.name.as_str(), " <", signature.email.as_str(), ">"].concat();
+        patches.push(patches::render(
+            &id.hex(),
+            &author,
+            &date,
+            commit.description(),
+            &files,
+        )?);
+        parent = id;
+    }
+    Ok(patches)
+}
+
+/// Recovers a delegated task chain by walking from the transferred head to its base.
+pub(super) async fn delegated_capture_chain(
+    settings: &UserSettings,
+    execution_root: &Path,
+    base: &str,
+    head: &str,
+    ticket: &str,
+    stage: u32,
+) -> Result<Option<Vec<String>>, WorkspaceError> {
+    let (_, repo) = load_workspace_for_landing(settings, execution_root).await?;
+    let (Some(base), Some(mut current)) = (CommitId::try_from_hex(base), CommitId::try_from_hex(head)) else {
+        return Ok(None);
+    };
+    match repo.store().get_commit_async(&base).await {
+        Ok(_) => {}
+        Err(BackendError::ObjectNotFound { .. }) => return Ok(None),
+        Err(source) => return Err(jj_error(source)),
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut chain = Vec::new();
+    while current != base {
+        if !seen.insert(current.clone()) {
+            return Ok(None);
+        }
+        let commit = match repo.store().get_commit_async(&current).await {
+            Ok(commit) => commit,
+            Err(BackendError::ObjectNotFound { .. }) => return Ok(None),
+            Err(source) => return Err(jj_error(source)),
+        };
+        let Some(json) = commit.description().strip_prefix("yach-task-capture-v1\n") else {
+            return Ok(None);
+        };
+        let Ok(identity) = serde_json::from_str::<serde_json::Value>(json) else {
+            return Ok(None);
+        };
+        if identity.get("ticket_id").and_then(|value| value.as_str()) != Some(ticket)
+            || identity
+                .get("stage_number")
+                .and_then(|value| value.as_u64())
+                != Some(u64::from(stage))
+            || identity
+                .get("task_id")
+                .and_then(|value| value.as_str())
+                .is_none_or(str::is_empty)
+            || commit.parent_ids().len() != 1
+        {
+            return Ok(None);
+        }
+        chain.push(current.hex());
+        current = commit.parent_ids()[0].clone();
+    }
+    chain.reverse();
+    Ok(Some(chain))
+}
+
+fn patch_blob_id(value: &MaterializedTreeValue) -> Result<String, WorkspaceError> {
+    match value {
+        MaterializedTreeValue::Absent => Ok("0000000000000000000000000000000000000000".into()),
+        MaterializedTreeValue::File(file) => Ok(file.id.hex()),
+        MaterializedTreeValue::Symlink { id, .. } => Ok(id.hex()),
+        MaterializedTreeValue::GitSubmodule(id) => Ok(id.hex()),
+        MaterializedTreeValue::AccessDenied(_) => Err(WorkspaceError::Jj(Box::new(io::Error::from(
+            io::ErrorKind::PermissionDenied,
+        )))),
+        // Unresolved conflicts cannot be rendered as ordinary Git blob patches.
+        _ => Err(WorkspaceError::LandingIncomplete),
+    }
+}
+
+async fn patch_part(
+    path: &RepoPath,
+    value: MaterializedTreeValue,
+    options: &ConflictMaterializeOptions,
+) -> Result<GitDiffPart, WorkspaceError> {
+    if let MaterializedTreeValue::GitSubmodule(id) = value {
+        let hex = id.hex();
+        return Ok(GitDiffPart {
+            mode: Some("160000"),
+            hash: hex.clone(),
+            content: FileContent {
+                is_binary: false,
+                contents: ["Subproject commit ", &hex, "\n"]
+                    .concat()
+                    .into_bytes()
+                    .into(),
+            },
+        });
+    }
+    git_diff_part(path, value, options)
+        .await
+        .map_err(|error| match error {
+            UnifiedDiffError::Backend(source) => jj_error(source),
+            other => jj_error(other),
+        })
 }
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
@@ -877,5 +1059,140 @@ mod tests {
             .unwrap();
         assert_eq!(first.commit_id().hex(), parent);
         assert_eq!(second, first);
+    }
+
+    #[tokio::test]
+    async fn preserved_tree_reads_the_commit_not_the_dirty_checkout() {
+        let temp = TempDir::new().unwrap();
+        let project_root = temp.path().join("project");
+        let execution_root = temp.path().join("execution");
+        fs::create_dir_all(&project_root).unwrap();
+        fs::create_dir_all(&execution_root).unwrap();
+        let base = project(&project_root);
+        let project_path = project_root.clone();
+        let execution_path = execution_root.clone();
+        let id = CommitId::try_from_hex(&base).unwrap();
+        tokio::task::spawn_blocking(move || takeoff(&settings(), &project_path, &execution_path, id, &[]))
+            .await
+            .unwrap()
+            .unwrap();
+        fs::write(execution_root.join("src/main.rs"), "dirty\n").unwrap();
+        fs::write(execution_root.join("untracked"), "untracked\n").unwrap();
+        let path = execution_root.clone();
+        let runtime = tokio::runtime::Handle::current();
+        let files = tokio::task::spawn_blocking(move || {
+            runtime.block_on(super::super::preserved::tree::committed_files(
+                &settings(),
+                &path,
+                &base,
+            ))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            files
+                .iter()
+                .find(|file| file.path == "src/main.rs")
+                .unwrap()
+                .bytes,
+            b"committed source\n"
+        );
+        assert!(files.iter().all(|file| file.path != "untracked"));
+    }
+
+    #[tokio::test]
+    async fn conflicted_commit_stages_absence_without_failing_landing() {
+        use crate::project::workspace::preserved::store::{ItemKind, ItemState, PreservedStore};
+        use crate::utils::migrations::apply_all_migrations;
+        use futures_util::io::Cursor;
+        use jj_lib::backend::{CopyId, TreeValue};
+        use jj_lib::merge::Merge;
+        use jj_lib::merged_tree::MergedTree;
+        use jj_lib::merged_tree_builder::MergedTreeBuilder;
+        use jj_lib::repo::Repo as _;
+        use jj_lib::repo_path::RepoPathBuf;
+
+        let temp = TempDir::new().unwrap();
+        apply_all_migrations(temp.path()).await.unwrap();
+        let project_root = temp.path().join("project");
+        let execution_root = temp.path().join("execution");
+        fs::create_dir_all(&project_root).unwrap();
+        fs::create_dir_all(&execution_root).unwrap();
+        let base = project(&project_root);
+        let project_path = project_root.clone();
+        let execution_path = execution_root.clone();
+        let parent_id = CommitId::try_from_hex(&base).unwrap();
+        let setup_id = parent_id.clone();
+        tokio::task::spawn_blocking(move || takeoff(&settings(), &project_path, &execution_path, setup_id, &[]))
+            .await
+            .unwrap()
+            .unwrap();
+        let mount = execution_root.clone();
+        let runtime = tokio::runtime::Handle::current();
+        let commit_id = tokio::task::spawn_blocking(move || {
+            runtime.block_on(async move {
+                let (_, repo) = super::load_workspace_for_landing(&settings(), &mount)
+                    .await
+                    .unwrap();
+                let parent = repo.store().get_commit_async(&parent_id).await.unwrap();
+                let path = RepoPathBuf::from_relative_path(Path::new("src/main.rs")).unwrap();
+                let mut trees = Vec::new();
+                for content in [b"left\n".as_slice(), b"right\n".as_slice()] {
+                    let id = repo
+                        .store()
+                        .write_file(&path, &mut Cursor::new(content))
+                        .await
+                        .unwrap();
+                    let mut builder = MergedTreeBuilder::new(parent.tree());
+                    builder.set_or_remove(
+                        path.clone(),
+                        Some(TreeValue::File {
+                            id,
+                            executable: false,
+                            copy_id: CopyId::placeholder(),
+                        }),
+                    );
+                    trees.push(builder.write_tree().await.unwrap());
+                }
+                let conflict = MergedTree::merge_no_resolve(Merge::from_vec(vec![
+                    (trees[0].clone(), "left".into()),
+                    (parent.tree(), "base".into()),
+                    (trees[1].clone(), "right".into()),
+                ]));
+                assert!(conflict.has_conflict());
+                let mut tx = repo.start_transaction();
+                let commit = tx
+                    .repo_mut()
+                    .new_commit(vec![parent_id], conflict)
+                    .write()
+                    .await
+                    .unwrap();
+                tx.repo_mut().rebase_descendants().await.unwrap();
+                tx.commit("conflict fixture").await.unwrap();
+                commit.id().hex()
+            })
+        })
+        .await
+        .unwrap();
+        let execution = aves::flow::FlowExecutionId(uuid::Uuid::new_v4());
+        super::super::landing::stage_accepted_tree(
+            temp.path(),
+            &settings(),
+            &execution_root,
+            "ticket",
+            1,
+            execution,
+            &commit_id,
+        )
+        .await
+        .unwrap();
+        let items = PreservedStore::new(temp.path())
+            .list("ticket", None)
+            .await
+            .unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, ItemKind::Tree);
+        assert_eq!(items[0].state, ItemState::Absent("capture_unavailable".into()));
     }
 }

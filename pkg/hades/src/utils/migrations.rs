@@ -620,6 +620,21 @@ const MIGRATIONS: &[Migration] = &[
         name: "workspace_intent_phase_branch",
         sql: include_str!("../../../migrations/0132_workspace_intent_phase_branch.sql"),
     },
+    Migration {
+        version: 133,
+        name: "ticket_archive_artifacts",
+        sql: include_str!("../../../migrations/0133_ticket_archive_artifacts.sql"),
+    },
+    Migration {
+        version: 134,
+        name: "preserved_source_staging",
+        sql: include_str!("../../../migrations/0134_preserved_source_staging.sql"),
+    },
+    Migration {
+        version: 135,
+        name: "received_changes",
+        sql: include_str!("../../../migrations/0135_received_changes.sql"),
+    },
 ];
 
 pub(crate) async fn apply_all_migrations(config_dir: &Path) -> Result<(), DatabaseError> {

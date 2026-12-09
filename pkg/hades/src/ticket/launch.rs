@@ -257,8 +257,20 @@ async fn prepare_child(
         let database = open_local_db(config_dir).await?;
         let mut connection = connect_database(&database).await?;
         let transaction = connection.transaction().await?;
-        persist_takeoff(&transaction, &stage.ticket_id, stage.stage_number, expected_takeoff, takeoff).await?;
+        persist_takeoff(
+            &transaction,
+            &stage.ticket_id,
+            stage.stage_number,
+            expected_takeoff,
+            takeoff,
+        )
+        .await?;
         transaction.commit().await?;
+        let _ = broadcasts
+            .send(TicketBroadcast::TicketChanged {
+                ticket_id: stage.ticket_id.clone(),
+            })
+            .await;
     }
 
     match dispatch_get_flow(context, GetFlowInput { flow_id }).await {
@@ -932,11 +944,16 @@ pub(super) async fn launch_current(
     let (placement, base_commit) = read_placement(config_dir, &ticket.id, entry.stage_number).await?;
     if retrying
         && placement.is_some()
-        && !matches!(entry.launch_failure, Some(LaunchFailure::SetupFailed | LaunchFailure::SetupNotApproved))
+        && !matches!(
+            entry.launch_failure,
+            Some(LaunchFailure::SetupFailed | LaunchFailure::SetupNotApproved)
+        )
     {
         return Err(TicketError::StageNumberInvalid);
     }
-    if placement.is_none() && let Some(flow_id) = entry.child_flow_id {
+    if placement.is_none()
+        && let Some(flow_id) = entry.child_flow_id
+    {
         match recover_child(context, flow_id).await? {
             LaunchRecovery::Active(detail) | LaunchRecovery::Terminal(detail) => {
                 return Ok((
@@ -975,7 +992,10 @@ pub(super) async fn launch_current(
             let mut record = expected_takeoff
                 .clone()
                 .ok_or(TicketError::LaunchAmbiguous)?;
-            if retrying && eligible && let Some(branch) = record.branch.clone() {
+            if retrying
+                && eligible
+                && let Some(branch) = record.branch.clone()
+            {
                 record.commit = Some(super::placement::local_branch_commit(path, branch).await?);
             }
             record
@@ -1100,7 +1120,9 @@ pub(super) async fn launch_current(
     let refreshed_source = retrying
         && eligible
         && entry.child_flow_id.is_some()
-        && expected_takeoff.as_ref().is_some_and(|record| record.branch.is_some());
+        && expected_takeoff
+            .as_ref()
+            .is_some_and(|record| record.branch.is_some());
     let use_selected = explicit_source
         || refreshed_source
         || (entry.stage_number == 1 && reopen_source.is_none())

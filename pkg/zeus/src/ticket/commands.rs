@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use crate::application::shell::{YachUserInterface, services::DomainServices};
 use crate::labels::project_view::ticket_share as share_labels;
+use crate::labels::ticket as archive_labels;
 use crate::labels::tickets_commands as labels;
 use crate::settings::store::Workspace;
 use crate::ticket::begin_messaging_review;
@@ -18,8 +19,8 @@ use hades::ticket::{
     ApprovalBehavior, ApproveStageInput, ArchiveTicketInput, CancelTicketInput, CloseReason, CurrentGateTargetInput,
     EntryStatus, LaunchCurrentStageInput, ProjectId, RequestMessagingApprovalInput, RerunMergeBackInput,
     ResolveMergeBackSessionInput, RetryReviewInput, ReviewPurpose, ReviewStatus, SequenceDefinition,
-    SetTakeoffOverrideInput, TicketDetail, TicketError, TicketId, TicketReadView, TicketState,
-    dispatch_current_gate_target, dispatch_launch_current_stage, dispatch_request_messaging_approval,
+    SetTakeoffOverrideInput, ShareArchivedTicketInput, TicketDetail, TicketError, TicketId, TicketReadView,
+    TicketState, dispatch_current_gate_target, dispatch_launch_current_stage, dispatch_request_messaging_approval,
     dispatch_retry_review,
 };
 
@@ -37,6 +38,7 @@ pub(crate) const DECLINE_ID: &str = "yach.ticket.decline";
 pub(crate) const OVERRIDE_ID: &str = "yach.ticket.override";
 pub(crate) const SHARE_ID: &str = "yach.ticket.share";
 pub(crate) const ARCHIVE_ID: &str = "yach.ticket.archive";
+pub(crate) const EXPORT_ARCHIVE_ID: &str = "yach.ticket.export-archive";
 pub(crate) const REOPEN_ID: &str = "yach.ticket.reopen";
 pub(crate) const CANCEL_ID: &str = "yach.ticket.cancel";
 
@@ -202,6 +204,7 @@ pub(crate) struct GateControls {
     share_enabled: bool,
     cancel_enabled: bool,
     archive_enabled: bool,
+    export_archive_enabled: bool,
     reopen_enabled: bool,
     retry_review_enabled: bool,
 }
@@ -271,6 +274,7 @@ pub(crate) fn gate_controls(detail: &TicketDetail) -> GateControls {
         share_enabled: ticket.state == TicketState::Active,
         cancel_enabled: !detail.archived && cancel,
         archive_enabled: !detail.archived && archive,
+        export_archive_enabled: detail.archived,
         reopen_enabled: !detail.archived && reopen,
         retry_review_enabled: active
             && gate.is_some_and(|gate| {
@@ -576,6 +580,99 @@ impl Command for ShareTicket {
     fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
         install_handler::<Self>(root, cx)
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+#[action(namespace = yach, no_json)]
+struct ExportArchivedTicket;
+
+#[distributed_slice(COMMANDS)]
+static EXPORT_ARCHIVED_TICKET: &dyn Command = &ExportArchivedTicket;
+
+impl Command for ExportArchivedTicket {
+    fn available(&self, workspace: Workspace, context: &CommandContext) -> bool {
+        matches!(workspace, Workspace::Ticket | Workspace::Project)
+            && matches!(context, CommandContext::Ticket { gate_controls: Some(controls), .. } if controls.export_archive_enabled)
+    }
+    fn id(&self) -> &'static str {
+        EXPORT_ARCHIVE_ID
+    }
+    fn label(&self) -> &'static str {
+        archive_labels::EXPORT_ARCHIVE
+    }
+    fn scope(&self) -> CommandScope {
+        CommandScope::Ticket
+    }
+    fn default_shortcut(&self) -> Option<&'static str> {
+        None
+    }
+    fn menu(&self) -> Option<MenuPlacement> {
+        Some(MenuPlacement {
+            section: MenuSection::Tools,
+            subsection: Some(MenuSubsection::Commands),
+            order: 41,
+        })
+    }
+    fn execute(
+        &self,
+        shell: &mut YachUserInterface,
+        context: CommandContext,
+        window: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
+        let CommandContext::Ticket { ticket_id, .. } = context else {
+            return;
+        };
+        if shell.binding_workspace() == Workspace::Project {
+            window.close_dialog(cx);
+        }
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let weak = cx.weak_entity();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let weak = weak.clone();
+            let ticket_id = ticket_id.clone();
+            alert
+                .title(archive_labels::EXPORT_ARCHIVE_TITLE)
+                .description(archive_labels::EXPORT_ARCHIVE_BODY)
+                .confirm()
+                .ok_text(archive_labels::EXPORT_ARCHIVE)
+                .cancel_text(labels::CANCEL)
+                .on_ok(move |_, _, cx| {
+                    let _ = weak.update(cx, |shell, cx| export_archive(shell, ticket_id.clone(), cx));
+                    true
+                })
+        });
+    }
+    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
+        install_handler::<Self>(root, cx)
+    }
+}
+
+fn export_archive(shell: &mut YachUserInterface, ticket_id: TicketId, cx: &mut Context<YachUserInterface>) {
+    let Some(domains) = shell.domain_services().cloned() else {
+        shell.gate_command_message = Some(archive_labels::EXPORT_ARCHIVE_FAILED);
+        cx.notify();
+        return;
+    };
+    shell.gate_command_message = None;
+    let task = domains.runtime.spawn(async move {
+        domains
+            .ticket
+            .share_archived_ticket(ShareArchivedTicketInput { ticket_id })
+            .await
+    });
+    cx.spawn(async move |shell, cx| {
+        let result = task.await;
+        let _ = shell.update(cx, |shell, cx| {
+            if !matches!(result, Ok(Ok(_))) {
+                shell.gate_command_message = Some(archive_labels::EXPORT_ARCHIVE_FAILED);
+            }
+            cx.notify();
+        });
+    })
+    .detach();
 }
 
 /// Permanently removes a ticket from user-facing lists after confirmation.

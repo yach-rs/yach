@@ -88,6 +88,47 @@ pub(crate) enum FileSource {
         path: String,
         line: Option<SourceLines>,
     },
+    Received {
+        project: String,
+        change: Uuid,
+        path: String,
+        entry: ReceivedEntry,
+    },
+    Archived {
+        ticket: TicketId,
+        path: String,
+        entry: ArchivedEntry,
+    },
+}
+
+/// Identifies a private archive entry without using its display name as identity.
+#[derive(Clone)]
+pub(crate) enum ArchivedEntry {
+    Document { id: String, version: i64 },
+    BuildStdout { id: String },
+    BuildStderr { id: String },
+    Chat { id: String },
+}
+
+/// Identifies one entry in a decoded collaborator artifact without relying on display paths.
+#[derive(Clone)]
+pub(crate) enum ReceivedEntry {
+    Patch { stage: u32, index: usize },
+    TreeFile(String),
+    Document(String),
+}
+
+/// Stable synthetic filename for a received patch within its stage.
+pub(crate) fn received_patch_path(stage: u32, index: usize) -> String {
+    let number = (index + 1).to_string();
+    [
+        stage.to_string(),
+        "/".to_owned(),
+        "0".repeat(4usize.saturating_sub(number.len())),
+        number,
+        ".patch".to_owned(),
+    ]
+    .concat()
 }
 
 impl FileSource {
@@ -123,7 +164,11 @@ impl FileSource {
     /// The file's path as shown and as its type is read from; a ticket document has none.
     fn path(&self) -> Option<&str> {
         match self {
-            Self::Workbook { path, .. } | Self::Linked { path, .. } | Self::Phase { path, .. } => Some(path),
+            Self::Workbook { path, .. }
+            | Self::Linked { path, .. }
+            | Self::Phase { path, .. }
+            | Self::Received { path, .. }
+            | Self::Archived { path, .. } => Some(path),
             Self::Document { .. } => None,
         }
     }

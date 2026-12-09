@@ -1,8 +1,7 @@
 use std::path::Path;
 
-use aves::bus::BusRpcContext;
 use aves::utils::database::connect_database;
-use corv::{DiscussSessionId, RemoveSessionInput, dispatch_remove_session};
+use corv::DiscussSessionId;
 use turso::transaction::TransactionBehavior;
 use turso::{Connection, Rows};
 
@@ -15,10 +14,6 @@ const INSERT: &str = include_str!("queries/archive_insert.sql");
 const FINALIZE: &str = include_str!("queries/archive_finalize.sql");
 const GET_TICKET: &str = include_str!("queries/get_ticket.sql");
 const CAPTURE_SESSIONS: &str = include_str!("queries/archive_capture_sessions.sql");
-const PENDING_SESSIONS: &str = include_str!("queries/archive_pending_sessions.sql");
-const SESSION_CANCELLED: &str = include_str!("queries/archive_session_cancelled.sql");
-const SESSIONS_STOPPED: &str = include_str!("queries/archive_sessions_stopped.sql");
-const NEEDS_CLEANUP: &str = include_str!("queries/archive_needs_cleanup.sql");
 const LIST_SESSIONS: &str = include_str!("queries/list_archived_sessions.sql");
 const LIST_TICKET_SESSIONS: &str = include_str!("queries/list_ticket_sessions.sql");
 const LANDING_LOST: &str = include_str!("queries/archive_landing_lost.sql");
@@ -125,71 +120,21 @@ pub(super) async fn request(config_dir: &Path, id: &TicketId) -> Result<bool, Ti
     }
     tx.execute(INSERT, (id.0.as_str(),)).await?;
     tx.execute(CAPTURE_SESSIONS, (id.0.as_str(),)).await?;
-    let mut rows = tx.query(NEEDS_CLEANUP, (id.0.as_str(),)).await?;
-    let pending = rows
-        .next()
-        .await?
-        .ok_or(TicketError::NotFound)?
-        .get::<i64>(0)?
-        != 0;
-    drop(rows);
-    if !pending {
-        tx.execute(SESSIONS_STOPPED, (id.0.as_str(),)).await?;
-        tx.execute(FINALIZE, (id.0.as_str(),)).await?;
-    }
     tx.commit().await?;
-    Ok(pending)
+    Ok(true)
 }
 
-/// Remove ticket-owned chats before finalizing the archive.
-pub(super) async fn cleanup(
-    config_dir: &Path,
-    context: Option<&BusRpcContext>,
-    id: &TicketId,
-) -> Result<bool, TicketError> {
-    check_completion(config_dir, id).await?;
+/// Finalize only after every indexed destructive step has completed.
+pub(super) async fn finalize(config_dir: &Path, id: &TicketId) -> Result<bool, TicketError> {
     let database = open_local_db(config_dir).await?;
     let mut connection = connect_database(&database).await?;
-    connection
-        .execute(CAPTURE_SESSIONS, (id.0.as_str(),))
-        .await?;
-    let mut rows = connection.query(PENDING_SESSIONS, (id.0.as_str(),)).await?;
-    let mut sessions = Vec::new();
-    while let Some(row) = rows.next().await? {
-        sessions.push((row.get::<String>(0)?, row.get::<i64>(1)? != 0));
-    }
-    drop(rows);
-    for (session, owned) in sessions {
-        if owned {
-            let Some(context) = context else { return Ok(false) };
-            let session_id: DiscussSessionId = serde_json::from_value(serde_json::Value::String(session.clone()))?;
-            if let Err(error) = dispatch_remove_session(
-                context,
-                RemoveSessionInput {
-                    discuss_session_id: session_id,
-                },
-            )
-            .await
-            {
-                tracing::warn!(%error, %session_id, "Archived ticket session removal left pending");
-                return Ok(false);
-            }
-        }
-        connection
-            .execute(SESSION_CANCELLED, (id.0.as_str(), session.as_str()))
-            .await?;
-    }
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
-    tx.execute(CAPTURE_SESSIONS, (id.0.as_str(),)).await?;
-    if tx.execute(SESSIONS_STOPPED, (id.0.as_str(),)).await? != 1 {
-        return Ok(false);
-    }
     require_archivable(&tx, id).await?;
-    tx.execute(FINALIZE, (id.0.as_str(),)).await?;
+    let changed = tx.execute(FINALIZE, (id.0.as_str(),)).await?;
     tx.commit().await?;
-    Ok(true)
+    Ok(changed == 1)
 }
 
 #[cfg(test)]
@@ -197,7 +142,7 @@ mod tests {
     use aves::utils::database::connect_database;
     use tempfile::tempdir;
 
-    use super::{cleanup, hidden, request, status};
+    use super::{finalize, hidden, request, status};
     use crate::gate::GatePolicySelection;
     use crate::tasks::StageTaskSetup;
     use crate::ticket::types::{
@@ -246,10 +191,11 @@ mod tests {
         )
         .await;
         let id = TicketId("ticket-1".to_owned());
-        assert!(!request(dir.path(), &id).await.unwrap());
+        assert!(request(dir.path(), &id).await.unwrap());
         assert!(hidden(dir.path(), &id).await.unwrap());
-        assert_eq!(status(dir.path(), &id).await.unwrap(), Some(true));
-        assert!(!request(dir.path(), &id).await.unwrap());
+        assert_eq!(status(dir.path(), &id).await.unwrap(), Some(false));
+        assert!(request(dir.path(), &id).await.unwrap());
+        assert!(!finalize(dir.path(), &id).await.unwrap());
         let database = open_local_db(dir.path()).await.unwrap();
         let connection = connect_database(&database).await.unwrap();
         let mut normal = connection
@@ -265,14 +211,8 @@ mod tests {
         drop(retained);
         assert!(
             connection
-                .execute("UPDATE tickets SET title = 'changed' WHERE id = 'ticket-1'", ())
-                .await
-                .is_err()
-        );
-        assert!(
-            connection
                 .execute(
-                    "UPDATE ticket_archives SET finalized = 0 WHERE ticket_id = 'ticket-1'",
+                    "UPDATE ticket_archives SET finalized = 1 WHERE ticket_id = 'ticket-1'",
                     ()
                 )
                 .await
@@ -282,7 +222,21 @@ mod tests {
             .query(include_str!("queries/list_reconciliation_tickets.sql"), ())
             .await
             .unwrap();
-        assert!(recovery.next().await.unwrap().is_none());
+        assert!(recovery.next().await.unwrap().is_some());
+        drop(recovery);
+        connection.execute("INSERT INTO ticket_archive_index (ticket_id, artifact_locator, artifact_digest, change_id) VALUES ('ticket-1', 'file', 'digest', 'change')", ()).await.unwrap();
+        connection.execute("UPDATE ticket_archive_index SET sessions_done = 1, ticket_data_done = 1, documents_done = 1, tasks_done = 1, reviews_done = 1, builds_done = 1, staging_done = 1 WHERE ticket_id = 'ticket-1'", ()).await.unwrap();
+        connection
+            .execute(include_str!("queries/archive_sessions_stopped.sql"), (id.0.as_str(),))
+            .await
+            .unwrap();
+        assert!(finalize(dir.path(), &id).await.unwrap());
+        assert!(
+            connection
+                .execute("UPDATE tickets SET title = 'changed' WHERE id = 'ticket-1'", ())
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -358,8 +312,41 @@ mod tests {
         )
         .await;
         let id = TicketId("ticket-1".to_owned());
-        assert!(!request(dir.path(), &id).await.unwrap());
-        assert_eq!(status(dir.path(), &id).await.unwrap(), Some(true));
+        assert!(request(dir.path(), &id).await.unwrap());
+        assert_eq!(status(dir.path(), &id).await.unwrap(), Some(false));
+    }
+
+    #[tokio::test]
+    async fn finalization_requires_every_indexed_step() {
+        let dir = tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        seed(
+            dir.path(),
+            TicketState::Closed {
+                reason: CloseReason::Completed,
+            },
+        )
+        .await;
+        let id = TicketId("ticket-1".into());
+        assert!(request(dir.path(), &id).await.unwrap());
+        assert!(!finalize(dir.path(), &id).await.unwrap());
+        let database = open_local_db(dir.path()).await.unwrap();
+        let connection = connect_database(&database).await.unwrap();
+        connection.execute("INSERT INTO ticket_archive_index (ticket_id, artifact_locator, artifact_digest, change_id) VALUES ('ticket-1', 'file', 'digest', 'change')", ()).await.unwrap();
+        connection.execute("UPDATE ticket_archive_index SET sessions_done = 1, ticket_data_done = 1, documents_done = 1, tasks_done = 1, reviews_done = 1, builds_done = 1 WHERE ticket_id = 'ticket-1'", ()).await.unwrap();
+        connection
+            .execute(include_str!("queries/archive_sessions_stopped.sql"), (id.0.as_str(),))
+            .await
+            .unwrap();
+        assert!(!finalize(dir.path(), &id).await.unwrap());
+        connection
+            .execute(
+                "UPDATE ticket_archive_index SET staging_done = 1 WHERE ticket_id = 'ticket-1'",
+                (),
+            )
+            .await
+            .unwrap();
+        assert!(finalize(dir.path(), &id).await.unwrap());
     }
 
     #[tokio::test]
@@ -374,8 +361,8 @@ mod tests {
         )
         .await;
         let id = TicketId("ticket-1".to_owned());
-        assert!(!request(dir.path(), &id).await.unwrap());
-        assert_eq!(status(dir.path(), &id).await.unwrap(), Some(true));
+        assert!(request(dir.path(), &id).await.unwrap());
+        assert_eq!(status(dir.path(), &id).await.unwrap(), Some(false));
     }
 
     #[tokio::test]
@@ -395,7 +382,6 @@ mod tests {
             ("cancelling", cancelling),
             ("closed", closed),
             ("closed-pending", closed),
-            ("finalized", TicketState::Active),
         ] {
             connection.execute(
                 "INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES (?1, 'project', 'ticket', ?2, 1, '')",
@@ -404,13 +390,6 @@ mod tests {
         }
         connection
             .execute("INSERT INTO ticket_archives (ticket_id) VALUES ('closed-pending')", ())
-            .await
-            .unwrap();
-        connection
-            .execute(
-                "INSERT INTO ticket_archives (ticket_id, finalized, sessions_stopped) VALUES ('finalized', 1, 1)",
-                (),
-            )
             .await
             .unwrap();
         let mut rows = connection
@@ -446,17 +425,10 @@ mod tests {
         ).await.unwrap();
         let id = TicketId("ticket-1".to_owned());
         assert!(request(dir.path(), &id).await.unwrap());
-        assert!(!cleanup(dir.path(), None, &id).await.unwrap());
+        assert!(!finalize(dir.path(), &id).await.unwrap());
         assert_eq!(status(dir.path(), &id).await.unwrap(), Some(false));
-        connection
-            .execute(
-                "UPDATE ticket_archive_sessions SET cancelled = 1 WHERE ticket_id = 'ticket-1'",
-                (),
-            )
-            .await
-            .unwrap();
-        assert!(cleanup(dir.path(), None, &id).await.unwrap());
-        assert_eq!(status(dir.path(), &id).await.unwrap(), Some(true));
+        assert!(!finalize(dir.path(), &id).await.unwrap());
+        assert_eq!(status(dir.path(), &id).await.unwrap(), Some(false));
         let mut rows = connection
             .query(include_str!("queries/session_ticket_state.sql"), (session.as_str(),))
             .await
@@ -540,7 +512,7 @@ mod tests {
             assert!(connection.execute(statement, ("ticket-1",)).await.is_err());
         }
         assert!(
-            !request(dir.path(), &TicketId("ticket-1".to_owned()))
+            request(dir.path(), &TicketId("ticket-1".to_owned()))
                 .await
                 .unwrap()
         );
@@ -592,8 +564,8 @@ mod tests {
             .unwrap();
         let id = TicketId("ticket-1".to_owned());
         assert!(request(dir.path(), &id).await.unwrap());
-        assert!(cleanup(dir.path(), None, &id).await.unwrap());
-        assert_eq!(status(dir.path(), &id).await.unwrap(), Some(true));
+        assert!(!finalize(dir.path(), &id).await.unwrap());
+        assert_eq!(status(dir.path(), &id).await.unwrap(), Some(false));
     }
 
     #[tokio::test]
@@ -616,7 +588,7 @@ mod tests {
         ).await.unwrap();
         let id = TicketId("ticket-1".to_owned());
         assert!(request(dir.path(), &id).await.unwrap());
-        assert!(!cleanup(dir.path(), None, &id).await.unwrap());
+        assert!(!finalize(dir.path(), &id).await.unwrap());
         assert_eq!(status(dir.path(), &id).await.unwrap(), Some(false));
     }
 }

@@ -26,6 +26,7 @@ pub(crate) enum LandingWork {
             tokio::sync::oneshot::Sender<Result<crate::project::messages::LandedReleaseStatus, super::WorkspaceError>>,
     },
     Publication(uuid::Uuid),
+    ReconcileChanges,
 }
 
 /// Serializes landing decisions off the Project actor while retaining periodic expiry maintenance.
@@ -40,6 +41,12 @@ pub(crate) async fn run_landing_worker_with_results(
 ) {
     if let Err(error) = hook.reconcile_execution_effects().await {
         tracing::warn!(%error, "execution-chain startup reconciliation deferred");
+    }
+    if let Err(error) = hook.reconcile_change_registrations().await {
+        tracing::warn!(%error, "change registration startup reconciliation deferred");
+    }
+    if let Err(error) = super::preserved::sweep::sweep(&config_dir, hook.settings()).await {
+        tracing::warn!(%error, "preserved source startup recovery deferred");
     }
     hook.release_landed_executions().await;
     let mut maintenance = tokio::time::interval(std::time::Duration::from_secs(3600));
@@ -64,6 +71,12 @@ pub(crate) async fn run_landing_worker_with_results(
             }
             _ = retry.tick() => {
                 let started = Instant::now();
+                if let Err(error) = super::preserved::sweep::sweep(&config_dir, hook.settings()).await {
+                    tracing::warn!(%error, "preserved source recovery deferred");
+                }
+                if let Err(error) = hook.reconcile_change_registrations().await {
+                    tracing::warn!(%error, "change registration recovery deferred");
+                }
                 if let Some(worker) = &removal {
                     if let Err(error) = crate::project::removal::recover(
                         &config_dir,
@@ -100,6 +113,12 @@ pub(crate) async fn run_landing_worker_with_results(
                 tracing::debug!(elapsed_ms = started.elapsed().as_millis(), "Project landing recovery checks finished");
             }
             _ = maintenance.tick() => {
+                if let Err(error) = super::preserved::sweep::sweep(&config_dir, hook.settings()).await {
+                    tracing::warn!(%error, "preserved source maintenance deferred");
+                }
+                if let Err(error) = hook.reconcile_change_registrations().await {
+                    tracing::warn!(%error, "change registration maintenance reconciliation deferred");
+                }
                 if let Err(error) = hook.reconcile_execution_effects().await {
                     tracing::warn!(%error, "execution-chain maintenance reconciliation deferred");
                 }
@@ -112,6 +131,12 @@ pub(crate) async fn run_landing_worker_with_results(
             request = requests.recv() => {
                 let Some(request) = request else { break };
                 let request = match request {
+                    LandingWork::ReconcileChanges => {
+                        if let Err(error) = hook.reconcile_change_registrations().await {
+                            tracing::warn!(%error, "change registration reconciliation deferred");
+                        }
+                        continue;
+                    }
                     LandingWork::Landing(request) => request,
                     LandingWork::Release { flow_id, execution_id, reply } => {
                         let _ = reply.send(hook.release_landed_for_ticket(flow_id, execution_id).await);

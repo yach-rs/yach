@@ -339,6 +339,64 @@ async fn setup() -> (tempfile::TempDir, ReviewsActor, mpsc::Receiver<ReviewBroad
 }
 
 #[tokio::test]
+async fn archive_purge_rejects_cross_ticket_links_and_is_repeatable() {
+    use crate::reviews::purge_ticket_reviews;
+    let (_dir, actor, _) = setup().await;
+    let mut conn = actor.connection().await.unwrap();
+    conn.execute(
+        "INSERT INTO review_schemas (id, name, revision, fields_json) VALUES ('schema', 'schema', 1, '[]')",
+        (),
+    )
+    .await
+    .unwrap();
+    for id in ["ticket", "other"] {
+        conn.execute(
+            "INSERT INTO reviews (id, ticket_id, request, requested_at) VALUES (?1, ?1, 'review', 0)",
+            (id,),
+        )
+        .await
+        .unwrap();
+        conn.execute("INSERT INTO findings (id, review_id, actor_kind, title, expected, actual, impact, risk, evidence, position, requested_at) VALUES (?1, ?1, 'user', 'title', '', '', '', '', '', 0, 0)", (id,)).await.unwrap();
+        conn.execute("INSERT INTO decisions (finding_id, sequence, actor_kind, kind, decided_at) VALUES (?1, 1, 'user', 'fix', 0)", (id,)).await.unwrap();
+    }
+    conn.execute("INSERT INTO review_verifications VALUES ('other', 'ticket')", ())
+        .await
+        .unwrap();
+    let tx = conn.transaction().await.unwrap();
+    assert!(purge_ticket_reviews(&tx, &ticket("ticket")).await.is_err());
+    tx.rollback().await.unwrap();
+    conn.execute("DELETE FROM review_verifications", ())
+        .await
+        .unwrap();
+    let tx = conn.transaction().await.unwrap();
+    assert_eq!(
+        purge_ticket_reviews(&tx, &ticket("ticket")).await.unwrap(),
+        [0, 0, 0, 1, 0, 0, 0, 1, 1]
+    );
+    assert_eq!(purge_ticket_reviews(&tx, &ticket("ticket")).await.unwrap(), [0; 9]);
+    tx.commit().await.unwrap();
+    let mut rows = conn
+        .query("SELECT ticket_id FROM reviews", ())
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap(),
+        "other"
+    );
+    drop(rows);
+    let mut rows = conn
+        .query("SELECT COUNT(*) FROM review_schemas", ())
+        .await
+        .unwrap();
+    assert_eq!(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(), 1);
+}
+
+#[tokio::test]
 async fn gallery_references_only_resolve_in_the_callers_ticket() {
     use crate::documents::GalleryImage;
     use crate::reviews::ReviewFieldValue;
@@ -1736,10 +1794,13 @@ mod forwarder_tests {
             input: ResolveSessionIdentityInput,
         ) -> Result<SessionIdentityResolvedOutput, DiscussError> {
             assert_eq!(input.subject, "verified-subject");
-            Ok(SessionIdentityResolvedOutput { active_agent: None, discuss_session_id: SESSION.parse().unwrap(),
-            agent_provider: "provider".into(),
-            agent_name: "agent".into(),
-            node_execution_id: self.flow_node.then(|| NodeExecutionId(Uuid::nil())), })
+            Ok(SessionIdentityResolvedOutput {
+                active_agent: None,
+                discuss_session_id: SESSION.parse().unwrap(),
+                agent_provider: "provider".into(),
+                agent_name: "agent".into(),
+                node_execution_id: self.flow_node.then(|| NodeExecutionId(Uuid::nil())),
+            })
         }
     }
 

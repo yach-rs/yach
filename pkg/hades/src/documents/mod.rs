@@ -14,7 +14,7 @@ mod seam;
 mod templates;
 mod types;
 
-pub(crate) use seam::pin_ticket_bundle;
+pub(crate) use seam::{pin_ticket_bundle, purge_ticket_workbook};
 
 pub use domain::DocumentsDomain;
 pub use estimate::estimate_tokens;

@@ -260,6 +260,30 @@ pub(crate) fn record_ticket_project(name: &str, id: &str) -> String {
     format!("Project: {name} · {id}")
 }
 
+pub(crate) mod shared_changes {
+    pub const TITLE: &str = "Collaborator changes";
+    pub const OPEN: &str = "Open change";
+    pub const OPENING: &str = "Opening collaborator change…";
+    pub const PENDING: &str = "Pending download";
+    pub const READY: &str = "Downloaded";
+    pub const REJECTED: &str = "Unavailable";
+    pub const FAILED: &str = "The collaborator changes could not be opened or loaded.";
+    pub const PATCHES: &str = "Patch series";
+    pub const SNAPSHOT: &str = "Accepted source snapshot";
+    pub const NO_SNAPSHOT: &str = "No accepted source snapshot is available.";
+    pub const TASKS: &str = "Tasks";
+    pub const DOCUMENTS: &str = "Documents";
+    pub fn rejected(error: &str) -> String {
+        format!("The collaborator change could not be opened: {error}")
+    }
+    pub fn stage(stage: u32, name: Option<&str>, base: &str) -> String {
+        match name {
+            Some(name) => format!("Stage {stage} · {name} · replay base {base}"),
+            None => format!("Stage {stage} · replay base {base}"),
+        }
+    }
+}
+
 pub(crate) mod shared_stories {
     pub const TITLE: &str = "Shared stories received";
     pub const LOADING: &str = "Loading shared stories…";

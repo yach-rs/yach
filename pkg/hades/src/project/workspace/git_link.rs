@@ -89,8 +89,13 @@ pub(super) fn restore_phase_ref(
     match previous {
         Some(previous) if previous == created => {}
         Some(previous) => {
-            repo.reference(name.as_str(), previous, expected, "restore phase branch after failed takeoff")
-                .map_err(git_link_error)?;
+            repo.reference(
+                name.as_str(),
+                previous,
+                expected,
+                "restore phase branch after failed takeoff",
+            )
+            .map_err(git_link_error)?;
         }
         None => {
             let full_name = name.as_str().try_into().map_err(git_link_error)?;

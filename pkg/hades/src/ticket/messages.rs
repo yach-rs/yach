@@ -21,8 +21,9 @@ use super::read_model::{TicketDetail, TicketReadView};
 use super::record_levels::TicketRecordView;
 use super::session::{SessionDriver, SessionStageResolution};
 use super::types::{
-    BuildGrant, BuildResult, BuildRun, InteractiveConfig, MyWork, NewChatLaunch, PublicationContext,
-    SequenceDefinition, StageIdentity, StageLaunch, Ticket, TicketError, TicketId, TicketState,
+    ArchivedTicketRead, ArchivedTicketSummary, BuildGrant, BuildResult, BuildRun, InteractiveConfig, MyWork,
+    NewChatLaunch, PublicationContext, SequenceDefinition, StageIdentity, StageLaunch, Ticket, TicketError, TicketId,
+    TicketState,
 };
 
 /// One upcoming definition and the stage identity it retains, if any.
@@ -44,6 +45,18 @@ pub struct TicketRequest {
 #[aves::bus_requests(marker = TicketDomain, context = BusRpcContext, root_error = TicketError, domain_error = TicketError)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum TicketRequestPayload {
+    /// List this project's private artifact-indexed archives for the user.
+    #[privileged(reason = "private ticket archives are available only to the user")]
+    #[serde(skip)]
+    ListArchivedTickets { project_id: String },
+    /// Explicitly share the reduced artifact of an archived ticket.
+    #[privileged(reason = "only the user may share an archived ticket with collaborators")]
+    #[serde(skip)]
+    ShareArchivedTicket { ticket_id: TicketId },
+    /// Read private archived material only through the user's privileged service.
+    #[privileged(reason = "private ticket archives are available only to the user")]
+    #[serde(skip)]
+    ReadArchivedTicket { ticket_id: TicketId },
     #[operation(name = "createTicket", kind = "mutation", response = TicketCreatedOutput, response_variant = "TicketCreated")]
     CreateTicket {
         project_id: String,
@@ -372,9 +385,10 @@ pub enum TicketRequestPayload {
 )]
 mod responses {
     use super::{
-        BTreeMap, BuildGrant, BuildResult, BuildRun, BuildStep, DiscussSessionId, JoinOutcome, MyWork, PathBuf,
-        PublicationContext, SessionDriver, SessionStageResolution, StageLaunch, Ticket, TicketDetail, TicketId,
-        TicketLandingCapture, TicketReadView, TicketRecordView, TicketState, Uuid, Value,
+        ArchivedTicketRead, ArchivedTicketSummary, BTreeMap, BuildGrant, BuildResult, BuildRun, BuildStep,
+        DiscussSessionId, JoinOutcome, MyWork, PathBuf, PublicationContext, SessionDriver, SessionStageResolution,
+        StageLaunch, Ticket, TicketDetail, TicketId, TicketLandingCapture, TicketReadView, TicketRecordView,
+        TicketState, Uuid, Value,
     };
     use serde::{Deserialize, Serialize};
 
@@ -382,6 +396,16 @@ mod responses {
     #[aves::bus_responses]
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub enum TicketResponse {
+        ArchivedTicketsListed {
+            tickets: Vec<ArchivedTicketSummary>,
+        },
+        ArchivedTicketShared {
+            change_id: Uuid,
+            state: String,
+        },
+        ArchivedTicketRead {
+            archive: ArchivedTicketRead,
+        },
         TakeoffOverrideSet,
         MergeBackSessionResolved,
         MergeBackRerun,
@@ -531,7 +555,8 @@ mod responses {
 }
 
 pub use responses::{
-    ArchivedTicketSessionsListedOutput, BuildCancellationRequestedOutput, BuildGrantClearedOutput, BuildGrantSetOutput,
+    ArchivedTicketReadOutput, ArchivedTicketSessionsListedOutput, ArchivedTicketSharedOutput,
+    ArchivedTicketsListedOutput, BuildCancellationRequestedOutput, BuildGrantClearedOutput, BuildGrantSetOutput,
     BuildGrantsListedOutput, BuildResultAwaitedOutput, BuildRunReadOutput, BuildRunsListedOutput, BuildStartedOutput,
     CurrentGateTargetReadOutput, InteractiveFailureRecordedOutput, InteractiveSessionCancelledOutput,
     InteractiveSessionRootFoundOutput, InteractiveSessionStartedOutput, InteractiveSessionTickedOutput,

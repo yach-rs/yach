@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use super::storage_error::TicketStorageError;
 use super::types::{BuildFailure, BuildGrant, BuildRun, BuildRunState, ProjectId, TicketId};
+use crate::project::workspace::{prepare_build_logs, stage_build_logs};
 use crate::utils::database::open_local_db;
 
 const CLAIM_INSERT: &str = include_str!("queries/build_claim_insert.sql");
@@ -210,6 +211,45 @@ pub(super) async fn finish(
         == 1;
     if finished {
         RUN_FINISHED.notify_waiters();
+    }
+    Ok(finished)
+}
+
+pub(super) struct BuildLogPaths<'a> {
+    pub(super) stdout: &'a Path,
+    pub(super) stderr: &'a Path,
+}
+
+/// Preserve the resolved log sources before making the run terminal.
+pub(super) async fn finish_with_logs(
+    config_dir: &Path,
+    run_id: Uuid,
+    state: BuildRunState,
+    failure: Option<BuildFailure>,
+    exit_code: Option<i32>,
+    finished_at: i64,
+    logs: BuildLogPaths<'_>,
+) -> Result<bool, TicketStorageError> {
+    let run = get(config_dir, run_id).await?;
+    let owner = run.as_ref().and_then(|run| {
+        run.ticket_id
+            .as_ref()
+            .map(|ticket| (ticket, run.stage_number))
+    });
+    if run
+        .as_ref()
+        .is_some_and(|run| run.state == BuildRunState::Running)
+        && let Some((ticket, stage)) = owner
+        && let Err(error) = prepare_build_logs(config_dir, &ticket.0, run_id, stage, logs.stdout, logs.stderr).await
+    {
+        tracing::warn!(%error, "Could not record pending build logs");
+    }
+    let finished = finish(config_dir, run_id, state, failure, exit_code, finished_at).await?;
+    if finished
+        && let Some((ticket, stage)) = owner
+        && let Err(error) = stage_build_logs(config_dir, &ticket.0, run_id, stage, logs.stdout, logs.stderr).await
+    {
+        tracing::warn!(%error, "Could not preserve build logs");
     }
     Ok(finished)
 }

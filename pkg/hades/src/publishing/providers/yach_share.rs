@@ -648,30 +648,16 @@ fn missing_coverage(
         ShareScope::Ticket(story.key.source_ticket_id),
         ShareScope::Project(story.key.source_project_id),
     ];
-    let mut latest = BTreeMap::<(UserId, ShareScope), &ShareGrantChanged>::new();
-    for grant in grants.iter().filter(|grant| {
-        grant.domain == story.key.domain
-            && grant.grantor == story.key.origin_owner_user
-            && scopes.contains(&grant.scope)
-    }) {
-        let key = (grant.recipient, grant.scope);
-        if latest
-            .get(&key)
-            .is_none_or(|previous| grant.revision > previous.revision)
-        {
-            latest.insert(key, grant);
-        }
-    }
-    let active_members = members
-        .iter()
-        .filter(|member| member.status == MemberStatus::Active)
-        .map(|member| member.member)
-        .collect::<std::collections::BTreeSet<_>>();
+    let users = crate::project::share_coverage::covered_users(
+        story.key.domain,
+        story.key.origin_owner_user,
+        &scopes,
+        grants,
+        members,
+    );
     let mut targets = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
-    for ((user, _), _) in latest.into_iter().filter(|((user, _), grant)| {
-        grant.active && *user != story.key.origin_owner_user && active_members.contains(user)
-    }) {
+    for user in users {
         let Some(authority) = authorities.get(&user) else {
             continue;
         };

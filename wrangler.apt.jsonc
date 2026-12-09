@@ -1,0 +1,12 @@
+// The signed APT feed: indexes and public key only; packages redirect to GitHub Releases.
+{
+  "name": "yach-apt",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "apt.yach.fun", "custom_domain": true }],
+  "assets": {
+    "directory": "dist/apt",
+    "html_handling": "none"
+  }
+}

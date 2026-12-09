@@ -322,6 +322,8 @@ pub(crate) mod shared_stories {
 }
 
 pub(crate) const MOVE_HERE: &str = "Move here";
+pub(crate) const CHANGE_FOLDER: &str = "Change folder";
+pub(crate) const CHOOSE_FOLDER: &str = "Choose folder…";
 pub(crate) const MOVE_HERE_PATH: &str = "Project folder";
 pub(crate) const MOVE_HERE_SAVED: &str = "Project folder bound.";
 

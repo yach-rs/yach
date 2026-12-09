@@ -13,10 +13,11 @@ env:
   RELEASE_TAG: ${{ github.event.release.tag_name }}
 
 jobs:
-  linux-x86_64:
-    name: Package Linux (x86-64)
+  # Build jobs produce raw binaries
+  build-linux-x86_64:
+    name: Build Linux (x86-64)
     runs-on: ubuntu-latest
-    environment: desktop-builder
+    environment: builder
 
     steps:
       - &checkout
@@ -25,15 +26,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-
-      - &package-version
-        name: Set package version from tag
-        shell: bash
-        run: echo "YACH_PACKAGE_VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
-
-      - &install-nix
-        name: Install Nix
-        uses: cachix/install-nix-action@v32
 
       - name: Set up Rust
         uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -48,7 +40,6 @@ jobs:
         run: |
           sudo rm -rf -- /usr/local/lib/android/sdk
           sudo apt-get install --update --yes --no-install-recommends \
-            direnv \
             cmake \
             pkg-config \
             libdbus-1-dev \
@@ -61,36 +52,90 @@ jobs:
             libxcb-shape0-dev \
             libxcb-xfixes0-dev \
             libxkbcommon-x11-dev
-          sudo snap install snapcraft --classic --channel=9.x/stable
-          sudo snap install core26
-          direnv allow pkg/poseidon/packaging/linux/desktop
 
       - name: Build
-        run: |
-          make build_linux_production
+        run: make build_linux_production
 
-      - name: Package
-        run: |
-          make package_linux
-
-      - &upload-packages
-        name: Upload
+      - name: Upload binary
         uses: actions/upload-artifact@v7
         with:
-          name: yach-${{ env.YACH_PACKAGE_VERSION }}-${{ github.job }}
-          path: dist/*
+          name: binary-linux-x86_64
+          path: target/x86_64-unknown-linux-gnu/release/yach
           if-no-files-found: error
-          compression-level: 0
 
-  android-arm64:
-    name: Package Android (arm64)
-    runs-on: ubuntu-latest
-    environment: mobile-builder
+  build-macos-arm64:
+    name: Build macOS (Apple Silicon)
+    runs-on: macos-latest
+    environment: builder
 
     steps:
       - *checkout
 
-      - *package-version
+      - &install-nix
+        name: Install Nix
+        uses: cachix/install-nix-action@v32
+
+      - name: Install dependencies
+        run: |
+          brew install direnv
+          direnv allow pkg/poseidon/packaging/macos/desktop
+
+      - name: Build
+        run: direnv exec pkg/poseidon/packaging/macos/desktop make build_desktop DESKTOP_ENV=
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: binary-macos-arm64
+          path: target/release/yach
+          if-no-files-found: error
+
+  build-windows-x86_64:
+    name: Build Windows (x86-64)
+    runs-on: windows-latest
+    environment: builder
+
+    steps:
+      - &windows-symlinks
+        name: Enable checkout of brand asset symlinks
+        run: git config --global core.symlinks true
+
+      - *checkout
+
+      - name: Set up Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rustflags: ""
+          cache: false
+
+      - &windows-make
+        name: Install make
+        run: choco install make --yes --no-progress
+
+      - name: Build
+        run: make build_desktop DESKTOP_ENV=
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: binary-windows-x86_64
+          path: target/release/yach.exe
+          if-no-files-found: error
+
+  build-android-arm64:
+    name: Build Android (arm64)
+    runs-on: ubuntu-latest
+    environment: builder
+    permissions:
+      contents: write
+
+    steps:
+      - *checkout
+
+      - &package-version
+        name: Set package version from tag
+        shell: bash
+        run: echo "YACH_PACKAGE_VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
 
       - *install-nix
 
@@ -102,8 +147,7 @@ jobs:
           direnv allow pkg/poseidon/packaging/linux/android
 
       - name: Build & Package
-        run: |
-          make package_android
+        run: make package_android
 
       - name: Position
         run: |
@@ -111,40 +155,20 @@ jobs:
           cp pkg/poseidon/packaging/linux/android/app/build/outputs/apk/debug/app-debug.apk \
             "dist/yach-$YACH_PACKAGE_VERSION-android-arm64.apk"
 
-      - *upload-packages
+      - &release-upload
+        name: Upload to release
+        shell: bash
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for file in ./*; do sha256sum "${file#./}" > "$file.sha256"; done
+          gh release upload "$RELEASE_TAG" ./* --repo "$GITHUB_REPOSITORY"
 
-  macos-arm64:
-    name: Package macOS (Apple Silicon)
+  build-ios-arm64:
+    name: Build iOS (arm64)
     runs-on: macos-latest
-    environment: desktop-builder
-
-    steps:
-      - *checkout
-
-      - *package-version
-
-      - *install-nix
-
-      - name: Install dependencies
-        run: |
-          brew install direnv
-          direnv allow .
-          direnv allow pkg/poseidon/packaging/macos/desktop
-
-      - name: Build
-        run: |
-          direnv exec pkg/poseidon/packaging/macos/desktop make build_desktop DESKTOP_ENV=
-
-      - name: Package
-        run: |
-          make package_macos
-
-      - *upload-packages
-
-  ios-arm64:
-    name: Package iOS (arm64)
-    runs-on: macos-latest
-    environment: mobile-builder
+    environment: builder
     # Temporarily skip until Aves can use the upstream iOS-compatible netdev.
     if: ${{ false }}
 
@@ -162,99 +186,20 @@ jobs:
 
       # TODO: add signing and remove the env var
       - name: Build & Package
-        run: |
-          make package_ios IOS_ARCHIVE_ONLY=1
+        run: make package_ios IOS_ARCHIVE_ONLY=1
 
-      - *upload-packages
-
-  windows-x86_64:
-    name: Package Windows (x86-64)
-    runs-on: windows-latest
-    environment: desktop-builder
-
-    steps:
-      - name: Enable checkout of brand asset symlinks
-        run: git config --global core.symlinks true
-
-      - *checkout
-
-      - *package-version
-
-      - name: Set up Rust
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+      - name: Upload
+        uses: actions/upload-artifact@v7
         with:
-          rustflags: ""
-          cache: false
+          name: yach-ios-arm64
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
 
-      - name: Install dependencies
-        run: |
-          choco install make nsis 7zip --yes --no-progress
-
-      - name: Build
-        run: |
-          if ((Get-Item pkg/content/logos/yach_tray.png).LinkType -ne 'SymbolicLink') {
-            throw "Git did not check out the Yach asset symlinks"
-          }
-          make build_desktop DESKTOP_ENV=
-
-      - name: Package
-        shell: pwsh
-        run: |
-          New-Item -Type Directory dist
-          $package = "$PWD\dist\yach-$env:YACH_PACKAGE_VERSION-windows-x86_64.exe"
-          $binary = "$PWD\target\release\yach.exe"
-          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
-          & $nsis /WX "/DOUTPUT=$package" "/DBINARY=$binary" "/DVERSION=$env:YACH_PACKAGE_VERSION" pkg/poseidon/packaging/windows/installer.nsi
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $entries = & "$env:ProgramFiles\7-Zip\7z.exe" l -slt $package
-          if ($LASTEXITCODE -ne 0 -or -not ($entries -match '^Path = (?:.*[\\/])?yach\.exe$')) {
-            throw "Could not inspect the Yach installer payload"
-          }
-
-      - name: Package WinGet manifests
-        shell: pwsh
-        run: |
-          $version = $env:YACH_PACKAGE_VERSION
-          $tag = $env:RELEASE_TAG
-          if ($tag -notmatch '^v?\d+\.\d+\.\d+$') { throw "Invalid release tag: $tag" }
-          $package = "dist/yach-$version-windows-x86_64"
-          $installerHash = (Get-FileHash "$package.exe" -Algorithm SHA256).Hash
-          $templates = 'pkg/poseidon/packaging/windows'
-          New-Item -ItemType Directory -Path winget | Out-Null
-          foreach ($template in Get-ChildItem "$templates/winget/*.yaml") {
-            $manifest = Get-Content -LiteralPath $template.FullName -Raw
-            $manifest.Replace('@VERSION@', $version).Replace('@TAG@', $tag).Replace('@INSTALLER_SHA256@', $installerHash) |
-              Set-Content -LiteralPath "winget/$($template.Name)" -Encoding utf8
-          }
-          Compress-Archive -Path 'winget/*.yaml' -DestinationPath "dist/yach-$version-winget.zip"
-
-      - name: Package Chocolatey
-        shell: pwsh
-        run: |
-          $version = $env:YACH_PACKAGE_VERSION
-          $tag = $env:RELEASE_TAG
-          $dist = (Resolve-Path dist).Path
-          $hash = (Get-FileHash "$dist/yach-$version-windows-x86_64.exe" -Algorithm SHA256).Hash
-          $source = 'pkg/poseidon/packaging/windows/chocolatey'
-          $stage = Join-Path $env:RUNNER_TEMP 'yach-chocolatey'
-          New-Item -ItemType Directory -Path "$stage/tools" | Out-Null
-          foreach ($file in @('yach.nuspec', 'tools/chocolateyInstall.ps1', 'tools/chocolateyUninstall.ps1')) {
-            $template = Get-Content -LiteralPath "$source/$file" -Raw
-            $template.Replace('@VERSION@', $version).Replace('@TAG@', $tag).Replace('@INSTALLER_SHA256@', $hash) |
-              Set-Content -LiteralPath "$stage/$file" -Encoding utf8
-          }
-          choco pack "$stage/yach.nuspec" --output-directory "$dist"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not (Test-Path -LiteralPath "$dist/yach.$version.nupkg" -PathType Leaf)) {
-            throw 'Chocolatey package was not created'
-          }
-
-      - *upload-packages
-
-  nix-linux-x86_64:
+  build-nix-linux-x86_64:
     name: Build Nix package (Linux x86-64)
     runs-on: ubuntu-latest
-    environment: packager
+    environment: builder
 
     steps:
       - *checkout
@@ -280,10 +225,10 @@ jobs:
           : "${CACHIX_AUTH_TOKEN:?Set the Cachix push token}"
           cachix push yach ./result
 
-  nix-macos-arm64:
+  build-nix-macos-arm64:
     name: Build Nix package (macOS Apple Silicon)
     runs-on: macos-latest
-    environment: packager
+    environment: builder
 
     steps:
       - *checkout
@@ -296,96 +241,398 @@ jobs:
 
       - *push-cachix
 
-  release-assets:
-    name: Attach distribution packages
+  # Package jobs produce releaseable assets
+  package-deb:
+    name: Package DEB (Linux x86-64)
     runs-on: ubuntu-latest
     environment: packager
+    needs: build-linux-x86_64
     permissions:
       contents: write
-    needs:
-      - linux-x86_64
-      - macos-arm64
-      - windows-x86_64
-      - android-arm64
-
-    steps:
-      - name: Checkout release signing public key
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Download packages
-        uses: actions/download-artifact@v8
-        with:
-          pattern: yach-*
-          path: dist
-          merge-multiple: true
-
-      - name: Install Linux repository tools
-        run: sudo apt-get install --update --yes --no-install-recommends apt-utils createrepo-c rpm
-
-      - name: Sign RPM and Linux repository metadata
-        shell: bash
-        env:
-          LINUX_SIGNING_SECRET_KEY: ${{ secrets.LINUX_SIGNING_SECRET_KEY }}
-          LINUX_SIGNING_PASSPHRASE: ${{ secrets.LINUX_SIGNING_PASSPHRASE }}
-        run: |
-          YACH_PACKAGE_VERSION="${RELEASE_TAG#v}" make sign_linux_desktop
-
-      - name: Upload packages and SHA-256 checksums
-        shell: bash
-        working-directory: dist
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          version=${RELEASE_TAG#v}
-          packages=(
-            "yach-$version-linux-x86_64.deb"
-            "yach-$version-linux-x86_64.rpm"
-            "yach-$version-linux-x86_64.AppImage"
-            "yach-$version-linux-x86_64.tar.gz"
-            "yach-bin-$version-PKGBUILD.tar.gz"
-            "yach-$version-macos-arm64.dmg"
-            "yach-$version-windows-x86_64.exe"
-            "yach-$version-winget.zip"
-            "yach.$version.nupkg"
-            "yach-$version-android-arm64.apk"
-          )
-          sha256sum "${packages[@]}" > SHA256SUMS
-          gh release upload "$RELEASE_TAG" "${packages[@]}" SHA256SUMS --repo "$GITHUB_REPOSITORY"
-
-      - name: Upload signed Linux repository metadata
-        uses: actions/upload-artifact@v7
-        with:
-          name: linux-repositories
-          path: dist/linux-repositories/
-          if-no-files-found: error
-
-  deploy-linux-repositories:
-    name: Deploy Linux repositories
-    runs-on: ubuntu-latest
-    environment: packager
-    needs: release-assets
 
     steps:
       - *checkout
 
-      - name: Download signed Linux repository metadata
+      - *package-version
+
+      - *install-nix
+
+      - &linux-packaging-shell
+        name: Set up Linux packaging shell
+        run: |
+          sudo apt-get install --update --yes --no-install-recommends direnv
+          direnv allow pkg/poseidon/packaging/linux/desktop
+
+      - &download-linux-binary
+        name: Download Linux binary
         uses: actions/download-artifact@v8
         with:
-          name: linux-repositories
-          path: dist/linux-repositories
+          name: binary-linux-x86_64
+          path: target/x86_64-unknown-linux-gnu/release
 
-      - name: Set up Node.js
+      - name: Package
+        run: make package_deb
+
+      - *release-upload
+
+  package-rpm:
+    name: Package RPM (Linux x86-64)
+    runs-on: ubuntu-latest
+    environment: packager
+    needs: build-linux-x86_64
+    permissions:
+      contents: write
+
+    steps:
+      - *checkout
+
+      - *package-version
+
+      - *install-nix
+
+      - *linux-packaging-shell
+
+      - *download-linux-binary
+
+      - name: Package
+        run: make package_rpm
+
+      - name: Sign
+        env:
+          LINUX_SIGNING_SECRET_KEY: ${{ secrets.LINUX_SIGNING_SECRET_KEY }}
+          LINUX_SIGNING_PASSPHRASE: ${{ secrets.LINUX_SIGNING_PASSPHRASE }}
+        run: make sign_rpm
+
+      - *release-upload
+
+  package-appimage:
+    name: Package AppImage (Linux x86-64)
+    runs-on: ubuntu-latest
+    environment: packager
+    needs: build-linux-x86_64
+    permissions:
+      contents: write
+
+    steps:
+      - *checkout
+
+      - *package-version
+
+      - *install-nix
+
+      - *linux-packaging-shell
+
+      - name: Install bundled libraries
+        run: |
+          sudo apt-get install --yes --no-install-recommends \
+            libdbus-1-3 \
+            libfontconfig1 \
+            libfreetype6 \
+            libudev1 \
+            libwayland-client0 \
+            libx11-6 \
+            libxcb1 \
+            libxcb-render0 \
+            libxcb-shape0 \
+            libxcb-xfixes0 \
+            libxkbcommon0 \
+            libxkbcommon-x11-0
+
+      - *download-linux-binary
+
+      - name: Package
+        run: make package_appimage
+
+      - *release-upload
+
+  package-flatpak:
+    name: Package Flatpak (Linux x86-64)
+    runs-on: ubuntu-latest
+    environment: packager
+    needs: build-linux-x86_64
+    permissions:
+      contents: write
+
+    steps:
+      - *checkout
+
+      - *package-version
+
+      - *install-nix
+
+      - *linux-packaging-shell
+
+      - *download-linux-binary
+
+      - name: Package
+        run: make package_flatpak
+
+      - *release-upload
+
+  package-snap:
+    name: Package Snap (Linux x86-64)
+    runs-on: ubuntu-latest
+    environment: packager
+    needs: build-linux-x86_64
+    permissions:
+      contents: write
+
+    steps:
+      - *checkout
+
+      - *package-version
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get install --update --yes --no-install-recommends \
+            desktop-file-utils \
+            squashfs-tools \
+            libdbus-1-3 \
+            libfontconfig1 \
+            libfreetype6 \
+            libudev1 \
+            libvulkan1 \
+            libwayland-client0 \
+            libx11-6 \
+            libxcb1 \
+            libxcb-render0 \
+            libxcb-shape0 \
+            libxcb-xfixes0 \
+            libxkbcommon0 \
+            libxkbcommon-x11-0
+          sudo snap install snapcraft --classic --channel=9.x/stable
+          sudo snap install core26
+
+      - *download-linux-binary
+
+      - name: Package
+        run: make package_snap
+
+      - *release-upload
+
+  package-tarball:
+    name: Package PKGBUILD (Linux x86-64)
+    runs-on: ubuntu-latest
+    environment: packager
+    needs: build-linux-x86_64
+    permissions:
+      contents: write
+
+    steps:
+      - *checkout
+
+      - *package-version
+
+      - *install-nix
+
+      - *linux-packaging-shell
+
+      - *download-linux-binary
+
+      - name: Package
+        run: make package_tarball
+
+      - *release-upload
+
+  package-dmg:
+    name: Package DMG (macOS Apple Silicon)
+    runs-on: macos-latest
+    environment: packager
+    needs: build-macos-arm64
+    permissions:
+      contents: write
+
+    steps:
+      - *checkout
+
+      - *package-version
+
+      - name: Download macOS binary
+        uses: actions/download-artifact@v8
+        with:
+          name: binary-macos-arm64
+          path: target/release
+
+      - name: Package
+        run: |
+          chmod +x target/release/yach
+          make package_dmg DESKTOP_ENV=
+
+      - *release-upload
+
+  package-windows-installer:
+    name: Package .exe (Windows x86-64)
+    runs-on: windows-latest
+    environment: packager
+    needs: build-windows-x86_64
+    permissions:
+      contents: write
+
+    steps:
+      - *windows-symlinks
+
+      - *checkout
+
+      - *package-version
+
+      - name: Install dependencies
+        run: choco install make nsis 7zip --yes --no-progress
+
+      - name: Download Windows binary
+        uses: actions/download-artifact@v8
+        with:
+          name: binary-windows-x86_64
+          path: target/release
+
+      - name: Package
+        run: make package_windows_installer
+
+      - *release-upload
+
+  package-winget:
+    name: Package WinGet (Windows x86-64)
+    runs-on: windows-latest
+    environment: packager
+    needs: package-windows-installer
+    permissions:
+      contents: write
+
+    steps:
+      - *checkout
+
+      - *package-version
+
+      - *windows-make
+
+      - &download-windows-installer
+        name: Download Windows installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir installer \
+            --pattern "yach-$YACH_PACKAGE_VERSION-windows-x86_64.exe"
+
+      - name: Package
+        run: make package_winget
+
+      - *release-upload
+
+  package-chocolatey:
+    name: Package Chocolatey (Windows x86-64)
+    runs-on: windows-latest
+    environment: packager
+    needs: package-windows-installer
+    permissions:
+      contents: write
+
+    steps:
+      - *checkout
+
+      - *package-version
+
+      - *windows-make
+
+      - *download-windows-installer
+
+      - name: Package
+        run: make package_chocolatey
+
+      - *release-upload
+
+  # Distribute jobs let systems know about our new packages
+  distribute-checksums:
+    name: Distribute SHA256SUMS
+    runs-on: ubuntu-latest
+    environment: distributor
+    if: ${{ !cancelled() }}
+    needs:
+      - build-android-arm64
+      - package-deb
+      - package-rpm
+      - package-appimage
+      - package-flatpak
+      - package-snap
+      - package-tarball
+      - package-dmg
+      - package-windows-installer
+      - package-winget
+      - package-chocolatey
+    permissions:
+      contents: write
+
+    steps:
+      - name: Publish SHA256SUMS
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir sums --pattern '*.sha256'
+          cat sums/*.sha256 | sort -k 2 > SHA256SUMS
+          gh release upload "$RELEASE_TAG" SHA256SUMS --repo "$GITHUB_REPOSITORY"
+
+  distribute-apt:
+    name: Distribute APT (Linux x86-64)
+    runs-on: ubuntu-latest
+    environment: distributor
+    needs: package-deb
+
+    steps:
+      - *checkout
+
+      - *package-version
+
+      - &setup-node
+        name: Set up Node.js
         uses: actions/setup-node@v6
         with:
           node-version: 24
           package-manager-cache: false
 
-      - name: Deploy install.yach.fun
-        shell: bash
+      - name: Install dependencies
+        run: sudo apt-get install --update --yes --no-install-recommends apt-utils
+
+      - name: Download DEB
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern "yach-$YACH_PACKAGE_VERSION-linux-x86_64.deb"
+
+      - name: Sign and deploy apt.yach.fun
+        env:
+          LINUX_SIGNING_SECRET_KEY: ${{ secrets.LINUX_SIGNING_SECRET_KEY }}
+          LINUX_SIGNING_PASSPHRASE: ${{ secrets.LINUX_SIGNING_PASSPHRASE }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        run: make distribute_apt
+
+  distribute-dnf:
+    name: Distribute YUM (Linux x86-64)
+    runs-on: ubuntu-latest
+    environment: distributor
+    needs: package-rpm
+
+    steps:
+      - *checkout
+
+      - *package-version
+
+      - *setup-node
+
+      - name: Install dependencies
+        run: sudo apt-get install --update --yes --no-install-recommends createrepo-c
+
+      - name: Download RPM
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          make deploy_linux_repositories
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern "yach-$YACH_PACKAGE_VERSION-linux-x86_64.rpm"
+
+      - name: Sign and deploy yum.yach.fun
+        env:
+          LINUX_SIGNING_SECRET_KEY: ${{ secrets.LINUX_SIGNING_SECRET_KEY }}
+          LINUX_SIGNING_PASSPHRASE: ${{ secrets.LINUX_SIGNING_PASSPHRASE }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        run: make distribute_dnf

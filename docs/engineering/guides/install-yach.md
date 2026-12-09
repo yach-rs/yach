@@ -6,7 +6,7 @@ references:
   - .github/workflows/publish.yaml
   - Makefile
   - flake.nix
-  - pkg/poseidon/packaging/linux/desktop/package-desktop.sh
+  - pkg/poseidon/packaging/linux/desktop/payload.sh
   - pkg/poseidon/packaging/macos/desktop/package-desktop.sh
   - pkg/poseidon/packaging/linux/android/package-android.sh
 ---

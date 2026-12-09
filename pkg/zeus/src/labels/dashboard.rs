@@ -108,6 +108,7 @@ pub(crate) fn next_task_time(epoch_ms: i64) -> String {
 
 // Project logo chooser.
 pub(crate) const CHOOSE_LOGO: &str = "Choose a logo";
+pub(crate) const RENAME_PROJECT: &str = "Rename project";
 pub(crate) const LOGO_REFUSED: &str = "That image could not be used as this project's logo. Choose a static PNG, JPEG, GIF or WebP up to 16 MiB (64 MiB decoded).";
 
 // Ticket groups and actions.

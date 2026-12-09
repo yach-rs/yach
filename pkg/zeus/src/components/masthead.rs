@@ -5,8 +5,9 @@ use chrono::DateTime;
 use gif::{ColorOutput, DecodeOptions};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    RenderImage, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, img, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    PathPromptOptions, Render, RenderImage, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Task, Window, div, img, px,
 };
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, button::ButtonVariants as _};
@@ -14,7 +15,11 @@ use image::{DynamicImage, Frame, ImageDecoder as _, ImageFormat, ImageReader, Li
 
 use crate::components::marks::MarkState;
 use hades::project::canvas::{ProjectCanvasAvailability, ProjectCanvasReadiness};
-use hades::project::{Project, ProjectChecksRead, ProjectRefComparison, ProjectTaskView, SetProjectLogoInput};
+use crate::components::{Input, InputEvent, InputState};
+use hades::project::{
+    Project, ProjectChecksRead, ProjectRefComparison, ProjectTaskView, RenameProjectInput, SetProjectLogoInput,
+    dispatch_rename_project,
+};
 use {
     crate::application::page_heading, crate::application::shell::services::DomainServices,
     crate::application::theme::mono_text, crate::application::theme::ticket_heading, crate::components::Button,
@@ -41,6 +46,12 @@ pub(crate) struct Masthead {
     chooser_task: Option<Task<()>>,
     choosing: bool,
     refused: bool,
+    /// Only the project page's own identity offers renaming by clicking the name.
+    renamable: bool,
+    rename_open: bool,
+    rename_draft: String,
+    rename_input: Option<Entity<InputState>>,
+    _rename_events: Option<Subscription>,
 }
 
 impl Masthead {
@@ -61,6 +72,11 @@ impl Masthead {
             chooser_task: None,
             choosing: false,
             refused: false,
+            renamable: false,
+            rename_open: false,
+            rename_draft: String::new(),
+            rename_input: None,
+            _rename_events: None,
         }
     }
 
@@ -69,6 +85,14 @@ impl Masthead {
         Self {
             identity_only: true,
             ..Self::new(Some(domains))
+        }
+    }
+
+    /// The project page's identity: clicking the name edits it in place (Enter saves, Escape cancels).
+    pub(crate) fn renamable_identity(domains: DomainServices) -> Self {
+        Self {
+            renamable: true,
+            ..Self::identity(domains)
         }
     }
 
@@ -255,6 +279,92 @@ impl Masthead {
                 cx.notify();
             });
         }));
+        cx.notify();
+    }
+
+    /// The project name; on a renamable identity a click edits it in place, as the ticket title does.
+    fn name_element(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if !self.renamable {
+            return ticket_heading(name).into_any_element();
+        }
+        if self.rename_open {
+            let input = self.rename_input(name, window, cx);
+            input.update(cx, |state, cx| state.focus(window, cx));
+            return div()
+                .w(px(360.0))
+                .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        view.close_rename();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    Input::new(&input)
+                        .focus_bordered(false)
+                        .aria_label(labels::RENAME_PROJECT),
+                )
+                .into_any_element();
+        }
+        div()
+            .id("project-name")
+            .cursor_pointer()
+            .tooltip(|window, cx| Tooltip::new(labels::RENAME_PROJECT).build(window, cx))
+            .min_w_0()
+            .truncate()
+            .child(ticket_heading(name))
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.rename_open = true;
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// The rename input, reset to the current name each time renaming opens.
+    fn rename_input(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        if let Some(input) = &self.rename_input {
+            return input.clone();
+        }
+        self.rename_draft = name.clone();
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_value(name, window, cx);
+            state
+        });
+        self._rename_events = Some(cx.subscribe(&input, |view, input, event: &InputEvent, cx| match event {
+            InputEvent::Change => view.rename_draft = input.read(cx).value().to_string(),
+            InputEvent::PressEnter { .. } => view.rename(cx),
+            _ => {}
+        }));
+        self.rename_input = Some(input.clone());
+        input
+    }
+
+    fn close_rename(&mut self) {
+        self.rename_open = false;
+        self.rename_input = None;
+        self._rename_events = None;
+    }
+
+    /// Saves the drafted name; an empty or unchanged draft simply closes the editor. The store follows the
+    /// project's `ProjectRenamed` broadcast.
+    fn rename(&mut self, cx: &mut Context<Self>) {
+        self.close_rename();
+        let name = std::mem::take(&mut self.rename_draft).trim().to_owned();
+        let (Some(domains), Some(project)) = (self.domains.clone(), self.project.as_ref()) else {
+            return;
+        };
+        if name.is_empty() || project.name == name {
+            cx.notify();
+            return;
+        }
+        let project_id = project.id.clone();
+        let requests = domains.requests.clone();
+        domains.runtime.spawn(async move {
+            if let Err(error) = dispatch_rename_project(&requests, RenameProjectInput { project_id, name }).await {
+                tracing::warn!(%error, "The project could not be renamed");
+            }
+        });
         cx.notify();
     }
 }
@@ -547,7 +657,13 @@ impl Masthead {
 }
 
 impl Render for Masthead {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let renamed = self
+            .project
+            .as_ref()
+            .filter(|_| self.identity_only)
+            .map(|project| project.name.clone())
+            .map(|name| self.name_element(name, window, cx));
         let (Some(project), Some((path, branch))) = (&self.project, self.location()) else {
             return div();
         };
@@ -618,8 +734,8 @@ impl Render for Masthead {
                         .on_click(cx.listener(|view, _, _, cx| view.open_chooser(cx))),
                 );
         }
-        let name = if self.identity_only {
-            ticket_heading(project.name.clone()).into_any_element()
+        let name = if let Some(name) = renamed {
+            name
         } else {
             page_heading(project.name.clone()).into_any_element()
         };

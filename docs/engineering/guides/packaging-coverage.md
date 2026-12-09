@@ -1,12 +1,13 @@
 ---
 title: Packaging coverage
 type: reference
-updated: 2026-12-08
+updated: 2026-12-09
 references:
   - .github/workflows/publish.yaml
-  - wrangler.install.jsonc
+  - wrangler.apt.jsonc
+  - wrangler.yum.jsonc
   - flake.nix
-  - pkg/poseidon/packaging/linux/desktop/package-desktop.sh
+  - pkg/poseidon/packaging/linux/desktop/payload.sh
   - pkg/poseidon/packaging/linux/desktop/PKGBUILD.in
   - pkg/poseidon/packaging/macos/desktop/package-desktop.sh
   - pkg/poseidon/packaging/linux/android/package-android.sh
@@ -20,8 +21,8 @@ One row per packaging mechanism, not per repository or distro release. A build c
 
 | Mechanism | Targets | Build | Distribution |
 |---|---|---|---|
-| DEB | Debian-family, AOSC, WakeMeOps | ✓ | Signed APT feed at `install.yach.fun/apt/`; DEB on GitHub Releases |
-| RPM | Fedora-family, ALT, openSUSE, ROSA | ✓ | Signed DNF feed at `install.yach.fun/rpm/`; signed RPM on GitHub Releases |
+| DEB | Debian-family, AOSC, WakeMeOps | ✓ | Signed APT feed at `apt.yach.fun`; DEB on GitHub Releases |
+| RPM | Fedora-family, ALT, openSUSE, ROSA | ✓ | Signed yum/DNF feed at `yum.yach.fun`; signed RPM on GitHub Releases |
 | Flatpak | Linux | ✓ | Flathub submission |
 | Snap | Linux | ✓ | Snap Store submission |
 | AppImage | Linux | ✓ | GitHub Release asset |
@@ -35,9 +36,7 @@ One row per packaging mechanism, not per repository or distro release. A build c
 | Chocolatey | Windows | ✓ | Submit to Chocolatey Community Repository |
 | Google Play | Android | ✓ | Sign with upload key and upload to Play Console after identity verification |
 
-The next tagged release will use the corrected upload workflow, which takes package versions from the release tag and attaches the files with `SHA256SUMS`. No backfill is planned for `v0.3.2`.
-
-After release upload, CI uses Wrangler to deploy only the signed Linux indexes, package redirects, and public key (`https://install.yach.fun/yach-linux-release.asc`). Give the `packager` job access to the `CF_API_TOKEN` and `CF_ACCOUNT_ID` GitHub Actions secrets. Release packages remain on GitHub.
+Release CI runs in three stages: `build-*` jobs (environment `builder`) produce raw binaries; one `package-*` job per format (environment `packager`) uploads its package and `.sha256` to the release; `distribute-*` jobs (environment `distributor`) publish `SHA256SUMS` and deploy the signed APT and yum/DNF feeds with Wrangler. Each feed serves only its signed indexes, redirects and the public key; packages stay on GitHub Releases.
 
 ## Google Play handoff
 

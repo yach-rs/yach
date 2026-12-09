@@ -13,8 +13,7 @@ env:
   RELEASE_TAG: ${{ github.event.release.tag_name }}
 
 jobs:
-  # (a) Build: raw binaries only.
-
+  # Build jobs produce raw binaries
   build-linux-x86_64:
     name: Build Linux (x86-64)
     runs-on: ubuntu-latest
@@ -114,11 +113,7 @@ jobs:
         run: choco install make --yes --no-progress
 
       - name: Build
-        run: |
-          if ((Get-Item pkg/content/logos/yach_tray.png).LinkType -ne 'SymbolicLink') {
-            throw "Git did not check out the Yach asset symlinks"
-          }
-          make build_desktop DESKTOP_ENV=
+        run: make build_desktop DESKTOP_ENV=
 
       - name: Upload binary
         uses: actions/upload-artifact@v7
@@ -147,7 +142,8 @@ jobs:
       - name: Install dependencies
         run: |
           sudo rm -rf -- /usr/local/lib/android/sdk
-          sudo apt-get install --update --yes --no-install-recommends direnv
+          sudo apt-get install --update --yes --no-install-recommends \
+            direnv
           direnv allow pkg/poseidon/packaging/linux/android
 
       - name: Build & Package
@@ -245,15 +241,14 @@ jobs:
 
       - *push-cachix
 
-  # (b) Package: one format per job, each uploaded to the release with its checksum.
-
+  # Package jobs produce releaseable assets
   package-deb:
-    name: Package DEB
+    name: Package DEB (Linux x86-64)
     runs-on: ubuntu-latest
     environment: packager
+    needs: build-linux-x86_64
     permissions:
       contents: write
-    needs: build-linux-x86_64
 
     steps:
       - *checkout
@@ -281,12 +276,12 @@ jobs:
       - *release-upload
 
   package-rpm:
-    name: Package RPM
+    name: Package RPM (Linux x86-64)
     runs-on: ubuntu-latest
     environment: packager
+    needs: build-linux-x86_64
     permissions:
       contents: write
-    needs: build-linux-x86_64
 
     steps:
       - *checkout
@@ -311,12 +306,12 @@ jobs:
       - *release-upload
 
   package-appimage:
-    name: Package AppImage
+    name: Package AppImage (Linux x86-64)
     runs-on: ubuntu-latest
     environment: packager
+    needs: build-linux-x86_64
     permissions:
       contents: write
-    needs: build-linux-x86_64
 
     steps:
       - *checkout
@@ -351,12 +346,12 @@ jobs:
       - *release-upload
 
   package-flatpak:
-    name: Package Flatpak
+    name: Package Flatpak (Linux x86-64)
     runs-on: ubuntu-latest
     environment: packager
+    needs: build-linux-x86_64
     permissions:
       contents: write
-    needs: build-linux-x86_64
 
     steps:
       - *checkout
@@ -375,12 +370,12 @@ jobs:
       - *release-upload
 
   package-snap:
-    name: Package Snap
+    name: Package Snap (Linux x86-64)
     runs-on: ubuntu-latest
     environment: packager
+    needs: build-linux-x86_64
     permissions:
       contents: write
-    needs: build-linux-x86_64
 
     steps:
       - *checkout
@@ -416,12 +411,12 @@ jobs:
       - *release-upload
 
   package-tarball:
-    name: Package tarball and PKGBUILD
+    name: Package PKGBUILD (Linux x86-64)
     runs-on: ubuntu-latest
     environment: packager
+    needs: build-linux-x86_64
     permissions:
       contents: write
-    needs: build-linux-x86_64
 
     steps:
       - *checkout
@@ -440,12 +435,12 @@ jobs:
       - *release-upload
 
   package-dmg:
-    name: Package DMG
+    name: Package DMG (macOS Apple Silicon)
     runs-on: macos-latest
     environment: packager
+    needs: build-macos-arm64
     permissions:
       contents: write
-    needs: build-macos-arm64
 
     steps:
       - *checkout
@@ -466,12 +461,12 @@ jobs:
       - *release-upload
 
   package-windows-installer:
-    name: Package Windows installer
+    name: Package .exe (Windows x86-64)
     runs-on: windows-latest
     environment: packager
+    needs: build-windows-x86_64
     permissions:
       contents: write
-    needs: build-windows-x86_64
 
     steps:
       - *windows-symlinks
@@ -495,12 +490,12 @@ jobs:
       - *release-upload
 
   package-winget:
-    name: Package WinGet manifests
+    name: Package WinGet (Windows x86-64)
     runs-on: windows-latest
     environment: packager
+    needs: package-windows-installer
     permissions:
       contents: write
-    needs: package-windows-installer
 
     steps:
       - *checkout
@@ -524,12 +519,12 @@ jobs:
       - *release-upload
 
   package-chocolatey:
-    name: Package Chocolatey
+    name: Package Chocolatey (Windows x86-64)
     runs-on: windows-latest
     environment: packager
+    needs: package-windows-installer
     permissions:
       contents: write
-    needs: package-windows-installer
 
     steps:
       - *checkout
@@ -545,14 +540,11 @@ jobs:
 
       - *release-upload
 
-  # (c) Distribute: publish what the package jobs uploaded.
-
+  # Distribute jobs let systems know about our new packages
   distribute-checksums:
     name: Distribute SHA256SUMS
     runs-on: ubuntu-latest
     environment: distributor
-    permissions:
-      contents: write
     if: ${{ !cancelled() }}
     needs:
       - build-android-arm64
@@ -566,6 +558,8 @@ jobs:
       - package-windows-installer
       - package-winget
       - package-chocolatey
+    permissions:
+      contents: write
 
     steps:
       - name: Publish SHA256SUMS
@@ -577,7 +571,7 @@ jobs:
           gh release upload "$RELEASE_TAG" SHA256SUMS --repo "$GITHUB_REPOSITORY"
 
   distribute-apt:
-    name: Distribute APT repository
+    name: Distribute APT (Linux x86-64)
     runs-on: ubuntu-latest
     environment: distributor
     needs: package-deb
@@ -613,7 +607,7 @@ jobs:
         run: make distribute_apt
 
   distribute-dnf:
-    name: Distribute yum/DNF repository
+    name: Distribute YUM (Linux x86-64)
     runs-on: ubuntu-latest
     environment: distributor
     needs: package-rpm

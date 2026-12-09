@@ -27,7 +27,9 @@ pub(crate) fn changes_stage_line(name: &str, status: &str) -> String {
     format!("{name} · {status}")
 }
 pub(crate) const CONTEXT: &str = "Context";
-pub(crate) const RETRY_SETUP: &str = "Retry Setup";
+pub(crate) const RETRY_SETUP: &str = "Retry";
+pub(crate) const RETRYING_START: &str = "Starting phase…";
+pub(crate) const START_FAILED: &str = "The phase could not be started.";
 pub(crate) const SETUP_FAILED: &str = "Workspace setup failed. Check the project's workspace setup before retrying.";
 pub(crate) const LOADING: &str = "Loading ticket…";
 pub(crate) const LOAD_FAILED: &str = "Ticket could not be loaded.";

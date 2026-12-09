@@ -1998,7 +1998,7 @@ impl Actor {
                         )
                         .await
                     {
-                        tracing::error!(%error, "Next ticket stage launch failed");
+                        tracing::error!(%error, cause = ?error, "Next ticket stage launch failed");
                     }
                     (ticket_id, result)
                 });

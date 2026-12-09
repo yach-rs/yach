@@ -35,10 +35,32 @@ jobs:
         name: Install Nix
         uses: cachix/install-nix-action@v32
 
+      - name: Set up Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rustflags: ""
+          cache: true
+          cache-shared-key: yach-v1
+          cache-workspace-crates: true
+          cache-on-failure: true
+
       - name: Install dependencies
         run: |
           sudo rm -rf -- /usr/local/lib/android/sdk
-          sudo apt-get install --update --yes --no-install-recommends direnv
+          sudo apt-get install --update --yes --no-install-recommends \
+            direnv \
+            cmake \
+            pkg-config \
+            libdbus-1-dev \
+            libfontconfig-dev \
+            libudev-dev \
+            libvulkan-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-x11-dev
           sudo snap install snapcraft --classic --channel=9.x/stable
           direnv allow pkg/poseidon/packaging/linux/desktop
 
@@ -74,7 +96,8 @@ jobs:
       - name: Install dependencies
         run: |
           sudo rm -rf -- /usr/local/lib/android/sdk
-          sudo apt-get install --update --yes --no-install-recommends direnv
+          sudo apt-get install --update --yes --no-install-recommends \
+            direnv
           direnv allow pkg/poseidon/packaging/linux/android
 
       - name: Build & Package

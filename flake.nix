@@ -116,63 +116,6 @@
 
         devShells.${if system == "x86_64-linux" then "linux-packaging" else null} =
           let
-            ubuntu = pkgs.vmTools.debDistros.ubuntu2604x86_64;
-
-            closure = pkgs.vmTools.debClosureGenerator {
-              name = "yach-ubuntu-2604-amd64-packages";
-              inherit (ubuntu) packagesLists urlPrefix;
-              packages = [
-                "libc6-dev"
-                "libstdc++-13-dev"
-                "libdbus-1-dev"
-                "libfontconfig1-dev"
-                "libudev-dev"
-                "libvulkan-dev"
-                "libwayland-dev"
-                "libx11-dev"
-                "libxcb-render0-dev"
-                "libxcb-shape0-dev"
-                "libxcb-xfixes0-dev"
-                "libxkbcommon-x11-dev"
-              ];
-            };
-
-            debs = pkgs.lib.flatten (import closure { inherit (pkgs) fetchurl; });
-
-            sysroot =
-              pkgs.runCommand "yach-ubuntu-2604-amd64-sysroot"
-                {
-                  nativeBuildInputs = [ pkgs.dpkg ];
-                  inherit debs;
-                }
-                ''
-                  mkdir -p "$out/usr"/{bin,sbin,lib,lib64}
-                  for dir in bin sbin lib lib64; do
-                    ln -s "usr/$dir" "$out/$dir"
-                  done
-                  for deb in $debs; do
-                    dpkg-deb --extract "$deb" "$out"
-                  done
-                '';
-
-            inherit (pkgs.llvmPackages) clang-unwrapped lld llvm;
-
-            compiler =
-              pkgs.runCommand "yach-linux-amd64-compiler"
-                {
-                  nativeBuildInputs = [ pkgs.makeWrapper ];
-                }
-                ''
-                  common="--target=x86_64-linux-gnu --sysroot=${sysroot} --gcc-toolchain=${sysroot}/usr --ld-path=${lld}/bin/ld.lld"
-                  makeWrapper ${clang-unwrapped}/bin/clang "$out/bin/yach-linux-cc" --add-flags "$common"
-                  makeWrapper ${clang-unwrapped}/bin/clang++ "$out/bin/yach-linux-cxx" --add-flags "$common"
-                  makeWrapper ${pkgs.pkgconf}/bin/pkgconf "$out/bin/yach-linux-pkg-config" \
-                    --unset PKG_CONFIG_PATH \
-                    --set PKG_CONFIG_LIBDIR "${sysroot}/usr/lib/x86_64-linux-gnu/pkgconfig:${sysroot}/usr/lib/pkgconfig:${sysroot}/usr/share/pkgconfig" \
-                    --set PKG_CONFIG_SYSROOT_DIR "${sysroot}"
-                '';
-
-            linuxRust = rustToolchain.override { targets = [ "x86_64-unknown-linux-gnu" ]; };
             appImageRuntime = pkgs.fetchurl {
               url = "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64";
               sha256 = "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d";
@@ -180,30 +123,20 @@
           in
           pkgs.mkShell {
             buildInputs = with pkgs; [
-              linuxRust
-              cmake
               desktop-file-utils
               imagemagick
               dpkg
               flatpak
               git
               ostree
-              pkg-config
               rpm
               squashfsTools
             ];
 
-            # --target keeps the sysroot linker away from host build scripts and macros.
-            CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-Clinker=${compiler}/bin/yach-linux-cc";
-            CC_x86_64_unknown_linux_gnu = "${compiler}/bin/yach-linux-cc";
-            CXX_x86_64_unknown_linux_gnu = "${compiler}/bin/yach-linux-cxx";
-            AR_x86_64_unknown_linux_gnu = "${llvm}/bin/llvm-ar";
-            PKG_CONFIG_x86_64_unknown_linux_gnu = "${compiler}/bin/yach-linux-pkg-config";
             YACH_APPIMAGE_RUNTIME = appImageRuntime;
-            YACH_APPIMAGE_LIB_DIR = "${sysroot}/usr/lib/x86_64-linux-gnu";
 
             shellHook = ''
-              echo "yach linux packaging shell: rust version: $(rustc --version)"
+              echo "yach linux packaging shell"
             '';
           };
 

@@ -251,6 +251,14 @@ async fn prepare_child(
                 ticket_id: stage.ticket_id.clone(),
             })
             .await;
+    } else if let (Some(selected), Some(expected)) = (takeoff, expected_takeoff)
+        && selected.commit != expected.commit
+    {
+        let database = open_local_db(config_dir).await?;
+        let mut connection = connect_database(&database).await?;
+        let transaction = connection.transaction().await?;
+        persist_takeoff(&transaction, &stage.ticket_id, stage.stage_number, expected_takeoff, takeoff).await?;
+        transaction.commit().await?;
     }
 
     match dispatch_get_flow(context, GetFlowInput { flow_id }).await {
@@ -876,13 +884,8 @@ pub(super) async fn launch_current(
         }
         return Ok((stage, StageLaunch::Execution { flow_id, execution_id }));
     }
-    let retrying_setup = entry.status == EntryStatus::LaunchFailed
-        && entry.execution_id.is_none()
-        && matches!(
-            entry.launch_failure,
-            Some(LaunchFailure::SetupFailed | LaunchFailure::SetupNotApproved)
-        );
-    if entry.status != EntryStatus::Upcoming && !retrying_setup {
+    let retrying = entry.status == EntryStatus::LaunchFailed && entry.execution_id.is_none();
+    if entry.status != EntryStatus::Upcoming && !retrying {
         return Err(TicketError::StageNumberInvalid);
     }
     // A configured return fences the next isolated phase, including publication,
@@ -927,6 +930,26 @@ pub(super) async fn launch_current(
         if stage.merge_back.as_ref().is_some_and(|config| config.enabled) && !entry.definition.user_workspace());
     let override_record = expected_takeoff.as_ref().filter(|record| record.overridden);
     let (placement, base_commit) = read_placement(config_dir, &ticket.id, entry.stage_number).await?;
+    if retrying
+        && placement.is_some()
+        && !matches!(entry.launch_failure, Some(LaunchFailure::SetupFailed | LaunchFailure::SetupNotApproved))
+    {
+        return Err(TicketError::StageNumberInvalid);
+    }
+    if placement.is_none() && let Some(flow_id) = entry.child_flow_id {
+        match recover_child(context, flow_id).await? {
+            LaunchRecovery::Active(detail) | LaunchRecovery::Terminal(detail) => {
+                return Ok((
+                    stage,
+                    StageLaunch::Execution {
+                        flow_id,
+                        execution_id: detail.execution.execution_id,
+                    },
+                ));
+            }
+            LaunchRecovery::Absent => {}
+        }
+    }
     let eligible = placement.is_none() && !entry.definition.user_workspace();
     let needs_source = !entry.definition.user_workspace()
         && (eligible || override_record.is_some() || returned.is_some() || returning);
@@ -949,9 +972,13 @@ pub(super) async fn launch_current(
         let root = HandedOverProjectRoot::new(&path)
             .map_err(|error| TicketError::ProjectValidation(Box::new(error.into())))?;
         let record = if entry.child_flow_id.is_some() && expected_takeoff.is_some() {
-            expected_takeoff
+            let mut record = expected_takeoff
                 .clone()
-                .ok_or(TicketError::LaunchAmbiguous)?
+                .ok_or(TicketError::LaunchAmbiguous)?;
+            if retrying && eligible && let Some(branch) = record.branch.clone() {
+                record.commit = Some(super::placement::local_branch_commit(path, branch).await?);
+            }
+            record
         } else if let Some(record) = override_record {
             let branch = record
                 .branch
@@ -1044,20 +1071,6 @@ pub(super) async fn launch_current(
         .await
         .map(|(stage, flow_id, execution_id)| (stage, StageLaunch::Execution { flow_id, execution_id }));
     }
-    if let Some(flow_id) = entry.child_flow_id {
-        match recover_child(context, flow_id).await? {
-            LaunchRecovery::Active(detail) | LaunchRecovery::Terminal(detail) => {
-                return Ok((
-                    stage,
-                    StageLaunch::Execution {
-                        flow_id,
-                        execution_id: detail.execution.execution_id,
-                    },
-                ));
-            }
-            LaunchRecovery::Absent => {}
-        }
-    }
     let child = entry.definition.child();
     let previous_unlanded = if reopen_source.is_none() && entry.stage_number > 1 {
         let previous = ticket
@@ -1084,7 +1097,14 @@ pub(super) async fn launch_current(
     };
     let user_workspace = entry.definition.user_workspace();
     let explicit_source = override_record.is_some() || returned.is_some() || returning;
-    let use_selected = explicit_source || (entry.stage_number == 1 && reopen_source.is_none()) || previous_unlanded;
+    let refreshed_source = retrying
+        && eligible
+        && entry.child_flow_id.is_some()
+        && expected_takeoff.as_ref().is_some_and(|record| record.branch.is_some());
+    let use_selected = explicit_source
+        || refreshed_source
+        || (entry.stage_number == 1 && reopen_source.is_none())
+        || previous_unlanded;
     let workspace_source =
         if let (Some(record), Some(root)) = (selected.as_ref().filter(|_| use_selected), selected_root) {
             WorkspaceIntentSource::GitCommit {

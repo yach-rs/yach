@@ -12,13 +12,13 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, button::ButtonVariants as _,
 };
 use hades::project::canvas::{CanvasSelectionKind, CanvasSurface};
-use hades::ticket::{MergeBackState, SequenceDefinition, TicketDetail, TicketError};
+use hades::ticket::{LaunchFailure, MergeBackState, SequenceDefinition, TicketDetail, TicketError};
 
 use super::{Tab, TicketPage, TicketPageEvent};
 use crate::chat::ChatPageEvent;
 use crate::commands::CommandContext;
 use crate::components::file_viewer::{FileSource, HostsFileViewer, ViewerHost};
-use crate::components::layout::section_header;
+use crate::components::layout::{loading_line, section_header};
 use crate::components::marks::MarkSize;
 use crate::components::project_store::ProjectStore;
 use crate::components::rail::{RailDetail, rail_section};
@@ -559,6 +559,7 @@ impl TicketPage {
             continue_in,
             Rc::new(handler),
         )
+        .children(self.setup_retry.map(|_| loading_line(ui_labels::RETRYING_START, cx)))
     }
 
     fn run_action(&mut self, action: &RowAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -762,12 +763,23 @@ impl TicketPage {
         let stage = shown
             .filter(|entry| matches!(entry.definition, SequenceDefinition::Stage { .. }))
             .map(|entry| entry.stage_number);
-        let setup_error = shown.filter(|_| page).and_then(|entry| {
+        let setup_error = shown.and_then(|entry| {
+            if !page || self.setup_retry == Some(entry.stage_number) {
+                return None;
+            }
             self.setup_retry_error
                 .as_ref()
                 .filter(|(stage, _)| *stage == entry.stage_number)
                 .map(|(_, error)| error.clone())
-                .or_else(|| Self::setup_retry_available(ticket, entry).then(|| ui_labels::SETUP_FAILED.to_owned()))
+                .or_else(|| {
+                    Self::setup_retry_available(ticket, entry).then(|| {
+                        if entry.launch_failure == Some(LaunchFailure::SetupFailed) {
+                            ui_labels::SETUP_FAILED.to_owned()
+                        } else {
+                            ui_labels::START_FAILED.to_owned()
+                        }
+                    })
+                })
         });
         let plain_session = shown.is_some_and(|entry| {
             matches!(&entry.definition, SequenceDefinition::Stage { stage } if matches!(&stage.child,

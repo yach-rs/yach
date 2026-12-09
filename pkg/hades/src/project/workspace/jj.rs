@@ -363,6 +363,14 @@ async fn takeoff_async(
         source,
     })?;
     let source_repo = gix::open(project_root).map_err(jj_error)?;
+    let base_tree = source_repo
+        .find_commit(gix::ObjectId::from_hex(parent_id.hex().as_bytes()).map_err(jj_error)?)
+        .map_err(jj_error)?
+        .tree()
+        .map_err(jj_error)?;
+    if base_tree.find_entry(".jj").is_some() {
+        return Err(WorkspaceError::BaseTracksJjMetadata);
+    }
 
     let (mut workspace, repo) =
         Workspace::init_external_git(settings, &execution_root, WorkspaceName::DEFAULT, source_repo.path())

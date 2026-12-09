@@ -159,6 +159,9 @@ pub enum WorkspaceError {
     /// A record path cannot be represented by the text index schema.
     #[error("The job record location cannot be represented in the local index")]
     JobRecordPathInvalid,
+    /// The base commit tracks `.jj`, which jj reserves for its own metadata and cannot check out.
+    #[error("The base commit tracks a `.jj` directory, which jj cannot check out. Untrack `.jj` and add it to .gitignore, then start the phase again")]
+    BaseTracksJjMetadata,
     /// A frozen publication descriptor is unreadable or structurally invalid.
     #[error("The record publication descriptor is unreadable or corrupt")]
     JobRecordDescriptorInvalid,
@@ -366,6 +369,7 @@ impl WorkspaceError {
             Self::JobRecordNonterminal => "job_record_nonterminal",
             Self::JobRecordWorker(_) => "job_record_worker",
             Self::JobRecordPathInvalid => "job_record_path_invalid",
+            Self::BaseTracksJjMetadata => "base_tracks_jj_metadata",
             Self::JobRecordDescriptorInvalid => "job_record_descriptor_invalid",
             Self::JobRecordDescriptorMismatch => "job_record_descriptor_mismatch",
             Self::RecordExpired => "record_expired",

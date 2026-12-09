@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -38,7 +39,13 @@ pub(crate) struct TaskGraph {
     workbooks: TaskWorkbookChoices,
     /// The sidebar shows the selected task's detail in place of its list.
     opened: bool,
+    /// The last layout, kept while the tasks and their dependencies are unchanged: laying out is far too slow to
+    /// repeat on every render.
+    placed: RefCell<Option<(PlacementKey, Rc<Placement>)>>,
 }
+
+/// What a layout depends on: the tasks in order and the dependencies between them.
+type PlacementKey = (Vec<TaskId>, Vec<(TaskId, TaskId)>);
 
 impl TaskGraph {
     pub(crate) fn new() -> Self {
@@ -47,7 +54,28 @@ impl TaskGraph {
             selected: None,
             workbooks: TaskWorkbookChoices::default(),
             opened: false,
+            placed: RefCell::new(None),
         }
+    }
+
+    fn placement(&self, stage: &StageTasks) -> Rc<Placement> {
+        let key: PlacementKey = (
+            stage.tasks.iter().map(|task| task.id).collect(),
+            stage
+                .dependencies
+                .iter()
+                .map(|edge| (edge.depends_on, edge.task_id))
+                .collect(),
+        );
+        let mut placed = self.placed.borrow_mut();
+        if let Some((cached, placement)) = placed.as_ref()
+            && *cached == key
+        {
+            return placement.clone();
+        }
+        let placement = Rc::new(place(stage, &connected(stage), false));
+        *placed = Some((key, placement.clone()));
+        placement
     }
 
     /// The project's workbooks, for task labels and the sidebar's workbook choice.
@@ -130,7 +158,8 @@ impl TaskGraph {
             };
             return Some(section.into_any_element());
         }
-        let graph = graph(stage, self.selected, false, &self.workbooks, on_select, cx);
+        let placement = self.placement(stage);
+        let graph = graph(stage, &placement, self.selected, false, &self.workbooks, on_select, cx);
         Some(
             div()
                 .flex()
@@ -204,6 +233,7 @@ const LAYER_GAP: f32 = 36.0;
 /// The connected tasks as a laid-out DAG, then the tasks with no dependencies either way.
 fn graph(
     stage: &StageTasks,
+    placement: &Placement,
     selected: Option<TaskId>,
     vertical: bool,
     workbooks: &TaskWorkbookChoices,
@@ -211,7 +241,6 @@ fn graph(
     cx: &App,
 ) -> AnyElement {
     let connected = connected(stage);
-    let placement = place(stage, &connected, vertical);
     // The drawing always reaches past its furthest card, so a scrolling graph never clips a card's edge.
     let (width, height) = placement
         .cards
@@ -227,7 +256,7 @@ fn graph(
         .h(px(height))
         .child(
             edge_paths(
-                &placement,
+                placement,
                 selected.and_then(|id| stage.tasks.iter().position(|task| task.id == id)),
                 vertical,
             )
@@ -276,7 +305,9 @@ fn graph(
         .min_w_0()
         .pb(px(12.0))
         .child(graph)
-        .overflow_x_scrollbar()
+        // Both axes, so a vertical wheel over the graph is not taken for a horizontal scroll and the page still
+        // scrolls; the graph never overflows vertically.
+        .overflow_scrollbar()
         .into_any_element()
 }
 

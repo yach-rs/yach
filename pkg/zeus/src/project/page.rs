@@ -16,6 +16,7 @@ use crate::chat::EmbeddedAction;
 use crate::chat::{ChatPage, ChatPageEvent};
 use crate::components::file_viewer::{ArchivedEntry, FileSource, HostsFileViewer, ViewerHost, ViewerInputs};
 use crate::components::layout;
+use crate::components::masthead::Masthead;
 use crate::components::project_store::ProjectStore;
 use crate::components::sonya_bar::SonyaBar;
 use crate::components::workbook_editor::OpenFile;
@@ -227,6 +228,8 @@ pub(crate) struct ProjectView {
     sonya_bar: Option<Entity<SonyaBar>>,
     _project_store: Option<Subscription>,
     _project_unit: Option<Subscription>,
+    /// The page's own identity block, the only one whose name can be clicked to rename the project.
+    pub(super) identity: Entity<Masthead>,
     pub(crate) canvases: [Entity<ProjectCanvas>; 1],
     _canvas_events: Vec<Subscription>,
     files: Entity<FilesView>,
@@ -307,6 +310,7 @@ impl ProjectView {
             },
         );
         let builds = cx.new(|cx| crate::project::machines::builds::View::new(project_id.clone(), domains.clone(), cx));
+        let identity = cx.new(|_| Masthead::renamable_identity(domains.clone()));
         let mut view = Self {
             project_id,
             domains,
@@ -356,6 +360,7 @@ impl ProjectView {
             sonya_bar,
             _project_store: project_store,
             _project_unit: project_unit,
+            identity,
             canvases,
             _canvas_events: canvas_events,
             files,
@@ -894,7 +899,7 @@ impl ProjectView {
         let stored = store
             .as_ref()
             .and_then(|store| store.read(cx).project(&self.project_id.0).cloned());
-        let identity = store.and_then(|store| store.read(cx).identity(&self.project_id.0));
+        let identity = stored.is_some().then(|| self.identity.clone());
         // Before the store has the project, its name holds the identity's place.
         let fallback = identity.is_none().then(|| {
             theme::ticket_heading(
@@ -1700,6 +1705,7 @@ impl ProjectView {
             Sharing,
             Archives,
             Vault,
+            Folder,
         }
         [
             ("manage-workspace-setup", labels::SETUP_COMMAND, Action::Setup),
@@ -1711,6 +1717,7 @@ impl ProjectView {
                 crate::labels::project_vault::TITLE,
                 Action::Vault,
             ),
+            ("manage-project-folder", labels::CHANGE_FOLDER, Action::Folder),
         ]
         .into_iter()
         .filter(|(_, _, action)| {
@@ -1741,6 +1748,12 @@ impl ProjectView {
                             view.open_manage_dialog(labels::PROJECT_SHARING, view.sharing.clone(), window, cx);
                         }
                         Action::Archives => view.open_archives_dialog(window, cx),
+                        Action::Folder => crate::project::commands::open_folder_dialog(
+                            view.project_id.0.clone(),
+                            view.domains.clone(),
+                            window,
+                            cx,
+                        ),
                         Action::Vault => {
                             if let Some(root) = view
                                 .project

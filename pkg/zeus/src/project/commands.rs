@@ -1,6 +1,10 @@
 use aves::auth::MachineIssuerId;
 use aves::flow::FlowId;
-use gpui::{Context, Div, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window, div, prelude::*};
+use gpui::{
+    Context, Div, Entity, IntoElement, ParentElement as _, PathPromptOptions, Render, Styled as _, Window, div,
+    prelude::*,
+};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::Disableable as _;
 use linkme::distributed_slice;
 
@@ -331,28 +335,51 @@ impl Command for MoveHere {
         let Some(domains) = shell.domain_services().cloned() else {
             return;
         };
-        if window.has_active_dialog(cx) {
-            return;
-        }
-        let project_id = project_id.0.clone();
-        let editor = cx.new(|cx| MoveHereDialog {
-            input: cx.new(|cx| InputState::new(window, cx)),
+        open_folder_dialog(project_id.0.clone(), domains, window, cx);
+    }
+    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
+        install_handler::<Self>(root, cx)
+    }
+}
+
+/// Opens the project-folder dialog, prefilled with the folder bound on this machine.
+pub(crate) fn open_folder_dialog<T: 'static>(
+    project_id: String,
+    domains: DomainServices,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
+    let current = domains
+        .store
+        .projects()
+        .and_then(Result::ok)
+        .and_then(|projects| projects.into_iter().find(|project| project.id == project_id))
+        .and_then(|project| project.local_binding?.root)
+        .map(|root| root.to_string_lossy().into_owned());
+    let title = if current.is_some() { labels::CHANGE_FOLDER } else { labels::MOVE_HERE };
+    let editor = cx.new(|cx| {
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            if let Some(current) = current {
+                state.set_value(current, window, cx);
+            }
+            state
+        });
+        MoveHereDialog {
+            input,
             project_id,
             domains,
             error: None,
             busy: false,
             saved: false,
-        });
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title(labels::MOVE_HERE)
-                .centered()
-                .child(editor.clone())
-        });
-    }
-    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
-        install_handler::<Self>(root, cx)
-    }
+            choosing: false,
+            action: title,
+        }
+    });
+    window.open_dialog(cx, move |dialog, _, _| dialog.title(title).centered().child(editor.clone()));
 }
 
 struct MoveHereDialog {
@@ -362,9 +389,43 @@ struct MoveHereDialog {
     error: Option<ProjectError>,
     busy: bool,
     saved: bool,
+    choosing: bool,
+    /// The save button's label: Move here for an unbound project, Change folder otherwise.
+    action: &'static str,
 }
 
 impl MoveHereDialog {
+    /// Picks the folder with the system's folder chooser and puts its path in the field.
+    fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.choosing || self.busy || self.saved {
+            return;
+        }
+        self.choosing = true;
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(labels::CHOOSE_FOLDER.into()),
+        });
+        cx.spawn_in(window, async move |weak, cx| {
+            let picked = match picker.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                _ => None,
+            };
+            let _ = weak.update_in(cx, |view, window, cx| {
+                view.choosing = false;
+                if let Some(path) = picked {
+                    view.error = None;
+                    view.input
+                        .update(cx, |input, cx| input.set_value(path.to_string_lossy().into_owned(), window, cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn submit(&mut self, cx: &mut Context<Self>) {
         if self.busy || self.saved {
             return;
@@ -407,7 +468,25 @@ impl Render for MoveHereDialog {
             .flex_col()
             .gap_3()
             .child(labels::MOVE_HERE_PATH)
-            .child(Input::new(&self.input).disabled(self.busy || self.saved));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.input).disabled(self.busy || self.saved)),
+                    )
+                    .child(
+                        Button::new("move-here-choose")
+                            .label(labels::CHOOSE_FOLDER)
+                            .outline()
+                            .disabled(self.busy || self.saved || self.choosing)
+                            .on_click(cx.listener(|view, _, window, cx| view.choose(window, cx))),
+                    ),
+            );
         if let Some(error) = &self.error {
             body = body.child(error.to_string());
         }
@@ -416,7 +495,7 @@ impl Render for MoveHereDialog {
         }
         body.child(
             Button::new("move-here-save")
-                .label(labels::MOVE_HERE)
+                .label(self.action)
                 .disabled(self.busy || self.saved)
                 .on_click(cx.listener(|view, _, _, cx| view.submit(cx))),
         )

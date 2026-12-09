@@ -55,7 +55,11 @@ impl ProjectView {
                 .into_iter()
                 .find(|project| project.id == self.project_id.0)
             {
-                Some(project) => self.project = Some(project),
+                Some(project) => {
+                    self.identity
+                        .update(cx, |identity, cx| identity.sync(project.clone(), cx));
+                    self.project = Some(project);
+                }
                 // A project that was listed and no longer is has been removed.
                 None if self.project.is_some() => cx.emit(ProjectViewEvent::Dashboard),
                 None => {}

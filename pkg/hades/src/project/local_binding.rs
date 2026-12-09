@@ -35,9 +35,10 @@ impl Actor {
         project_id: String,
         path: Option<&Path>,
     ) -> Result<ProjectResponse, ProjectError> {
-        if self.load_project(&project_id).await?.is_none() {
-            return Err(ProjectError::NotFound);
-        }
+        let previous = self
+            .load_project(&project_id)
+            .await?
+            .ok_or(ProjectError::NotFound)?;
         let database = open_local_db(&self.config_dir).await?;
         let mut connection = connect_database(&database).await?;
         let mut rows = connection
@@ -121,16 +122,27 @@ impl Actor {
         })
         .await
         .map_err(WorkspaceError::JobRecordWorker)??;
-        if self
-            .load_project(&project_id)
-            .await?
-            .and_then(|project| project.local_binding)
-            .and_then(|binding| binding.root)
-            .is_some()
-        {
+        let old_root = previous
+            .local_binding
+            .as_ref()
+            .and_then(|binding| binding.root.clone());
+        if old_root.is_some() {
             self.unregister_project_vault(&project_id).await;
         }
+        // A name that still matches the old folder follows the new one; a name the user chose stays.
+        let folder_name = |root: &Path| root.file_name().and_then(|name| name.to_str()).map(str::to_owned);
+        let renamed = path
+            .as_deref()
+            .map(Path::new)
+            .and_then(folder_name)
+            .filter(|name| !name.trim().is_empty() && *name != previous.name)
+            .filter(|_| old_root.as_deref().and_then(folder_name).as_deref() == Some(previous.name.as_str()));
         let transaction = connection.transaction().await?;
+        if let Some(name) = &renamed {
+            transaction
+                .execute(super::RENAME_PROJECT_SQL, (name.as_str(), project_id.as_str()))
+                .await?;
+        }
         transaction
             .execute(UPSERT_LOCAL_BINDING_SQL, (project_id.as_str(), path.as_deref()))
             .await?;
@@ -153,6 +165,15 @@ impl Actor {
                 project_id: project_id.clone(),
             })
             .await;
+        if let Some(name) = renamed {
+            let _ = self
+                .broadcasts
+                .send(ProjectBroadcast::ProjectRenamed {
+                    project_id: project_id.clone(),
+                    name,
+                })
+                .await;
+        }
         self.drive_sonya_binding_change(project_id);
         Ok(ProjectResponse::ProjectBindingChanged { project })
     }

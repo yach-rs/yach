@@ -212,6 +212,7 @@ pub use messages::{
     dispatch_set_project_ticket_order,
 };
 pub use messages::{ListSharingReceiptsInput, dispatch_list_sharing_receipts};
+pub use messages::{RenameProjectInput, dispatch_rename_project};
 pub use messages::{ReadProjectChecksInput, dispatch_read_project_checks};
 pub use messages::{ReadProjectDirtyCountInput, dispatch_read_project_dirty_count};
 pub(crate) use messages::{ReadProjectGitHistoryInput, dispatch_read_project_git_history};

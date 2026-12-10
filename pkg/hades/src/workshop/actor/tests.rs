@@ -1123,6 +1123,7 @@ mod permission_evidence {
                 agent_id: "agent".into(),
                 agent_name: "Agent".into(),
             }],
+            project_id: None,
         }
     }
 
@@ -2957,6 +2958,7 @@ mod finished_work {
                 flow_id: FlowId(Uuid::from_u128(1)),
                 name: "task".into(),
                 schedule: "* * * * *".into(),
+                event_selector: None,
                 next_fire_at: None,
                 is_active: false,
                 last_result: None,

@@ -171,6 +171,7 @@ impl DiscussBridge {
         id: DiscussSessionId,
         provider: &str,
         leader_id: &str,
+        project_id: Option<String>,
     ) -> Result<(), BridgeError> {
         let root = match self.ticket_session_root(id).await? {
             Some(root) => root,
@@ -198,6 +199,7 @@ impl DiscussBridge {
                 member_overrides: Default::default(),
                 theme_color: None,
                 root: Some(root),
+                project_id,
             },
         )
         .await?;

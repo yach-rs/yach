@@ -155,9 +155,13 @@ impl Store {
                 self.mark_projects_stale();
             }
             YachBroadcast::Project(ProjectBroadcast::GlobalCanvasChanged) => self.mark_projects_stale(),
-            YachBroadcast::Ticket(
-                TicketBroadcast::TicketCreated { ticket_id, .. } | TicketBroadcast::TicketChanged { ticket_id },
-            ) => self.read_ticket(ticket_id, true),
+            YachBroadcast::Ticket(TicketBroadcast::TicketCreated { ticket_id, .. }) => {
+                self.read_ticket(ticket_id, true)
+            }
+            YachBroadcast::Ticket(TicketBroadcast::TicketChanged { ticket_id }) => {
+                tracing::debug!(ticket_id = %ticket_id.0, "Hermes received TicketChanged");
+                self.read_ticket(ticket_id, true);
+            }
             YachBroadcast::Project(ProjectBroadcast::TicketOrderChanged { project_id }) => {
                 self.read(project_id, orders, read_orders);
             }

@@ -100,6 +100,50 @@ pub(super) async fn read_orders(reads: Reads, project_id: String) -> Result<Tick
         .map_err(|_| ())
 }
 
+/// Collects `path: held -> fresh` for every leaf where two JSON values differ.
+fn differences(path: String, held: &serde_json::Value, fresh: &serde_json::Value, changes: &mut Vec<String>) {
+    use serde_json::Value;
+    let child = |key: &str| {
+        let mut child = path.clone();
+        if !child.is_empty() {
+            child.push('.');
+        }
+        child.push_str(key);
+        child
+    };
+    match (held, fresh) {
+        (Value::Object(held), Value::Object(fresh)) => {
+            for (key, value) in held {
+                differences(child(key), value, fresh.get(key).unwrap_or(&Value::Null), changes);
+            }
+            for (key, value) in fresh {
+                if !held.contains_key(key) {
+                    differences(child(key), &Value::Null, value, changes);
+                }
+            }
+        }
+        (Value::Array(held), Value::Array(fresh)) => {
+            for index in 0..held.len().max(fresh.len()) {
+                differences(
+                    child(&index.to_string()),
+                    held.get(index).unwrap_or(&Value::Null),
+                    fresh.get(index).unwrap_or(&Value::Null),
+                    changes,
+                );
+            }
+        }
+        _ if held != fresh => {
+            let mut line = path;
+            line.push_str(": ");
+            line.push_str(&held.to_string());
+            line.push_str(" -> ");
+            line.push_str(&fresh.to_string());
+            changes.push(line);
+        }
+        _ => {}
+    }
+}
+
 /// Reads one ticket's detail from wherever the store reads.
 async fn read_ticket_detail(reads: &Reads, ticket_id: &TicketId) -> Result<TicketDetail, TicketError> {
     let input = GetTicketDetailInput {
@@ -386,6 +430,27 @@ impl Store {
         Ok(detail)
     }
 
+    /// Reads one ticket again because the user asked, and logs every field where the held copy differed.
+    pub async fn reread_ticket(&self, ticket_id: &TicketId) -> Result<(), TicketError> {
+        let held = self
+            .ticket(ticket_id)
+            .and_then(|ticket| serde_json::to_value(&ticket.view).ok());
+        let detail = self.fresh_ticket_detail(ticket_id).await?;
+        let mut changes = Vec::new();
+        match (&held, serde_json::to_value(&detail.view)) {
+            (Some(held), Ok(fresh)) => differences(String::new(), held, &fresh, &mut changes),
+            (None, _) => changes.push(String::from("the store held no copy")),
+            (_, Err(_)) => {}
+        }
+        tracing::debug!(
+            ticket_id = %ticket_id.0,
+            stale = !changes.is_empty(),
+            ?changes,
+            "User refreshed a ticket; fields where the held copy differed from the fresh read"
+        );
+        Ok(())
+    }
+
     /// Re-reads one ticket; a ticket mid-read is re-read once after it finishes.
     pub fn refresh_ticket(&self, ticket_id: TicketId) {
         self.read_ticket(ticket_id, false);
@@ -406,6 +471,9 @@ impl Store {
         self.inner.runtime.spawn(async move {
             loop {
                 let result = read_ticket_detail(&store.inner.reads, &ticket_id).await;
+                if let Ok(detail) = &result {
+                    tracing::debug!(ticket_id = %ticket_id.0, stage = detail.view.ticket.current_stage, "Hermes read ticket state");
+                }
                 let (again, project_id) = store.store_ticket(&ticket_id, result, changed);
                 store.refresh_recipients();
                 // A further read is only ever asked for by a change.

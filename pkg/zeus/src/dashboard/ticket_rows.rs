@@ -235,6 +235,11 @@ impl Dashboard {
             RowAction::OpenTicket => cx.emit(DashboardEvent::OpenTicketPage(id)),
             RowAction::OpenChat(session) => cx.emit(DashboardEvent::OpenSession(*session)),
             RowAction::Reopen => cx.emit(DashboardEvent::ReopenTicket(id)),
+            RowAction::Refresh => {
+                if let Some(domains) = &self.domains {
+                    crate::ticket::commands::refresh_ticket(domains, id);
+                }
+            }
             RowAction::Archive => cx.emit(DashboardEvent::ArchiveTicket(id)),
             RowAction::Cancel => cx.emit(DashboardEvent::CancelTicket(id)),
         }

@@ -72,6 +72,7 @@ async fn resolve_on(
     team: Option<&str>,
     agent: Option<&str>,
     project: Option<&str>,
+    project_only: bool,
 ) -> Result<PermissionMemberResolution, PermissionError> {
     let definitions = permission_store::list_definitions(connection).await?;
     let report_entries = match team {
@@ -113,13 +114,17 @@ async fn resolve_on(
     )
     .await?;
     let assignments = permission_store::list_agent_projects(connection, agent_id, harness).await?;
-    let mut project_ids: Vec<String> = assignments
-        .iter()
-        .filter_map(|assignment| match &assignment.target {
-            PermissionTarget::AgentProject { project_id, .. } => Some(project_id.clone()),
-            _ => None,
-        })
-        .collect();
+    let mut project_ids: Vec<String> = if project_only {
+        Vec::new()
+    } else {
+        assignments
+            .iter()
+            .filter_map(|assignment| match &assignment.target {
+                PermissionTarget::AgentProject { project_id, .. } => Some(project_id.clone()),
+                _ => None,
+            })
+            .collect()
+    };
     if let Some(project_id) = project {
         project_ids.push(project_id.to_owned());
     }
@@ -148,10 +153,19 @@ pub(super) async fn resolve_member_permissions(
     harness: &str,
     team: &str,
     agent: &str,
+    project: Option<&str>,
 ) -> Result<PermissionMemberResolution, WorkshopError> {
     let database = open_local_db(data_dir).await?;
     let connection = connect_database(&database).await?;
-    Ok(resolve_on(&connection, harness, Some(team), Some(agent), None).await?)
+    Ok(resolve_on(
+        &connection,
+        harness,
+        Some(team),
+        Some(agent),
+        project,
+        project.is_some(),
+    )
+    .await?)
 }
 
 impl Actor {
@@ -210,6 +224,7 @@ impl Actor {
                     team_id.as_deref(),
                     agent_id.as_deref(),
                     project_id.as_deref(),
+                    false,
                 )
                 .await?;
                 let mut result = resolved.report_entries.clone();

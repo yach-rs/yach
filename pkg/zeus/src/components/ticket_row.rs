@@ -59,6 +59,8 @@ pub(crate) enum RowAction {
     RequestByMessage,
     /// Opens the flyover, which a row click also does: the lowest rank, a button only when nothing else applies.
     Inspect,
+    /// Reads the ticket again from the backend; menu only, on every ticket.
+    Refresh,
     /// Menu only.
     Archive,
     /// Menu only.
@@ -78,6 +80,7 @@ impl RowAction {
             Self::OpenTicket => labels::OPEN_TICKET,
             Self::OpenChat(_) => labels::OPEN_CHAT,
             Self::Reopen => ticket_labels::REOPEN,
+            Self::Refresh => ticket_labels::REFRESH,
             Self::RetrySetup => crate::labels::tickets_ui::RETRY_SETUP,
             Self::MoveTo => crate::labels::tickets_commands::MOVE_TO,
             Self::VoteNo => crate::labels::tickets_ui::VOTE_NO,
@@ -96,14 +99,20 @@ impl RowAction {
     fn menu_only(&self) -> bool {
         matches!(
             self,
-            Self::MoveTo | Self::VoteNo | Self::Override | Self::RequestByMessage | Self::Archive | Self::Cancel
+            Self::MoveTo
+                | Self::VoteNo
+                | Self::Override
+                | Self::RequestByMessage
+                | Self::Refresh
+                | Self::Archive
+                | Self::Cancel
         )
     }
 }
 
 /// Every action that applies to `view`, ranked: the first two are the row's buttons, the rest go in ⋯.
 pub(crate) fn ranked_actions(view: &TicketReadView) -> Vec<RowAction> {
-    ticket_actions(view)
+    let mut actions: Vec<RowAction> = ticket_actions(view)
         .into_iter()
         .map(|action| match action {
             TicketAction::ApproveSetup => RowAction::ApproveSetup,
@@ -117,7 +126,13 @@ pub(crate) fn ranked_actions(view: &TicketReadView) -> Vec<RowAction> {
             TicketAction::Archive => RowAction::Archive,
             TicketAction::Cancel => RowAction::Cancel,
         })
-        .collect()
+        .collect();
+    let at = actions
+        .iter()
+        .position(|action| matches!(action, RowAction::Archive | RowAction::Cancel))
+        .unwrap_or(actions.len());
+    actions.insert(at, RowAction::Refresh);
+    actions
 }
 
 /// What a page hands the shared row beyond the ticket itself.
@@ -177,6 +192,7 @@ pub(crate) fn ticket_row(view: &TicketReadView, parts: RowParts, on_action: RowH
             actions,
             parts.continue_in,
             on_action,
+            false,
         ))
 }
 
@@ -187,6 +203,7 @@ pub(crate) fn action_buttons(
     mut actions: Vec<RowAction>,
     continue_in: Option<Entity<ContinueIn>>,
     on_action: RowHandler,
+    approving: bool,
 ) -> Div {
     let child_id = |name: &'static str| ElementId::NamedChild(Arc::new(id.clone()), name.into());
     // Menu-only actions (the quieter gate decisions, Move to and the destructive ones) never take a slot.
@@ -197,6 +214,12 @@ pub(crate) fn action_buttons(
     let slot = |index: usize| {
         let mut slot = div().w(px(SLOT_WIDTH)).flex_shrink_0().flex();
         if let Some(action) = actions.get(index).cloned() {
+            if approving && action == RowAction::Approve {
+                return slot
+                    .items_center()
+                    .justify_center()
+                    .child(gpui_kit::component::spinner::Spinner::new());
+            }
             let handler = on_action.clone();
             let label = action.label();
             // Both buttons fill their slot, so every row's buttons are one width.

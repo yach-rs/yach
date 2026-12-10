@@ -1705,9 +1705,9 @@ dependencies = [
 
 [[package]]
 name = "aves"
-version = "0.40.0"
+version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7bd5fdb8bc5877bd7be268a7d3e365a04eba37f059de85e49d3a23b86c7c3c3"
+checksum = "b5b96881c6fde48a69ca4473cbb96798ce846d4bc4e10eeab28ca44be656564b"
 dependencies = [
  "android-native-keyring-store",
  "apple-native-keyring-store",
@@ -1768,9 +1768,9 @@ dependencies = [
 
 [[package]]
 name = "aves-corv"
-version = "0.40.0"
+version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3fea0d346b8c550c9b573ab21a984dfccdd0596a82bf0f792b5f068d6a5a6ec5"
+checksum = "31de75f3d74831d16dfb139d489105bb03993280cda9bb180564f83f4c92805a"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -1786,7 +1786,9 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "specta",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -1800,9 +1802,9 @@ dependencies = [
 
 [[package]]
 name = "aves-kea"
-version = "0.40.0"
+version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "965034b48958fa543ace4ad851512b6e28f672ae5b1093fc4774cf847e63205e"
+checksum = "1c02b80b60b480c7c9c903bfeeba8f7d4f876ad49769e4db3603b45450b31577"
 dependencies = [
  "aves",
  "chrono",
@@ -1824,9 +1826,9 @@ dependencies = [
 
 [[package]]
 name = "aves-tyto"
-version = "0.40.0"
+version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "703a7feea40e984777fd9f3d114c761a1f91c35cb4411bef6295565848bf90c5"
+checksum = "09baa3d8a02c760f8afeaad1762d9ae193d5b1aa34ce533736f3701d00484e68"
 dependencies = [
  "async-imap",
  "async-trait",
@@ -1857,8 +1859,8 @@ dependencies = [
 
 [[package]]
 name = "aves-utils"
-version = "0.40.0"
-source = "git+https://github.com/aves-rs/aves?tag=v0.40.0#bf8c059ffbb648b4b22cac7f144c65588be7fe23"
+version = "0.42.0"
+source = "git+https://github.com/aves-rs/aves?tag=v0.42.0#f9365b8a98acaafa7808baa8584ce63ab9495527"
 dependencies = [
  "aes 0.9.4",
  "async-trait",
@@ -1880,9 +1882,9 @@ dependencies = [
 
 [[package]]
 name = "aves_macros"
-version = "0.40.0"
+version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f515850b4db4b022cfdcccf6078048bbf18e4d998b986b89adf92e9ee9f3b378"
+checksum = "865a2df456d844cc136215a02eff0ddeb93c6071b40a587cd331d9b8a4ab302f"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8101,7 +8103,7 @@ dependencies = [
 
 [[package]]
 name = "hades"
-version = "0.3.14"
+version = "0.4.0"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -8377,7 +8379,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hermes"
-version = "0.3.14"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "aves",
@@ -15040,7 +15042,7 @@ dependencies = [
 
 [[package]]
 name = "poseidon"
-version = "0.3.14"
+version = "0.4.0"
 dependencies = [
  "agent-client-protocol",
  "android-native-keyring-store",
@@ -20818,7 +20820,7 @@ checksum = "e497bb1f828cc9fb236722c2eaa100dcf201563f38f4da6252357a59037adf31"
 
 [[package]]
 name = "uranus"
-version = "0.3.14"
+version = "0.4.0"
 dependencies = [
  "agent-client-protocol",
  "aves",
@@ -23746,7 +23748,7 @@ dependencies = [
 
 [[package]]
 name = "zeus"
-version = "0.3.14"
+version = "0.4.0"
 dependencies = [
  "agent-client-protocol",
  "ansi-to-tui",

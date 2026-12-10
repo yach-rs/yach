@@ -36,7 +36,6 @@ use crate::ticket::{commands as ticket_commands, review, strip};
 enum BranchPurpose {
     Takeoff,
     Rerun,
-    Approval,
 }
 
 /// The command context every ticket action runs in.
@@ -86,8 +85,7 @@ impl TicketPage {
                                 .label(labels::MB_DEFAULT)
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
-                                    let _ = weak
-                                        .update(cx, |page, cx| page.branch_chosen(stage, purpose, None, window, cx));
+                                    let _ = weak.update(cx, |page, cx| page.branch_chosen(stage, purpose, None, cx));
                                 }),
                         );
                     }
@@ -101,7 +99,7 @@ impl TicketPage {
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
                                     let _ = weak.update(cx, |page, cx| {
-                                        page.branch_chosen(stage, purpose, Some(branch.clone()), window, cx)
+                                        page.branch_chosen(stage, purpose, Some(branch.clone()), cx)
                                     });
                                 }),
                         );
@@ -113,18 +111,7 @@ impl TicketPage {
         .detach();
     }
 
-    fn branch_chosen(
-        &mut self,
-        stage: u32,
-        purpose: BranchPurpose,
-        branch: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if matches!(purpose, BranchPurpose::Approval) {
-            self.approval_dialog(stage, branch, window, cx);
-            return;
-        }
+    fn branch_chosen(&mut self, stage: u32, purpose: BranchPurpose, branch: Option<String>, cx: &mut Context<Self>) {
         let task = match purpose {
             BranchPurpose::Takeoff => {
                 let Some(branch) = branch else { return };
@@ -133,7 +120,6 @@ impl TicketPage {
             BranchPurpose::Rerun => {
                 ticket_commands::rerun_merge_back(self.domains.clone(), self.ticket_id.clone(), stage, branch)
             }
-            BranchPurpose::Approval => return,
         };
         cx.spawn(async move |weak, cx| {
             let result = task.await;
@@ -150,48 +136,57 @@ impl TicketPage {
         .detach();
     }
 
-    fn approval_dialog(
-        &mut self,
-        stage: u32,
-        destination: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn approve(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.approving || window.has_active_dialog(cx) {
+            return;
+        }
         let Some(detail) = self.detail.clone() else { return };
-        let weak = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let weak = weak.clone();
-            let detail = detail.clone();
-            let destination = destination.clone();
-            dialog.title(labels::MB_APPROVE).child(
-                div().flex().flex_col().gap_3().child(
-                    Button::new("merge-back-approve")
-                        .outline()
-                        .label(labels::MB_APPROVE)
-                        .on_click(move |_, window, cx| {
-                            window.close_dialog(cx);
-                            let _ = weak.update(cx, |page, cx| {
-                                let task = ticket_commands::approve_current_stage(
-                                    page.domains.clone(),
-                                    &detail.view,
-                                    destination.clone(),
-                                    None,
-                                );
-                                cx.spawn(async move |weak, cx| {
-                                    let result = task.await;
-                                    let _ = weak.update(cx, |page, cx| {
-                                        page.setup_retry_error = (!matches!(result, Ok(Ok(()))))
-                                            .then(|| (stage, labels::MB_ACTION_FAILED.to_owned()));
-                                        page.refresh(cx);
-                                        cx.notify();
-                                    });
-                                })
-                                .detach();
-                            });
-                        }),
-                ),
-            )
-        });
+        if !ticket_commands::approval_needs_destination(&detail.view, detail.view.ticket.current_stage) {
+            self.submit_approval(&detail, None, cx);
+            return;
+        }
+        self.approving = true;
+        cx.notify();
+        let task = ticket_commands::local_branches(self.domains.clone(), detail.view.ticket.project_id.clone());
+        cx.spawn_in(window, async move |weak, cx| {
+            let branches = task.await.unwrap_or(Err(()));
+            let _ = weak.update_in(cx, |page, window, cx| {
+                page.approving = false;
+                cx.notify();
+                let weak = cx.weak_entity();
+                ticket_commands::choose_approval_destination(
+                    branches,
+                    move |destination, _, cx| {
+                        let _ = weak.update(cx, |page, cx| page.submit_approval(&detail, destination, cx));
+                    },
+                    window,
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+
+    fn submit_approval(&mut self, detail: &TicketDetail, destination: Option<String>, cx: &mut Context<Self>) {
+        if self.approving {
+            return;
+        }
+        let stage = detail.view.ticket.current_stage;
+        self.approving = true;
+        self.setup_retry_error = None;
+        cx.notify();
+        let task = ticket_commands::approve_current_stage(self.domains.clone(), &detail.view, destination, None);
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |page, cx| {
+                page.approving = false;
+                page.setup_retry_error =
+                    (!matches!(result, Ok(Ok(())))).then(|| (stage, labels::MB_ACTION_FAILED.to_owned()));
+                page.refresh(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
     fn resolve_return(&mut self, stage: u32, attempt: uuid::Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if window.has_active_dialog(cx) {
@@ -560,6 +555,7 @@ impl TicketPage {
             actions,
             continue_in,
             Rc::new(handler),
+            self.approving,
         )
         .children(
             self.setup_retry
@@ -608,10 +604,7 @@ impl TicketPage {
                 ticket.project_id.clone(),
                 Some(ticket.id.clone()),
             ),
-            RowAction::Approve if self.on_page() => {
-                self.choose_branch(ticket.current_stage, BranchPurpose::Approval, window, cx)
-            }
-            RowAction::Approve => cx.emit(command(ticket_commands::APPROVE_ID)),
+            RowAction::Approve => self.approve(window, cx),
             RowAction::GiveDirection => self.focus_review(cx),
             RowAction::Start => self.start(window, cx),
             RowAction::OpenTicket => cx.emit(TicketPageEvent::Chat(ChatPageEvent::OpenTicket(Box::new(
@@ -619,6 +612,7 @@ impl TicketPage {
             )))),
             RowAction::OpenChat(session) => cx.emit(TicketPageEvent::OpenSession(*session)),
             RowAction::Reopen => cx.emit(command(ticket_commands::REOPEN_ID)),
+            RowAction::Refresh => ticket_commands::refresh_ticket(&self.domains, ticket.id.clone()),
             RowAction::Archive => cx.emit(command(ticket_commands::ARCHIVE_ID)),
             RowAction::Cancel => cx.emit(command(ticket_commands::CANCEL_ID)),
             RowAction::RetrySetup => self.retry_setup(ticket.current_stage, window, cx),

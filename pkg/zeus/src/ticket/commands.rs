@@ -1,13 +1,14 @@
 //! Registered user decisions on the authoritative current ticket stage.
 
 use aves::flow::FlowExecutionId;
-use gpui::{Context, Div, Window};
+use gpui::{App, Context, Div, ParentElement as _, Styled as _, Window, div};
 use gpui_kit::component::{WindowExt, button::ButtonVariant};
 use linkme::distributed_slice;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::application::shell::{YachUserInterface, services::DomainServices};
+use crate::components::Button;
 use crate::labels::project_view::ticket_share as share_labels;
 use crate::labels::ticket as archive_labels;
 use crate::labels::tickets_commands as labels;
@@ -19,9 +20,9 @@ use hades::ticket::{
     ApprovalBehavior, ApproveStageInput, ArchiveTicketInput, CancelTicketInput, CloseReason, CurrentGateTargetInput,
     EntryStatus, LaunchCurrentStageInput, ProjectId, RequestMessagingApprovalInput, RerunMergeBackInput,
     ResolveMergeBackSessionInput, RetryReviewInput, ReviewPurpose, ReviewStatus, SequenceDefinition,
-    SetTakeoffOverrideInput, ShareArchivedTicketInput, TicketDetail, TicketError, TicketId, TicketReadView,
-    TicketState, dispatch_current_gate_target, dispatch_launch_current_stage, dispatch_request_messaging_approval,
-    dispatch_retry_review,
+    SetTakeoffOverrideInput, ShareArchivedTicketInput, StageWorkspace, TicketDetail, TicketError, TicketId,
+    TicketReadView, TicketState, dispatch_current_gate_target, dispatch_launch_current_stage,
+    dispatch_request_messaging_approval, dispatch_retry_review,
 };
 
 use hermes::{ReopenError, approvable, shared, stage_run};
@@ -41,6 +42,76 @@ pub(crate) const ARCHIVE_ID: &str = "yach.ticket.archive";
 pub(crate) const EXPORT_ARCHIVE_ID: &str = "yach.ticket.export-archive";
 pub(crate) const REOPEN_ID: &str = "yach.ticket.reopen";
 pub(crate) const CANCEL_ID: &str = "yach.ticket.cancel";
+
+/// Has the store read the ticket again from the backend; the store logs what its held copy had wrong.
+pub(crate) fn refresh_ticket(domains: &DomainServices, ticket_id: TicketId) {
+    let store = domains.store.clone();
+    domains.runtime.spawn(async move {
+        if let Err(error) = store.reread_ticket(&ticket_id).await {
+            tracing::warn!(ticket_id = %ticket_id.0, %error, "Ticket refresh failed");
+        }
+    });
+}
+
+/// The phase being approved determines whether a destination must be offered.
+pub(crate) fn approval_needs_destination(view: &TicketReadView, stage_number: u32) -> bool {
+    view.ticket.entries.iter().any(|entry| {
+        entry.stage_number == stage_number
+            && matches!(&entry.definition, SequenceDefinition::Stage { stage } if stage.workspace == StageWorkspace::Agent)
+    })
+}
+
+/// The same destination picker and confirmation for Ticket and Chat.
+pub(crate) fn choose_approval_destination(
+    branches: Result<Vec<String>, ()>,
+    submit: impl Fn(Option<String>, &mut Window, &mut App) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
+    window.open_dialog(cx, move |dialog, _, _| {
+        let mut list = div().flex().flex_col().gap_2();
+        if branches.is_err() {
+            list = list.child(archive_labels::MB_BRANCH_FAILED);
+        }
+        for (index, destination) in std::iter::once(None)
+            .chain(branches.iter().flatten().cloned().map(Some))
+            .enumerate()
+        {
+            let label = destination
+                .as_deref()
+                .unwrap_or(archive_labels::MB_DEFAULT)
+                .to_owned();
+            let submit = submit.clone();
+            list = list.child(
+                Button::new(("approval-branch", index))
+                    .outline()
+                    .label(label)
+                    .on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        let destination = destination.clone();
+                        let submit = submit.clone();
+                        window.open_dialog(cx, move |dialog, _, _| {
+                            let destination = destination.clone();
+                            let submit = submit.clone();
+                            dialog.title(archive_labels::MB_APPROVE).child(
+                                Button::new("merge-back-approve")
+                                    .outline()
+                                    .label(archive_labels::MB_APPROVE)
+                                    .on_click(move |_, window, cx| {
+                                        window.close_dialog(cx);
+                                        submit(destination.clone(), window, cx);
+                                    }),
+                            )
+                        });
+                    }),
+            );
+        }
+        dialog.title(archive_labels::MB_CHOOSE_BRANCH).child(list)
+    });
+}
 
 /// Approves the row's current stage after a fresh read confirms it is still the shown, approvable run: an
 /// approval never rests on a held ticket.

@@ -25,6 +25,7 @@ use super::types::{
     SharingInvitationResponse,
 };
 use super::workbooks::{WorkbookFileRef, WorkbookFileRole, WorkbookLevel};
+use crate::utils::broadcast_selector::BroadcastSelector;
 
 use crate::enclave::certificates::{Anchor, RotationLink};
 use crate::project::workspace::WorkspaceCancelMode;
@@ -802,6 +803,8 @@ pub enum ProjectRequestPayload {
         project_id: String,
         name: String,
         schedule: String,
+        #[serde(default, rename = "eventSelector")]
+        event_selector: Option<BroadcastSelector>,
         definition: FlowDefinition,
     },
     #[privileged(reason = "Only an approved Workshop link may revise a project task")]
@@ -812,6 +815,8 @@ pub enum ProjectRequestPayload {
         expected_revision: i64,
         definition: FlowDefinition,
         schedule: String,
+        #[serde(default, rename = "eventSelector")]
+        event_selector: Option<BroadcastSelector>,
     },
     #[privileged(reason = "Only an approved Workshop link may restore a project task")]
     #[serde(skip)]
@@ -820,6 +825,8 @@ pub enum ProjectRequestPayload {
         task_flow_id: FlowId,
         revision: i64,
         schedule: String,
+        #[serde(default, rename = "eventSelector")]
+        event_selector: Option<BroadcastSelector>,
     },
     #[operation(name = "adoptProjectRoutine", kind = "mutation", response = TaskAdoptedOutput, response_variant = "TaskAdopted")]
     AdoptProjectTask {
@@ -828,6 +835,8 @@ pub enum ProjectRequestPayload {
         task_id: FlowId,
         definition: FlowDefinition,
         schedule: String,
+        #[serde(default, rename = "eventSelector")]
+        event_selector: Option<BroadcastSelector>,
         next_fire_at: Option<FlowTimestamp>,
         last_fired_at: Option<FlowTimestamp>,
         fence_generation: u64,

@@ -34,11 +34,11 @@ One row per packaging mechanism, not per repository or distro release. A build c
 | WinGet | Windows | ✓ | Submit to `winget-pkgs` |
 | Chocolatey | Windows | ✓ | Submit to Chocolatey Community Repository |
 | Android APK | Android (arm64) | ✓ | ✓ |
-| Google Play | Android (arm64) | ✓ | ✓ (Play Console rollout in progress) |
+| Google Play | Android (arm64) | ✓ | ✓ |
 | Nix | Linux, macOS | ✓ | Submit to `llm-agents.nix` and Nixpkgs |
 
 Release CI runs in three stages: `build-*` jobs (environment `builder`) produce raw binaries; one `package-*` job per format (environment `packager`) uploads its package and `.sha256` to the release; `distribute-*` jobs (environment `distributor`) publish `SHA256SUMS`, deploy the signed APT and yum/DNF feeds with Wrangler, and upload the Play bundle. Each feed serves only its signed indexes, redirects and the public key; packages stay on GitHub Releases.
 
 ## Google Play handoff
 
-`me.yach.mobile` is on Play with Play App Signing, and v0.3.10 (code 2) was uploaded manually. Release CI's `package-aab` job signs the bundle with the upload key (`make sign_aab`) and attaches it to the release; `distribute-play` uploads it as draft releases to Internal and Closed testing (Play only accepts drafts until the app's first release passes review). Keep the debug APK for sideloading. Before production, prepare the listing, privacy policy, Data safety answers, and instructions for reviewers to pair with a desktop host. If the account is subject to [Google's personal-account testing requirement](https://support.google.com/googleplay/android-developer/answer/14151465), run the closed test with 12 testers opted in continuously for 14 days.
+`me.yach.mobile` is on Play with Play App Signing, and v0.3.10 (code 2) was uploaded manually. Release CI's `package-aab` job signs the bundle with the upload key (`make sign_aab`) and attaches it to the release; `distribute-play` publishes it to Internal and Closed testing. Keep the debug APK for sideloading. Before production, prepare the listing, privacy policy, Data safety answers, and instructions for reviewers to pair with a desktop host. If the account is subject to [Google's personal-account testing requirement](https://support.google.com/googleplay/android-developer/answer/14151465), run the closed test with 12 testers opted in continuously for 14 days.

@@ -721,4 +721,4 @@ jobs:
           releaseFiles: dist/yach-${{ env.YACH_PACKAGE_VERSION }}-android-arm64.aab
           releaseName: ${{ env.RELEASE_TAG }}
           tracks: internal,alpha # TODO: add ,beta,production
-          status: draft # TODO: Switch to completed once the first review passe
+          status: completed

@@ -3,12 +3,11 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, Window, div, px,
-    AnyElement,
+    AnyElement, Context, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, Window, div, px,
 };
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::scroll::{Scrollbar};
+use gpui_kit::component::scroll::Scrollbar;
 use hades::ticket::{
     BuildFailure, BuildRun, BuildRunState, CancelBuildRunInput, ListBuildRunsInput, ReadBuildRunInput,
     RunBuildAsUserInput, TicketId,
@@ -470,14 +469,13 @@ impl BuildsRail {
         } else {
             rail_code_box(div().text_size(px(12.0)).child(ansi_log_text(bytes, cx)), cx).into_any_element()
         };
-        view
-            .when(self.logs.unavailable, |view| {
-                view.child(rail_empty(labels::BUILD_LOGS_UNAVAILABLE, cx))
-            })
-            .when(self.logs.watch_failed, |view| {
-                view.child(rail_empty(labels::BUILD_LOG_WATCH_FAILED, cx))
-            })
-            .child(log)
+        view.when(self.logs.unavailable, |view| {
+            view.child(rail_empty(labels::BUILD_LOGS_UNAVAILABLE, cx))
+        })
+        .when(self.logs.watch_failed, |view| {
+            view.child(rail_empty(labels::BUILD_LOG_WATCH_FAILED, cx))
+        })
+        .child(log)
     }
 }
 
@@ -548,10 +546,17 @@ impl Render for BuildsRail {
             .flex_1()
             .min_h_0()
             .gap_3()
-            .children(self.detail_controls(cx).map(|controls| {
-                div().flex_shrink_0().pr(Scrollbar::width()).child(controls)
-            }))
-            .child(scroll_panel_follow(labels::BUILDS, body, Some(self.follow.clone()), window, cx))
+            .children(
+                self.detail_controls(cx)
+                    .map(|controls| div().flex_shrink_0().pr(Scrollbar::width()).child(controls)),
+            )
+            .child(scroll_panel_follow(
+                labels::BUILDS,
+                body,
+                Some(self.follow.clone()),
+                window,
+                cx,
+            ))
     }
 }
 

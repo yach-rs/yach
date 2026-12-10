@@ -10,12 +10,14 @@ use aves::flow::{
 };
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use aves::utils::database::connect_database;
-use serde_json::json;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::routine_handoff::HANDOFF_LOCK;
 use super::routines::ADOPT_LOCK;
 use super::types::ProjectError;
+use crate::utils::broadcast_catalog::is_declared_broadcast;
+use crate::utils::broadcast_selector::{BroadcastSelector, ROUTINE_EVENT_ADAPTER_KIND};
 use crate::utils::database::open_local_db;
 
 const LOAD: &str = include_str!("queries/routine_revision_load.sql");
@@ -70,6 +72,16 @@ fn cron(schedule: &str) -> Result<CronTriggerConfig, ProjectError> {
     serde_json::from_value(json!({ "cron": schedule })).map_err(ProjectError::InvalidTaskCron)
 }
 
+fn trigger_config(schedule: &str, selector: Option<&BroadcastSelector>) -> Result<(&'static str, Value), ProjectError> {
+    match selector {
+        Some(selector) if is_declared_broadcast(&selector.domain, &selector.variant) => {
+            Ok((ROUTINE_EVENT_ADAPTER_KIND, selector.to_config()))
+        }
+        Some(_) => Err(ProjectError::InvalidTaskTrigger),
+        None => Ok(("cron", cron(schedule)?.into())),
+    }
+}
+
 async fn task_trigger(
     connection: &turso::Connection,
     project_id: &str,
@@ -104,7 +116,7 @@ async fn load_trigger(
         .await
         .map_err(flow_error)?
         .into_iter()
-        .find(|trigger| trigger.trigger_id == trigger_id && trigger.adapter_kind == "cron")
+        .find(|trigger| trigger.trigger_id == trigger_id)
         .ok_or(ProjectError::TaskDataInvalid)
 }
 
@@ -114,7 +126,7 @@ async fn apply(
     trigger_id: Uuid,
     expected: i64,
     mut definition: FlowDefinition,
-    config: CronTriggerConfig,
+    config: (&str, Value),
 ) -> Result<i64, ProjectError> {
     let revision = expected
         .checked_add(1)
@@ -140,7 +152,12 @@ async fn apply(
     }
     flow.enable(flow_id).await.map_err(flow_error)?;
     trigger.revision = revision;
-    trigger.adapter_config = config.into();
+    trigger.adapter_kind = config.0.into();
+    trigger.adapter_config = config.1;
+    if trigger.adapter_kind != "cron" {
+        trigger.next_fire_at = None;
+        trigger.last_fired_at = None;
+    }
     trigger.enabled = true;
     flow.update_trigger(trigger).await.map_err(flow_error)?;
     Ok(revision)
@@ -151,7 +168,7 @@ async fn restore(
     flow_id: FlowId,
     trigger_id: Uuid,
     revision: i64,
-    config: CronTriggerConfig,
+    config: (&str, Value),
 ) -> Result<(), ProjectError> {
     let definition = flow.definition(flow_id).await.map_err(flow_error)?;
     if definition.revision != revision {
@@ -167,19 +184,30 @@ async fn restore(
     flow.enable(flow_id).await.map_err(flow_error)?;
     trigger.enabled = true;
     trigger.revision = revision;
-    trigger.adapter_config = config.into();
+    trigger.adapter_kind = config.0.into();
+    trigger.adapter_config = config.1;
+    if trigger.adapter_kind != "cron" {
+        trigger.next_fire_at = None;
+        trigger.last_fired_at = None;
+    }
     flow.update_trigger(trigger).await.map_err(flow_error)
+}
+
+/// Inputs for an owner-local revision cutover.
+pub(super) struct RevisionRequest<'a> {
+    pub(super) project_id: &'a str,
+    pub(super) flow_id: FlowId,
+    pub(super) expected: i64,
+    pub(super) definition: FlowDefinition,
+    pub(super) schedule: &'a str,
+    pub(super) event_selector: Option<&'a BroadcastSelector>,
 }
 
 /// Applies or resumes a revision while excluding task placement changes.
 pub(super) async fn apply_revision(
     config_dir: &Path,
     context: &BusRpcContext,
-    project_id: &str,
-    flow_id: FlowId,
-    expected: i64,
-    definition: FlowDefinition,
-    schedule: &str,
+    revision: RevisionRequest<'_>,
 ) -> Result<(i64, Uuid), ProjectError> {
     let owner = dispatch_read_machine_status(context, ReadMachineStatusInput {})
         .await
@@ -194,11 +222,7 @@ pub(super) async fn apply_revision(
         &BusRevisionFlow(context),
         OwnedRevision {
             owner: &owner,
-            project_id,
-            flow_id,
-            expected,
-            definition,
-            schedule,
+            revision,
         },
     )
     .await
@@ -206,11 +230,7 @@ pub(super) async fn apply_revision(
 
 struct OwnedRevision<'a> {
     owner: &'a str,
-    project_id: &'a str,
-    flow_id: FlowId,
-    expected: i64,
-    definition: FlowDefinition,
-    schedule: &'a str,
+    revision: RevisionRequest<'a>,
 }
 
 async fn apply_owned(
@@ -218,21 +238,27 @@ async fn apply_owned(
     flow: &dyn RevisionFlow,
     revision: OwnedRevision<'_>,
 ) -> Result<(i64, Uuid), ProjectError> {
-    let OwnedRevision {
-        owner,
+    let OwnedRevision { owner, revision } = revision;
+    let RevisionRequest {
         project_id,
         flow_id,
         expected,
         definition,
         schedule,
+        event_selector,
     } = revision;
-    let config = cron(schedule)?;
+    let config = trigger_config(schedule, event_selector)?;
+    let stored_selector = event_selector.map(|_| config.1.to_string());
+    let stored_schedule = if event_selector.is_some() { "" } else { schedule };
     let _handoff = HANDOFF_LOCK.lock().await;
     let _adopt = ADOPT_LOCK.lock().await;
     let trigger = task_trigger(connection, project_id, flow_id, owner).await?;
     let revision = apply(flow, flow_id, trigger, expected, definition, config).await?;
     connection
-        .execute(SET_SCHEDULE, (project_id, flow_id.to_string(), schedule))
+        .execute(
+            SET_SCHEDULE,
+            (project_id, flow_id.to_string(), stored_schedule, stored_selector),
+        )
         .await?;
     Ok((revision, trigger))
 }
@@ -245,8 +271,11 @@ pub(super) async fn restore_revision(
     flow_id: FlowId,
     revision: i64,
     schedule: &str,
+    event_selector: Option<&BroadcastSelector>,
 ) -> Result<(), ProjectError> {
-    let config = cron(schedule)?;
+    let config = trigger_config(schedule, event_selector)?;
+    let stored_selector = event_selector.map(|_| config.1.to_string());
+    let stored_schedule = if event_selector.is_some() { "" } else { schedule };
     let _handoff = HANDOFF_LOCK.lock().await;
     let _adopt = ADOPT_LOCK.lock().await;
     let owner = dispatch_read_machine_status(context, ReadMachineStatusInput {})
@@ -260,7 +289,10 @@ pub(super) async fn restore_revision(
     let trigger = task_trigger(&connection, project_id, flow_id, &owner).await?;
     restore(&BusRevisionFlow(context), flow_id, trigger, revision, config).await?;
     connection
-        .execute(SET_SCHEDULE, (project_id, flow_id.to_string(), schedule))
+        .execute(
+            SET_SCHEDULE,
+            (project_id, flow_id.to_string(), stored_schedule, stored_selector),
+        )
         .await?;
     Ok(())
 }
@@ -362,9 +394,16 @@ mod tests {
     async fn cutover_disables_then_updates_and_enables() {
         let (flow, id, trigger) = fake(1, false);
         assert_eq!(
-            apply(&flow, id, trigger, 1, definition(id, 1), cron("0 0 * * *").unwrap())
-                .await
-                .unwrap(),
+            apply(
+                &flow,
+                id,
+                trigger,
+                1,
+                definition(id, 1),
+                trigger_config("0 0 * * *", None).unwrap()
+            )
+            .await
+            .unwrap(),
             2
         );
         assert_eq!(
@@ -383,9 +422,16 @@ mod tests {
     #[tokio::test]
     async fn retry_resumes_without_updating_flow() {
         let (flow, id, trigger) = fake(2, false);
-        apply(&flow, id, trigger, 1, definition(id, 1), cron("0 0 * * *").unwrap())
-            .await
-            .unwrap();
+        apply(
+            &flow,
+            id,
+            trigger,
+            1,
+            definition(id, 1),
+            trigger_config("0 0 * * *", None).unwrap(),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             *flow.calls.lock().unwrap(),
             ["read flow", "read triggers", "enable flow", "enable trigger"]
@@ -396,7 +442,15 @@ mod tests {
     async fn stale_revision_is_rejected() {
         let (flow, id, trigger) = fake(3, false);
         assert!(matches!(
-            apply(&flow, id, trigger, 1, definition(id, 1), cron("0 0 * * *").unwrap()).await,
+            apply(
+                &flow,
+                id,
+                trigger,
+                1,
+                definition(id, 1),
+                trigger_config("0 0 * * *", None).unwrap()
+            )
+            .await,
             Err(ProjectError::StaleTaskRevision)
         ));
         assert_eq!(*flow.calls.lock().unwrap(), ["read flow", "read triggers"]);
@@ -406,7 +460,7 @@ mod tests {
     async fn restore_failure_is_returned() {
         let (flow, id, trigger) = fake(1, true);
         assert!(matches!(
-            restore(&flow, id, trigger, 1, cron("0 0 * * *").unwrap()).await,
+            restore(&flow, id, trigger, 1, trigger_config("0 0 * * *", None).unwrap()).await,
             Err(ProjectError::Flow(_))
         ));
     }
@@ -425,18 +479,21 @@ mod tests {
             )
             .await
             .unwrap();
-        connection.execute("INSERT INTO project_tasks (flow_id, project_id, name, schedule, trigger_id, owner_machine) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", (id.to_string(), "p", "task", "0 0 * * *", trigger.to_string(), "other")).await.unwrap();
+        connection.execute("INSERT INTO project_tasks (flow_id, project_id, name, schedule, trigger_id, owner_machine, event_selector) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)", (id.to_string(), "p", "task", "0 0 * * *", trigger.to_string(), "other")).await.unwrap();
         assert!(matches!(
             apply_owned(
                 &connection,
                 &flow,
                 OwnedRevision {
                     owner: "local",
-                    project_id: "p",
-                    flow_id: id,
-                    expected: 1,
-                    definition: definition(id, 1),
-                    schedule: "0 0 * * *"
+                    revision: RevisionRequest {
+                        project_id: "p",
+                        flow_id: id,
+                        expected: 1,
+                        definition: definition(id, 1),
+                        schedule: "0 0 * * *",
+                        event_selector: None,
+                    },
                 }
             )
             .await,
@@ -456,11 +513,14 @@ mod tests {
                 &flow,
                 OwnedRevision {
                     owner: "local",
-                    project_id: "p",
-                    flow_id: id,
-                    expected: 1,
-                    definition: definition(id, 1),
-                    schedule: "0 0 * * *"
+                    revision: RevisionRequest {
+                        project_id: "p",
+                        flow_id: id,
+                        expected: 1,
+                        definition: definition(id, 1),
+                        schedule: "0 0 * * *",
+                        event_selector: None,
+                    },
                 }
             )
             .await,
@@ -480,16 +540,100 @@ mod tests {
                 &flow,
                 OwnedRevision {
                     owner: "local",
-                    project_id: "p",
-                    flow_id: id,
-                    expected: 1,
-                    definition: definition(id, 1),
-                    schedule: "0 0 * * *"
+                    revision: RevisionRequest {
+                        project_id: "p",
+                        flow_id: id,
+                        expected: 1,
+                        definition: definition(id, 1),
+                        schedule: "0 0 * * *",
+                        event_selector: None,
+                    },
                 }
             )
             .await,
             Err(ProjectError::TaskDataInvalid)
         ));
         assert!(flow.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn event_revision_validates_and_persists_selector() {
+        let temp = TempDir::new().unwrap();
+        apply_all_migrations(temp.path()).await.unwrap();
+        let db = open_local_db(temp.path()).await.unwrap();
+        let connection = connect_database(&db).await.unwrap();
+        let (flow, id, trigger) = fake(1, false);
+        connection
+            .execute(
+                "INSERT INTO projects (id, name, created_at) VALUES (?1, ?2, ?3)",
+                ("p", "project", 1_i64),
+            )
+            .await
+            .unwrap();
+        connection.execute("INSERT INTO project_tasks (flow_id, project_id, name, schedule, trigger_id, owner_machine, event_selector) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)", (id.to_string(), "p", "task", "0 0 * * *", trigger.to_string(), "local")).await.unwrap();
+        let invalid = BroadcastSelector {
+            domain: "Ticket".into(),
+            variant: "Unknown".into(),
+        };
+        assert!(matches!(
+            apply_owned(
+                &connection,
+                &flow,
+                OwnedRevision {
+                    owner: "local",
+                    revision: RevisionRequest {
+                        project_id: "p",
+                        flow_id: id,
+                        expected: 1,
+                        definition: definition(id, 1),
+                        schedule: "ignored",
+                        event_selector: Some(&invalid),
+                    },
+                }
+            )
+            .await,
+            Err(ProjectError::InvalidTaskTrigger)
+        ));
+        assert!(flow.calls.lock().unwrap().is_empty());
+        let selector = BroadcastSelector {
+            domain: "Ticket".into(),
+            variant: "TicketChanged".into(),
+        };
+        apply_owned(
+            &connection,
+            &flow,
+            OwnedRevision {
+                owner: "local",
+                revision: RevisionRequest {
+                    project_id: "p",
+                    flow_id: id,
+                    expected: 1,
+                    definition: definition(id, 1),
+                    schedule: "ignored",
+                    event_selector: Some(&selector),
+                },
+            },
+        )
+        .await
+        .unwrap();
+        let updated = flow.trigger.lock().unwrap().clone();
+        assert_eq!(updated.adapter_kind, ROUTINE_EVENT_ADAPTER_KIND);
+        assert_eq!(
+            updated.adapter_config,
+            json!({"domain": "Ticket", "variant": "TicketChanged"})
+        );
+        assert!(updated.next_fire_at.is_none() && updated.last_fired_at.is_none());
+        let mut rows = connection
+            .query(
+                "SELECT schedule, event_selector FROM project_tasks WHERE flow_id = ?1",
+                (id.to_string(),),
+            )
+            .await
+            .unwrap();
+        let row = rows.next().await.unwrap().unwrap();
+        assert_eq!(row.get::<String>(0).unwrap(), "");
+        let persisted: Value = serde_json::from_str(&row.get::<String>(1).unwrap()).unwrap();
+        assert_eq!(persisted, json!({"domain": "Ticket", "variant": "TicketChanged"}));
+        assert!(load_trigger(&flow, id, trigger).await.is_ok());
     }
 }

@@ -1,9 +1,13 @@
 use aves::flow::{FlowDefinition, FlowId, ListFlowsInput, dispatch_list_flows};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Window, div, prelude::*, px, relative,
+    SharedString, Styled as _, Subscription, Window, div, prelude::*, px, relative,
 };
-use gpui_kit::component::{Disableable as _, Selectable as _, button::ButtonVariants as _};
+use gpui_kit::component::{
+    Disableable as _, Selectable as _,
+    button::ButtonVariants as _,
+    select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
+};
 
 use crate::application::shell::services::DomainServices;
 use crate::components::frame::cycled;
@@ -11,6 +15,7 @@ use crate::components::layout;
 use crate::components::{Input, InputEvent, InputState, WindowExt as _};
 use hades::project::{AttachProjectTaskInput, dispatch_attach_project_routine};
 use hades::ticket::TicketId;
+use hades::utils::{broadcast_catalog::broadcast_catalog, broadcast_selector::BroadcastSelector};
 use hermes::{FLOWS_KEY, Scope};
 use {crate::components::Button, crate::labels::project_view as labels};
 use {
@@ -23,12 +28,38 @@ const WORK_LOAD_MARGIN: f32 = 400.0;
 
 struct RoutineCreated;
 
+#[derive(Clone, PartialEq, Eq)]
+struct BroadcastChoice(String);
+
+impl SelectItem for BroadcastChoice {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        self.0.clone().into()
+    }
+    fn value(&self) -> &String {
+        &self.0
+    }
+}
+
+type BroadcastChoices = SearchableVec<BroadcastChoice>;
+
+struct BroadcastPicker {
+    state: Entity<SelectState<BroadcastChoices>>,
+    _events: Subscription,
+}
+
 struct NewRoutine {
     project_id: String,
     domains: DomainServices,
     flows: Option<Result<Vec<FlowDefinition>, ()>>,
     selected: Option<FlowId>,
     schedule: Entity<InputState>,
+    broadcast: bool,
+    domain: Option<String>,
+    variant: Option<String>,
+    domain_picker: BroadcastPicker,
+    variant_picker: BroadcastPicker,
     busy: bool,
     failed: bool,
 }
@@ -44,6 +75,44 @@ impl NewRoutine {
             }
         })
         .detach();
+        let mut domains_list: Vec<_> = broadcast_catalog()
+            .iter()
+            .map(|domain| domain.key)
+            .collect();
+        domains_list.sort_unstable();
+        let domain_state = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(
+                    domains_list
+                        .into_iter()
+                        .map(|key| BroadcastChoice(key.to_owned()))
+                        .collect::<Vec<_>>(),
+                ),
+                None,
+                window,
+                cx,
+            )
+            .searchable(true)
+        });
+        let domain_events = cx.subscribe_in(
+            &domain_state,
+            window,
+            |view, _, event: &SelectEvent<BroadcastChoices>, window, cx| {
+                if let SelectEvent::Confirm(Some(value)) = event {
+                    if view.domain.as_ref() != Some(value) {
+                        view.domain = Some(value.clone());
+                        view.variant = None;
+                        view.variant_picker = Self::variant_picker(value, window, cx);
+                    }
+                    cx.notify();
+                }
+            },
+        );
+        let domain_picker = BroadcastPicker {
+            state: domain_state,
+            _events: domain_events,
+        };
+        let variant_picker = Self::variant_picker("", window, cx);
         // The flow list is held by the store until a flow definition changes.
         let store = domains.store.clone();
         let flows_project = project_id.clone();
@@ -82,9 +151,45 @@ impl NewRoutine {
             flows: None,
             selected: None,
             schedule,
+            broadcast: false,
+            domain: None,
+            variant: None,
+            domain_picker,
+            variant_picker,
             busy: false,
             failed: false,
         }
+    }
+
+    fn variant_picker(domain: &str, window: &mut Window, cx: &mut Context<Self>) -> BroadcastPicker {
+        let mut variants: Vec<_> = broadcast_catalog()
+            .iter()
+            .find(|entry| entry.key == domain)
+            .into_iter()
+            .flat_map(|entry| entry.variants.iter().copied())
+            .collect();
+        variants.sort_unstable();
+        let state = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(
+                    variants
+                        .into_iter()
+                        .map(|key| BroadcastChoice(key.to_owned()))
+                        .collect::<Vec<_>>(),
+                ),
+                None,
+                window,
+                cx,
+            )
+            .searchable(true)
+        });
+        let events = cx.subscribe(&state, |view, _, event: &SelectEvent<BroadcastChoices>, cx| {
+            if let SelectEvent::Confirm(Some(value)) = event {
+                view.variant = Some(value.clone());
+                cx.notify();
+            }
+        });
+        BroadcastPicker { state, _events: events }
     }
 
     fn create(&mut self, cx: &mut Context<Self>) {
@@ -104,16 +209,31 @@ impl NewRoutine {
         else {
             return;
         };
-        let schedule = self.schedule.read(cx).value().trim().to_owned();
-        if schedule.is_empty() {
-            return;
-        }
+        let (schedule, event_selector) = if self.broadcast {
+            let (Some(domain), Some(variant)) = (&self.domain, &self.variant) else {
+                return;
+            };
+            (
+                String::new(),
+                Some(BroadcastSelector {
+                    domain: domain.clone(),
+                    variant: variant.clone(),
+                }),
+            )
+        } else {
+            let schedule = self.schedule.read(cx).value().trim().to_owned();
+            if schedule.is_empty() {
+                return;
+            }
+            (schedule, None)
+        };
         self.busy = true;
         self.failed = false;
         let input = AttachProjectTaskInput {
             project_id: self.project_id.clone(),
             name: definition.name.clone(),
             schedule,
+            event_selector,
             definition,
         };
         let requests = self.domains.requests.clone();
@@ -178,15 +298,64 @@ impl NewRoutine {
 
 impl Render for NewRoutine {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let disabled = self.busy || self.selected.is_none() || self.schedule.read(cx).value().trim().is_empty();
+        let trigger_incomplete = if self.broadcast {
+            self.domain.is_none() || self.variant.is_none()
+        } else {
+            self.schedule.read(cx).value().trim().is_empty()
+        };
+        let disabled = self.busy || self.selected.is_none() || trigger_incomplete;
         div()
             .flex()
             .flex_col()
             .gap_3()
             .child(labels::NEW_ROUTINE_FLOW)
             .child(self.flow_choices(cx))
-            .child(labels::NEW_ROUTINE_SCHEDULE)
-            .child(Input::new(&self.schedule).disabled(self.busy))
+            .child(labels::NEW_ROUTINE_TRIGGER)
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        Button::new("routine-schedule")
+                            .label(labels::NEW_ROUTINE_SCHEDULE_CHOICE)
+                            .outline()
+                            .selected(!self.broadcast)
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.broadcast = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("routine-broadcast")
+                            .label(labels::NEW_ROUTINE_BROADCAST)
+                            .outline()
+                            .selected(self.broadcast)
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.broadcast = true;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when(!self.broadcast, |form| {
+                form.child(labels::NEW_ROUTINE_SCHEDULE)
+                    .child(Input::new(&self.schedule).disabled(self.busy))
+            })
+            .when(self.broadcast, |form| {
+                form.child(labels::NEW_ROUTINE_DOMAIN)
+                    .child(
+                        Select::new(&self.domain_picker.state)
+                            .placeholder(labels::NEW_ROUTINE_DOMAIN)
+                            .disabled(self.busy),
+                    )
+                    .child(labels::NEW_ROUTINE_VARIANT)
+                    .child(
+                        Select::new(&self.variant_picker.state)
+                            .placeholder(labels::NEW_ROUTINE_VARIANT)
+                            .disabled(self.busy || self.domain.is_none()),
+                    )
+            })
             .when(self.failed, |form| form.child(labels::NEW_ROUTINE_FAILED))
             .child(
                 Button::new("routine-create")

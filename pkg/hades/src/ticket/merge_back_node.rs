@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Instant};
 use std::time::Duration;
+use std::time::Instant;
 
 use aves::bus::BusRpcContext;
 use aves::flow::{
@@ -250,7 +250,8 @@ pub(super) fn registration(
                     labels::MERGE_BACK_RECOVERY_SESSION
                 },
             );
-            let launch_config = session_tooling(&config.tooling);
+            let mut launch_config = session_tooling(&config.tooling).unwrap_or_default();
+            launch_config.project_id = Some(ticket.project_id.0.clone());
             let setup = match &config.subject {
                 Some(CapabilitySubject::Agent(agent_id)) => DiscussSessionSetup::Agent {
                     agent_id: agent_id.clone(),
@@ -270,7 +271,7 @@ pub(super) fn registration(
                 &sender,
                 NewSessionInput {
                     requires_mcp_isolation: true,
-                    launch_config,
+                    launch_config: Some(launch_config),
                     discuss_session_id: session_id,
                     agent_key: config.provider,
                     session_name: Some(session_name),
@@ -500,17 +501,19 @@ impl Actor {
                 {
                     return Err(TicketError::LaunchAmbiguous);
                 }
+                // The result is durable whether or not there is a recovery execution left to abort.
+                let _ = self
+                    .broadcasts
+                    .send(TicketBroadcast::TicketChanged {
+                        ticket_id: ticket_id.clone(),
+                    })
+                    .await;
                 record = queries::get_merge_back(&conn, &ticket_id, stage_number)
                     .await?
                     .ok_or(TicketError::NotFound)?;
             }
             tracing::debug!(ticket_id = %ticket_id.0, %attempt_id, elapsed_ms = started.elapsed().as_millis(), "Manual merge-back result recorded");
             if let Some(execution_id) = active {
-                // Publish the recorded manual result; terminal handling publishes after cleanup.
-                let _ = self
-                    .broadcasts
-                    .send(TicketBroadcast::TicketChanged { ticket_id })
-                    .await;
                 aves::flow::dispatch_abort(&self.bus_context, aves::flow::AbortInput { execution_id })
                     .await
                     .map_err(TicketStorageError::from)?;

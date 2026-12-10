@@ -14,7 +14,7 @@ use aves::config::{
 use aves::coordination::CoordinationDomain;
 use aves::flow::{
     FlowAppWorkspaceHook, FlowBootOptions, FlowDomain, FlowWorkspaceHookFactory, NodeRegistrationSupply,
-    flow_operation_descriptors_with_root_error,
+    TriggerRegistrationError, flow_operation_descriptors_with_root_error,
 };
 use aves::machine::messages::machine_operation_descriptors_with_root_error;
 use aves::machine::{MachineDomain, MachinePeerServices};
@@ -28,6 +28,7 @@ use corv::{
 use jj_lib::config::{ConfigLayer, ConfigSource, StackedConfig};
 use jj_lib::settings::UserSettings;
 use kea::{KnowledgeDomain, knowledge_operation_descriptors_with_root_error};
+use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, watch};
 use tyto::{
     MessagingDomain, MessagingRuntimeService, messaging_operation_descriptors_with_root_error,
@@ -38,6 +39,7 @@ use crate::documents::{DocumentsDomain, documents_operation_descriptors_with_roo
 use crate::enclave::{EnclaveDomain, EnclaveManagementService, LoadRootInput};
 use crate::gate::{GateDomain, GateSudoService, gate_operation_descriptors_with_root_error};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+use crate::labels::project as labels;
 use crate::project::ProjectError;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::project::workspace::WorkspaceError;
@@ -51,6 +53,7 @@ use crate::tasks::{TaskDomain, TaskSudoService, task_operation_descriptors_with_
 use crate::ticket::{ProjectId, TicketDomain, TicketSudoService, ticket_operation_descriptors_with_root_error};
 use crate::user::{LocalSonyaProjectId, UserDomain, UserSudoService, user_operation_descriptors_with_root_error};
 use crate::utils::agents as content_registry;
+use crate::utils::broadcast_selector::{BroadcastSelector, ROUTINE_EVENT_ADAPTER_KIND};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::utils::config::load_execution_workspace_settings;
 use crate::utils::database::maintain_database;
@@ -511,6 +514,17 @@ impl YachBackend {
             .map(|domain| domain.operations)
             .collect();
 
+        let mut trigger_registry = messaging_trigger_registry();
+        trigger_registry
+            .register_configuration::<Value, _>(ROUTINE_EVENT_ADAPTER_KIND, |config| {
+                BroadcastSelector::from_config(config).map(|_| ()).ok_or(
+                    TriggerRegistrationError::InvalidConfiguration {
+                        reason: labels::INVALID_BROADCAST_SELECTOR,
+                    },
+                )
+            })
+            .expect("broadcast trigger configuration registers once");
+
         let construction_inputs = ConstructionInputs::new()
             .with(aves::auth::AuthBroadcastProjection(YachBroadcast::Auth))
             .with(BootDirectories {
@@ -533,7 +547,7 @@ impl YachBackend {
             .with(flow_options)
             .with(node_registration_supply)
             .with(stage_node_kinds)
-            .with(messaging_trigger_registry())
+            .with(trigger_registry)
             .with(generated_guest_rpc_factory(operations))
             .with(DiscussBootOptions {
                 library: content_registry::library(),

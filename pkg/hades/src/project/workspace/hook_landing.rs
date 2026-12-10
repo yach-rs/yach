@@ -10,9 +10,12 @@ use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_stat
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
 use jj_lib::backend::CommitId;
+use jj_lib::gpg_signing::{GpgBackend, GpgsmBackend};
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::repo::Repo as _;
 use jj_lib::settings::UserSettings;
+use jj_lib::signing::SigningBackend;
+use jj_lib::ssh_signing::SshBackend;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
@@ -21,7 +24,7 @@ use super::hook_release::{cleanup_execution_workspace, validate_release_root, ve
 use super::jj::{JjLanding, load_workspace_for_landing};
 use super::landing_worker::LandingWork;
 use super::record::{CaptureAbsentReason, DESCRIPTOR_FORMAT_VERSION, ExecutionEffectKind, LandingCapture, hex_id};
-use super::setup::{SetupHook, run_setup};
+use super::setup::{SetupHook, run_setup, sign_commits};
 use super::task_capture::{read_close, read_head, write_close};
 use super::{
     AgentIdentity, DELETE_CHECKPOINT_SQL, JobRecord, JobRecordStore, LOAD_FINISHED_EVIDENCE_SQL, NodeCorrelation,
@@ -338,12 +341,13 @@ impl YachWorkspaceHook {
                     let message = self
                         .commit_message(flow_id, execution_id, commit_message, root.phase_branch.is_some())
                         .await;
+                    let sign = sign_commits(&root.project_root).await?;
                     let runtime = Handle::current();
                     let git_root = root.clone();
                     let identity = tokio::task::spawn_blocking(move || {
                         runtime.block_on(async {
                             if git_root.phase_branch.is_some() {
-                                return git_landing(&git_root, &settings, message.as_deref());
+                                return git_landing(&git_root, sign, message.as_deref());
                             }
                             match returned {
                                 Some((base, head)) => {
@@ -838,27 +842,13 @@ impl YachWorkspaceHook {
 }
 
 /// Capture eligible working-tree changes on top of the execution branch's current tip.
-fn git_landing(
-    root: &RootAssemblyRecord,
-    settings: &UserSettings,
-    message: Option<&str>,
-) -> Result<JjLanding, WorkspaceError> {
-    use gix::config::tree::Committer;
+/// The commit carries the user's own Git identity and, when `sign` is set, their Git-configured signature.
+fn git_landing(root: &RootAssemblyRecord, sign: bool, message: Option<&str>) -> Result<JjLanding, WorkspaceError> {
     use gix::index::entry::Flags;
     use gix::object::tree::EntryKind;
     use gix::refs::{Target, transaction::PreviousValue};
 
-    let mut repo = gix::open(&root.mount_point).map_err(evidence_error)?;
-    {
-        let mut config = repo.config_snapshot_mut();
-        config
-            .set_value(&Committer::NAME, settings.user_name())
-            .map_err(evidence_error)?;
-        config
-            .set_value(&Committer::EMAIL, settings.user_email())
-            .map_err(evidence_error)?;
-        config.commit().map_err(evidence_error)?;
-    }
+    let repo = gix::open(&root.mount_point).map_err(evidence_error)?;
     let name = [
         "refs/heads/",
         root.phase_branch
@@ -960,14 +950,37 @@ fn git_landing(
     let tip = if tree_id == tip_tree {
         tip
     } else {
-        let signature = repo
+        let committer: gix::actor::Signature = repo
             .committer()
-            .ok_or(WorkspaceError::LandingIncomplete)?
-            .map_err(evidence_error)?;
-        let commit = repo
-            .new_commit_as(signature, signature, message.unwrap_or_default(), tree_id, [tip])
+            .ok_or(WorkspaceError::CommitIdentityMissing)?
             .map_err(evidence_error)?
-            .id;
+            .into();
+        let author: gix::actor::Signature = repo
+            .author()
+            .ok_or(WorkspaceError::CommitIdentityMissing)?
+            .map_err(evidence_error)?
+            .into();
+        let mut commit = gix::objs::Commit {
+            tree: tree_id,
+            parents: [tip].into_iter().collect(),
+            author,
+            committer,
+            encoding: None,
+            message: message.unwrap_or_default().into(),
+            extra_headers: Vec::new(),
+        };
+        if sign {
+            let mut payload = Vec::new();
+            gix::objs::WriteTo::write_to(&commit, &mut payload).map_err(evidence_error)?;
+            let signature = git_signer(&repo)
+                .sign(&payload, None)
+                .map_err(|error| WorkspaceError::CommitSigningFailed(Box::new(error)))?;
+            let signature = signature.trim_ascii_end().to_vec();
+            commit
+                .extra_headers
+                .push(("gpgsig".into(), signature.into()));
+        }
+        let commit = repo.write_object(commit).map_err(evidence_error)?.detach();
         repo.reference(
             name.as_str(),
             commit,
@@ -980,6 +993,44 @@ fn git_landing(
     Ok(JjLanding::Git {
         commit_id: CommitId::try_from_hex(tip.to_string()).ok_or(WorkspaceError::RootGitCommitKeyInvalid)?,
     })
+}
+
+/// The signer Git itself would use: `gpg.format`, its program and `user.signingKey` from the user's Git config.
+fn git_signer(repo: &gix::Repository) -> Box<dyn SigningBackend> {
+    let config = repo.config_snapshot();
+    let value = |key: &str| config.string(key).map(|value| value.to_string());
+    let key = value("user.signingKey").map(|key| {
+        let key = key.strip_prefix("key::").map_or(key.clone(), str::to_owned);
+        match (key.strip_prefix("~/"), std::env::home_dir()) {
+            (Some(rest), Some(home)) => home.join(rest).to_string_lossy().into_owned(),
+            _ => key,
+        }
+    });
+    match value("gpg.format").as_deref() {
+        Some("ssh") => Box::new(SshBackend::new(
+            value("gpg.ssh.program")
+                .unwrap_or_else(|| "ssh-keygen".into())
+                .into(),
+            None,
+            None,
+            key.map(Into::into),
+        )),
+        Some("x509") => Box::new(GpgsmBackend::new(
+            value("gpg.x509.program")
+                .unwrap_or_else(|| "gpgsm".into())
+                .into(),
+            false,
+            key.unwrap_or_default(),
+        )),
+        _ => Box::new(GpgBackend::new(
+            value("gpg.openpgp.program")
+                .or_else(|| value("gpg.program"))
+                .unwrap_or_else(|| "gpg".into())
+                .into(),
+            false,
+            key.or_else(|| value("user.email")).unwrap_or_default(),
+        )),
+    }
 }
 
 async fn close_capture(config_dir: &Path, execution_id: FlowExecutionId) -> Result<Option<String>, WorkspaceError> {
@@ -1151,15 +1202,15 @@ mod capture_landing_tests {
         .unwrap();
         root.phase_branch = Some(branch);
         root.scope = vec!["src".into()];
-        let mut config = StackedConfig::with_defaults();
-        let mut user = ConfigLayer::empty(ConfigSource::User);
-        user.set_value("user.name", "Fixture").unwrap();
-        user.set_value("user.email", "fixture@example.invalid")
+        use std::io::Write as _;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.path().join(".git/config"))
+            .unwrap()
+            .write_all(b"\n[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n")
             .unwrap();
-        config.add_layer(user);
-        let settings = UserSettings::from_config_and_home_dir(config, None).unwrap();
         assert_eq!(
-            git_landing(&root, &settings, Some("unused"))
+            git_landing(&root, false, Some("unused"))
                 .unwrap()
                 .commit_id()
                 .hex(),
@@ -1172,9 +1223,11 @@ mod capture_landing_tests {
         std::fs::write(dir.path().join("src/file"), b"landed").unwrap();
         std::fs::write(dir.path().join("src/skipped"), b"excluded").unwrap();
         std::fs::write(dir.path().join("outside"), b"excluded").unwrap();
-        let landed = git_landing(&root, &settings, Some("wrap up")).unwrap();
+        let landed = git_landing(&root, false, Some("wrap up")).unwrap();
         let id = gix::ObjectId::from_hex(landed.commit_id().hex().as_bytes()).unwrap();
         let commit = repo.find_commit(id).unwrap();
+        assert_eq!(commit.author().unwrap().name, "Fixture");
+        assert_eq!(commit.committer().unwrap().email, "fixture@example.invalid");
         assert_eq!(
             commit
                 .parent_ids()
@@ -1210,7 +1263,7 @@ mod capture_landing_tests {
                 .data,
             b"base"
         );
-        assert_eq!(git_landing(&root, &settings, Some("again")).unwrap(), landed);
+        assert_eq!(git_landing(&root, false, Some("again")).unwrap(), landed);
     }
 
     #[tokio::test]

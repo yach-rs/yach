@@ -38,6 +38,7 @@ pub(crate) fn landing_note(note: &hades::ticket::LandingNote) -> String {
 pub(crate) const ARCHIVE_TICKET: &str = "Archive ticket";
 pub(crate) const ARCHIVE: &str = "Archive";
 pub(crate) const REOPEN: &str = "Reopen";
+pub(crate) const REFRESH: &str = "Refresh";
 pub(crate) const REOPEN_TICKET: &str = "Reopen ticket";
 pub(crate) const REOPEN_FAILED: &str = "The ticket could not be reopened. Try again.";
 pub(crate) const REOPEN_NO_PROVIDER: &str = "Choose a harness for Sonya before reopening the ticket.";

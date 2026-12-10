@@ -19,6 +19,7 @@ pub(crate) fn session_message_text(agent: &str, source: &SessionMessageSource, t
 }
 
 pub(crate) const INVALID_VAULT_ROOT: &str = "The vault root must resolve inside the project directory.";
+pub(crate) const INVALID_BROADCAST_SELECTOR: &str = "broadcast selector requires non-empty domain and variant strings";
 pub(crate) const INVALID_CONTEXT_PATH: &str = "The selected path must be relative to and inside the project directory.";
 pub(crate) const CONTEXT_UNAVAILABLE: &str = "The selected project document is unavailable.";
 pub(crate) const REPOSITORY_TEXT_OVERSIZED: &str = "The selected repository file exceeds the text size limit.";
@@ -41,6 +42,9 @@ pub(crate) const DRAWING_DIMENSIONS: &str = "Drawing dimensions must be positive
 pub(crate) const DRAWING_COORDINATES: &str = "Drawing coordinates must be finite.";
 pub(crate) const DRAWING_EMPTY_TEXT: &str = "Drawing text must not be empty.";
 pub(crate) const MERGE_BACK_STALE_ATTEMPT: &str = "The merge-back result belongs to a stale attempt";
+pub(crate) const COMMIT_IDENTITY_MISSING: &str =
+    "Landing needs your Git identity: set user.name and user.email in the project's Git config";
+pub(crate) const COMMIT_SIGNING_FAILED: &str = "The landing commit could not be signed; nothing was landed";
 pub(crate) const MERGE_BACK_RESULT_MISSING: &str = "The merge-back result is missing";
 pub(crate) const MERGE_BACK_RESULT_INVALID: &str = "The merge-back result is invalid";
 pub(crate) const MERGE_BACK_OBJECT_MISSING: &str = "The merge-back commit is missing";
@@ -72,3 +76,4 @@ mod tests {
         );
     }
 }
+pub const INVALID_TASK_TRIGGER: &str = "Choose exactly one valid routine trigger.";

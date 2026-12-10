@@ -258,6 +258,7 @@ pub(super) fn session_tooling(tooling: &corv::SessionLaunchConfig) -> Option<cor
         return None;
     }
     Some(corv::SessionLaunchConfig {
+        project_id: None,
         mcp_servers: tooling.mcp_servers.clone(),
         plugin_references: tooling.plugin_references.clone(),
         cli_tools: tooling.cli_tools.clone(),

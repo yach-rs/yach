@@ -5,12 +5,12 @@ use crate::labels::{
     chat as labels, reviews as reviews_labels, tickets_commands as command_labels, tickets_ui as ticket_labels,
     workshop as workshop_labels,
 };
-use crate::ticket::commands::gate_controls;
+use crate::ticket::commands::{approval_needs_destination, choose_approval_destination, gate_controls, local_branches};
 use corv::DiscussSessionId;
-use gpui::{Anchor, AnyElement, Context, Div, IntoElement, ParentElement as _, div, prelude::*, px};
+use gpui::{Anchor, AnyElement, Context, Div, IntoElement, ParentElement as _, Window, div, prelude::*, px};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, button::ButtonVariants as _,
-    popover::Popover,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt as _,
+    button::ButtonVariants as _, popover::Popover,
 };
 use hades::ticket::{ApproveStageInput, ProjectId, SequenceDefinition, TicketId, TicketReadView, TicketState};
 use hermes::stage_run;
@@ -141,6 +141,7 @@ impl ChatPage {
         if let Some(stage) = approvable {
             let ticket = view.ticket.id.clone();
             let project = view.ticket.project_id.clone();
+            let choose_destination = approval_needs_destination(view, stage);
             let busy = self.approving.as_ref() == Some(&ticket);
             let error = self
                 .approve_error
@@ -152,18 +153,28 @@ impl ChatPage {
                 .small()
                 .label(command_labels::APPROVE)
                 .disabled(busy)
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.approve_stage(ticket.clone(), project.clone(), stage, cx)),
-                );
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if choose_destination {
+                        this.pick_approval_destination(ticket.clone(), project.clone(), stage, window, cx);
+                    } else {
+                        this.approve_stage(ticket.clone(), project.clone(), stage, None, cx);
+                    }
+                }));
             if let Some(reason) = error {
                 approve = approve.tooltip(reason);
             }
-            overview = overview.child(approve).children(error.map(|reason| {
-                div()
-                    .text_size(px(12.0))
-                    .text_color(cx.theme().danger)
-                    .child(reason)
-            }));
+            overview = overview
+                .child(if busy {
+                    crate::components::layout::loading_line(command_labels::APPROVE, cx).into_any_element()
+                } else {
+                    approve.into_any_element()
+                })
+                .children(error.map(|reason| {
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(cx.theme().danger)
+                        .child(reason)
+                }));
         }
         if let Some(session) = self.session_id
             && link
@@ -273,7 +284,8 @@ impl ChatPage {
                             .hover(move |row| row.bg(selection))
                             .child(label)
                     };
-                    let (tasks, reviews) = (menu.clone(), menu.clone());
+                    let (tasks, reviews, refresh) = (menu.clone(), menu.clone(), menu.clone());
+                    let refresh_ticket = ticket.clone();
                     let (tasks_ticket, tasks_project, tasks_name) = (ticket.clone(), project.clone(), name.clone());
                     let (reviews_ticket, reviews_name) = (ticket.clone(), name.clone());
                     div()
@@ -321,15 +333,81 @@ impl ChatPage {
                                 });
                             }),
                         )
+                        .child(row("chat-track-menu-refresh", crate::labels::ticket::REFRESH).on_click(
+                            move |_, _, cx| {
+                                let _ = refresh.update(cx, |page, cx| {
+                                    page.track_menu = None;
+                                    if let Some(domains) = &page.workshop_domains {
+                                        crate::ticket::commands::refresh_ticket(domains, refresh_ticket.clone());
+                                    }
+                                    cx.notify();
+                                });
+                            },
+                        ))
                 })
                 .into_any_element()
         };
         compact_track_window(view, here, &wrap, cx)
     }
 
+    fn pick_approval_destination(
+        &mut self,
+        ticket: TicketId,
+        project: ProjectId,
+        stage: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(domains) = self.workshop_domains.clone() else {
+            return;
+        };
+        if self.approving.is_some() || window.has_active_dialog(cx) {
+            return;
+        }
+        self.approving = Some(ticket.clone());
+        self.approve_error = None;
+        cx.notify();
+        let shown = self.session_id;
+        let branches = local_branches(domains, project.clone());
+        cx.spawn_in(window, async move |weak, cx| {
+            let branches = branches.await.unwrap_or(Err(()));
+            let _ = weak.update_in(cx, |page, window, cx| {
+                page.approving = None;
+                cx.notify();
+                if page.session_id != shown {
+                    return;
+                }
+                let weak = cx.weak_entity();
+                choose_approval_destination(
+                    branches,
+                    move |destination, _, cx| {
+                        let _ = weak.update(cx, |page, cx| {
+                            if page.session_id == shown {
+                                page.approve_stage(ticket.clone(), project.clone(), stage, destination, cx);
+                            }
+                        });
+                    },
+                    window,
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+
     /// Approves the current stage's gate after re-reading the ticket, as the dashboard row does: the
     /// ticket, stage and execution must still match and the gate must allow approval now.
-    fn approve_stage(&mut self, ticket: TicketId, project: ProjectId, stage: u32, cx: &mut Context<Self>) {
+    fn approve_stage(
+        &mut self,
+        ticket: TicketId,
+        project: ProjectId,
+        stage: u32,
+        destination_override: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.approving.is_some() {
+            return;
+        }
         let Some(domains) = self.workshop_domains.clone() else {
             return;
         };
@@ -369,7 +447,7 @@ impl ChatPage {
                     ticket_id: id,
                     stage_number: stage,
                     run,
-                    destination_override: None,
+                    destination_override,
                     prepared_message_edit: None,
                 })
                 .await

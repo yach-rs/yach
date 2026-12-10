@@ -423,6 +423,7 @@ async fn register_provider(session: &str, done: &Path, requests: &BusRpcContext)
             member_overrides: Default::default(),
             theme_color: None,
             root: None,
+            project_id: None,
         },
     )
     .await?;

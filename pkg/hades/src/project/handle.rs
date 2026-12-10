@@ -15,7 +15,7 @@ use aves::auth::{AuthProjection, AuthSudoService, PairingOwner};
 use aves::bus::{BusRpcContext, EventBus};
 use aves::config::BootDirectories;
 use aves::coordination::{CoordinationBroadcast, CoordinationSigningService, DomainId};
-use aves::flow::FlowBroadcast;
+use aves::flow::{FlowBroadcast, FlowTriggerSourceService};
 use aves::machine::MachinePeerServices;
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use aves::runtime::{ConstructionFacade, ServicePublisher, ServiceReader};
@@ -267,6 +267,12 @@ where
     let rotation_events = facade.bus_mut().subscribe();
     let sharing_events = facade.bus_mut().subscribe();
     let change_events = facade.bus_mut().subscribe();
+    let routine_events = facade.bus_mut().subscribe();
+    let routine_source = facade.reader::<dyn FlowTriggerSourceService>();
+    after_start(
+        started.clone(),
+        super::routine_events::run(routine_events, routine_source, context.clone()),
+    );
     after_start(
         started.clone(),
         reconcile_rotations(config_dir.clone(), context.clone(), enclave.clone(), rotation_events),

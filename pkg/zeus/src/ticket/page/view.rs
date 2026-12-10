@@ -86,7 +86,7 @@ impl TicketPage {
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
                                     let _ = weak
-                                        .update(cx, |page, cx| page.branch_chosen(stage, purpose, None, window, cx));
+                                        .update(cx, |page, cx| page.branch_chosen(stage, purpose, None, cx));
                                 }),
                         );
                     }
@@ -100,7 +100,7 @@ impl TicketPage {
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
                                     let _ = weak.update(cx, |page, cx| {
-                                        page.branch_chosen(stage, purpose, Some(branch.clone()), window, cx)
+                                        page.branch_chosen(stage, purpose, Some(branch.clone()), cx)
                                     });
                                 }),
                         );
@@ -117,7 +117,6 @@ impl TicketPage {
         stage: u32,
         purpose: BranchPurpose,
         branch: Option<String>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let task = match purpose {

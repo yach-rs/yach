@@ -2,10 +2,7 @@
 
 use aves::flow::FlowExecutionId;
 use gpui::{App, Context, Div, ParentElement as _, Styled as _, Window, div};
-use gpui_kit::component::{
-    WindowExt,
-    button::{ButtonVariant, ButtonVariants as _},
-};
+use gpui_kit::component::{WindowExt, button::ButtonVariant};
 use linkme::distributed_slice;
 use tokio::task::JoinHandle;
 use uuid::Uuid;

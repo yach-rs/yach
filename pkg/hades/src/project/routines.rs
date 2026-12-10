@@ -10,7 +10,7 @@ use aves::flow::{
 };
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use aves::utils::database::connect_database;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use turso::Connection;
 use uuid::Uuid;
@@ -23,6 +23,8 @@ use super::workspace::{
     WorkspaceOwner, WorkspaceOwnerKind,
 };
 use crate::ticket::{ProjectId, configure_graph_agents};
+use crate::utils::broadcast_catalog::is_declared_broadcast;
+use crate::utils::broadcast_selector::{BroadcastSelector, ROUTINE_EVENT_ADAPTER_KIND};
 use crate::utils::database::open_local_db;
 
 const INSERT_PROJECT_TASK_SQL: &str = include_str!("queries/insert_project_routine.sql");
@@ -99,28 +101,18 @@ pub(super) async fn ensure_system_task(
         }
     };
     if task.provision_state.as_deref() == Some("provisioned") {
+        WorkspaceIntent::repair_project_root(
+            config_dir,
+            system_task_intent(task.flow_id, input.project_id, input.root),
+        )
+        .await?;
         return Ok(SystemTaskOutcome::Existing);
     }
     let flow = ensure_system_flow(context, task.flow_id, input.name, input.definition).await?;
     let trigger = ensure_system_trigger(context, task.flow_id, task.trigger_id, flow.revision, &input.schedule).await?;
     WorkspaceIntent::ensure(
         config_dir,
-        WorkspaceIntent {
-            flow_id: task.flow_id,
-            project_id: Some(input.project_id),
-            source: WorkspaceIntentSource::Project { root: input.root },
-            scope: None,
-            agent_identity: None,
-            team: None,
-            cancel_mode: WorkspaceCancelMode::Discard,
-            owner: Some(WorkspaceOwner {
-                kind: WorkspaceOwnerKind::ProjectTask,
-                reference: task.flow_id.to_string(),
-            }),
-            controller: None,
-            review_parent: None,
-            phase_branch: None,
-        },
+        system_task_intent(task.flow_id, input.project_id, input.root),
     )
     .await?;
     dispatch_set_enabled(
@@ -141,6 +133,25 @@ pub(super) async fn ensure_system_task(
         .execute(MARK_SYSTEM_TASK_PROVISIONED, (task.flow_id.to_string(), input.purpose))
         .await?;
     Ok(SystemTaskOutcome::Provisioned)
+}
+
+fn system_task_intent(flow_id: FlowId, project_id: ProjectId, root: HandedOverProjectRoot) -> WorkspaceIntent {
+    WorkspaceIntent {
+        flow_id,
+        project_id: Some(project_id),
+        source: WorkspaceIntentSource::Project { root },
+        scope: None,
+        agent_identity: None,
+        team: None,
+        cancel_mode: WorkspaceCancelMode::Discard,
+        owner: Some(WorkspaceOwner {
+            kind: WorkspaceOwnerKind::ProjectTask,
+            reference: flow_id.to_string(),
+        }),
+        controller: None,
+        review_parent: None,
+        phase_branch: None,
+    }
 }
 
 async fn read_system_task(
@@ -226,6 +237,7 @@ pub(super) struct Adoption {
     pub(super) task_id: FlowId,
     pub(super) definition: FlowDefinition,
     pub(super) schedule: String,
+    pub(super) event_selector: Option<BroadcastSelector>,
     pub(super) next_fire_at: Option<FlowTimestamp>,
     pub(super) last_fired_at: Option<FlowTimestamp>,
     pub(super) fence_generation: u64,
@@ -243,6 +255,7 @@ pub(super) async fn adopt_project_task(
         task_id,
         mut definition,
         schedule,
+        event_selector,
         next_fire_at,
         last_fired_at,
         fence_generation,
@@ -270,8 +283,18 @@ pub(super) async fn adopt_project_task(
         }
     }
     drop(rows);
-    let cron: CronTriggerConfig =
-        serde_json::from_value(json!({ "cron": schedule })).map_err(ProjectError::InvalidTaskCron)?;
+    let (adapter_kind, adapter_config, next_fire_at, last_fired_at) = match &event_selector {
+        Some(selector) if schedule.is_empty() && is_declared_broadcast(&selector.domain, &selector.variant) => {
+            (ROUTINE_EVENT_ADAPTER_KIND.to_owned(), selector.to_config(), None, None)
+        }
+        Some(_) => return Err(ProjectError::InvalidTaskTrigger),
+        None if schedule.is_empty() => return Err(ProjectError::InvalidTaskTrigger),
+        None => {
+            let cron: CronTriggerConfig =
+                serde_json::from_value(json!({ "cron": schedule })).map_err(ProjectError::InvalidTaskCron)?;
+            ("cron".to_owned(), cron.into(), next_fire_at, last_fired_at)
+        }
+    };
     let trigger_id = Uuid::new_v4();
     if connection
         .execute(
@@ -283,6 +306,9 @@ pub(super) async fn adopt_project_task(
                 schedule.as_str(),
                 trigger_id.to_string(),
                 generation,
+                event_selector
+                    .as_ref()
+                    .map(|selector| selector.to_config().to_string()),
             ),
         )
         .await?
@@ -328,8 +354,8 @@ pub(super) async fn adopt_project_task(
         trigger_id,
         flow_id: task_id,
         revision: flow.revision,
-        adapter_kind: "cron".to_owned(),
-        adapter_config: cron.into(),
+        adapter_kind,
+        adapter_config,
         state: json!({}),
         enabled: false,
         next_fire_at,
@@ -395,7 +421,9 @@ pub(super) struct PlannedProjectTask {
     project_id: String,
     name: String,
     schedule: String,
-    cron: CronTriggerConfig,
+    adapter_kind: String,
+    adapter_config: Value,
+    event_selector: Option<BroadcastSelector>,
     root: HandedOverProjectRoot,
     definition: FlowDefinition,
 }
@@ -418,8 +446,8 @@ impl PlannedProjectTask {
             trigger_id,
             flow_id,
             revision: flow.revision,
-            adapter_kind: "cron".to_owned(),
-            adapter_config: self.cron.into(),
+            adapter_kind: self.adapter_kind,
+            adapter_config: self.adapter_config,
             state: json!({}),
             enabled: false,
             next_fire_at: None,
@@ -467,6 +495,9 @@ impl PlannedProjectTask {
                     self.schedule.as_str(),
                     trigger_id.to_string(),
                     owner.as_str(),
+                    self.event_selector
+                        .as_ref()
+                        .map(|selector| selector.to_config().to_string()),
                 ),
             )
             .await?;
@@ -510,6 +541,13 @@ impl Actor {
             let flow_id = FlowId(Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| ProjectError::TaskDataInvalid)?);
             let name = row.get(1)?;
             let schedule = row.get(2)?;
+            let event_selector = row
+                .get::<Option<String>>(5)?
+                .map(|stored| {
+                    let config = serde_json::from_str(&stored).map_err(|_| ProjectError::TaskDataInvalid)?;
+                    BroadcastSelector::from_config(&config).ok_or(ProjectError::TaskDataInvalid)
+                })
+                .transpose()?;
             let trigger_id = Uuid::parse_str(&row.get::<String>(3)?).map_err(|_| ProjectError::TaskDataInvalid)?;
             let triggers = dispatch_list_flow_triggers(&self.context, ListFlowTriggersInput { flow_id })
                 .await
@@ -517,7 +555,7 @@ impl Actor {
                 .triggers;
             let trigger = triggers
                 .into_iter()
-                .find(|trigger| trigger.trigger_id == trigger_id && trigger.adapter_kind == "cron")
+                .find(|trigger| trigger.trigger_id == trigger_id)
                 .ok_or(ProjectError::TaskDataInvalid)?;
             let last_result = self.latest_task_result(flow_id).await?;
             let is_active = active.iter().any(|execution| execution.flow_id == flow_id);
@@ -525,7 +563,12 @@ impl Actor {
                 flow_id,
                 name,
                 schedule,
-                next_fire_at: trigger.next_fire_at,
+                next_fire_at: if event_selector.is_some() {
+                    None
+                } else {
+                    trigger.next_fire_at
+                },
+                event_selector,
                 is_active,
                 last_result,
                 // --- project patch (subtask 13) ---
@@ -583,14 +626,25 @@ impl Actor {
         project_id: String,
         name: String,
         schedule: String,
+        event_selector: Option<BroadcastSelector>,
         definition: FlowDefinition,
     ) -> Result<PlannedProjectTask, ProjectError> {
         let name = name.trim().to_owned();
         if name.is_empty() {
             return Err(ProjectError::NameRequired);
         }
-        let cron: CronTriggerConfig =
-            serde_json::from_value(json!({ "cron": schedule })).map_err(ProjectError::InvalidTaskCron)?;
+        let (adapter_kind, adapter_config) = match &event_selector {
+            Some(selector) if schedule.is_empty() && is_declared_broadcast(&selector.domain, &selector.variant) => {
+                (ROUTINE_EVENT_ADAPTER_KIND.to_owned(), selector.to_config())
+            }
+            Some(_) => return Err(ProjectError::InvalidTaskTrigger),
+            None if schedule.is_empty() => return Err(ProjectError::InvalidTaskTrigger),
+            None => {
+                let cron: CronTriggerConfig =
+                    serde_json::from_value(json!({ "cron": schedule })).map_err(ProjectError::InvalidTaskCron)?;
+                ("cron".to_owned(), cron.into())
+            }
+        };
         let project = self
             .load_project(&project_id)
             .await?
@@ -602,7 +656,9 @@ impl Actor {
             project_id,
             name,
             schedule,
-            cron,
+            adapter_kind,
+            adapter_config,
+            event_selector,
             root,
             definition,
         })

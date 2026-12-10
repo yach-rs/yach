@@ -71,6 +71,7 @@ impl TaskRuntime for BusTasks<'_, '_> {
                 project_id: project.to_owned(),
                 name: payload.name.clone(),
                 schedule: payload.schedule.clone(),
+                event_selector: None,
                 definition: payload.definition.clone(),
             },
         )
@@ -103,6 +104,7 @@ impl TaskRuntime for BusTasks<'_, '_> {
                 expected_revision: target.flow_revision,
                 definition,
                 schedule: payload.schedule.clone(),
+                event_selector: None,
             })
             .await
             .map_err(task_error)?;
@@ -117,6 +119,7 @@ impl TaskRuntime for BusTasks<'_, '_> {
                 task_flow_id: target.task_flow_id,
                 revision: target.flow_revision,
                 schedule: schedule.to_owned(),
+                event_selector: None,
             })
             .await
             .map_err(task_error)?;

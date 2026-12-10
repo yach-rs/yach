@@ -11,6 +11,7 @@ pub(crate) fn session_message_text(agent: &str, source: &SessionMessageSource, t
 }
 
 pub(crate) const INVALID_VAULT_ROOT: &str = "The vault root must resolve inside the project directory.";
+pub(crate) const INVALID_BROADCAST_SELECTOR: &str = "broadcast selector requires non-empty domain and variant strings";
 pub(crate) const INVALID_CONTEXT_PATH: &str = "The selected path must be relative to and inside the project directory.";
 pub(crate) const CONTEXT_UNAVAILABLE: &str = "The selected project document is unavailable.";
 pub(crate) const REPOSITORY_TEXT_OVERSIZED: &str = "The selected repository file exceeds the text size limit.";
@@ -64,3 +65,4 @@ mod tests {
         );
     }
 }
+pub const INVALID_TASK_TRIGGER: &str = "Choose exactly one valid routine trigger.";

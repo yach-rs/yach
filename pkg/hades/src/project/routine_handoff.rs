@@ -19,6 +19,7 @@ use uuid::Uuid;
 use super::delegation::client::DelegationPeer;
 use super::my_day_routine::SystemTaskIdentity;
 use super::types::{ProjectError, created_at};
+use crate::utils::broadcast_selector::BroadcastSelector;
 use crate::utils::database::open_local_db;
 
 const LOAD: &str = include_str!("queries/routine_handoff_load.sql");
@@ -41,6 +42,8 @@ struct AdoptInput {
     next_fire_at: Option<FlowTimestamp>,
     last_fired_at: Option<FlowTimestamp>,
     fence_generation: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    event_selector: Option<BroadcastSelector>,
 }
 
 struct Intent {
@@ -50,6 +53,7 @@ struct Intent {
     generation: i64,
     attempts: i64,
     payload: Option<String>,
+    event_selector: Option<BroadcastSelector>,
 }
 
 /// Flow operations needed while transferring a scheduled task.
@@ -213,6 +217,10 @@ async fn load_intent(connection: &turso::Connection, project: &str, id: &str) ->
             .get::<Option<i64>>(5)?
             .ok_or(ProjectError::TaskDataInvalid)?,
         payload: row.get(6)?,
+        event_selector: row
+            .get::<Option<String>>(8)?
+            .map(|value| serde_json::from_str(&value))
+            .transpose()?,
     };
     Ok(intent)
 }
@@ -247,7 +255,7 @@ where
         .map_err(|error| ProjectError::Flow(Box::new(error)))?;
     let mut trigger = triggers
         .into_iter()
-        .find(|trigger| trigger.trigger_id == intent.trigger && trigger.adapter_kind == "cron")
+        .find(|trigger| trigger.trigger_id == intent.trigger)
         .ok_or(ProjectError::TaskDataInvalid)?;
     if trigger.enabled {
         trigger.enabled = false;
@@ -307,6 +315,7 @@ where
             next_fire_at: trigger.next_fire_at,
             last_fired_at: trigger.last_fired_at,
             fence_generation: intent.generation,
+            event_selector: intent.event_selector.clone(),
         };
         let payload = serde_json::to_string(&input)?;
         if connection
@@ -374,7 +383,7 @@ mod tests {
             )
             .await
             .unwrap();
-        connection.execute("INSERT INTO project_tasks (flow_id, project_id, name, schedule, trigger_id, owner_machine, handoff_target, handoff_generation, handoff_attempts) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", (flow.to_string(), "p", "task", "0 0 * * *", trigger.to_string(), "owner", target.as_str(), 1_i64, 0_i64)).await.unwrap();
+        connection.execute("INSERT INTO project_tasks (flow_id, project_id, name, schedule, trigger_id, owner_machine, handoff_target, handoff_generation, handoff_attempts, event_selector) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL)", (flow.to_string(), "p", "task", "0 0 * * *", trigger.to_string(), "owner", target.as_str(), 1_i64, 0_i64)).await.unwrap();
         let intent = Intent {
             schedule: "0 0 * * *".into(),
             trigger,
@@ -382,6 +391,7 @@ mod tests {
             generation: 1,
             attempts: 0,
             payload: None,
+            event_selector: None,
         };
         (temp, connection, flow, intent)
     }
@@ -564,6 +574,69 @@ mod tests {
                 .get::<Option<String>>(6)
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn event_routine_replays_frozen_payload() {
+        let (_temp, connection, flow, intent) = fixture().await;
+        let selector = json!({"domain": "Ticket", "variant": "TicketChanged"});
+        connection
+            .execute(
+                "UPDATE project_tasks SET schedule = '', event_selector = ?1 WHERE project_id = ?2 AND flow_id = ?3",
+                (selector.to_string(), "p", flow.to_string()),
+            )
+            .await
+            .unwrap();
+        let payload = json!({"projectId":"p", "taskId":flow, "schedule":"", "fenceGeneration":1, "nextFireAt":null, "lastFiredAt":null, "definition":{"revision":1}, "eventSelector":selector});
+        let encoded = serde_json::to_string(&payload).unwrap();
+        assert_eq!(
+            connection
+                .execute(
+                    SENDING,
+                    ("p", flow.to_string(), intent.target.as_str(), 1_i64, encoded.as_str()),
+                )
+                .await
+                .unwrap(),
+            1
+        );
+        let intent = load_intent(&connection, "p", &flow.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            intent.event_selector,
+            Some(BroadcastSelector {
+                domain: "Ticket".into(),
+                variant: "TicketChanged".into(),
+            })
+        );
+        let mut event_trigger = trigger(flow, intent.trigger, true);
+        event_trigger.adapter_kind = "yach_broadcast".into();
+        let flow_api = FakeFlow {
+            trigger: Mutex::new(event_trigger),
+            active: Vec::new(),
+            calls: Mutex::new(Vec::new()),
+        };
+        let sent = Arc::new(Mutex::new(None));
+        let captured = sent.clone();
+        transfer(
+            &BusRpcContext::unavailable(),
+            &flow_api,
+            "p",
+            flow,
+            &intent,
+            &connection,
+            move |_, input| async move {
+                *captured.lock().unwrap() = Some(input);
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(*sent.lock().unwrap(), Some(payload));
+        assert_eq!(
+            *flow_api.calls.lock().unwrap(),
+            vec![FlowCall::List(flow), FlowCall::Update(flow, intent.trigger, false)]
         );
     }
 }

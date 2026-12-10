@@ -1510,14 +1510,14 @@ impl Actor {
         let config_dir = self.config_dir.clone();
         let broadcasts = self.broadcasts.clone();
         operations.spawn(async move {
-            let (ticket_id, result, response) = match request.payload {
+            let (ticket_id, tag, added, result, response) = match request.payload {
                 TicketRequestPayload::AddTicketTag { ticket_id, tag } => {
                     let result = super::tags::add(&config_dir, &ticket_id, &tag).await;
-                    (ticket_id, result, TicketResponse::TicketTagAdded)
+                    (ticket_id, tag, true, result, TicketResponse::TicketTagAdded)
                 }
                 TicketRequestPayload::RemoveTicketTag { ticket_id, tag } => {
                     let result = super::tags::remove(&config_dir, &ticket_id, &tag).await;
-                    (ticket_id, result, TicketResponse::TicketTagRemoved)
+                    (ticket_id, tag, false, result, TicketResponse::TicketTagRemoved)
                 }
                 _ => unreachable!(),
             };
@@ -1525,6 +1525,13 @@ impl Actor {
                 let _ = broadcasts
                     .send(TicketBroadcast::TicketChanged {
                         ticket_id: ticket_id.clone(),
+                    })
+                    .await;
+                let _ = broadcasts
+                    .send(TicketBroadcast::TicketTagsChanged {
+                        ticket_id: ticket_id.clone(),
+                        tag: tag.trim().to_owned(),
+                        added,
                     })
                     .await;
             }

@@ -26,12 +26,15 @@ use crate::app::ProfileRoots;
 use crate::project::ProjectBroadcast;
 use crate::project::handle::notify_scheduled_projects;
 use crate::project::messages::PROJECT_REQUEST_PAYLOAD_OPERATIONS;
+use crate::project::routines::{Adoption, adopt_project_task};
 use crate::project::session_messaging::MessagingReads;
+use crate::project::workspace::HandedOverProjectRoot;
 use crate::project::{
     ProjectError, ProjectRequest, ProjectRequestPayload, SessionMessageDestination, SessionMessageReply, SonyaScope,
     TicketMessageOutcome,
 };
 use crate::ticket::{ProjectId, SessionStageResolution, Ticket, TicketError, TicketId};
+use crate::utils::broadcast_selector::BroadcastSelector;
 use crate::utils::session_attribution::UnresolvedSessionClass;
 use crate::utils::session_enqueue::{EnqueueOutcome, EnqueueRefusal, SessionEligibility, SessionEnqueue};
 use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
@@ -4702,6 +4705,42 @@ fn adoption_definition(flow_id: FlowId) -> FlowDefinition {
 }
 
 #[test]
+fn routine_request_selector_round_trips_and_defaults_for_legacy_payloads() {
+    use crate::utils::broadcast_selector::BroadcastSelector;
+
+    let task_id = FlowId(Uuid::from_u128(1));
+    let selector = BroadcastSelector {
+        domain: "Ticket".into(),
+        variant: "TicketChanged".into(),
+    };
+    let request = ProjectRequestPayload::AttachProjectTask {
+        project_id: "project-1".into(),
+        name: "routine".into(),
+        schedule: String::new(),
+        event_selector: Some(selector.clone()),
+        definition: adoption_definition(task_id),
+    };
+    let mut wire = serde_json::to_value(request).unwrap();
+    assert_eq!(wire["AttachProjectTask"]["eventSelector"]["domain"], "Ticket");
+    let decoded: ProjectRequestPayload = serde_json::from_value(wire.clone()).unwrap();
+    assert!(
+        matches!(decoded, ProjectRequestPayload::AttachProjectTask { event_selector: Some(value), .. } if value == selector)
+    );
+    wire["AttachProjectTask"]
+        .as_object_mut()
+        .unwrap()
+        .remove("eventSelector");
+    let legacy: ProjectRequestPayload = serde_json::from_value(wire).unwrap();
+    assert!(matches!(
+        legacy,
+        ProjectRequestPayload::AttachProjectTask {
+            event_selector: None,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn task_adoption_rejects_a_different_authenticated_controller() {
     use crate::project::domain::authorize_project_request;
     use aves::auth::{AuthProjection, MachineIssuerId};
@@ -4714,6 +4753,7 @@ fn task_adoption_rejects_a_different_authenticated_controller() {
         task_id,
         definition: adoption_definition(task_id),
         schedule: "* * * * *".into(),
+        event_selector: None,
         next_fire_at: None,
         last_fired_at: None,
         fence_generation: 1,
@@ -4722,6 +4762,91 @@ fn task_adoption_rejects_a_different_authenticated_controller() {
         authorize_project_request(&request, &AuthProjection::new(issuer, "fixture".into(), Vec::new())),
         Err(crate::project::ProjectError::PeerIdentityMismatch)
     ));
+}
+
+#[tokio::test]
+async fn task_trigger_selection_rejects_invalid_attach_and_adoption() {
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let db = open_local_db(temp.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection
+        .execute(
+            "INSERT INTO projects (id, name, created_at) VALUES ('project-1', 'Project', 1)",
+            (),
+        )
+        .await
+        .unwrap();
+    let actor = pairing_actor(&temp);
+    let (sender, _bus) = MockBus::new(4);
+    let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
+    let root = HandedOverProjectRoot::new(temp.path()).unwrap();
+    let cases = [
+        (
+            "",
+            Some(BroadcastSelector {
+                domain: "Ticket".into(),
+                variant: "Unknown".into(),
+            }),
+            false,
+        ),
+        (
+            "* * * * *",
+            Some(BroadcastSelector {
+                domain: "Ticket".into(),
+                variant: "TicketChanged".into(),
+            }),
+            false,
+        ),
+        ("", None, false),
+        ("not a cron", None, true),
+    ];
+    for (schedule, selector, invalid_cron) in cases {
+        let task_id = FlowId(Uuid::new_v4());
+        let planned = actor
+            .plan_project_task(
+                "project-1".into(),
+                "task".into(),
+                schedule.into(),
+                selector.clone(),
+                adoption_definition(task_id),
+            )
+            .await;
+        if invalid_cron {
+            assert!(matches!(planned, Err(ProjectError::InvalidTaskCron(_))));
+        } else {
+            assert!(matches!(planned, Err(ProjectError::InvalidTaskTrigger)));
+        }
+        let adopted = adopt_project_task(
+            temp.path(),
+            &context,
+            "project-1",
+            Adoption {
+                task_id,
+                definition: adoption_definition(task_id),
+                schedule: schedule.into(),
+                event_selector: selector,
+                next_fire_at: None,
+                last_fired_at: None,
+                fence_generation: 1,
+                root: root.clone(),
+            },
+        )
+        .await;
+        if invalid_cron {
+            assert!(matches!(adopted, Err(ProjectError::InvalidTaskCron(_))));
+        } else {
+            assert!(matches!(adopted, Err(ProjectError::InvalidTaskTrigger)));
+        }
+        let mut rows = connection
+            .query(
+                "SELECT flow_id FROM project_tasks WHERE flow_id = ?1",
+                (task_id.to_string(),),
+            )
+            .await
+            .unwrap();
+        assert!(rows.next().await.unwrap().is_none());
+    }
 }
 
 #[tokio::test]
@@ -4754,6 +4879,7 @@ async fn task_adoption_rejects_stale_and_replays_completed_generation() {
             task_id,
             definition: adoption_definition(task_id),
             schedule: "* * * * *".into(),
+            event_selector: None,
             next_fire_at: None,
             last_fired_at: None,
             fence_generation: 2,
@@ -4770,6 +4896,7 @@ async fn task_adoption_rejects_stale_and_replays_completed_generation() {
             task_id,
             definition: adoption_definition(task_id),
             schedule: "* * * * *".into(),
+            event_selector: None,
             next_fire_at: None,
             last_fired_at: None,
             fence_generation: 3,

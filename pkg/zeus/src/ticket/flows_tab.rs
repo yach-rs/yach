@@ -48,14 +48,17 @@ impl FlowsFilter {
     }
 }
 
-/// A scheduled task as one row: clock and name, then its schedule, last result and next run as quiet facts.
+/// A routine row with its trigger, last result and next run as quiet facts.
 pub(crate) fn task_row(task: &ProjectTaskView, cx: &App) -> impl IntoElement + use<> {
-    let next = task
-        .next_fire_at
-        .as_ref()
+    let next_fire_at = if task.event_selector.is_none() {
+        task.next_fire_at.as_ref()
+    } else {
+        None
+    };
+    let next = next_fire_at
         .and_then(|time| serde_json::to_value(time).ok())
         .and_then(|value| value.as_str().map(str::to_owned));
-    let next = next.as_deref().unwrap_or(if task.next_fire_at.is_some() {
+    let next = next.as_deref().unwrap_or(if next_fire_at.is_some() {
         task_labels::TASK_NEXT_RUN_UNAVAILABLE
     } else {
         task_labels::TASK_NO_NEXT_RUN
@@ -94,7 +97,10 @@ pub(crate) fn task_row(task: &ProjectTaskView, cx: &App) -> impl IntoElement + u
                 .gap(px(14.0))
                 .text_size(px(12.0))
                 .text_color(cx.theme().muted_foreground)
-                .child(task_labels::task_schedule(&task.schedule))
+                .child(match &task.event_selector {
+                    Some(selector) => task_labels::task_event_selector(&selector.domain, &selector.variant),
+                    None => task_labels::task_schedule(&task.schedule),
+                })
                 .child(task_labels::task_last_result(outcome))
                 .child(task_labels::task_next_run(next)),
         )

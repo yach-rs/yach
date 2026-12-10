@@ -740,14 +740,18 @@ impl Actor {
                         expected_revision,
                         definition,
                         schedule,
+                        event_selector,
                     } => routine_revision::apply_revision(
                         &config_dir,
                         &context,
-                        &project_id,
-                        task_flow_id,
-                        expected_revision,
-                        definition,
-                        &schedule,
+                        routine_revision::RevisionRequest {
+                            project_id: &project_id,
+                            flow_id: task_flow_id,
+                            expected: expected_revision,
+                            definition,
+                            schedule: &schedule,
+                            event_selector: event_selector.as_ref(),
+                        },
                     )
                     .await
                     .map(|(applied_revision, trigger_id)| ProjectResponse::TaskRevisionApplied {
@@ -759,6 +763,7 @@ impl Actor {
                         task_flow_id,
                         revision,
                         schedule,
+                        event_selector,
                     } => routine_revision::restore_revision(
                         &config_dir,
                         &context,
@@ -766,6 +771,7 @@ impl Actor {
                         task_flow_id,
                         revision,
                         &schedule,
+                        event_selector.as_ref(),
                     )
                     .await
                     .map(|()| ProjectResponse::TaskRevisionRestored),
@@ -1017,13 +1023,14 @@ impl Actor {
             project_id,
             name,
             schedule,
+            event_selector,
             definition,
         } = request.payload
         else {
             unreachable!()
         };
         match self
-            .plan_project_task(project_id.clone(), name, schedule, definition)
+            .plan_project_task(project_id.clone(), name, schedule, event_selector, definition)
             .await
         {
             Ok(planned) => {

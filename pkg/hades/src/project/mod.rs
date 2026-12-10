@@ -59,6 +59,7 @@ mod schema_history;
 #[cfg(any(test, feature = "test-support"))]
 pub use messages::{ProjectRequest, ProjectRequestPayload, ProjectResponse};
 pub(crate) use schema_history::{ProjectSchemaSnapshot, read_active_schema_snapshot};
+mod routine_events;
 mod routine_handoff;
 mod routine_revision;
 mod routines;
@@ -212,10 +213,10 @@ pub use messages::{
     dispatch_set_project_ticket_order,
 };
 pub use messages::{ListSharingReceiptsInput, dispatch_list_sharing_receipts};
-pub use messages::{RenameProjectInput, dispatch_rename_project};
 pub use messages::{ReadProjectChecksInput, dispatch_read_project_checks};
 pub use messages::{ReadProjectDirtyCountInput, dispatch_read_project_dirty_count};
 pub(crate) use messages::{ReadProjectGitHistoryInput, dispatch_read_project_git_history};
+pub use messages::{RenameProjectInput, dispatch_rename_project};
 pub use messages::{RespondToSharingInvitationInput, dispatch_respond_to_sharing_invitation};
 pub use repository_tree::{
     RepositoryEntry, RepositoryEntryKind, directory as repository_directory, tree as repository_tree,

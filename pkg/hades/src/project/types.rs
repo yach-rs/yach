@@ -28,6 +28,7 @@ use crate::project::workspace::{
 use crate::publishing::PublishingError;
 use crate::ticket::{ProjectId, TicketError, TicketId};
 use crate::user::UserError;
+use crate::utils::broadcast_selector::BroadcastSelector;
 use crate::utils::error::YachError;
 
 /// Verified agent identity recorded when a task is completed.
@@ -369,6 +370,8 @@ pub struct ProjectTaskView {
     pub flow_id: FlowId,
     pub name: String,
     pub schedule: String,
+    #[serde(default)]
+    pub event_selector: Option<BroadcastSelector>,
     pub next_fire_at: Option<FlowTimestamp>,
     /// Whether Aves currently reports an active or aborting execution for this task's flow.
     pub is_active: bool,
@@ -822,6 +825,9 @@ pub enum ProjectError {
     #[error("Invalid task schedule; enter a five-field cron expression.")]
     #[specta(skip)]
     InvalidTaskCron(#[source] serde_json::Error),
+    /// The routine trigger selection is missing, ambiguous or undeclared.
+    #[error("{}", crate::labels::project::INVALID_TASK_TRIGGER)]
+    InvalidTaskTrigger,
     /// A Flow catalog operation failed.
     #[error(transparent)]
     #[specta(skip)]
@@ -1017,6 +1023,7 @@ impl ProjectError {
             Self::InvalidRootEncoding => "invalid_project_root_encoding",
             Self::NameRequired => "project_name_required",
             Self::InvalidTaskCron(_) => "invalid_task_cron",
+            Self::InvalidTaskTrigger => "invalid_task_trigger",
             Self::Flow(_) => "flow_operation_failed",
             Self::ManifestRejected => "delegation_manifest_rejected",
             Self::TaskDataInvalid => "task_data_invalid",

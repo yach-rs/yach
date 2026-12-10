@@ -3,6 +3,8 @@ pub(crate) mod session_attribution;
 
 pub mod acp_registry;
 pub mod agents;
+pub mod broadcast_catalog;
+pub mod broadcast_selector;
 pub mod config;
 pub mod credentials;
 pub mod database;

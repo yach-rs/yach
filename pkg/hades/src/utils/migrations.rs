@@ -635,6 +635,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "received_changes",
         sql: include_str!("../../../migrations/0135_received_changes.sql"),
     },
+    Migration {
+        version: 136,
+        name: "routine_event_selector",
+        sql: include_str!("../../../migrations/0136_routine_event_selector.sql"),
+    },
 ];
 
 pub(crate) async fn apply_all_migrations(config_dir: &Path) -> Result<(), DatabaseError> {

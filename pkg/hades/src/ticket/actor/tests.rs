@@ -881,6 +881,9 @@ async fn adding_tag_broadcasts_one_ticket_change() {
     let id = TicketId("ticket-1".into());
     send_tag(&actor, &id, "Pub").await;
     assert!(matches!(events.try_recv(), Ok(super::TicketBroadcast::TicketChanged { ticket_id }) if ticket_id == id));
+    assert!(
+        matches!(events.try_recv(), Ok(super::TicketBroadcast::TicketTagsChanged { ticket_id, tag, added: true }) if ticket_id == id && tag == "Pub")
+    );
     assert!(matches!(
         events.try_recv(),
         Err(tokio::sync::mpsc::error::TryRecvError::Empty)
@@ -900,6 +903,8 @@ async fn removing_tag_persists_and_broadcasts_only_on_change() {
     let id = TicketId("ticket-1".into());
     send_tag(&actor, &id, "Pub").await;
     send_tag(&actor, &id, "pub").await;
+    events.try_recv().unwrap();
+    events.try_recv().unwrap();
     events.try_recv().unwrap();
     events.try_recv().unwrap();
     for (tag, changed) in [(" Pub ", true), ("Pub", false)] {
@@ -923,6 +928,9 @@ async fn removing_tag_persists_and_broadcasts_only_on_change() {
         if changed {
             assert!(
                 matches!(events.try_recv(), Ok(super::TicketBroadcast::TicketChanged { ticket_id }) if ticket_id == id)
+            );
+            assert!(
+                matches!(events.try_recv(), Ok(super::TicketBroadcast::TicketTagsChanged { ticket_id, tag, added: false }) if ticket_id == id && tag == "Pub")
             );
         } else {
             assert!(matches!(
@@ -1002,6 +1010,7 @@ async fn duplicate_tag_does_not_write_or_broadcast() {
     let id = TicketId("ticket-1".into());
     send_tag(&actor, &id, "Pub").await;
     events.try_recv().unwrap();
+    events.try_recv().unwrap();
     connection
         .execute("CREATE TABLE tag_write_audit (n INTEGER NOT NULL)", ())
         .await
@@ -1017,6 +1026,55 @@ async fn duplicate_tag_does_not_write_or_broadcast() {
         .await
         .unwrap();
     assert_eq!(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(), 0);
+}
+
+#[tokio::test]
+async fn failed_tag_write_does_not_broadcast() {
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let mut actor = task_test_actor(dir.path());
+    let (sender, mut events) = tokio::sync::mpsc::channel(4);
+    actor.broadcasts = sender;
+    let (reply_to, reply) = tokio::sync::oneshot::channel();
+    let mut operations = tokio::task::JoinSet::new();
+    actor.start_tag_write(
+        super::TicketRequest {
+            payload: TicketRequestPayload::AddTicketTag {
+                ticket_id: TicketId("missing".into()),
+                tag: "Pub".into(),
+            },
+            reply_to,
+        },
+        &mut operations,
+    );
+    assert!(reply.await.unwrap().is_err());
+    operations.join_next().await.unwrap().unwrap();
+    assert!(matches!(
+        events.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+#[test]
+fn ticket_tag_broadcast_round_trips_with_root_wire_shape() {
+    use crate::utils::events::YachBroadcast;
+
+    let event = YachBroadcast::Ticket(super::TicketBroadcast::TicketTagsChanged {
+        ticket_id: TicketId("ticket-1".into()),
+        tag: "Pub".into(),
+        added: true,
+    });
+    let value = serde_json::to_value(&event).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({"Ticket": {"TicketTagsChanged": {
+            "ticket_id": "ticket-1", "tag": "Pub", "added": true
+        }}})
+    );
+    let decoded: YachBroadcast = serde_json::from_value(value).unwrap();
+    assert!(
+        matches!(decoded, YachBroadcast::Ticket(super::TicketBroadcast::TicketTagsChanged { ticket_id, tag, added: true }) if ticket_id.0 == "ticket-1" && tag == "Pub")
+    );
 }
 
 #[test]

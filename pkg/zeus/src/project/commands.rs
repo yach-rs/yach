@@ -355,10 +355,18 @@ pub(crate) fn open_folder_dialog<T: 'static>(
         .store
         .projects()
         .and_then(Result::ok)
-        .and_then(|projects| projects.into_iter().find(|project| project.id == project_id))
+        .and_then(|projects| {
+            projects
+                .into_iter()
+                .find(|project| project.id == project_id)
+        })
         .and_then(|project| project.local_binding?.root)
         .map(|root| root.to_string_lossy().into_owned());
-    let title = if current.is_some() { labels::CHANGE_FOLDER } else { labels::MOVE_HERE };
+    let title = if current.is_some() {
+        labels::CHANGE_FOLDER
+    } else {
+        labels::MOVE_HERE
+    };
     let editor = cx.new(|cx| {
         let input = cx.new(|cx| {
             let mut state = InputState::new(window, cx);
@@ -378,7 +386,9 @@ pub(crate) fn open_folder_dialog<T: 'static>(
             action: title,
         }
     });
-    window.open_dialog(cx, move |dialog, _, _| dialog.title(title).centered().child(editor.clone()));
+    window.open_dialog(cx, move |dialog, _, _| {
+        dialog.title(title).centered().child(editor.clone())
+    });
 }
 
 struct MoveHereDialog {
@@ -415,8 +425,9 @@ impl MoveHereDialog {
                 view.choosing = false;
                 if let Some(path) = picked {
                     view.error = None;
-                    view.input
-                        .update(cx, |input, cx| input.set_value(path.to_string_lossy().into_owned(), window, cx));
+                    view.input.update(cx, |input, cx| {
+                        input.set_value(path.to_string_lossy().into_owned(), window, cx)
+                    });
                 }
                 cx.notify();
             });

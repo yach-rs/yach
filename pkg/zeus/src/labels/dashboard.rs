@@ -12,6 +12,10 @@ pub(crate) fn task_schedule(schedule: &str) -> String {
     format!("Schedule: {schedule}")
 }
 
+pub(crate) fn task_event_selector(domain: &str, variant: &str) -> String {
+    format!("{domain} - {variant}")
+}
+
 pub(crate) fn task_last_result(result: &str) -> String {
     format!("Last result: {result}")
 }

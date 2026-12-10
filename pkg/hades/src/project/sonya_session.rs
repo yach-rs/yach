@@ -368,8 +368,12 @@ async fn ensure_scope_session_once(spec: ScopeSessionSpec<'_>) -> Result<ScopeSe
         }
         Err(error) => return Err(error.into()),
     }
-    let launch = sonya_launch_config(compose_agent_tooling(spec.tooling));
+    let project_id = (!matches!(spec.scope, SonyaScope::Application)).then_some(project_id);
+    let mut launch = sonya_launch_config(compose_agent_tooling(spec.tooling));
     let configured = launch.is_some();
+    if let Some(project_id) = &project_id {
+        launch.get_or_insert_with(Default::default).project_id = Some(project_id.clone());
+    }
     let name = Some(if matches!(spec.scope, SonyaScope::Application) {
         CHIEF_OF_STAFF_ROLE.to_owned()
     } else {
@@ -388,7 +392,11 @@ async fn ensure_scope_session_once(spec: ScopeSessionSpec<'_>) -> Result<ScopeSe
     {
         Ok(()) => {}
         Err(error) if configured && launch_config_unsupported(&error) => {
-            start_agent_team(spec.context, &result.provider, id, LEADER, name, None, Some(cwd)).await?;
+            let launch = project_id.map(|project_id| SessionLaunchConfig {
+                project_id: Some(project_id),
+                ..Default::default()
+            });
+            start_agent_team(spec.context, &result.provider, id, LEADER, name, launch, Some(cwd)).await?;
         }
         Err(error) => return Err(error.into()),
     }
@@ -758,6 +766,7 @@ fn compose_agent_tooling(tooling: &SessionLaunchConfig) -> Option<SessionLaunchC
         return None;
     }
     Some(SessionLaunchConfig {
+        project_id: None,
         mcp_servers: tooling.mcp_servers.clone(),
         plugin_references: tooling.plugin_references.clone(),
         cli_tools: tooling.cli_tools.clone(),

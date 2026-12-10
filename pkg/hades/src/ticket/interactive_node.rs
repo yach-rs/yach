@@ -849,7 +849,8 @@ impl InteractiveServices {
         if ticket.current_stage != stage.stage_number || entry.child_flow_id != Some(flow_id) {
             return Err(TicketError::NotFound);
         }
-        let launch_config = session_tooling(&config.tooling);
+        let mut launch_config = session_tooling(&config.tooling).unwrap_or_default();
+        launch_config.project_id = Some(ticket.project_id.0.clone());
         let session_id = if entry.session_id.is_some() {
             self.interactive_session(flow_id, execution_id).await?.2
         } else {
@@ -890,7 +891,7 @@ impl InteractiveServices {
             &sender,
             NewSessionInput {
                 requires_mcp_isolation,
-                launch_config,
+                launch_config: Some(launch_config),
                 discuss_session_id: session_id,
                 agent_key: config.provider.clone(),
                 session_name: Some(session_name),
@@ -1501,9 +1502,11 @@ fn delegated_session_input(
     root: PathBuf,
     leader_override: Option<String>,
 ) -> NewSessionInput {
+    let mut launch_config = manifest.interactive_launch.unwrap_or_default();
+    launch_config.project_id = Some(manifest.project_id);
     NewSessionInput {
         requires_mcp_isolation: false,
-        launch_config: manifest.interactive_launch,
+        launch_config: Some(launch_config),
         discuss_session_id: session_id,
         agent_key: provider,
         session_name: Some(manifest.session_name.unwrap_or(manifest.definition.name)),

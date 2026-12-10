@@ -177,6 +177,7 @@ pub(crate) fn ticket_row(view: &TicketReadView, parts: RowParts, on_action: RowH
             actions,
             parts.continue_in,
             on_action,
+            false,
         ))
 }
 
@@ -187,6 +188,7 @@ pub(crate) fn action_buttons(
     mut actions: Vec<RowAction>,
     continue_in: Option<Entity<ContinueIn>>,
     on_action: RowHandler,
+    approving: bool,
 ) -> Div {
     let child_id = |name: &'static str| ElementId::NamedChild(Arc::new(id.clone()), name.into());
     // Menu-only actions (the quieter gate decisions, Move to and the destructive ones) never take a slot.
@@ -197,6 +199,11 @@ pub(crate) fn action_buttons(
     let slot = |index: usize| {
         let mut slot = div().w(px(SLOT_WIDTH)).flex_shrink_0().flex();
         if let Some(action) = actions.get(index).cloned() {
+            if approving && action == RowAction::Approve {
+                return slot.items_center().justify_center().child(
+                    gpui_kit::component::spinner::Spinner::new(),
+                );
+            }
             let handler = on_action.clone();
             let label = action.label();
             // Both buttons fill their slot, so every row's buttons are one width.

@@ -250,7 +250,8 @@ pub(super) fn registration(
                     labels::MERGE_BACK_RECOVERY_SESSION
                 },
             );
-            let launch_config = session_tooling(&config.tooling);
+            let mut launch_config = session_tooling(&config.tooling).unwrap_or_default();
+            launch_config.project_id = Some(ticket.project_id.0.clone());
             let setup = match &config.subject {
                 Some(CapabilitySubject::Agent(agent_id)) => DiscussSessionSetup::Agent {
                     agent_id: agent_id.clone(),
@@ -270,7 +271,7 @@ pub(super) fn registration(
                 &sender,
                 NewSessionInput {
                     requires_mcp_isolation: true,
-                    launch_config,
+                    launch_config: Some(launch_config),
                     discuss_session_id: session_id,
                     agent_key: config.provider,
                     session_name: Some(session_name),

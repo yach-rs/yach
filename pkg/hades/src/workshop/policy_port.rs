@@ -35,7 +35,7 @@ impl PolicyResolutionPort for WorkshopPolicyPort {
             let mut members = Vec::with_capacity(request.members.len());
             for member in request.members {
                 let resolved =
-                    resolve_member_permissions(&self.data_dir, &request.provider, &request.team_id, &member.agent_id)
+                    resolve_member_permissions(&self.data_dir, &request.provider, &request.team_id, &member.agent_id, request.project_id.as_deref())
                         .await
                         .map_err(|error| PolicyResolutionError {
                             kind: if matches!(error, WorkshopError::PermissionMissingApprovedRevision) {
@@ -45,6 +45,16 @@ impl PolicyResolutionPort for WorkshopPolicyPort {
                             },
                             message: error.to_string(),
                         })?;
+                if request.project_id.is_some() {
+                    members.push(MemberPolicy {
+                        agent_id: member.agent_id,
+                        agent_name: member.agent_name,
+                        workspace_entries: resolved.project_targets.into_iter().next().map_or(resolved.workspace_entries, |target| target.entries),
+                        project_targets: Vec::new(),
+                        report_entries: resolved.report_entries,
+                    });
+                    continue;
+                }
                 let mut project_targets = Vec::with_capacity(resolved.project_targets.len());
                 for target in resolved.project_targets {
                     let project = dispatch_get_project(

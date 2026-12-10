@@ -2,7 +2,7 @@
 title: Workspace Setup
 description: Approved takeoff, background, and landing commands for agent workspaces.
 type: concept
-updated: 2026-11-30
+updated: 2026-12-10
 references:
   - pkg/hades/src/project/workspace/setup.rs
   - pkg/hades/src/project/workspace/hook.rs
@@ -25,15 +25,22 @@ Two files, both read from the project folder on disk when a phase launches, neve
 - `.config/yach.toml` — the project's, usually committed.
 - `.config/yach.local.toml` — the user's own, usually gitignored.
 
-Each holds three optional string arrays and nothing else; unknown keys are an error:
+Each holds three optional string arrays and an optional `[commits]` table, and nothing else; unknown keys are an error:
 
 ```toml
 takeoff = ["direnv allow", "ln -sf \"$YACH_PROJECT_PATH/.cargo/local.toml\" .cargo/local.toml"]
 background = ["cargo fetch"]
 landing = []
+
+[commits]
+sign = true
 ```
 
 A missing file is an empty one.
+
+## Landing commits
+
+The landing commit on the phase branch carries the user's own Git identity (`user.name`, `user.email`, or the `GIT_AUTHOR_*`/`GIT_COMMITTER_*` overrides), never a Yach identity; landing fails when Git has none. `[commits] sign = true` signs it with the format, program and key Git itself would use (`gpg.format`, `gpg.program`/`gpg.ssh.program`/`gpg.x509.program`, `user.signingKey`). `sign` in the personal file wins over the project file. A failed signature fails the landing; nothing unsigned is written. The merge-back merge runs the user's own `git`, so `commit.gpgsign` governs it.
 
 ## Running
 

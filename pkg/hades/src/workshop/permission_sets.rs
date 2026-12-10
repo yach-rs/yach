@@ -157,7 +157,15 @@ pub(super) async fn resolve_member_permissions(
 ) -> Result<PermissionMemberResolution, WorkshopError> {
     let database = open_local_db(data_dir).await?;
     let connection = connect_database(&database).await?;
-    Ok(resolve_on(&connection, harness, Some(team), Some(agent), project, project.is_some()).await?)
+    Ok(resolve_on(
+        &connection,
+        harness,
+        Some(team),
+        Some(agent),
+        project,
+        project.is_some(),
+    )
+    .await?)
 }
 
 impl Actor {

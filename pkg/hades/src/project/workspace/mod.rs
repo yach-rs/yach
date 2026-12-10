@@ -251,6 +251,12 @@ pub enum WorkspaceError {
     /// The initial checkout did not fully materialize its files.
     #[error("{}", labels::MERGE_BACK_CHECKOUT_INCOMPLETE)]
     MergeBackCheckoutIncomplete,
+    /// The project's Git config has no user name or email for the landing commit.
+    #[error("{}", labels::COMMIT_IDENTITY_MISSING)]
+    CommitIdentityMissing,
+    /// Signing was requested and the configured signer failed; no commit was written.
+    #[error("{}", labels::COMMIT_SIGNING_FAILED)]
+    CommitSigningFailed(#[source] Box<dyn StdError + Send + Sync>),
     /// The handed-over project is not a Git repository.
     #[error("The handed-over project must be a Git repository")]
     ProjectNotGit,
@@ -402,6 +408,8 @@ impl WorkspaceError {
             Self::MergeBackDestinationPinned => "merge_back_destination_pinned",
             Self::MergeBackDestinationMissing => "merge_back_destination_missing",
             Self::MergeBackCheckoutIncomplete => "merge_back_checkout_incomplete",
+            Self::CommitIdentityMissing => "commit_identity_missing",
+            Self::CommitSigningFailed(_) => "commit_signing_failed",
             Self::ProjectNotGit => "project_not_git",
             Self::WorkingCopyCommitMissing => "working_copy_commit_missing",
             Self::HandedOverPathInvalid => "handed_over_path_invalid",

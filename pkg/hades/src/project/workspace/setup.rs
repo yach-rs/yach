@@ -62,6 +62,29 @@ struct SetupFileContents {
     background: Vec<String>,
     #[serde(default)]
     landing: Vec<String>,
+    #[serde(default)]
+    commits: CommitSettings,
+}
+
+/// How Yach writes the commits that land on the user's branches.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommitSettings {
+    /// Sign landing commits with the key and format set in the user's Git config.
+    sign: Option<bool>,
+}
+
+/// Whether landing commits are signed; the personal file wins over the project file when it says.
+pub(super) async fn sign_commits(project_root: &Path) -> Result<bool, WorkspaceError> {
+    let project = read_file(&project_root.join(PROJECT_FILE))
+        .await?
+        .commits
+        .sign;
+    let personal = read_file(&project_root.join(PERSONAL_FILE))
+        .await?
+        .commits
+        .sign;
+    Ok(personal.or(project).unwrap_or(false))
 }
 
 /// Every command in both files, project first, in file order.
@@ -234,7 +257,20 @@ fn quoted(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{SetupFileContents, quoted};
+    use super::{PERSONAL_FILE, PROJECT_FILE, SetupFileContents, quoted, sign_commits};
+
+    #[tokio::test]
+    async fn commit_signing_is_opt_in_and_the_personal_file_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".config")).unwrap();
+        assert!(!sign_commits(dir.path()).await.unwrap());
+        std::fs::write(dir.path().join(PROJECT_FILE), "[commits]\nsign = true\n").unwrap();
+        assert!(sign_commits(dir.path()).await.unwrap());
+        std::fs::write(dir.path().join(PERSONAL_FILE), "[commits]\nsign = false\n").unwrap();
+        assert!(!sign_commits(dir.path()).await.unwrap());
+        std::fs::write(dir.path().join(PROJECT_FILE), "[commits]\nsigned = true\n").unwrap();
+        assert!(sign_commits(dir.path()).await.is_err());
+    }
 
     #[test]
     fn setup_files_accept_optional_background_commands() {

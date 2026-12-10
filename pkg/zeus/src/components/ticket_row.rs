@@ -200,9 +200,10 @@ pub(crate) fn action_buttons(
         let mut slot = div().w(px(SLOT_WIDTH)).flex_shrink_0().flex();
         if let Some(action) = actions.get(index).cloned() {
             if approving && action == RowAction::Approve {
-                return slot.items_center().justify_center().child(
-                    gpui_kit::component::spinner::Spinner::new(),
-                );
+                return slot
+                    .items_center()
+                    .justify_center()
+                    .child(gpui_kit::component::spinner::Spinner::new());
             }
             let handler = on_action.clone();
             let label = action.label();

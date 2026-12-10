@@ -9,8 +9,8 @@ use crate::ticket::commands::{approval_needs_destination, choose_approval_destin
 use corv::DiscussSessionId;
 use gpui::{Anchor, AnyElement, Context, Div, IntoElement, ParentElement as _, Window, div, prelude::*, px};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt as _, button::ButtonVariants as _,
-    popover::Popover,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt as _,
+    button::ButtonVariants as _, popover::Popover,
 };
 use hades::ticket::{ApproveStageInput, ProjectId, SequenceDefinition, TicketId, TicketReadView, TicketState};
 use hermes::stage_run;
@@ -153,28 +153,28 @@ impl ChatPage {
                 .small()
                 .label(command_labels::APPROVE)
                 .disabled(busy)
-                .on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        if choose_destination {
-                            this.pick_approval_destination(ticket.clone(), project.clone(), stage, window, cx);
-                        } else {
-                            this.approve_stage(ticket.clone(), project.clone(), stage, None, cx);
-                        }
-                    }),
-                );
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if choose_destination {
+                        this.pick_approval_destination(ticket.clone(), project.clone(), stage, window, cx);
+                    } else {
+                        this.approve_stage(ticket.clone(), project.clone(), stage, None, cx);
+                    }
+                }));
             if let Some(reason) = error {
                 approve = approve.tooltip(reason);
             }
-            overview = overview.child(if busy {
-                crate::components::layout::loading_line(command_labels::APPROVE, cx).into_any_element()
-            } else {
-                approve.into_any_element()
-            }).children(error.map(|reason| {
-                div()
-                    .text_size(px(12.0))
-                    .text_color(cx.theme().danger)
-                    .child(reason)
-            }));
+            overview = overview
+                .child(if busy {
+                    crate::components::layout::loading_line(command_labels::APPROVE, cx).into_any_element()
+                } else {
+                    approve.into_any_element()
+                })
+                .children(error.map(|reason| {
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(cx.theme().danger)
+                        .child(reason)
+                }));
         }
         if let Some(session) = self.session_id
             && link
@@ -346,7 +346,9 @@ impl ChatPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(domains) = self.workshop_domains.clone() else { return };
+        let Some(domains) = self.workshop_domains.clone() else {
+            return;
+        };
         if self.approving.is_some() || window.has_active_dialog(cx) {
             return;
         }
@@ -364,15 +366,21 @@ impl ChatPage {
                     return;
                 }
                 let weak = cx.weak_entity();
-                choose_approval_destination(branches, move |destination, _, cx| {
-                    let _ = weak.update(cx, |page, cx| {
-                        if page.session_id == shown {
-                            page.approve_stage(ticket.clone(), project.clone(), stage, destination, cx);
-                        }
-                    });
-                }, window, cx);
+                choose_approval_destination(
+                    branches,
+                    move |destination, _, cx| {
+                        let _ = weak.update(cx, |page, cx| {
+                            if page.session_id == shown {
+                                page.approve_stage(ticket.clone(), project.clone(), stage, destination, cx);
+                            }
+                        });
+                    },
+                    window,
+                    cx,
+                );
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// Approves the current stage's gate after re-reading the ticket, as the dashboard row does: the

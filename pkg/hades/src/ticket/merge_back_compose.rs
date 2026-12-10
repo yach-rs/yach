@@ -1,7 +1,7 @@
 //! Composition of the optional merge-back flow.
 
 use std::path::Path;
-use std::time::{Instant};
+use std::time::Instant;
 
 use aves::bus::BusRpcContext;
 use aves::flow::{

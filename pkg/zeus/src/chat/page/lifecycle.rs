@@ -1472,8 +1472,15 @@ impl ChatPage {
         let bridge = self.bridge.clone();
         let runtime = self.runtime.clone();
         let data_dir = self.data_dir.clone();
-        let project_id = self.session_links.get(&id).map(|link| link.ticket().project_id.0.clone())
-            .or_else(|| self.project_links.get(&id).map(|(project, _)| project.0.clone()));
+        let project_id = self
+            .session_links
+            .get(&id)
+            .map(|link| link.ticket().project_id.0.clone())
+            .or_else(|| {
+                self.project_links
+                    .get(&id)
+                    .map(|(project, _)| project.0.clone())
+            });
         let task = runtime.spawn(async move {
             bridge.require_active_ticket_session(&bus, id).await?;
             let request = || SetConfigOptionInput {

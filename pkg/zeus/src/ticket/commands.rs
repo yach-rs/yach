@@ -70,27 +70,34 @@ pub(crate) fn choose_approval_destination(
             .chain(branches.iter().flatten().cloned().map(Some))
             .enumerate()
         {
-            let label = destination.as_deref().unwrap_or(archive_labels::MB_DEFAULT).to_owned();
+            let label = destination
+                .as_deref()
+                .unwrap_or(archive_labels::MB_DEFAULT)
+                .to_owned();
             let submit = submit.clone();
-            list = list.child(Button::new(("approval-branch", index)).outline().label(label).on_click(
-                move |_, window, cx| {
-                    window.close_dialog(cx);
-                    let destination = destination.clone();
-                    let submit = submit.clone();
-                    window.open_dialog(cx, move |dialog, _, _| {
+            list = list.child(
+                Button::new(("approval-branch", index))
+                    .outline()
+                    .label(label)
+                    .on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
                         let destination = destination.clone();
                         let submit = submit.clone();
-                        dialog.title(archive_labels::MB_APPROVE).child(
-                            Button::new("merge-back-approve").outline().label(archive_labels::MB_APPROVE).on_click(
-                                move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    submit(destination.clone(), window, cx);
-                                },
-                            ),
-                        )
-                    });
-                },
-            ));
+                        window.open_dialog(cx, move |dialog, _, _| {
+                            let destination = destination.clone();
+                            let submit = submit.clone();
+                            dialog.title(archive_labels::MB_APPROVE).child(
+                                Button::new("merge-back-approve")
+                                    .outline()
+                                    .label(archive_labels::MB_APPROVE)
+                                    .on_click(move |_, window, cx| {
+                                        window.close_dialog(cx);
+                                        submit(destination.clone(), window, cx);
+                                    }),
+                            )
+                        });
+                    }),
+            );
         }
         dialog.title(archive_labels::MB_CHOOSE_BRANCH).child(list)
     });

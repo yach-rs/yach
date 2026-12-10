@@ -85,8 +85,7 @@ impl TicketPage {
                                 .label(labels::MB_DEFAULT)
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
-                                    let _ = weak
-                                        .update(cx, |page, cx| page.branch_chosen(stage, purpose, None, cx));
+                                    let _ = weak.update(cx, |page, cx| page.branch_chosen(stage, purpose, None, cx));
                                 }),
                         );
                     }
@@ -112,13 +111,7 @@ impl TicketPage {
         .detach();
     }
 
-    fn branch_chosen(
-        &mut self,
-        stage: u32,
-        purpose: BranchPurpose,
-        branch: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
+    fn branch_chosen(&mut self, stage: u32, purpose: BranchPurpose, branch: Option<String>, cx: &mut Context<Self>) {
         let task = match purpose {
             BranchPurpose::Takeoff => {
                 let Some(branch) = branch else { return };
@@ -161,11 +154,17 @@ impl TicketPage {
                 page.approving = false;
                 cx.notify();
                 let weak = cx.weak_entity();
-                ticket_commands::choose_approval_destination(branches, move |destination, _, cx| {
-                    let _ = weak.update(cx, |page, cx| page.submit_approval(&detail, destination, cx));
-                }, window, cx);
+                ticket_commands::choose_approval_destination(
+                    branches,
+                    move |destination, _, cx| {
+                        let _ = weak.update(cx, |page, cx| page.submit_approval(&detail, destination, cx));
+                    },
+                    window,
+                    cx,
+                );
             });
-        }).detach();
+        })
+        .detach();
     }
 
     fn submit_approval(&mut self, detail: &TicketDetail, destination: Option<String>, cx: &mut Context<Self>) {
@@ -181,12 +180,13 @@ impl TicketPage {
             let result = task.await;
             let _ = weak.update(cx, |page, cx| {
                 page.approving = false;
-                page.setup_retry_error = (!matches!(result, Ok(Ok(()))))
-                    .then(|| (stage, labels::MB_ACTION_FAILED.to_owned()));
+                page.setup_retry_error =
+                    (!matches!(result, Ok(Ok(())))).then(|| (stage, labels::MB_ACTION_FAILED.to_owned()));
                 page.refresh(cx);
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
     fn resolve_return(&mut self, stage: u32, attempt: uuid::Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if window.has_active_dialog(cx) {

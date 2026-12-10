@@ -13,7 +13,9 @@ use {
 impl ChatPage {
     /// Whether this session belongs to a phase that no longer accepts turns.
     pub(in crate::chat) fn phase_read_only(&self, id: DiscussSessionId) -> bool {
-        self.session_links.get(&id).is_some_and(|link| link.phase_read_only())
+        self.session_links
+            .get(&id)
+            .is_some_and(|link| link.phase_read_only())
     }
 
     /// Whether this session's input is read-only.

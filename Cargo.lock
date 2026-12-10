@@ -1705,7 +1705,9 @@ dependencies = [
 
 [[package]]
 name = "aves"
-version = "0.40.0"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b5b96881c6fde48a69ca4473cbb96798ce846d4bc4e10eeab28ca44be656564b"
 dependencies = [
  "android-native-keyring-store",
  "apple-native-keyring-store",
@@ -1766,7 +1768,9 @@ dependencies = [
 
 [[package]]
 name = "aves-corv"
-version = "0.40.0"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "31de75f3d74831d16dfb139d489105bb03993280cda9bb180564f83f4c92805a"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -1798,7 +1802,9 @@ dependencies = [
 
 [[package]]
 name = "aves-kea"
-version = "0.40.0"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c02b80b60b480c7c9c903bfeeba8f7d4f876ad49769e4db3603b45450b31577"
 dependencies = [
  "aves",
  "chrono",
@@ -1820,7 +1826,9 @@ dependencies = [
 
 [[package]]
 name = "aves-tyto"
-version = "0.40.0"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09baa3d8a02c760f8afeaad1762d9ae193d5b1aa34ce533736f3701d00484e68"
 dependencies = [
  "async-imap",
  "async-trait",
@@ -1851,7 +1859,8 @@ dependencies = [
 
 [[package]]
 name = "aves-utils"
-version = "0.40.0"
+version = "0.42.0"
+source = "git+https://github.com/aves-rs/aves?tag=v0.42.0#f9365b8a98acaafa7808baa8584ce63ab9495527"
 dependencies = [
  "aes 0.9.4",
  "async-trait",
@@ -1873,7 +1882,9 @@ dependencies = [
 
 [[package]]
 name = "aves_macros"
-version = "0.40.0"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "865a2df456d844cc136215a02eff0ddeb93c6071b40a587cd331d9b8a4ab302f"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5760,8 +5771,8 @@ dependencies = [
  "libc",
  "log",
  "rustversion",
- "windows-link 0.1.3",
- "windows-result 0.3.4",
+ "windows-link 0.2.1",
+ "windows-result 0.4.1",
 ]
 
 [[package]]
@@ -7013,7 +7024,7 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.21",
- "windows 0.57.0",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -8092,7 +8103,7 @@ dependencies = [
 
 [[package]]
 name = "hades"
-version = "0.3.14"
+version = "0.3.15"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -8368,7 +8379,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hermes"
-version = "0.3.14"
+version = "0.3.15"
 dependencies = [
  "async-trait",
  "aves",
@@ -9060,7 +9071,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.57.0",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -15031,7 +15042,7 @@ dependencies = [
 
 [[package]]
 name = "poseidon"
-version = "0.3.14"
+version = "0.3.15"
 dependencies = [
  "agent-client-protocol",
  "android-native-keyring-store",
@@ -15380,7 +15391,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b570b25f7617e43d59005d0990ccb79e950a423952cea19671b7a876da390adf"
 dependencies = [
  "anyhow",
- "itertools 0.13.0",
+ "itertools 0.14.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -16119,7 +16130,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "rustix 1.1.5",
- "windows 0.61.3",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -16364,7 +16375,7 @@ checksum = "c3925b784c0bee6542637e425ed7511a63257bf11b7ecf51ffd845e2d24d9163"
 dependencies = [
  "ahash",
  "bitflags 2.13.2",
- "compact_str 0.9.1",
+ "compact_str 0.10.0",
  "num-traits",
  "once_cell",
  "rhai_codegen",
@@ -17598,7 +17609,7 @@ version = "3.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32824fab5e16e6c4d86dc1ba84489390419a39f97699852b66480bb87d297ed8"
 dependencies = [
- "dirs 5.0.1",
+ "dirs 6.0.0",
 ]
 
 [[package]]
@@ -18112,7 +18123,7 @@ version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1c97747dbf44bb1ca44a561ece23508e99cb592e862f22222dcf42f51d1e451"
 dependencies = [
- "heck 0.4.1",
+ "heck 0.5.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -20809,7 +20820,7 @@ checksum = "e497bb1f828cc9fb236722c2eaa100dcf201563f38f4da6252357a59037adf31"
 
 [[package]]
 name = "uranus"
-version = "0.3.14"
+version = "0.3.15"
 dependencies = [
  "agent-client-protocol",
  "aves",
@@ -22132,7 +22143,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -23007,8 +23018,8 @@ dependencies = [
  "log",
  "serde",
  "thiserror 2.0.21",
- "windows 0.61.3",
- "windows-core 0.61.2",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -23737,7 +23748,7 @@ dependencies = [
 
 [[package]]
 name = "zeus"
-version = "0.3.14"
+version = "0.3.15"
 dependencies = [
  "agent-client-protocol",
  "ansi-to-tui",

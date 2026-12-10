@@ -1123,6 +1123,7 @@ mod permission_evidence {
                 agent_id: "agent".into(),
                 agent_name: "Agent".into(),
             }],
+            project_id: None,
         }
     }
 

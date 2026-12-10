@@ -673,7 +673,12 @@ impl MachinesView {
             let mut row = div()
                 .flex()
                 .flex_col()
-                .child(div().min_w_0().truncate().child(mono_text(removal_machine_label(&removal.machine_id))))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(mono_text(removal_machine_label(&removal.machine_id))),
+                )
                 .child(if removal.state == "removed" {
                     labels::REMOVED
                 } else {

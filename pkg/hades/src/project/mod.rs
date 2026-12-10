@@ -67,6 +67,7 @@ mod schema_history;
 #[cfg(any(test, feature = "test-support"))]
 pub use messages::{ProjectRequest, ProjectRequestPayload, ProjectResponse};
 pub(crate) use schema_history::{ProjectSchemaSnapshot, read_active_schema_snapshot};
+mod routine_events;
 mod routine_handoff;
 mod routine_revision;
 mod routines;

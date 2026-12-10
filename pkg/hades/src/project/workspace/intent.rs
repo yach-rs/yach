@@ -12,6 +12,8 @@ use crate::utils::database::open_local_db;
 const SAVE_WORKSPACE_INTENT_SQL: &str = include_str!("queries/save_workspace_intent.sql");
 const ENSURE_WORKSPACE_INTENT_SQL: &str = include_str!("queries/ensure_workspace_intent.sql");
 const LOAD_WORKSPACE_INTENT_SQL: &str = include_str!("queries/load_workspace_intent.sql");
+const READ_INTENT_ROOT_SQL: &str = include_str!("queries/read_workspace_intent_project_root.sql");
+const REPAIR_INTENT_ROOT_SQL: &str = include_str!("queries/repair_workspace_intent_project_root.sql");
 
 /// Landing policy for an aborted execution with a workspace intent.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -261,6 +263,42 @@ impl WorkspaceIntent {
         Ok(())
     }
 
+    /// Repairs a standing project root without loading or validating the old path.
+    pub(crate) async fn repair_project_root(config_dir: &Path, intent: Self) -> Result<(), WorkspaceError> {
+        let WorkspaceIntentSource::Project { root } = &intent.source else {
+            return Err(WorkspaceError::IntentNotFound);
+        };
+        let root = root
+            .as_path()
+            .to_str()
+            .ok_or(WorkspaceError::HandedOverPathInvalid)?;
+        let database = open_local_db(config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut rows = connection
+            .query(READ_INTENT_ROOT_SQL, (intent.flow_id.to_string(),))
+            .await
+            .map_err(record_error)?;
+        let stored = rows
+            .next()
+            .await
+            .map_err(record_error)?
+            .map(|row| row.get::<Option<String>>(0))
+            .transpose()
+            .map_err(record_error)?;
+        drop(rows);
+        match stored {
+            None => Self::ensure(config_dir, intent).await?,
+            Some(Some(stored)) if stored != root => {
+                connection
+                    .execute(REPAIR_INTENT_ROOT_SQL, (intent.flow_id.to_string(), root))
+                    .await
+                    .map_err(record_error)?;
+            }
+            Some(_) => {}
+        }
+        Ok(())
+    }
+
     async fn persist(config_dir: &Path, intent: Self, sql: &str) -> Result<(), WorkspaceError> {
         Self::validate_scope(intent.scope.as_deref())?;
         intent.validate_review_parent()?;
@@ -454,9 +492,126 @@ mod tests {
     use tempfile::tempdir;
     use uuid::Uuid;
 
-    use super::{WorkspaceCancelMode, WorkspaceIntent, WorkspaceIntentSource, WorkspaceOwner, WorkspaceOwnerKind};
+    use super::{
+        HandedOverProjectRoot, WorkspaceCancelMode, WorkspaceIntent, WorkspaceIntentSource, WorkspaceOwner,
+        WorkspaceOwnerKind,
+    };
     use crate::ticket::ProjectId;
     use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
+
+    fn project_intent(flow_id: FlowId, root: HandedOverProjectRoot) -> WorkspaceIntent {
+        WorkspaceIntent {
+            flow_id,
+            project_id: Some(ProjectId("project-1".into())),
+            source: WorkspaceIntentSource::Project { root },
+            scope: Some(vec!["src".into()]),
+            agent_identity: None,
+            team: None,
+            cancel_mode: WorkspaceCancelMode::Archive,
+            owner: Some(WorkspaceOwner {
+                kind: WorkspaceOwnerKind::ProjectTask,
+                reference: flow_id.to_string(),
+            }),
+            controller: Some("controller".into()),
+            review_parent: None,
+            phase_branch: Some("branch".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn repair_replaces_missing_root_and_preserves_other_fields() {
+        let directory = tempdir().unwrap();
+        apply_all_migrations(directory.path()).await.unwrap();
+        let old = directory.path().join("old");
+        std::fs::create_dir(&old).unwrap();
+        let flow_id = FlowId(Uuid::new_v4());
+        let mut intent = project_intent(flow_id, HandedOverProjectRoot::new(&old).unwrap());
+        WorkspaceIntent::save(directory.path(), intent.clone())
+            .await
+            .unwrap();
+        std::fs::remove_dir(&old).unwrap();
+        intent.source = WorkspaceIntentSource::Project {
+            root: HandedOverProjectRoot::new(directory.path()).unwrap(),
+        };
+        WorkspaceIntent::repair_project_root(directory.path(), intent.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            WorkspaceIntent::load(directory.path(), flow_id)
+                .await
+                .unwrap(),
+            Some(intent)
+        );
+    }
+
+    #[tokio::test]
+    async fn repair_equal_root_performs_no_update_even_when_missing() {
+        let directory = tempdir().unwrap();
+        apply_all_migrations(directory.path()).await.unwrap();
+        let root = directory.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let intent = project_intent(FlowId(Uuid::new_v4()), HandedOverProjectRoot::new(&root).unwrap());
+        WorkspaceIntent::save(directory.path(), intent.clone())
+            .await
+            .unwrap();
+        let database = open_local_db(directory.path()).await.unwrap();
+        let connection = connect_database(&database).await.unwrap();
+        connection.execute("CREATE TRIGGER reject_intent_update BEFORE UPDATE ON workspace_intents BEGIN SELECT RAISE(FAIL, 'unexpected update'); END", ()).await.unwrap();
+        std::fs::remove_dir(&root).unwrap();
+        WorkspaceIntent::repair_project_root(directory.path(), intent.clone())
+            .await
+            .unwrap();
+        assert!(
+            WorkspaceIntent::load(directory.path(), intent.flow_id)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn repair_creates_absent_intent() {
+        let directory = tempdir().unwrap();
+        apply_all_migrations(directory.path()).await.unwrap();
+        let intent = project_intent(
+            FlowId(Uuid::new_v4()),
+            HandedOverProjectRoot::new(directory.path()).unwrap(),
+        );
+        WorkspaceIntent::repair_project_root(directory.path(), intent.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            WorkspaceIntent::load(directory.path(), intent.flow_id)
+                .await
+                .unwrap(),
+            Some(intent)
+        );
+    }
+
+    #[tokio::test]
+    async fn repair_leaves_recorded_root_unchanged() {
+        let directory = tempdir().unwrap();
+        apply_all_migrations(directory.path()).await.unwrap();
+        let intent = project_intent(
+            FlowId(Uuid::new_v4()),
+            HandedOverProjectRoot::new(directory.path()).unwrap(),
+        );
+        let mut recorded = intent.clone();
+        recorded.source = WorkspaceIntentSource::RecordedRoot {
+            reference: "recorded".into(),
+        };
+        WorkspaceIntent::save(directory.path(), recorded.clone())
+            .await
+            .unwrap();
+        WorkspaceIntent::repair_project_root(directory.path(), intent)
+            .await
+            .unwrap();
+        assert_eq!(
+            WorkspaceIntent::load(directory.path(), recorded.flow_id)
+                .await
+                .unwrap(),
+            Some(recorded)
+        );
+    }
 
     #[tokio::test]
     async fn project_identity_round_trips_without_inferring_legacy_identity() {

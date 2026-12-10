@@ -609,6 +609,12 @@ pub enum TicketBroadcast {
     TicketChanged {
         ticket_id: TicketId,
     },
+    /// A tag was added to or removed from a ticket.
+    TicketTagsChanged {
+        ticket_id: TicketId,
+        tag: String,
+        added: bool,
+    },
     /// A local build run's recorded state or output changed.
     BuildRunChanged {
         ticket_id: Option<TicketId>,

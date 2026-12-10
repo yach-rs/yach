@@ -13,8 +13,8 @@ use gpui::{
 use gpui_kit::component::{ActiveTheme as _, button::ButtonVariants as _};
 
 use hades::ticket::{
-    ChildSource, EntryStatus, InteractiveSessionState, MergeBackState, SequenceDefinition, TicketId,
-    TicketReadView, TicketStageDetail, TicketState,
+    ChildSource, EntryStatus, InteractiveSessionState, MergeBackState, SequenceDefinition, TicketId, TicketReadView,
+    TicketStageDetail, TicketState,
 };
 use hades::user::BillScene;
 

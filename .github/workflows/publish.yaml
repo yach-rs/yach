@@ -126,44 +126,28 @@ jobs:
     name: Build Android (arm64)
     runs-on: ubuntu-latest
     environment: builder
-    permissions:
-      contents: write
 
     steps:
       - *checkout
 
-      - &package-version
-        name: Set package version from tag
-        shell: bash
-        run: echo "YACH_PACKAGE_VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
-
       - *install-nix
 
-      - name: Install dependencies
+      - &android-shell
+        name: Set up Android shell
         run: |
           sudo rm -rf -- /usr/local/lib/android/sdk
-          sudo apt-get install --update --yes --no-install-recommends \
-            direnv
+          sudo apt-get install --update --yes --no-install-recommends direnv
           direnv allow pkg/poseidon/packaging/linux/android
 
-      - name: Build & Package
-        run: make package_android
+      - name: Build
+        run: make build_android
 
-      - name: Position
-        run: |
-          mkdir -p dist
-          cp pkg/poseidon/packaging/linux/android/app/build/outputs/apk/debug/app-debug.apk \
-            "dist/yach-$YACH_PACKAGE_VERSION-android-arm64.apk"
-
-      - &release-upload
-        name: Upload to release
-        shell: bash
-        working-directory: dist
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          for file in ./*; do sha256sum "${file#./}" > "$file.sha256"; done
-          gh release upload "$RELEASE_TAG" ./* --repo "$GITHUB_REPOSITORY"
+      - name: Upload native library
+        uses: actions/upload-artifact@v7
+        with:
+          name: binary-android-arm64
+          path: pkg/poseidon/packaging/linux/android/app/src/main/jniLibs/arm64-v8a/libposeidon.so
+          if-no-files-found: error
 
   build-ios-arm64:
     name: Build iOS (arm64)
@@ -175,7 +159,10 @@ jobs:
     steps:
       - *checkout
 
-      - *package-version
+      - &package-version
+        name: Set package version from tag
+        shell: bash
+        run: echo "YACH_PACKAGE_VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
 
       - *install-nix
 
@@ -242,6 +229,47 @@ jobs:
       - *push-cachix
 
   # Package jobs produce releaseable assets
+  package-apk:
+    name: Package APK (Android arm64)
+    runs-on: ubuntu-latest
+    environment: packager
+    needs: build-android-arm64
+    permissions:
+      contents: write
+
+    steps:
+      - *checkout
+
+      - *package-version
+
+      - *install-nix
+
+      - *android-shell
+
+      - &download-android-library
+        name: Download native library
+        uses: actions/download-artifact@v8
+        with:
+          name: binary-android-arm64
+          path: pkg/poseidon/packaging/linux/android/app/src/main/jniLibs/arm64-v8a
+
+      - name: Package
+        run: |
+          make package_android
+          mkdir -p dist
+          cp pkg/poseidon/packaging/linux/android/app/build/outputs/apk/debug/app-debug.apk \
+            "dist/yach-$YACH_PACKAGE_VERSION-android-arm64.apk"
+
+      - &release-upload
+        name: Upload to release
+        shell: bash
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for file in ./*; do sha256sum "${file#./}" > "$file.sha256"; done
+          gh release upload "$RELEASE_TAG" ./* --repo "$GITHUB_REPOSITORY"
+
   package-deb:
     name: Package DEB (Linux x86-64)
     runs-on: ubuntu-latest
@@ -544,6 +572,7 @@ jobs:
     name: Package Play bundle (Android arm64)
     runs-on: ubuntu-latest
     environment: packager
+    needs: build-android-arm64
     permissions:
       contents: write
 
@@ -554,11 +583,9 @@ jobs:
 
       - *install-nix
 
-      - name: Set up Android packaging shell
-        run: |
-          sudo rm -rf -- /usr/local/lib/android/sdk
-          sudo apt-get install --update --yes --no-install-recommends direnv
-          direnv allow pkg/poseidon/packaging/linux/android
+      - *android-shell
+
+      - *download-android-library
 
       - name: Package
         run: make package_android_bundle
@@ -579,7 +606,7 @@ jobs:
     environment: distributor
     if: ${{ !cancelled() }}
     needs:
-      - build-android-arm64
+      - package-apk
       - package-deb
       - package-rpm
       - package-appimage
@@ -671,7 +698,7 @@ jobs:
         run: make distribute_dnf
 
   distribute-play:
-    name: Distribute Google Play (internal testing)
+    name: Distribute Google Play (Android arm64)
     runs-on: ubuntu-latest
     environment: distributor
     needs: package-aab
@@ -686,12 +713,12 @@ jobs:
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir dist \
             --pattern "yach-$YACH_PACKAGE_VERSION-android-arm64.aab"
 
-      - name: Upload to the internal testing track
-        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
+      - name: Upload to the play store
+        uses: r0adkll/upload-google-play@v1.1.5
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: me.yach.mobile
           releaseFiles: dist/yach-${{ env.YACH_PACKAGE_VERSION }}-android-arm64.aab
           releaseName: ${{ env.RELEASE_TAG }}
-          track: internal
+          tracks: internal,alpha # TODO: add ,beta,production
           status: completed

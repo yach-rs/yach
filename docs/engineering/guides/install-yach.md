@@ -101,6 +101,7 @@ Download `yach-<version>-android-arm64.apk` from GitHub Releases, or build the a
 
 ```sh
 direnv allow pkg/poseidon/packaging/linux/android
+make build_android
 make package_android
 ```
 

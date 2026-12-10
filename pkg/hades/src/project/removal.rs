@@ -122,7 +122,10 @@ pub(crate) async fn recover(
             let anchor = service
                 .read_certificate_anchor(ReadCertificateAnchorInput {})
                 .await
-                .map_err(|_| ProjectError::MachineUnbindingFailed)?;
+                .map_err(|error| {
+                    tracing::warn!(%error, "machine removal could not read the certificate anchor");
+                    ProjectError::MachineUnbindingFailed
+                })?;
             sign_pending(config, &machine, &body, |unbinding| async move {
                 service
                     .sign_machine_unbinding(SignMachineUnbindingInput {
@@ -131,7 +134,10 @@ pub(crate) async fn recover(
                     })
                     .await
                     .map(|output| output.signed)
-                    .map_err(|_| ProjectError::MachineUnbindingFailed)
+                    .map_err(|error| {
+                        tracing::warn!(%error, "machine removal could not be signed");
+                        ProjectError::MachineUnbindingFailed
+                    })
             })
             .await?
         };
@@ -139,7 +145,10 @@ pub(crate) async fn recover(
         let anchor = service
             .read_certificate_anchor(ReadCertificateAnchorInput {})
             .await
-            .map_err(|_| ProjectError::MachineUnbindingFailed)?;
+            .map_err(|error| {
+                tracing::warn!(%error, "machine removal could not read the certificate anchor");
+                ProjectError::MachineUnbindingFailed
+            })?;
         if applied == 0 {
             dispatch_apply_machine_unbinding(
                 bus,
@@ -148,7 +157,10 @@ pub(crate) async fn recover(
                 },
             )
             .await
-            .map_err(|_| ProjectError::MachineUnbindingFailed)?;
+            .map_err(|error| {
+                tracing::warn!(?error, "machine removal could not be applied on this machine");
+                ProjectError::MachineUnbindingFailed
+            })?;
             connection.execute(APPLIED, (machine.as_str(),)).await?;
         }
         super::actor::submit_member_authority_proofs(

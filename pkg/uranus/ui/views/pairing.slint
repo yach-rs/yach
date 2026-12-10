@@ -83,11 +83,7 @@ export component PairingView inherits Rectangle {
                 text: MobileLabels.pairing-confirm-instruction;
             }
             if root.screen == PairingScreen.waiting-for-host: PairingLine {
-                text: root.failure-message == "" ? MobileLabels.pairing-confirm-instruction : MobileLabels.pairing-retrying-identity;
-            }
-            if root.screen == PairingScreen.waiting-for-host && root.failure-message != "": PairingLine {
-                text: root.failure-message;
-                failed: true;
+                text: MobileLabels.pairing-confirm-instruction;
             }
 
             if root.screen == PairingScreen.failure: PairingTitle {

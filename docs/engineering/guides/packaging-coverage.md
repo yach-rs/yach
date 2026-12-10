@@ -10,6 +10,7 @@ references:
   - pkg/poseidon/packaging/linux/desktop/payload.sh
   - pkg/poseidon/packaging/linux/desktop/PKGBUILD.in
   - pkg/poseidon/packaging/macos/desktop/package-desktop.sh
+  - pkg/poseidon/packaging/linux/android/build-android.sh
   - pkg/poseidon/packaging/linux/android/package-android.sh
   - pkg/poseidon/packaging/windows/winget/Yach.Yach.installer.yaml
   - pkg/poseidon/packaging/windows/chocolatey/yach.nuspec
@@ -43,6 +44,7 @@ Release CI runs in three stages: `build-*` jobs (environment `builder`) produce 
 Build the unsigned release bundle locally after allowing the Android packaging shell:
 
 ```sh
+make build_android
 make package_android_bundle YACH_PACKAGE_VERSION=0.3.10
 ```
 

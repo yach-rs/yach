@@ -43,7 +43,7 @@ clean_android:
 	rm --recursive --force pkg/poseidon/packaging/linux/android/.gradle
 
 .PHONY: build_linux_production package_deb package_rpm sign_rpm package_appimage package_flatpak package_snap package_tarball
-.PHONY: package_dmg package_windows_installer package_winget package_chocolatey package_android package_android_bundle sign_aab package_ios
+.PHONY: package_dmg package_windows_installer package_winget package_chocolatey package_android build_android package_android_bundle sign_aab package_ios
 .PHONY: distribute_apt distribute_dnf prep_release release
 LINUX_PACKAGING_DIR := pkg/poseidon/packaging/linux
 MACOS_PACKAGING_DIR := pkg/poseidon/packaging/macos
@@ -94,6 +94,9 @@ package_winget:
 
 package_chocolatey:
 	pwsh -NoProfile -File $(WINDOWS_PACKAGING_DIR)/package-chocolatey.ps1
+
+build_android:
+	$(ANDROID_DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/android/build-android.sh
 
 package_android:
 	$(ANDROID_DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/android/package-android.sh

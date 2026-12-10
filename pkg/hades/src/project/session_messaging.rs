@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use aves::auth::{AuthProjection, MachineIssuerId};
 use aves::bus::BusRpcContext;
 use aves::runtime::ServiceReader;
+use aves::utils::database::connect_database;
 use corv::{DiscussIdentityService, DiscussSessionId};
 
 use crate::labels::project as labels;
@@ -10,14 +11,17 @@ use crate::ticket::{
     GetTicketDetailInput, ProjectId, ReadSessionTicketStateInput, Ticket, TicketError, TicketId, TicketState,
     dispatch_get_ticket_detail, dispatch_read_session_ticket_state,
 };
+use crate::user::Researcher;
+use crate::utils::database::open_local_db;
 use crate::utils::session_attribution::{
     SessionBindingError, StageOutcome, StageResolver, UnresolvedSessionClass, resolve_stage_outcome,
     resolve_verified_identity,
 };
 use crate::utils::session_enqueue::{EnqueueOutcome, SessionEnqueue, SessionEnqueueHandle};
+use crate::workshop::{StoreDirectBriefInput, WorkshopColleague, WorkshopError, WorkshopSudoService};
 
 use super::messages::{ListProjectTicketsInput, ProjectRequestPayload, dispatch_list_project_tickets};
-use super::sonya_session::{SonyaScope, list_scope_sessions, scope_for_session};
+use super::sonya_session::{SonyaScope, list_builtin_agent_sessions, list_scope_sessions, scope_for_session};
 use super::types::{
     ProjectError, SessionMessageDestination, SessionMessageOutcome, SessionMessageRefusal, SessionMessageReply,
     SessionMessageSource, TicketMessageOutcome,
@@ -29,12 +33,14 @@ pub(super) struct SessionMessaging {
     pub(super) context: BusRpcContext,
     pub(super) config_dir: PathBuf,
     pub(super) enqueue: SessionEnqueueHandle,
+    pub(super) workshop: Option<ServiceReader<dyn WorkshopSudoService>>,
 }
 
 struct Sender {
-    project: ProjectId,
+    project: Option<ProjectId>,
     ticket: Option<TicketId>,
     source: SessionMessageSource,
+    colleague: Option<WorkshopColleague>,
 }
 
 /// Reads the durable facts used to authorize and address a message.
@@ -48,6 +54,17 @@ pub(super) trait MessagingReads: Send + Sync {
     async fn tickets(&self, project: &ProjectId) -> Result<Vec<String>, ProjectError>;
     async fn scope(&self, session: DiscussSessionId) -> Result<Option<SonyaScope>, ProjectError>;
     async fn sonya(&self, project: &ProjectId) -> Result<Option<DiscussSessionId>, ProjectError>;
+    async fn researcher(&self, _session: DiscussSessionId) -> Result<Option<Researcher>, ProjectError> {
+        Ok(None)
+    }
+    async fn store_brief(
+        &self,
+        _sender: WorkshopColleague,
+        _target: WorkshopColleague,
+        _text: String,
+    ) -> SessionMessageReply {
+        refused(SessionMessageRefusal::ResolverFailed)
+    }
 }
 
 #[async_trait::async_trait]
@@ -71,6 +88,50 @@ impl MessagingReads for SessionMessaging {
             .into_iter()
             .find(|session| matches!(&session.scope, SonyaScope::Project { project_id } if project_id == project))
             .map(|session| session.session_id))
+    }
+    async fn researcher(&self, session: DiscussSessionId) -> Result<Option<Researcher>, ProjectError> {
+        if !list_builtin_agent_sessions(&self.config_dir)
+            .await?
+            .contains(&session)
+        {
+            return Ok(None);
+        }
+        let database = open_local_db(&self.config_dir).await?;
+        let connection = connect_database(&database).await?;
+        let mut rows = connection
+            .query(
+                include_str!("queries/get_researcher_session.sql"),
+                (session.to_string(),),
+            )
+            .await?;
+        let Some(row) = rows.next().await? else { return Ok(None) };
+        let purpose: String = row.get(1)?;
+        Ok([Researcher::Phases, Researcher::Context, Researcher::Machines]
+            .into_iter()
+            .find(|researcher| researcher.purpose() == purpose))
+    }
+    async fn store_brief(
+        &self,
+        sender: WorkshopColleague,
+        target: WorkshopColleague,
+        text: String,
+    ) -> SessionMessageReply {
+        let Some(service) = self.workshop.as_ref().and_then(|reader| reader.get()) else {
+            return refused(SessionMessageRefusal::ResolverFailed);
+        };
+        match service
+            .store_direct_brief(StoreDirectBriefInput { sender, target, text })
+            .await
+        {
+            Ok(output) => SessionMessageReply::Direct {
+                outcome: SessionMessageOutcome::Stored {
+                    brief_id: output.brief_id.to_string(),
+                },
+            },
+            Err(WorkshopError::DirectBriefCapacity) => refused(SessionMessageRefusal::WorkshopCapacityExceeded),
+            Err(WorkshopError::DirectBriefTooLong) => refused(SessionMessageRefusal::WorkshopTextTooLong),
+            Err(_) => refused(SessionMessageRefusal::ResolverFailed),
+        }
     }
 }
 
@@ -128,11 +189,12 @@ impl SessionMessaging {
                     return refused(SessionMessageRefusal::SenderNotCurrentStage);
                 }
                 Sender {
-                    project: ticket.project_id,
+                    project: Some(ticket.project_id),
                     ticket: Some(ticket.id),
                     source: SessionMessageSource::Ticket {
                         ticket_title: ticket.title,
                     },
+                    colleague: None,
                 }
             }
             Ok(StageOutcome::Absent(UnresolvedSessionClass::ProjectOrApplicationSonya)) => {
@@ -140,16 +202,39 @@ impl SessionMessaging {
                     Ok(scope) => scope,
                     Err(_) => return refused(SessionMessageRefusal::ResolverFailed),
                 };
-                let Some(SonyaScope::Project { project_id }) = scope else {
+                if !enqueue.eligibility(identity.session_id).eligible() {
                     return refused(SessionMessageRefusal::SenderUnresolved);
+                }
+                match scope {
+                    Some(SonyaScope::Project { project_id }) => Sender {
+                        project: Some(project_id),
+                        ticket: None,
+                        source: SessionMessageSource::ProjectSonya,
+                        colleague: None,
+                    },
+                    Some(SonyaScope::Application) => Sender {
+                        project: None,
+                        ticket: None,
+                        source: SessionMessageSource::WorkshopColleague,
+                        colleague: Some(WorkshopColleague::AppSonya),
+                    },
+                    None => return refused(SessionMessageRefusal::SenderUnresolved),
+                }
+            }
+            Ok(StageOutcome::Absent(UnresolvedSessionClass::WorkshopResearcher)) => {
+                let researcher = match reads.researcher(identity.session_id).await {
+                    Ok(Some(researcher)) => researcher,
+                    Ok(None) => return refused(SessionMessageRefusal::SenderUnresolved),
+                    Err(_) => return refused(SessionMessageRefusal::ResolverFailed),
                 };
                 if !enqueue.eligibility(identity.session_id).eligible() {
                     return refused(SessionMessageRefusal::SenderUnresolved);
                 }
                 Sender {
-                    project: project_id,
+                    project: None,
                     ticket: None,
-                    source: SessionMessageSource::ProjectSonya,
+                    source: SessionMessageSource::WorkshopColleague,
+                    colleague: Some(WorkshopColleague::Researcher(researcher)),
                 }
             }
             Ok(StageOutcome::Absent(_)) => return refused(SessionMessageRefusal::SenderUnresolved),
@@ -161,12 +246,21 @@ impl SessionMessaging {
             .filter(|label| !label.contains(char::is_control) && !label.contains(" · ") && !label.contains(']'));
         let labeled =
             labels::session_message_text(display_agent.unwrap_or(&identity.agent_name), &sender.source, &text);
+        if sender.colleague.is_some() && !matches!(&destination, SessionMessageDestination::WorkshopColleague(_)) {
+            return refused(SessionMessageRefusal::WorkshopToProject);
+        }
+        if sender.colleague.is_none() && matches!(&destination, SessionMessageDestination::WorkshopColleague(_)) {
+            return refused(SessionMessageRefusal::ProjectToWorkshop);
+        }
         match destination {
             SessionMessageDestination::ProjectSonya => {
                 if sender.ticket.is_none() {
                     return refused(SessionMessageRefusal::DestinationNotAllowed);
                 }
-                let target = match reads.sonya(&sender.project).await {
+                let target = match reads
+                    .sonya(sender.project.as_ref().expect("project sender"))
+                    .await
+                {
                     Ok(target) => target,
                     Err(_) => return refused(SessionMessageRefusal::ResolverFailed),
                 };
@@ -176,7 +270,10 @@ impl SessionMessaging {
                 if sender.ticket.as_ref() == Some(&ticket_id) {
                     return refused(SessionMessageRefusal::SelfTarget);
                 }
-                let tickets = match reads.tickets(&sender.project).await {
+                let tickets = match reads
+                    .tickets(sender.project.as_ref().expect("project sender"))
+                    .await
+                {
                     Ok(tickets) => tickets,
                     Err(_) => return refused(SessionMessageRefusal::ResolverFailed),
                 };
@@ -195,7 +292,10 @@ impl SessionMessaging {
                 if sender.ticket.is_some() {
                     return refused(SessionMessageRefusal::DestinationNotAllowed);
                 }
-                let tickets = match reads.tickets(&sender.project).await {
+                let tickets = match reads
+                    .tickets(sender.project.as_ref().expect("project sender"))
+                    .await
+                {
                     Ok(tickets) => tickets,
                     Err(_) => return refused(SessionMessageRefusal::ResolverFailed),
                 };
@@ -216,6 +316,13 @@ impl SessionMessaging {
                     outcomes.push(TicketMessageOutcome { ticket_id, queued });
                 }
                 SessionMessageReply::Broadcast { outcomes }
+            }
+            SessionMessageDestination::WorkshopColleague(target) => {
+                let sender = sender.colleague.expect("workshop sender");
+                if sender == target {
+                    return refused(SessionMessageRefusal::SelfTarget);
+                }
+                reads.store_brief(sender, target, labeled).await
             }
         }
     }

@@ -9,7 +9,12 @@ import {
 import { ScrollView } from "std-widgets.slint";
 import { MarkdownTable } from "markdown-table.slint";
 import { SourceSpan } from "../views/file.slint";
-import { MobileButton, MobileIconButton, MobileIcons } from "buttons.slint";
+import {
+    MobileButton,
+    MobileGlyph,
+    MobileIconButton,
+    MobileIcons,
+} from "buttons.slint";
 import { PromptSheet } from "sheets.slint";
 import { USpinner } from "../../vendor/sleek-ui/widgets/spinner.slint";
 import { StateDot } from "status.slint";
@@ -250,12 +255,71 @@ export component SectionHeading inherits HorizontalLayout {
     }
 }
 
+export component YachLinkRow inherits VerticalLayout {
+    in property <ChatMarkdownBlock> block;
+    callback open-link(string);
+
+    Rectangle {
+        height: 1px;
+        background: MobileTheme.edge;
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+
+        MobileGlyph {
+            commands: MobileIcons.ticket;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+
+            UText {
+                text: root.block.link-title;
+                color: MobileTheme.foreground;
+                wrap: word-wrap;
+            }
+
+            UText {
+                text: root.block.link-secondary;
+                color: MobileTheme.muted;
+                wrap: word-wrap;
+                font-size: 12px;
+            }
+        }
+
+        if !root.block.link-room && !root.block.link-unavailable: MobileButton {
+            label: root.block.link-chat ? MobileLabels.chat-link-open-chat : MobileLabels.chat-link-open-ticket;
+            clicked => { root.open-link(root.block.yach-link); }
+        }
+    }
+
+    if root.block.link-room: UText {
+        text: MobileLabels.chat-link-workshop-unavailable;
+        color: MobileTheme.muted;
+        wrap: word-wrap;
+    }
+    if root.block.link-unavailable: UText {
+        text: MobileLabels.chat-link-no-conversation;
+        color: MobileTheme.muted;
+        wrap: word-wrap;
+    }
+    Rectangle {
+        height: 1px;
+        background: MobileTheme.edge;
+    }
+}
+
 export component DetailMarkdown inherits VerticalLayout {
     in property <[ChatMarkdownBlock]> blocks;
     callback open-link(string);
     spacing: 8px;
     for block in root.blocks: VerticalLayout {
-        if !block.code && block.table.length == 0: HorizontalLayout {
+        if block.yach-link != "": YachLinkRow {
+            block: block;
+            open-link(link) => { root.open-link(link); }
+        }
+        if block.yach-link == "" && !block.code && block.table.length == 0: HorizontalLayout {
             spacing: 8px;
             if block.quote: Rectangle {
                 width: 1px;

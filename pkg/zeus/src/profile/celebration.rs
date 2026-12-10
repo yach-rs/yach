@@ -9,7 +9,7 @@ use gpui::{
     App, Context, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
     Render, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img, px,
 };
-use gpui_kit::component::{ActiveTheme as _, IconName, button::ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, button::ButtonVariants as _};
 
 use hades::user::BillNumber;
 use {crate::application::theme, crate::components::Button, crate::labels::celebration as labels};
@@ -18,6 +18,20 @@ pub(crate) enum CelebrationEvent {
     OpenUnlockedView(BillNumber),
     ReturnToSonya,
     Dismiss,
+    Retry,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HelloWorldStatus {
+    Preparing,
+    Ready,
+    Failed,
+}
+
+impl HelloWorldStatus {
+    fn allows_continue(self) -> bool {
+        self == Self::Ready
+    }
 }
 
 pub(crate) struct Celebration {
@@ -26,6 +40,7 @@ pub(crate) struct Celebration {
     turns_on_now: bool,
     art: PathBuf,
     focus: FocusHandle,
+    hello_world: HelloWorldStatus,
 }
 
 impl EventEmitter<CelebrationEvent> for Celebration {}
@@ -44,11 +59,17 @@ impl Celebration {
             art,
             turns_on_now,
             focus: cx.focus_handle(),
+            hello_world: HelloWorldStatus::Preparing,
         }
     }
 
     pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
         window.focus(&self.focus, cx);
+    }
+
+    pub(crate) fn set_hello_world(&mut self, status: HelloWorldStatus, cx: &mut Context<Self>) {
+        self.hello_world = status;
+        cx.notify();
     }
 }
 
@@ -112,6 +133,26 @@ impl Render for Celebration {
             }))
             .child(div().child(crate::labels::profile::bill_reason(&self.reason).to_owned()))
             .when(self.turns_on_now, |content| content.child(labels::NOW_TURNS_ON))
+            .when(
+                self.number == BillNumber::Bill01 && self.hello_world == HelloWorldStatus::Preparing,
+                |content| content.child(labels::PREPARING),
+            )
+            .when(
+                self.number == BillNumber::Bill01 && self.hello_world == HelloWorldStatus::Failed,
+                |content| {
+                    content
+                        .child(
+                            div()
+                                .text_color(cx.theme().danger)
+                                .child(labels::PREPARATION_FAILED),
+                        )
+                        .child(
+                            Button::new("celebration-retry")
+                                .label(labels::RETRY)
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(CelebrationEvent::Retry))),
+                        )
+                },
+            )
             .child(
                 div()
                     .border_t_1()
@@ -135,6 +176,7 @@ impl Render for Celebration {
                         Button::new("celebration-open")
                             .label(labels::open(self.number))
                             .outline()
+                            .disabled(self.number == BillNumber::Bill01 && !self.hello_world.allows_continue())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.emit(CelebrationEvent::OpenUnlockedView(this.number));
                             })),
@@ -188,5 +230,17 @@ impl Render for Celebration {
                         ),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HelloWorldStatus;
+
+    #[test]
+    fn continue_requires_ready_status() {
+        assert!(!HelloWorldStatus::Preparing.allows_continue());
+        assert!(!HelloWorldStatus::Failed.allows_continue());
+        assert!(HelloWorldStatus::Ready.allows_continue());
     }
 }

@@ -172,6 +172,16 @@ impl ChatPage {
             composer
         });
         let subscription = cx.subscribe(&view, move |this, _, event: &ComposerEvent, cx| match event {
+            ComposerEvent::LoadTicketLink(ticket) => {
+                let handler = Self::transcript_handler(cx.weak_entity(), id);
+                let ticket = ticket.clone();
+                cx.defer(move |cx| handler(crate::chat::transcript::TranscriptUiAction::LoadTicketLink(ticket), cx));
+            }
+            ComposerEvent::OpenYachLink(link) => {
+                let handler = Self::transcript_handler(cx.weak_entity(), id);
+                let link = link.clone();
+                cx.defer(move |cx| handler(crate::chat::transcript::TranscriptUiAction::OpenYachLink(link), cx));
+            }
             ComposerEvent::Expand(expansion) => {
                 let owner = match expansion {
                     TranscriptExpansion::Table { session, .. }

@@ -1,12 +1,14 @@
 ---
 title: Install Yach
 type: guide
-updated: 2026-12-09
+updated: 2026-12-10
 references:
   - .github/workflows/publish.yaml
   - Makefile
   - flake.nix
   - pkg/poseidon/packaging/linux/desktop/payload.sh
+  - pkg/poseidon/packaging/linux/desktop/distribute-apt.sh
+  - pkg/poseidon/packaging/linux/desktop/distribute-dnf.sh
   - pkg/poseidon/packaging/macos/desktop/package-desktop.sh
   - pkg/poseidon/packaging/linux/android/package-android.sh
 ---
@@ -17,17 +19,65 @@ Open [GitHub Releases](https://github.com/yach-rs/yach/releases/latest) and choo
 
 ## Linux (x86-64)
 
+### APT: Debian, Ubuntu and derivatives
+
+Add the signed repository once; `apt upgrade` then keeps Yach current.
+
+```sh
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://apt.yach.fun/yach-linux-release.asc | sudo tee /etc/apt/keyrings/yach.asc > /dev/null
+sudo tee /etc/apt/sources.list.d/yach.sources > /dev/null <<'EOF'
+Types: deb
+URIs: https://apt.yach.fun/
+Suites: ./
+Signed-By: /etc/apt/keyrings/yach.asc
+EOF
+sudo apt update
+sudo apt install yach
+```
+
+Alternatively, download the latest release and run `sudo apt install ./yach-<version>-linux-x86_64.deb`.
+
+### DNF and yum: Fedora, RHEL and derivatives
+
+```sh
+sudo tee /etc/yum.repos.d/yach.repo > /dev/null <<'EOF'
+[yach]
+name=Yach
+baseurl=https://yum.yach.fun/
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=https://yum.yach.fun/yach-linux-release.asc
+EOF
+sudo dnf install yach
+```
+
+On older systems, use `yum install yach` with the same repository file.
+
+Alternatively, download the latest release and run `sudo dnf install ./yach-<version>-linux-x86_64.rpm`.
+
+### Zypper: openSUSE and derivatives
+
+```sh
+sudo rpm --import https://yum.yach.fun/yach-linux-release.asc
+sudo zypper addrepo --gpgcheck https://yum.yach.fun/ yach
+sudo zypper install yach
+```
+
+Both repositories are signed with the same key. Its public half is also in the repository at `pkg/poseidon/packaging/linux/desktop/yach-linux-release.asc`.
+
+### Linux (any): Release files
+
 Replace `<version>` with the version in the downloaded filename.
 
 | Package | Install or run |
 |---|---|
 | AppImage | Mark `yach-<version>-linux-x86_64.AppImage` executable and open it. |
-| DEB | Run `sudo apt install ./yach-<version>-linux-x86_64.deb`. |
-| RPM | Run `sudo dnf install ./yach-<version>-linux-x86_64.rpm`. |
-| Flatpak bundle | Run `flatpak install --user ./yach-<version>-linux-x86_64.flatpak`. |
-| Snap bundle | Run `sudo snap install --dangerous --classic ./yach-<version>-linux-x86_64.snap` only for a file you trust. |
+| Flatpak | Run `flatpak install --user ./yach-<version>-linux-x86_64.flatpak`. |
+| Snap | Run `sudo snap install --dangerous --classic ./yach-<version>-linux-x86_64.snap` only for a file you trust. |
 
-The local Snap file uses classic confinement, and `--dangerous` permits installation without a store signature. APT and DNF repository feeds are not available yet.
+The local Snap file uses classic confinement, and `--dangerous` permits installation without a store signature.
 
 ## macOS (Apple Silicon)
 
@@ -37,9 +87,15 @@ Open `yach-<version>-macos-arm64.dmg` and drag `Yach.app` into Applications. The
 
 Run `yach-<version>-windows-x86_64.exe`. If it isn't attached to the release, check the Windows workflow artifact ZIP.
 
+## Android (arm64)
+
+Download `yach-<version>-android-arm64.apk` from GitHub Releases and install it on your phone. Transfer it to the phone and open it there to install.
+
+**N.b.**, we are actively looking for testers for Google Play. If you're willing to be a tester please get in touch.
+
 ## Nix
 
-The flake provides Yach for `x86_64-linux` and `aarch64-darwin`. No token is needed to download from the public [Yach Cachix cache](https://app.cachix.org/cache/yach).
+The flake provides Yach for `x86_64-linux` and `aarch64-darwin`.
 
 ### Install from a NixOS or nix-darwin flake
 
@@ -95,9 +151,9 @@ make build_desktop
 
 Launch `./target/release/yach` on Linux or macOS, or `target\release\yach.exe` on Windows. On Windows, use native Rust/MSVC and run `make build_desktop DESKTOP_ENV=` instead of the direnv commands above.
 
-## Android companion
+## Build the android app from source
 
-Download `yach-<version>-android-arm64.apk` from GitHub Releases, or build the arm64 debug APK from the repository root on Linux with Nix, direnv, and Make:
+Build the arm64 debug APK from the repository root on Linux with Nix, direnv, and Make:
 
 ```sh
 direnv allow pkg/poseidon/packaging/linux/android
@@ -105,7 +161,7 @@ make build_android
 make package_android
 ```
 
-Find the APK at `pkg/poseidon/packaging/linux/android/app/build/outputs/apk/debug/app-debug.apk`. Transfer it to the phone and open it there to install. The project does not currently publish an iOS IPA.
+Find the APK at `pkg/poseidon/packaging/linux/android/app/build/outputs/apk/debug/app-debug.apk`. Transfer it to the phone and open it there to install.
 
 ## Related
 

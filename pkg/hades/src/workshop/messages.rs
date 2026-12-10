@@ -11,7 +11,7 @@ use super::records::FinishedProjectWork;
 use super::types::{
     Attribution, BuildPayload, LinkRow, LinkedStageSet, ProjectBuild, ReadinessReport, ResearcherRow,
     ResearcherSession, RoomPayload, SetPayload, StageDraftRow, StageGateKind, SuggestionRow, TrialBaseline, TrialRow,
-    TrialSource, WorkItemRow, WorkItemState, WorkshopError,
+    TrialSource, WorkItemRow, WorkItemState, WorkshopColleague, WorkshopError,
 };
 use super::types::{ComparisonOutcome, EvidenceReference, SuggestionKind};
 use crate::user::WorkshopRoom;
@@ -31,6 +31,17 @@ pub struct WorkshopRequest {
 #[aves::bus_requests(marker = WorkshopDomain, context = BusRpcContext, root_error = WorkshopError, domain_error = WorkshopError)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum WorkshopRequestPayload {
+    /// Store an authenticated colleague's direct brief for another colleague.
+    #[privileged(reason = "Only the authenticated Project messaging route may store direct briefs")]
+    #[serde(skip)]
+    StoreDirectBrief {
+        sender: WorkshopColleague,
+        target: WorkshopColleague,
+        text: String,
+    },
+    /// Reconcile pending direct briefs after a session is ready or restored.
+    #[serde(skip)]
+    WakeDirectBriefs { session_id: Option<corv::DiscussSessionId> },
     /// Create a permission set with its first immutable revision.
     #[operation(name = "createWorkshopPermissionSet", kind = "mutation", response = PermissionSetCreatedOutput, response_variant = "PermissionSetCreated")]
     CreateWorkshopPermissionSet {
@@ -92,6 +103,9 @@ pub enum WorkshopRequestPayload {
     /// List registered Flow leaf kinds and the available stage gate selection kinds.
     #[operation(name = "listStageBuildingBlocks", kind = "query", response = StageBuildingBlocksListedOutput, response_variant = "StageBuildingBlocksListed")]
     ListStageBuildingBlocks,
+    /// Award the calling researcher's room Bill for a meaningful action.
+    #[operation(name = "awardResearcherRoomBill", kind = "mutation", response = ResearcherRoomBillAwardedOutput, response_variant = "ResearcherRoomBillAwarded")]
+    AwardResearcherRoomBill { room: WorkshopRoom, reason: String },
     // --- bill evidence (subtask 14) ---
     #[operation(name = "submitRoomBillEvidence", kind = "mutation", response = RoomBillEvidenceSubmittedOutput, response_variant = "RoomBillEvidenceSubmitted")]
     SubmitRoomBillEvidence {
@@ -304,6 +318,10 @@ mod responses {
     #[aves::bus_responses]
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub enum WorkshopResponse {
+        DirectBriefStored {
+            brief_id: Uuid,
+        },
+        DirectBriefsWoken,
         PermissionSetCreated {
             set_id: String,
         },
@@ -347,6 +365,7 @@ mod responses {
         RoomBillEvidenceSubmitted {
             evidence_id: Uuid,
         },
+        ResearcherRoomBillAwarded,
         // --- submissions (subtask 04) ---
         SuggestionSubmitted {
             suggestion: SuggestionRow,
@@ -462,18 +481,18 @@ mod responses {
     }
 }
 pub use responses::{
-    BuildDeletedOutput, BuildSavedOutput, FinishedWorkListedOutput, JustDoItSetFoundOutput,
+    BuildDeletedOutput, BuildSavedOutput, DirectBriefStoredOutput, FinishedWorkListedOutput, JustDoItSetFoundOutput,
     LinkedPlacementAppliedOutput, LinkedPlacementFoundOutput, LinkedStageDefinitionsListedOutput, LinksListedOutput,
     PermissionAssignmentsReorderedOutput, PermissionSetAttachedOutput, PermissionSetCreatedOutput,
     PermissionSetDeletedOutput, PermissionSetDetachedOutput, PermissionSetRenamedOutput, PermissionSetsListedOutput,
     PermissionTargetResolvedOutput, PermissionVersionAppliedOutput, PermissionVersionSavedOutput,
     ProjectBuildsListedOutput, ProjectPatchAppliedOutput, ProjectPatchDismissedOutput, ProjectPatchProposedOutput,
-    ProjectPatchesListedOutput, ReadinessCheckedOutput, ResearcherSessionOpenedOutput, ResearchersListedOutput,
-    RoomBillEvidenceSubmittedOutput, StageBuildingBlocksListedOutput, StageDraftDismissedOutput,
-    StageDraftProposedOutput, StageDraftsListedOutput, StageSetMovedToDraftsOutput, StageSetSavedOutput,
-    StageSetStateChangedOutput, SuggestionDismissedOutput, SuggestionSubmittedOutput, SuggestionsListedOutput,
-    TrialComparisonRecordedOutput, TrialProposedOutput, TrialStartedOutput, TrialsListedOutput, WorkAcceptedOutput,
-    WorkLinkedOutput, WorkListedOutput, WorkshopResponse,
+    ProjectPatchesListedOutput, ReadinessCheckedOutput, ResearcherRoomBillAwardedOutput, ResearcherSessionOpenedOutput,
+    ResearchersListedOutput, RoomBillEvidenceSubmittedOutput, StageBuildingBlocksListedOutput,
+    StageDraftDismissedOutput, StageDraftProposedOutput, StageDraftsListedOutput, StageSetMovedToDraftsOutput,
+    StageSetSavedOutput, StageSetStateChangedOutput, SuggestionDismissedOutput, SuggestionSubmittedOutput,
+    SuggestionsListedOutput, TrialComparisonRecordedOutput, TrialProposedOutput, TrialStartedOutput,
+    TrialsListedOutput, WorkAcceptedOutput, WorkLinkedOutput, WorkListedOutput, WorkshopResponse,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt::{Debug, Formatter, Result as FmtResult};
 
-use aves::auth::AvesAuthError;
+use aves::auth::{AvesAuthError, MachineIssuerId};
 use aves::bus::DispatchContextError;
 use aves::coordination::{CoordinationEventId, DomainId, MachineId, UserId};
 use aves::flow::FlowExecutionId;
@@ -202,10 +202,13 @@ pub enum BillNumber {
     Bill02s,
     Bill02r,
     Bill02c,
+    Bill02Orientation,
+    Bill02Approval,
     Bill03Stages,
     /// Earlier saves name it after the room's former "Tasks" title.
     #[serde(alias = "bill03Tasks")]
     Bill03Routines,
+    Bill03Build,
     Bill03Context,
     Bill03Terrain,
 }
@@ -229,9 +232,15 @@ impl WorkshopRoom {
         match bill {
             BillNumber::Bill03Stages => Some(Self::Stages),
             BillNumber::Bill03Routines => Some(Self::Tasks),
+            BillNumber::Bill03Build => Some(Self::Build),
             BillNumber::Bill03Context => Some(Self::Context),
             BillNumber::Bill03Terrain => Some(Self::Terrain),
-            BillNumber::Bill01 | BillNumber::Bill02s | BillNumber::Bill02r | BillNumber::Bill02c => None,
+            BillNumber::Bill01
+            | BillNumber::Bill02s
+            | BillNumber::Bill02r
+            | BillNumber::Bill02c
+            | BillNumber::Bill02Orientation
+            | BillNumber::Bill02Approval => None,
         }
     }
 
@@ -240,7 +249,7 @@ impl WorkshopRoom {
         match self {
             Self::Stages => Some(BillNumber::Bill03Stages),
             Self::Tasks => Some(BillNumber::Bill03Routines),
-            Self::Build => None,
+            Self::Build => Some(BillNumber::Bill03Build),
             Self::Context => Some(BillNumber::Bill03Context),
             Self::Terrain => Some(BillNumber::Bill03Terrain),
         }
@@ -305,7 +314,7 @@ impl Researcher {
 
 #[derive(Clone, Copy)]
 pub(super) enum BillUnlock {
-    View(ViewKey),
+    View,
     Room,
 }
 
@@ -357,16 +366,16 @@ impl BillNumber {
             Self::Bill03Routines => 6,
             Self::Bill03Context => 8,
             Self::Bill03Terrain => 9,
+            Self::Bill02Orientation => 10,
+            Self::Bill02Approval => 11,
+            Self::Bill03Build => 12,
         }
     }
 
     pub(super) fn unlock(self) -> BillUnlock {
         match self {
-            Self::Bill01 => BillUnlock::View(ViewKey::Flows),
-            Self::Bill02s => BillUnlock::View(ViewKey::Context),
-            Self::Bill02r => BillUnlock::View(ViewKey::River),
-            Self::Bill02c => BillUnlock::View(ViewKey::Terrain),
-            Self::Bill03Stages | Self::Bill03Routines | Self::Bill03Context | Self::Bill03Terrain => BillUnlock::Room,
+            Self::Bill02Approval => BillUnlock::View,
+            _ => BillUnlock::Room,
         }
     }
 }
@@ -401,9 +410,32 @@ fn assigned_scene(number: BillNumber, earned_at: i64) -> BillScene {
     BILL_SCENES[blake3::hash(&input).as_bytes()[0] as usize % BILL_SCENES.len()]
 }
 
+/// Durable disposition of the most recent Hello World handoff cue.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum HelloWorldCueState {
+    #[default]
+    None,
+    Pending,
+    Resolved,
+    SettledFailure,
+}
+
+/// A project import that can be retried with the user's original path.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct FailedProjectAttempt {
+    pub path: String,
+    pub error: String,
+}
+
 /// Independent first-touch facts; configuration is not proof of connection.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub struct FirstTouch {
+    /// The paired machine whose profile import remains to be reviewed.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    #[specta(skip)]
+    pub pending_profile_import: Option<MachineIssuerId>,
     pub provider_connected: bool,
     pub existing_profile_observed: bool,
     pub finished: bool,
@@ -414,6 +446,15 @@ pub struct FirstTouch {
     /// Project explicitly created during this first-touch journey.
     #[serde(default)]
     pub project_id: Option<ProjectId>,
+    /// The latest failed import of a user-supplied project directory.
+    #[serde(default)]
+    pub failed_project_attempt: Option<FailedProjectAttempt>,
+    /// The latest explicitly supplied task, retained independently of ticket creation.
+    #[serde(default)]
+    pub task_context: Option<String>,
+    /// The handoff cue's durable disposition.
+    #[serde(default)]
+    pub hello_world_cue: HelloWorldCueState,
 }
 
 /// The single profile's durable state; missing identity is never fabricated.
@@ -438,22 +479,33 @@ pub struct UserState {
 }
 
 impl UserState {
-    /// The Workshop is visible exactly when Bills 02s, 02r and 02c have all been earned.
+    /// First touch or legacy evidence permits entry to Workshop.
     pub fn workshop_visible(&self) -> bool {
-        [BillNumber::Bill02s, BillNumber::Bill02r, BillNumber::Bill02c]
-            .into_iter()
-            .all(|number| self.bills.iter().any(|bill| bill.number == number))
+        self.first_touch.finished || self.has_legacy_bill02()
     }
 
-    /// An active room is unlocked exactly when its Bill 03 has been earned.
-    pub fn room_unlocked(&self, room: WorkshopRoom) -> bool {
-        if room == WorkshopRoom::Build {
-            return self.workshop_visible();
-        }
-        room != WorkshopRoom::Tasks
-            && room
-                .bill()
-                .is_some_and(|number| self.bills.iter().any(|bill| bill.number == number))
+    fn has_legacy_bill02(&self) -> bool {
+        self.bills.iter().any(|bill| {
+            matches!(
+                bill.number,
+                BillNumber::Bill02s | BillNumber::Bill02r | BillNumber::Bill02c
+            )
+        })
+    }
+
+    /// Approval or preserved legacy access opens all Workshop tabs.
+    pub fn tabs_unlocked(&self) -> bool {
+        !self.unlocked_views.is_empty()
+            || self.has_legacy_bill02()
+            || self
+                .bills
+                .iter()
+                .any(|bill| bill.number == BillNumber::Bill02Approval)
+    }
+
+    /// All rooms share the approval access condition.
+    pub fn room_unlocked(&self, _room: WorkshopRoom) -> bool {
+        self.tabs_unlocked()
     }
 }
 
@@ -519,6 +571,12 @@ pub struct UserPublicIdentity {
 /// Typed failures from user storage and bus operations.
 #[derive(Debug, Error, specta::Type)]
 pub enum UserError {
+    /// Only the reserved application Sonya session may perform this operation.
+    #[error("{}", labels::SONYA_SCOPE_REQUIRED)]
+    SonyaScopeRequired,
+    /// A cue cannot be started or settled in the current state.
+    #[error("{}", labels::CUE_STATE_INVALID)]
+    CueStateInvalid,
     /// The user database could not be opened, migrated or maintained.
     #[error("Unable to access user state.")]
     #[specta(skip)]
@@ -627,6 +685,8 @@ impl UserError {
             Self::Database(_) | Self::Query(_) => "database",
             Self::Serialization(_) => "stored_state_invalid",
             Self::InvalidInput => "invalid_input",
+            Self::SonyaScopeRequired => "sonya_scope_required",
+            Self::CueStateInvalid => "cue_state_invalid",
             Self::FirstTouchStale => "first_touch_stale",
             Self::Clock => "clock_unavailable",
             Self::BillMissing => "bill_missing",

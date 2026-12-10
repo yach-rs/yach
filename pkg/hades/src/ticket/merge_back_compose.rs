@@ -1,6 +1,7 @@
 //! Composition of the optional merge-back flow.
 
 use std::path::Path;
+use std::time::{Instant};
 
 use aves::bus::BusRpcContext;
 use aves::flow::{
@@ -91,7 +92,10 @@ pub(super) async fn recover_merge_back(
     stage: &StageIdentity,
     config: &MergeBackConfig,
 ) -> Result<MergeBackStart, TicketError> {
+    let waiting = Instant::now();
+    tracing::debug!(ticket_id = %ticket.id.0, stage_number = stage.stage_number, "Waiting for merge-back launch lock");
     let _launch = MERGE_BACK_LAUNCH.lock().await;
+    tracing::debug!(ticket_id = %ticket.id.0, stage_number = stage.stage_number, wait_ms = waiting.elapsed().as_millis(), "Acquired merge-back launch lock");
     let current = super::shape::read_ticket(data_dir, &ticket.id, &Default::default()).await?;
     if current.state != TicketState::Active {
         return Err(TicketError::StageFrozen);
@@ -129,10 +133,13 @@ pub(super) async fn recover_merge_back(
                 .find(|entry| entry.stage_number == stage.stage_number)
                 .and_then(|entry| entry.child_flow_id)
                 .ok_or(TicketError::LaunchAmbiguous)?;
+            let started = Instant::now();
+            tracing::debug!(ticket_id = %ticket.id.0, attempt_id = %record.attempt_id, %execution_id, "Requesting landed workspace release before merge-back");
             let release = project
                 .release_landed_execution(ReleaseLandedExecutionInput { flow_id, execution_id })
-                .await
-                .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?;
+                .await;
+            tracing::debug!(ticket_id = %ticket.id.0, attempt_id = %record.attempt_id, %execution_id, elapsed_ms = started.elapsed().as_millis(), status = ?release.as_ref().ok().map(|reply| &reply.status), "Landed workspace release returned to merge-back");
+            let release = release.map_err(|error| TicketError::ProjectValidation(Box::new(error)))?;
             match release.status {
                 LandedReleaseStatus::NotYetReleased => return Ok(MergeBackStart::Waiting),
                 LandedReleaseStatus::Refused { reason } => {
@@ -498,6 +505,8 @@ async fn direct_merge_eligible(
             None
         }
     };
+    let started = Instant::now();
+    tracing::debug!(ticket_id = %ticket.id.0, attempt_id = %record.attempt_id, "Starting direct merge-back");
     let result = project
         .apply_direct_merge(ApplyDirectMergeInput {
             project_id: ticket.project_id.0.clone(),
@@ -514,8 +523,9 @@ async fn direct_merge_eligible(
                 .ok_or(TicketError::LaunchAmbiguous)?,
             message,
         })
-        .await
-        .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?;
+        .await;
+    tracing::debug!(ticket_id = %ticket.id.0, attempt_id = %record.attempt_id, elapsed_ms = started.elapsed().as_millis(), request_ok = result.is_ok(), "Direct merge-back returned");
+    let result = result.map_err(|error| TicketError::ProjectValidation(Box::new(error)))?;
     match result.result {
         DirectMergeResult::Merged { tip, .. } | DirectMergeResult::UpToDate { tip, .. } => {
             if !queries::record_verified_result(

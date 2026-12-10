@@ -38,6 +38,7 @@ use super::messages::{BuildCancellationRequestedOutput, CancelBuildRunInput, Tic
 use super::messages::{
     GetRecordedSessionRootInput, RecordedSessionRootFoundOutput, TicketPrivilegedGetRecordedSessionRoot,
 };
+use super::messages::{ImportTicketHistoryInput, TicketHistoryImportedOutput, TicketPrivilegedImportTicketHistory};
 use super::messages::{ListRunningBuildsInput, RunningBuildsListedOutput, TicketPrivilegedListRunningBuilds};
 use super::messages::{
     MergeBackRerunOutput, MergeBackSessionResolvedOutput, RerunMergeBackInput, ResolveMergeBackSessionInput,
@@ -64,6 +65,7 @@ aves::domain! {
     target = "ticket";
 
     pub service TicketSudoService {
+        ImportTicketHistory => TicketHistoryImported,
         ListArchivedTickets => ArchivedTicketsListed,
         ShareArchivedTicket => ArchivedTicketShared,
         ReadArchivedTicket => ArchivedTicketRead,

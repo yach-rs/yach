@@ -5,17 +5,17 @@ use chrono::DateTime;
 use gif::{ColorOutput, DecodeOptions};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    PathPromptOptions, Render, RenderImage, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Task, Window, div, img, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, PathPromptOptions, Render, RenderImage, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, Window, div, img, px,
 };
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, button::ButtonVariants as _};
 use image::{DynamicImage, Frame, ImageDecoder as _, ImageFormat, ImageReader, Limits};
 
 use crate::components::marks::MarkState;
-use hades::project::canvas::{ProjectCanvasAvailability, ProjectCanvasReadiness};
 use crate::components::{Input, InputEvent, InputState};
+use hades::project::canvas::{ProjectCanvasAvailability, ProjectCanvasReadiness};
 use hades::project::{
     Project, ProjectChecksRead, ProjectRefComparison, ProjectTaskView, RenameProjectInput, SetProjectLogoInput,
     dispatch_rename_project,

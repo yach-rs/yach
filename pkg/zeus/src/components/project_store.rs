@@ -52,6 +52,11 @@ impl ProjectStore {
             .map(|installed| installed.0.clone())
     }
 
+    /// The shared data store used to resolve destinations shown by components.
+    pub(crate) fn shared(&self) -> Option<Store> {
+        self.shared.clone()
+    }
+
     fn new(domains: Option<DomainServices>, cx: &mut Context<Self>) -> Self {
         let shared = domains.as_ref().map(|domains| domains.store.clone());
         let watch = shared.as_ref().map(|shared| {

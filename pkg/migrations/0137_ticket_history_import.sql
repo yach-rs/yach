@@ -1,0 +1,2 @@
+ALTER TABLE tickets ADD COLUMN history_only INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tickets ADD COLUMN history_snapshot TEXT;

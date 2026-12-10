@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::app::{PeerInputsSlot, ProfileRoots};
 use crate::enclave::{EnclaveBroadcast, EnclaveManagementService, EnclaveRootSigningService, ReadRotationBundleInput};
@@ -29,11 +29,22 @@ use super::delegation::client::DelegationPeer;
 use super::domain::{ProjectDomain, ProjectGeneratedHandler, ProjectSudoService, ProjectSudoServiceImpl};
 use super::messages::{ProjectBroadcast, ProjectRequest, ProjectRequestPayload};
 use super::session_messaging::SessionMessaging;
+use super::sonya_session::{SonyaScope, scope_for_session};
 use super::types::ProjectError;
 use super::workspace::{YachWorkspaceHook, run_landing_worker_with_results};
+use crate::user::{
+    ClearFirstTouchProjectFailureInput, GetUserStateInput, RecordFirstTouchProjectFailureInput, UserSudoService,
+    dispatch_get_user_state,
+};
+use crate::utils::session_attribution::resolve_verified_identity;
 use crate::utils::session_enqueue::SessionEnqueueHandle;
 
 const LIST_TASK_PROJECTS_SQL: &str = include_str!("queries/list_routine_projects.sql");
+
+/// Only the active application Sonya's first-touch import updates the failure record.
+pub(super) fn import_failure_update(app_sonya: bool, finished: bool, error: Option<String>) -> Option<Option<String>> {
+    (app_sonya && !finished).then_some(error)
+}
 
 async fn forward_project_requests(
     mut requests: mpsc::Receiver<(ProjectRequest, AuthProjection)>,
@@ -41,10 +52,70 @@ async fn forward_project_requests(
     actor: mpsc::Sender<ProjectRequest>,
     started: watch::Sender<bool>,
     messaging: SessionMessaging,
+    user: ServiceReader<dyn UserSudoService>,
 ) {
     while let Some((request, projection)) = requests.recv().await {
         let ProjectRequest { payload, reply_to } = request;
         match payload {
+            ProjectRequestPayload::CreateProject { root_path } => {
+                let messaging = messaging.clone();
+                let user = user.clone();
+                let forwarded = forwarded.clone();
+                tokio::spawn(async move {
+                    let verified = resolve_verified_identity(projection.clone(), &messaging.identity).await;
+                    let app_sonya = match verified {
+                        Ok(identity) if identity.agent_name == "chief-of-staff" => matches!(
+                            scope_for_session(&messaging.config_dir, identity.session_id).await,
+                            Ok(Some(SonyaScope::Application))
+                        ),
+                        _ => false,
+                    };
+                    let (tx, rx) = oneshot::channel();
+                    if forwarded
+                        .send((
+                            ProjectRequest {
+                                payload: ProjectRequestPayload::CreateProject {
+                                    root_path: root_path.clone(),
+                                },
+                                reply_to: tx,
+                            },
+                            projection,
+                        ))
+                        .await
+                        .is_err()
+                    {
+                        let _ = reply_to.send(Err(ProjectError::ChannelSend));
+                        return;
+                    }
+                    let result = rx.await.unwrap_or(Err(ProjectError::ChannelReceive));
+                    if app_sonya
+                        && let Ok(state) = dispatch_get_user_state(&messaging.context, GetUserStateInput {}).await
+                        && let Some(user) = user.get()
+                    {
+                        match import_failure_update(
+                            app_sonya,
+                            state.state.first_touch.finished,
+                            result.as_ref().err().map(ToString::to_string),
+                        ) {
+                            Some(None) => {
+                                let _ = user
+                                    .clear_first_touch_project_failure(ClearFirstTouchProjectFailureInput {})
+                                    .await;
+                            }
+                            Some(Some(error)) => {
+                                let _ = user
+                                    .record_first_touch_project_failure(RecordFirstTouchProjectFailureInput {
+                                        path: root_path,
+                                        error,
+                                    })
+                                    .await;
+                            }
+                            None => {}
+                        }
+                    }
+                    let _ = reply_to.send(result);
+                });
+            }
             ProjectRequestPayload::QueueSessionMessage { text, destination } => {
                 let payload = ProjectRequestPayload::AttributedQueueSessionMessage {
                     issuer: projection.issuer.clone(),
@@ -149,11 +220,13 @@ where
         identity: facade.reader::<dyn DiscussIdentityService>(),
         context: context.clone(),
         config_dir: config_dir.clone(),
+        workshop: Some(facade.reader::<dyn crate::workshop::WorkshopSudoService>()),
         enqueue: facade
             .input::<SessionEnqueueHandle>()
             .cloned()
             .unwrap_or_default(),
     };
+    let user = facade.reader::<dyn UserSudoService>();
     if let Some(hook) = &hook {
         hook.set_ticket_reader(tickets.clone());
         hook.set_execution_chain(context.clone(), machine_signing.clone(), enclave.clone());
@@ -209,6 +282,7 @@ where
         actor_tasks.clone(),
         started_tx,
         messaging,
+        user,
     ));
     let (actor_broadcast_tx, actor_broadcast_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
     after_start(
@@ -292,6 +366,7 @@ where
 
     tokio::spawn(run_actor(
         Actor::new(roots, settings, actor_tasks_rx, actor_broadcast_tx, tickets, context)
+            .with_user(facade.reader::<dyn crate::user::UserSudoService>())
             .with_gate(gate)
             .with_discuss(discuss)
             .with_enclave(enclave)

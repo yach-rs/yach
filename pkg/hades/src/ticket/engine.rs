@@ -962,6 +962,8 @@ mod tests {
             }),
         };
         Ticket {
+            creation_key: None,
+            just_do_it: false,
             id: TicketId("ticket-1".to_owned()),
             project_id: ProjectId("project-1".to_owned()),
             title: "ticket".to_owned(),

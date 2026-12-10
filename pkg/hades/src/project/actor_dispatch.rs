@@ -15,6 +15,14 @@ impl Actor {
         payload: ProjectRequestPayload,
     ) -> Result<ProjectResponse, ProjectError> {
         match payload {
+            ProjectRequestPayload::ReadPortableSettings {} => {
+                let sections = super::profile_settings_transfer::read_portable_settings(&self.context).await?;
+                Ok(ProjectResponse::PortableSettingsRead { sections })
+            }
+            ProjectRequestPayload::ImportPairedProfile { .. } => unreachable!(),
+            ProjectRequestPayload::ListPairedProjects { peer } => Ok(ProjectResponse::PairedProjectsListed {
+                projects: self.known_projects(peer).await?,
+            }),
             ProjectRequestPayload::PublishCollaboratorChange { artifact } => {
                 let hook = self
                     .workspace_hook
@@ -71,6 +79,7 @@ impl Actor {
                 unreachable!()
             }
             ProjectRequestPayload::EnsureSonyaScopeSession { .. } => unreachable!(),
+            ProjectRequestPayload::PrepareHelloWorld {} => unreachable!(),
             ProjectRequestPayload::ListSonyaScopeSessions {} => {
                 let sessions = list_scope_sessions(&self.config_dir).await?;
                 Ok(ProjectResponse::SonyaScopeSessionsListed { sessions })
@@ -263,6 +272,7 @@ impl Actor {
                 self.list_project_ticket_order(project_id).await
             }
             ProjectRequestPayload::ListProjects => self.list_projects().await,
+            ProjectRequestPayload::ListKnownProjects => self.list_known_transfer_projects().await,
             ProjectRequestPayload::GetProject { project_id } => self.get_project(project_id).await,
             ProjectRequestPayload::ReadLogo { project_id } => self.read_logo(&project_id).await,
             ProjectRequestPayload::GetCommitInstructions { project_id } => {

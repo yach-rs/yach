@@ -10,8 +10,8 @@ use crate::enclave::RootStatus;
 use crate::ticket::ProjectId;
 use crate::user::messages::{UserRequestPayload, UserResponse};
 use crate::user::types::{
-    Bill, BillNumber, CreateStickyNote, FirstTouch, PersonalChainRole, StickyNote, StickyNoteId, UpdateStickyNote,
-    UserError, UserPublicIdentity, UserState, ViewKey, WorkshopRoom,
+    Bill, BillNumber, CreateStickyNote, FirstTouch, HelloWorldCueState, PersonalChainRole, StickyNote, StickyNoteId,
+    UpdateStickyNote, UserError, UserPublicIdentity, UserState, ViewKey, WorkshopRoom,
 };
 use crate::utils::migrations::apply_all_migrations;
 
@@ -726,6 +726,57 @@ fn approval_is_unconditional_and_only_marked_override_qualifies() {
     assert!(!super::qualifies(DecisionKind::Decline, true));
 }
 
+#[test]
+fn approval_unlocks_all_views_and_suppresses_only_legacy_replays() {
+    for legacy in [false, true] {
+        let mut state = UserState::default();
+        if legacy {
+            state.unlocked_views.insert(ViewKey::Flows);
+        }
+        super::grant_first_approval(&mut state).unwrap();
+        assert_eq!(state.unlocked_views.len(), 5);
+        assert!(state.tabs_unlocked());
+        assert_eq!(state.bills[0].number, BillNumber::Bill02Approval);
+        assert_eq!(state.bills[0].reason, "Approved your first ticket");
+        assert_eq!(state.bills[0].celebration_shown, legacy);
+        super::grant_first_approval(&mut state).unwrap();
+        assert_eq!(state.bills.len(), 1);
+        assert_eq!(state.bills[0].celebration_shown, legacy);
+    }
+}
+
+#[test]
+fn new_bill_names_and_room_mapping_are_stable() {
+    for (bill, name) in [
+        (BillNumber::Bill02Orientation, "bill02Orientation"),
+        (BillNumber::Bill02Approval, "bill02Approval"),
+        (BillNumber::Bill03Build, "bill03Build"),
+    ] {
+        assert_eq!(to_value(bill).unwrap(), name);
+        assert_eq!(from_value::<BillNumber>(Value::String(name.into())).unwrap(), bill);
+    }
+    assert_eq!(
+        from_value::<BillNumber>(Value::String("bill03Tasks".into())).unwrap(),
+        BillNumber::Bill03Routines
+    );
+    assert_eq!(
+        WorkshopRoom::of_bill(BillNumber::Bill03Build),
+        Some(WorkshopRoom::Build)
+    );
+    assert_eq!(WorkshopRoom::Tasks.bill(), Some(BillNumber::Bill03Routines));
+    for bill in [
+        BillNumber::Bill01,
+        BillNumber::Bill02Orientation,
+        BillNumber::Bill03Build,
+        BillNumber::Bill03Routines,
+    ] {
+        let mut state = UserState::default();
+        super::grant(&mut state, bill, "earned").unwrap();
+        assert!(state.unlocked_views.is_empty());
+        assert!(!state.tabs_unlocked());
+    }
+}
+
 #[tokio::test]
 async fn workshop_bill_award_is_privileged_idempotent_and_does_not_unlock_a_view() {
     let dir = tempdir().unwrap();
@@ -764,20 +815,20 @@ async fn workshop_bill_award_is_privileged_idempotent_and_does_not_unlock_a_view
         1
     );
     assert!(state.unlocked_views.is_empty());
-    assert!(state.room_unlocked(WorkshopRoom::Stages));
+    assert!(!state.room_unlocked(WorkshopRoom::Stages));
     assert!(!state.room_unlocked(WorkshopRoom::Tasks));
 }
 
 #[tokio::test]
-async fn public_unlocks_grant_active_room_bills_but_not_the_retired_routines_bill() {
+async fn room_bills_are_recognition_only_including_routines() {
     let dir = tempdir().unwrap();
     apply_all_migrations(dir.path()).await.unwrap();
     let (_tx, rx) = mpsc::channel(4);
     let (broadcast, _events) = mpsc::channel(32);
     let mut actor = Actor::new(dir.path().to_owned(), dir.path().to_owned(), rx, broadcast);
     let UserResponse::UserStateChanged { state } = actor
-        .handle_message(UserRequestPayload::GrantUnlock {
-            bill: BillNumber::Bill03Stages,
+        .handle_message(UserRequestPayload::AwardRoomBill {
+            room: WorkshopRoom::Stages,
             reason: "User asked Sonya".into(),
         })
         .await
@@ -785,20 +836,12 @@ async fn public_unlocks_grant_active_room_bills_but_not_the_retired_routines_bil
     else {
         panic!("unexpected response")
     };
-    assert!(state.room_unlocked(WorkshopRoom::Stages));
+    assert!(!state.room_unlocked(WorkshopRoom::Stages));
     assert!(!state.room_unlocked(WorkshopRoom::Tasks));
-    assert!(matches!(
-        actor
-            .handle_message(UserRequestPayload::GrantUnlock {
-                bill: BillNumber::Bill03Routines,
-                reason: "User asked Sonya".into(),
-            })
-            .await,
-        Err(UserError::InvalidInput)
-    ));
     actor
-        .handle_message(UserRequestPayload::GrantEverything {
-            reason: "Onboarding".into(),
+        .handle_message(UserRequestPayload::AwardRoomBill {
+            room: WorkshopRoom::Tasks,
+            reason: "User asked Sonya".into(),
         })
         .await
         .unwrap();
@@ -810,24 +853,20 @@ async fn public_unlocks_grant_active_room_bills_but_not_the_retired_routines_bil
         panic!("unexpected response")
     };
     assert!(
-        [WorkshopRoom::Stages, WorkshopRoom::Context, WorkshopRoom::Terrain]
-            .into_iter()
-            .all(|room| state.room_unlocked(room))
-    );
-    assert!(!state.room_unlocked(WorkshopRoom::Tasks));
-    assert!(
-        !state
+        state
             .bills
             .iter()
             .any(|bill| bill.number == BillNumber::Bill03Routines)
     );
+    assert!(state.unlocked_views.is_empty());
 }
 
 #[test]
-fn workshop_visibility_requires_all_three_bill02s() {
+fn workshop_entry_and_tabs_preserve_only_relevant_evidence() {
     let mut state = UserState::default();
     assert!(!state.workshop_visible());
-    for number in [BillNumber::Bill02s, BillNumber::Bill02r] {
+    for number in [BillNumber::Bill02s, BillNumber::Bill02r, BillNumber::Bill02c] {
+        let mut state = UserState::default();
         state.bills.push(Bill {
             number,
             reason: "earned".into(),
@@ -835,16 +874,14 @@ fn workshop_visibility_requires_all_three_bill02s() {
             scene: None,
             celebration_shown: true,
         });
+        assert!(state.workshop_visible());
+        assert!(state.tabs_unlocked());
     }
-    assert!(!state.workshop_visible());
-    state.bills.push(Bill {
-        number: BillNumber::Bill02c,
-        reason: "earned".into(),
-        earned_at: 0,
-        scene: None,
-        celebration_shown: true,
-    });
+    state.first_touch.finished = true;
     assert!(state.workshop_visible());
+    assert!(!state.tabs_unlocked());
+    state.unlocked_views.insert(ViewKey::Flows);
+    assert!(state.tabs_unlocked());
 }
 
 #[tokio::test]
@@ -872,9 +909,10 @@ async fn first_bill_two_is_durable_and_does_not_invent_identity() {
     let (_tx, rx) = mpsc::channel(4);
     let (broadcast, mut events) = mpsc::channel(32);
     let mut actor = Actor::new(dir.path().to_owned(), dir.path().to_owned(), rx, broadcast);
-    let grant = UserRequestPayload::GrantUnlock {
-        bill: BillNumber::Bill02s,
-        reason: "Ready to shape".into(),
+    let grant = UserRequestPayload::VerifiedSonya {
+        payload: Box::new(UserRequestPayload::GrantOrientation {
+            reason: "Ready to shape".into(),
+        }),
     };
     actor.handle_message(grant.clone()).await.unwrap();
     actor.handle_message(grant).await.unwrap();
@@ -894,11 +932,98 @@ async fn first_bill_two_is_durable_and_does_not_invent_identity() {
     else {
         panic!("unexpected response")
     };
-    assert!(state.unlocked_views.contains(&ViewKey::Now));
-    assert!(state.unlocked_views.contains(&ViewKey::Context));
+    assert!(state.unlocked_views.is_empty());
     assert_eq!(state.bills.len(), 1);
     assert!(!state.identity_collected);
     assert_eq!(state.display_name, None);
+}
+
+#[tokio::test]
+async fn task_context_and_cue_survive_actor_restart_and_fence_duplicates() {
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let (_tx, rx) = mpsc::channel(4);
+    let (broadcast, _events) = mpsc::channel(32);
+    let mut actor = Actor::new(dir.path().to_owned(), dir.path().to_owned(), rx, broadcast.clone());
+    let write = UserRequestPayload::SetFirstTouchTaskContext {
+        text: Some("Repair the parser".into()),
+    };
+    assert!(matches!(
+        actor.handle_message(write.clone()).await,
+        Err(UserError::SonyaScopeRequired)
+    ));
+    actor
+        .handle_message(UserRequestPayload::VerifiedSonya {
+            payload: Box::new(write),
+        })
+        .await
+        .unwrap();
+    actor
+        .handle_message(UserRequestPayload::RecordHelloWorldCue)
+        .await
+        .unwrap();
+    assert!(matches!(
+        actor
+            .handle_message(UserRequestPayload::RecordHelloWorldCue)
+            .await,
+        Err(UserError::CueStateInvalid)
+    ));
+    drop(actor);
+    let (_tx, rx) = mpsc::channel(4);
+    let mut actor = Actor::new(dir.path().to_owned(), dir.path().to_owned(), rx, broadcast);
+    assert!(
+        matches!(actor.handle_message(UserRequestPayload::ReadFirstTouchTaskContext).await.unwrap(), UserResponse::FirstTouchTaskContextRead { text: Some(text) } if text == "Repair the parser")
+    );
+    assert!(matches!(
+        actor
+            .handle_message(UserRequestPayload::ReadHelloWorldCue)
+            .await
+            .unwrap(),
+        UserResponse::HelloWorldCueRead {
+            cue: HelloWorldCueState::Pending
+        }
+    ));
+    actor
+        .handle_message(UserRequestPayload::FailHelloWorldCue)
+        .await
+        .unwrap();
+    actor
+        .handle_message(UserRequestPayload::RecordHelloWorldCue)
+        .await
+        .unwrap();
+    actor
+        .handle_message(UserRequestPayload::ResolveHelloWorldCue)
+        .await
+        .unwrap();
+    assert!(matches!(
+        actor
+            .handle_message(UserRequestPayload::RecordHelloWorldCue)
+            .await,
+        Err(UserError::CueStateInvalid)
+    ));
+}
+
+#[tokio::test]
+async fn orientation_requires_verified_ingress_and_a_reason() {
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let (_tx, rx) = mpsc::channel(4);
+    let (broadcast, _events) = mpsc::channel(32);
+    let mut actor = Actor::new(dir.path().to_owned(), dir.path().to_owned(), rx, broadcast);
+    assert!(matches!(
+        actor
+            .handle_message(UserRequestPayload::GrantOrientation { reason: "done".into() })
+            .await,
+        Err(UserError::SonyaScopeRequired)
+    ));
+    assert!(matches!(
+        actor
+            .handle_message(UserRequestPayload::VerifiedSonya {
+                payload: Box::new(UserRequestPayload::GrantOrientation { reason: " ".into() })
+            })
+            .await,
+        Err(UserError::InvalidInput)
+    ));
 }
 
 #[tokio::test]
@@ -972,13 +1097,6 @@ async fn celebration_and_first_touch_survive_actor_recreation() {
         .await
         .unwrap();
     actor
-        .handle_message(UserRequestPayload::GrantUnlock {
-            bill: BillNumber::Bill01,
-            reason: "Approved".into(),
-        })
-        .await
-        .unwrap();
-    actor
         .handle_message(UserRequestPayload::MarkCelebrationShown {
             bill: BillNumber::Bill01,
         })
@@ -1000,6 +1118,8 @@ async fn celebration_and_first_touch_survive_actor_recreation() {
     assert_eq!(state.first_touch.welcome_session_id, Some(session));
     assert!(state.first_touch.provider_connected);
     assert!(state.first_touch.finished);
+    assert_eq!(state.bills[0].number, BillNumber::Bill01);
+    assert_eq!(state.bills[0].reason, crate::labels::user::FIRST_TOUCH_COMPLETED);
     assert!(state.bills[0].celebration_shown);
 }
 
@@ -1176,6 +1296,40 @@ fn malformed_stored_welcome_identity_is_rejected_at_deserialization() {
     let mut malformed = value;
     malformed["welcome_session_id"] = Value::String("not-a-uuid".into());
     assert!(from_value::<FirstTouch>(malformed).is_err());
+}
+
+#[tokio::test]
+async fn first_touch_project_failure_is_recorded_and_cleared() {
+    let (_dir, mut actor, _events) = sticky_note_setup().await;
+    actor
+        .handle_message(UserRequestPayload::RecordFirstTouchProjectFailure {
+            path: "/chosen/repo".into(),
+            error: "not a repository".into(),
+        })
+        .await
+        .unwrap();
+    let UserResponse::UserStateRead { state } = actor
+        .handle_message(UserRequestPayload::GetUserState)
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected response")
+    };
+    let attempt = state.first_touch.failed_project_attempt.unwrap();
+    assert_eq!(attempt.path, "/chosen/repo");
+    assert_eq!(attempt.error, "not a repository");
+    actor
+        .handle_message(UserRequestPayload::ClearFirstTouchProjectFailure)
+        .await
+        .unwrap();
+    let UserResponse::UserStateRead { state } = actor
+        .handle_message(UserRequestPayload::GetUserState)
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected response")
+    };
+    assert!(state.first_touch.failed_project_attempt.is_none());
 }
 
 async fn sticky_note_setup() -> (tempfile::TempDir, Actor, mpsc::Receiver<crate::user::UserBroadcast>) {

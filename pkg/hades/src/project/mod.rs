@@ -14,7 +14,14 @@ mod machine_ops;
 mod member_work;
 mod move_here;
 mod my_day_routine;
+mod profile_history_transfer;
+mod profile_settings_transfer;
+mod profile_transfer;
 mod project_crud;
+pub use profile_transfer::{
+    ProfileImportEntry, ProfileImportFailure, ProfileImportKind, ProfileImportNote, ProfileImportOutcome,
+    ProfileImportSummary,
+};
 mod promotion;
 mod prompts;
 mod session_messaging;
@@ -28,6 +35,7 @@ mod sonya_session;
 mod ticket_order;
 pub use agent_project::ensure_sonya_project;
 pub use my_day_routine::ensure_my_day_task;
+pub(crate) use sonya_session::scope_for_session;
 pub use sonya_session::{EnsureMode, SonyaScope};
 pub use sonya_session::{
     bootstrap_nudges, ensure_researcher_session, list_builtin_agent_sessions, project_sonya_provider,
@@ -85,13 +93,18 @@ pub use messages::{
     EnsureSonyaScopeSessionInput, GetSonyaScopeForSessionInput, ListSonyaScopeSessionsInput, SonyaScopeSession,
     dispatch_ensure_sonya_scope_session, dispatch_get_sonya_scope_for_session, dispatch_list_sonya_scope_sessions,
 };
+pub use messages::{HelloWorldPreparedOutput, PrepareHelloWorldInput, dispatch_prepare_hello_world};
 pub use messages::{
     ListProjectTicketsInput, ProjectFoundOutput, ProjectTasksListedOutput, ProjectTicketsListedOutput,
     ProjectsListedOutput, SonyaScopeForSessionFoundOutput, SonyaScopeSessionEnsuredOutput,
     SonyaScopeSessionsListedOutput, WorkbooksListedOutput,
 };
 pub use messages::{ReadPublicationContextInput, ReadPublicationRecordsInput};
+pub use profile_history_transfer::{
+    ProjectDecision, ProjectImportEntry, ProjectImportOutcome, ProjectMapping, TicketImportCounts,
+};
 pub use transfer::{FetchError, TransferError};
+pub use types::KnownTransferProject;
 pub use workspace::WorkspaceError;
 #[cfg(any(test, feature = "test-support"))]
 type TestService = std::sync::Arc<dyn ProjectSudoService>;
@@ -121,6 +134,7 @@ pub use messages::BindProjectRootInput;
 pub(crate) use messages::CheckRecordDependencyInput;
 pub(crate) use messages::EnsureResearcherProjectInput;
 pub use messages::HandOffProjectTaskInput;
+pub use messages::ImportPairedProfileInput;
 pub use messages::LandingOutcome;
 pub(crate) use messages::LaunchDelegatedStageInput;
 pub(crate) use messages::LaunchDelegatedTrialInput;
@@ -202,6 +216,7 @@ pub use messages::{
 };
 pub(crate) use messages::{ListExecutorDelegationsInput, RequestBuildAuthorizationInput};
 pub use messages::{ListMachineRemovalsInput, ListRotationDeliveriesInput, StartMachineRemovalInput};
+pub use messages::{ListPairedProjectsInput, PairedProjectsListedOutput};
 pub use messages::{
     ListProjectSlotDefinitionsInput, ProjectBroadcast, dispatch_list_project_slot_definitions,
     project_operation_descriptors_with_root_error,
@@ -212,10 +227,10 @@ pub use messages::{
     dispatch_set_project_ticket_order,
 };
 pub use messages::{ListSharingReceiptsInput, dispatch_list_sharing_receipts};
-pub use messages::{RenameProjectInput, dispatch_rename_project};
 pub use messages::{ReadProjectChecksInput, dispatch_read_project_checks};
 pub use messages::{ReadProjectDirtyCountInput, dispatch_read_project_dirty_count};
 pub(crate) use messages::{ReadProjectGitHistoryInput, dispatch_read_project_git_history};
+pub use messages::{RenameProjectInput, dispatch_rename_project};
 pub use messages::{RespondToSharingInvitationInput, dispatch_respond_to_sharing_invitation};
 pub use repository_tree::{
     RepositoryEntry, RepositoryEntryKind, directory as repository_directory, tree as repository_tree,

@@ -1,9 +1,15 @@
 use std::collections::HashSet;
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex as StdMutex, Weak};
 
 use aves::bus::BusRpcContext;
 use aves::utils::database::connect_database;
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, OpenOptions},
+};
 use corv::{
     DiscussError, DiscussSessionId, DiscussSessionSetup, DiscussStreamingService, EnsureAttachedSessionInput,
     EnsureAttachedSessionOutcome, InstallTeamAndStartSessionInput, LoadSessionInput, RemoveSessionInput,
@@ -13,16 +19,22 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, OnceCell};
 use turso::transaction::TransactionBehavior;
 use turso::{Connection, Row};
+use uuid::Uuid;
 
 use crate::app::ProfileRoots;
 use crate::gate::GatePolicySelection;
+use crate::labels::project as labels;
 use crate::tasks::StageTaskSetup;
 use crate::ticket::{
-    CapabilitySubject, ChildSource, CreateTicketInput, EntryStatus, InteractiveConfig, LaunchCurrentStageInput,
-    ProjectId, SequenceDefinition, StageDefinition, StageWorkspace, TicketError, TicketId, dispatch_create_ticket,
+    CapabilitySubject, ChildSource, CreateJustDoItInput, CreateTicketInput, EntryStatus, HELLO_WORLD_CREATION_KEY,
+    InteractiveConfig, LaunchCurrentStageInput, ProjectId, SequenceDefinition, StageDefinition, StageWorkspace, Ticket,
+    TicketError, TicketId, TicketState, dispatch_create_just_do_it, dispatch_create_ticket,
     dispatch_launch_current_stage,
 };
-use crate::user::{Researcher, WorkshopRoom};
+use crate::user::{
+    GetUserStateInput, ReadFirstTouchTaskContextInput, Researcher, UserSudoService, WorkshopRoom,
+    dispatch_get_user_state,
+};
 use crate::utils::{database::open_local_db, error::YachError};
 
 use super::agent_project::{CHIEF_OF_STAFF_DIRECTORY, CHIEF_OF_STAFF_ROLE};
@@ -44,22 +56,94 @@ const SET_RESEARCHER_PROVIDER: &str = include_str!("queries/set_researcher_provi
 const RESEARCHERS: [Researcher; 3] = [Researcher::Phases, Researcher::Context, Researcher::Machines];
 const LEADER: &str = "chief-of-staff";
 
+const ONBOARDING_RESOURCES: [(&str, &str); 8] = [
+    (
+        "app-and-workspaces.md",
+        include_str!("../../../content/onboarding/app-and-workspaces.md"),
+    ),
+    ("dashboard.md", include_str!("../../../content/onboarding/dashboard.md")),
+    (
+        "founders-note.md",
+        include_str!("../../../content/onboarding/founders-note.md"),
+    ),
+    (
+        "handoff-cue.md",
+        include_str!("../../../content/onboarding/handoff-cue.md"),
+    ),
+    (
+        "handoff-intro.md",
+        include_str!("../../../content/onboarding/handoff-intro.md"),
+    ),
+    (
+        "project-page.md",
+        include_str!("../../../content/onboarding/project-page.md"),
+    ),
+    (
+        "status-bar.md",
+        include_str!("../../../content/onboarding/status-bar.md"),
+    ),
+    (
+        "workshop-rooms.md",
+        include_str!("../../../content/onboarding/workshop-rooms.md"),
+    ),
+];
+
+static RESOURCE_LOCK: StdMutex<()> = StdMutex::new(());
+
+/// Install the embedded resources without following links out of Sonya's root.
+pub(super) fn materialize_onboarding(root: &Path) -> Result<(), ProjectError> {
+    let _guard = RESOURCE_LOCK
+        .lock()
+        .map_err(|_| ProjectError::InvalidRoot)?;
+    let root = Dir::open_ambient_dir(root, ambient_authority())?;
+    match root.create_dir("onboarding") {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
+    let dir = root.open_dir_nofollow("onboarding")?;
+    for (name, content) in ONBOARDING_RESOURCES {
+        let mut read_options = OpenOptions::new();
+        read_options.read(true).follow(FollowSymlinks::No);
+        match dir.open_with(name, &read_options) {
+            Ok(file) => {
+                let mut current = Vec::new();
+                file.take(content.len() as u64 + 1)
+                    .read_to_end(&mut current)?;
+                if current == content.as_bytes() {
+                    continue;
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        let mut options = OpenOptions::new();
+        options
+            .write(true)
+            .create_new(true)
+            .follow(FollowSymlinks::No);
+        let temporary = [".onboarding-", &Uuid::new_v4().to_string(), ".tmp"].concat();
+        let mut file = dir.open_with(&temporary, &options)?;
+        let result = file.write_all(content.as_bytes()).and_then(|()| {
+            drop(file);
+            dir.rename(&temporary, &dir, name)
+        });
+        if result.is_err() {
+            let _ = dir.remove_file(&temporary);
+        }
+        result?;
+    }
+    Ok(())
+}
+
 enum NudgeName {
     Welcome,
-    Shape,
-    Connect,
-    Recall,
-    TurnEverythingOn,
 }
 
 impl NudgeName {
     const fn stable_name(&self) -> &'static str {
         match self {
             Self::Welcome => "Welcome",
-            Self::Shape => "Shape",
-            Self::Connect => "Connect",
-            Self::Recall => "Recall",
-            Self::TurnEverythingOn => "Turn Everything On",
         }
     }
 }
@@ -73,6 +157,7 @@ const UNSUPPORTED_LAUNCH_CONFIG: &str = "Provider does not support session launc
 // Prevent a second caller starting the same reserved id before Discuss persists it.
 static START_LOCK: Mutex<()> = Mutex::const_new(());
 static NUDGE_LOCK: Mutex<()> = Mutex::const_new(());
+static HELLO_WORLD_LOCK: Mutex<()> = Mutex::const_new(());
 static SCOPE_ENSURES: Mutex<Vec<Weak<PendingScopeEnsure>>> = Mutex::const_new(Vec::new());
 
 /// The durable owner of one Sonya conversation.
@@ -271,7 +356,10 @@ async fn ensure_scope_session_once(spec: ScopeSessionSpec<'_>) -> Result<ScopeSe
         .await
     {
         Ok(output) => match output.outcome {
-            EnsureAttachedSessionOutcome::Ensured => return Ok(result),
+            EnsureAttachedSessionOutcome::Ensured => {
+                wake_workshop(spec.context, id);
+                return Ok(result);
+            }
             EnsureAttachedSessionOutcome::NeedsLaunch => {}
         },
         Err(DiscussError::SessionBusy { .. }) => {
@@ -304,7 +392,15 @@ async fn ensure_scope_session_once(spec: ScopeSessionSpec<'_>) -> Result<ScopeSe
         }
         Err(error) => return Err(error.into()),
     }
+    if matches!(spec.scope, SonyaScope::Application) {
+        wake_workshop(spec.context, id);
+    }
     Ok(result)
+}
+
+fn wake_workshop(context: &BusRpcContext, session: DiscussSessionId) {
+    let context = context.clone();
+    tokio::spawn(async move { crate::workshop::wake_direct_briefs(context, Some(session)).await });
 }
 
 async fn read_scope_association(
@@ -318,6 +414,86 @@ async fn read_scope_association(
     Ok(Some((row.get(0)?, row.get(1)?)))
 }
 
+/// Prepare the first-touch ticket from the retained task, without recreating an existing ticket.
+pub(super) async fn prepare_hello_world(
+    context: &BusRpcContext,
+    user: &dyn UserSudoService,
+) -> Result<TicketId, YachError> {
+    let _guard = HELLO_WORLD_LOCK.lock().await;
+    prepare_hello_world_with(&HelloWorldServices { context, user }).await
+}
+
+trait HelloWorldAccess: Sync {
+    fn project(&self) -> impl Future<Output = Result<ProjectId, YachError>> + Send;
+    fn task(&self) -> impl Future<Output = Result<Option<String>, YachError>> + Send;
+    fn create(
+        &self,
+        project: &ProjectId,
+        task: Option<String>,
+    ) -> impl Future<Output = Result<Ticket, YachError>> + Send;
+    fn launch(&self, id: TicketId) -> impl Future<Output = Result<(), YachError>> + Send;
+}
+
+struct HelloWorldServices<'a> {
+    context: &'a BusRpcContext,
+    user: &'a dyn UserSudoService,
+}
+
+impl HelloWorldAccess for HelloWorldServices<'_> {
+    async fn project(&self) -> Result<ProjectId, YachError> {
+        let state = dispatch_get_user_state(self.context, GetUserStateInput {})
+            .await?
+            .state;
+        Ok(state.first_touch.project_id.ok_or(ProjectError::NotFound)?)
+    }
+
+    async fn task(&self) -> Result<Option<String>, YachError> {
+        Ok(self
+            .user
+            .read_first_touch_task_context(ReadFirstTouchTaskContextInput {})
+            .await?
+            .text)
+    }
+
+    async fn create(&self, project: &ProjectId, task: Option<String>) -> Result<Ticket, YachError> {
+        Ok(dispatch_create_just_do_it(
+            self.context,
+            CreateJustDoItInput {
+                project_id: project.0.clone(),
+                title: labels::HELLO_WORLD_TITLE.to_owned(),
+                creation_key: Some(HELLO_WORLD_CREATION_KEY.to_owned()),
+                work_instruction: task,
+                chat: None,
+            },
+        )
+        .await?
+        .ticket)
+    }
+
+    async fn launch(&self, ticket_id: TicketId) -> Result<(), YachError> {
+        dispatch_launch_current_stage(self.context, LaunchCurrentStageInput { ticket_id }).await?;
+        Ok(())
+    }
+}
+
+async fn prepare_hello_world_with(access: &impl HelloWorldAccess) -> Result<TicketId, YachError> {
+    let project = access.project().await?;
+    let ticket = access.create(&project, access.task().await?).await?;
+    if ticket.project_id != project || !ticket.just_do_it || ticket.state != TicketState::Active {
+        return Err(ProjectError::HelloWorldTicketInvalid.into());
+    }
+    if let Some(entry) = ticket
+        .entries
+        .iter()
+        .find(|entry| entry.stage_number == ticket.current_stage)
+        && (entry.status == EntryStatus::Upcoming
+            || entry.status == EntryStatus::LaunchFailed && entry.execution_id.is_none())
+    {
+        access.launch(ticket.id.clone()).await?;
+    }
+    Ok(ticket.id)
+}
+
 /// Ensure independent onboarding tickets, starting only Welcome.
 pub async fn bootstrap_nudges(
     roots: &ProfileRoots,
@@ -326,13 +502,7 @@ pub async fn bootstrap_nudges(
 ) -> Result<Vec<TicketId>, YachError> {
     let _guard = NUDGE_LOCK.lock().await;
     let project = ensure_sonya_project(roots).await?;
-    let nudges = [
-        ("onboarding.welcome", NudgeName::Welcome),
-        ("onboarding.shape", NudgeName::Shape),
-        ("onboarding.connect", NudgeName::Connect),
-        ("onboarding.recall", NudgeName::Recall),
-        ("onboarding.turn_everything_on", NudgeName::TurnEverythingOn),
-    ];
+    let nudges = [("onboarding.welcome", NudgeName::Welcome)];
     let mut tickets = Vec::with_capacity(nudges.len());
     let mut welcome = None;
     // One interactive session with Sonya in her own folder, then a gate the user opens.
@@ -557,7 +727,10 @@ async fn ensure_session(spec: SessionSpec<'_>) -> Result<ScopeSession, YachError
     )
     .await
     {
-        Ok(output) if has_provider_session(output.session.acp_session_id.as_deref()) => return Ok(result),
+        Ok(output) if has_provider_session(output.session.acp_session_id.as_deref()) => {
+            wake_workshop(context, id);
+            return Ok(result);
+        }
         // Corv's atomic launch checks its worker registry before spawning, so an
         // in-flight connection is retained while an orphaned anchor is retried.
         Ok(_) => {}
@@ -576,6 +749,7 @@ async fn ensure_session(spec: SessionSpec<'_>) -> Result<ScopeSession, YachError
         Some(PathBuf::from(root)),
     )
     .await?;
+    wake_workshop(context, id);
     Ok(result)
 }
 
@@ -738,18 +912,271 @@ fn sonya_launch_config(config: Option<SessionLaunchConfig>) -> Option<SessionLau
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use aves::bus::BusRpcContext;
     use aves::utils::database::connect_database;
     use corv::{DiscussSessionId, SessionLaunchConfig};
+    use serde_json::json;
     use tempfile::tempdir;
 
     use super::{
-        EnsureMode, ScopeSessionSpec, SonyaScope, ensure_scope_session, has_provider_session,
-        list_builtin_agent_sessions, sonya_launch_config,
+        EnsureMode, HelloWorldAccess, ScopeSessionSpec, SonyaScope, ensure_scope_session, has_provider_session,
+        list_builtin_agent_sessions, prepare_hello_world_with, sonya_launch_config,
     };
     use crate::app::ProfileRoots;
-    use crate::ticket::ProjectId;
+    use crate::project::ProjectError;
+    use crate::ticket::{
+        CloseReason, EntryStatus, HELLO_WORLD_CREATION_KEY, ProjectId, Ticket, TicketError, TicketId, TicketState,
+    };
+    use crate::utils::error::YachError;
     use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
+
+    #[tokio::test]
+    async fn ensuring_sonya_materializes_and_restores_resources() {
+        let dir = tempdir().unwrap();
+        let roots = ProfileRoots::new(dir.path().to_owned(), dir.path().to_owned());
+        apply_all_migrations(dir.path()).await.unwrap();
+        let project = crate::project::ensure_sonya_project(&roots).await.unwrap();
+        let resources = project.local_root().unwrap().join("onboarding");
+        let names = [
+            "app-and-workspaces.md",
+            "dashboard.md",
+            "founders-note.md",
+            "handoff-cue.md",
+            "handoff-intro.md",
+            "project-page.md",
+            "status-bar.md",
+            "workshop-rooms.md",
+        ];
+        for name in names {
+            assert!(!std::fs::read(resources.join(name)).unwrap().is_empty());
+        }
+        let original = include_str!("../../../content/onboarding/founders-note.md");
+        assert_eq!(
+            std::fs::read_to_string(resources.join("founders-note.md")).unwrap(),
+            original
+        );
+        std::fs::write(resources.join("founders-note.md"), "modified").unwrap();
+        crate::project::ensure_sonya_project(&roots).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(resources.join("founders-note.md")).unwrap(),
+            original
+        );
+        assert_eq!(std::fs::read_dir(resources).unwrap().count(), 8);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn materialization_does_not_follow_resource_links() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("root");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        symlink(&outside, root.join("onboarding")).unwrap();
+        assert!(super::materialize_onboarding(&root).is_err());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        std::fs::remove_file(root.join("onboarding")).unwrap();
+        std::fs::create_dir(root.join("onboarding")).unwrap();
+        let target = outside.join("note");
+        std::fs::write(&target, "untouched").unwrap();
+        symlink(&target, root.join("onboarding/founders-note.md")).unwrap();
+        assert!(super::materialize_onboarding(&root).is_err());
+        assert_eq!(std::fs::read_to_string(target).unwrap(), "untouched");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn matching_resources_are_not_rewritten() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempdir().unwrap();
+        super::materialize_onboarding(dir.path()).unwrap();
+        let note = dir.path().join("onboarding/founders-note.md");
+        let before = std::fs::metadata(&note).unwrap();
+        super::materialize_onboarding(dir.path()).unwrap();
+        let after = std::fs::metadata(&note).unwrap();
+        assert_eq!((before.dev(), before.ino()), (after.dev(), after.ino()));
+    }
+
+    #[derive(Default)]
+    struct HelloWorldMock {
+        state: Mutex<MockState>,
+    }
+
+    #[derive(Default)]
+    struct MockState {
+        task: Option<String>,
+        ticket: Option<Ticket>,
+        archived: bool,
+        fail_task: bool,
+        fail_create: bool,
+        fail_launch: bool,
+        creates: usize,
+        created: usize,
+        launches: usize,
+    }
+
+    fn hello_ticket(task: Option<String>) -> Ticket {
+        let mut ticket: Ticket = serde_json::from_value(json!({
+            "id": "hello", "projectId": "project", "title": "Hello World",
+            "creationKey": HELLO_WORLD_CREATION_KEY, "justDoIt": true,
+            "state": "active", "currentStage": 1,
+            "entries": [{
+                "stageNumber": 1,
+                "definition": {"stage": {"stage": {
+                    "child": {"interactive": {"config": {"provider": "test"}}},
+                    "gate": "userOpen"
+                }}},
+                "status": "upcoming", "childFlowId": null, "executionId": null,
+                "sessionId": null
+            }]
+        }))
+        .unwrap();
+        ticket.work_instruction = task;
+        ticket
+    }
+
+    impl HelloWorldAccess for HelloWorldMock {
+        async fn project(&self) -> Result<ProjectId, YachError> {
+            Ok(ProjectId("project".into()))
+        }
+
+        async fn task(&self) -> Result<Option<String>, YachError> {
+            let mut state = self.state.lock().unwrap();
+            if std::mem::take(&mut state.fail_task) {
+                return Err(TicketError::NotFound.into());
+            }
+            Ok(state.task.clone())
+        }
+
+        async fn create(&self, _: &ProjectId, task: Option<String>) -> Result<Ticket, YachError> {
+            let mut state = self.state.lock().unwrap();
+            state.creates += 1;
+            if state.archived {
+                return Err(TicketError::NotFound.into());
+            }
+            if std::mem::take(&mut state.fail_create) {
+                return Err(TicketError::NotFound.into());
+            }
+            if let Some(ticket) = &state.ticket {
+                return Ok(ticket.clone());
+            }
+            let ticket = hello_ticket(task);
+            state.created += 1;
+            state.ticket = Some(ticket.clone());
+            Ok(ticket)
+        }
+
+        async fn launch(&self, _: TicketId) -> Result<(), YachError> {
+            let mut state = self.state.lock().unwrap();
+            state.launches += 1;
+            if std::mem::take(&mut state.fail_launch) {
+                state.ticket.as_mut().unwrap().entries[0].status = EntryStatus::LaunchFailed;
+                return Err(TicketError::NotFound.into());
+            }
+            state.ticket.as_mut().unwrap().entries[0].status = EntryStatus::Running;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn retry_after_precreation_and_creation_failure_keeps_retained_task() {
+        for before_create in [true, false] {
+            let mock = HelloWorldMock::default();
+            {
+                let mut state = mock.state.lock().unwrap();
+                state.task = Some("Repair the parser".into());
+                state.fail_task = before_create;
+                state.fail_create = !before_create;
+            }
+            assert!(prepare_hello_world_with(&mock).await.is_err());
+            prepare_hello_world_with(&mock).await.unwrap();
+            let state = mock.state.lock().unwrap();
+            assert_eq!(
+                state.ticket.as_ref().unwrap().work_instruction.as_deref(),
+                Some("Repair the parser")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn no_recorded_task_creates_empty_instruction() {
+        let mock = HelloWorldMock::default();
+        prepare_hello_world_with(&mock).await.unwrap();
+        assert_eq!(
+            mock.state
+                .lock()
+                .unwrap()
+                .ticket
+                .as_ref()
+                .unwrap()
+                .work_instruction,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn preparation_is_idempotent_after_launch() {
+        let mock = HelloWorldMock::default();
+        mock.state.lock().unwrap().task = Some("original task".into());
+        let first = prepare_hello_world_with(&mock).await.unwrap();
+        mock.state.lock().unwrap().task = Some("changed task".into());
+        let second = prepare_hello_world_with(&mock).await.unwrap();
+        let state = mock.state.lock().unwrap();
+        assert_eq!(first, second);
+        assert_eq!((state.creates, state.created, state.launches), (2, 1, 1));
+        assert_eq!(
+            state.ticket.as_ref().unwrap().work_instruction.as_deref(),
+            Some("original task")
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_launch_retries_only_launch() {
+        let mock = HelloWorldMock::default();
+        mock.state.lock().unwrap().fail_launch = true;
+        assert!(prepare_hello_world_with(&mock).await.is_err());
+        prepare_hello_world_with(&mock).await.unwrap();
+        let state = mock.state.lock().unwrap();
+        assert_eq!((state.creates, state.created, state.launches), (2, 1, 2));
+    }
+
+    #[tokio::test]
+    async fn archived_key_is_not_reused_or_recreated() {
+        let mock = HelloWorldMock::default();
+        mock.state.lock().unwrap().archived = true;
+        assert!(matches!(
+            prepare_hello_world_with(&mock).await,
+            Err(YachError::Ticket(TicketError::NotFound))
+        ));
+        let state = mock.state.lock().unwrap();
+        assert_eq!((state.creates, state.created, state.launches), (1, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn invalid_existing_ticket_returns_project_refusal() {
+        for foreign in [true, false] {
+            let mock = HelloWorldMock::default();
+            let mut ticket = hello_ticket(None);
+            if foreign {
+                ticket.project_id = ProjectId("other".into());
+            } else {
+                ticket.state = TicketState::Closed {
+                    reason: CloseReason::Cancelled,
+                };
+            }
+            mock.state.lock().unwrap().ticket = Some(ticket);
+            assert!(matches!(
+                prepare_hello_world_with(&mock).await,
+                Err(YachError::Project(ProjectError::HelloWorldTicketInvalid))
+            ));
+            assert_eq!(mock.state.lock().unwrap().launches, 0);
+        }
+    }
 
     #[tokio::test]
     async fn built_in_projects_reserve_existing_agent_conversations() {
@@ -859,7 +1286,7 @@ pub(super) async fn list_scope_sessions(config_dir: &Path) -> Result<Vec<SonyaSc
 }
 
 /// Find the scope associated with a session.
-pub(super) async fn scope_for_session(
+pub(crate) async fn scope_for_session(
     config_dir: &Path,
     session_id: DiscussSessionId,
 ) -> Result<Option<SonyaScope>, ProjectError> {

@@ -14,7 +14,8 @@ use hades::app::ProfileRoots;
 use hades::gate::{CastUserVoteInput, GateSudoService, OverrideGateInput, VoteDecision};
 use hades::project::{
     ApproveWorkspaceSetupCommandInput, ProjectError, ProjectSudoService, ReadLandedFileInput, ReadWorkLocationInput,
-    SonyaScope, index_workspace_files, list_workspace_files, read_provider_image_bytes, read_repository_text,
+    SonyaScope, ensure_sonya_project, index_workspace_files, list_workspace_files, read_provider_image_bytes,
+    read_repository_text,
 };
 use hades::reviews::{
     CreateReviewAsUserInput, DecideFindingAsUserInput, FinalizeReviewAsUserInput, ReviewFinalizationMessage, ReviewId,
@@ -245,6 +246,29 @@ impl PipeHost {
     ) -> Result<String, Failed> {
         if session.is_none() && (ticket_id.is_none() || stage.is_none()) {
             return Err(Failed);
+        }
+        if let Some(session) = session
+            && ticket_id.is_none()
+            && stage.is_none()
+        {
+            let scopes = crate::shared::scopes()
+                .ask(&self.store)
+                .await
+                .map_err(|_| Failed)?;
+            if scopes
+                .sessions
+                .iter()
+                .any(|scope| scope.session_id == session && matches!(&scope.scope, SonyaScope::Application))
+            {
+                let project = ensure_sonya_project(&self.roots)
+                    .await
+                    .map_err(|_| Failed)?;
+                let root = project
+                    .local_binding
+                    .and_then(|binding| binding.root)
+                    .ok_or(Failed)?;
+                return Self::chat_file_text(root, path).await;
+            }
         }
         if let Some(ticket_id) = ticket_id {
             let detail = self

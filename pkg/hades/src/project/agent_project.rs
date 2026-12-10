@@ -4,7 +4,7 @@ use crate::app::ProfileRoots;
 use crate::utils::database::open_local_db;
 
 use super::types::{Project, ProjectError, ProjectLocalBinding, ProjectMachineKind, created_at, project_id};
-use super::workspace::{checked_out_branch, ensure_agent_repository};
+use super::workspace::{WorkspaceError, checked_out_branch, ensure_agent_repository};
 
 const ENSURE_AGENT_PROJECT_SQL: &str = include_str!("queries/ensure_agent_project.sql");
 const GET_AGENT_PROJECT_SQL: &str = include_str!("queries/get_agent_project.sql");
@@ -15,7 +15,12 @@ pub(super) const CHIEF_OF_STAFF_ROLE: &str = "Chief of staff";
 
 /// Ensures Sonya's local project and returns its durable identity for onboarding.
 pub async fn ensure_sonya_project(roots: &ProfileRoots) -> Result<Project, ProjectError> {
-    ensure_agent_project(roots, CHIEF_OF_STAFF_DIRECTORY, CHIEF_OF_STAFF_ROLE).await
+    let project = ensure_agent_project(roots, CHIEF_OF_STAFF_DIRECTORY, CHIEF_OF_STAFF_ROLE).await?;
+    let root = project.local_root()?.to_owned();
+    tokio::task::spawn_blocking(move || super::sonya_session::materialize_onboarding(&root))
+        .await
+        .map_err(WorkspaceError::JobRecordWorker)??;
+    Ok(project)
 }
 
 pub(crate) async fn ensure_agent_project(

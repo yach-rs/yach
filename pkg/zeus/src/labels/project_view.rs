@@ -1,8 +1,6 @@
 pub(crate) const DASHBOARD: &str = "Dashboard";
 pub(crate) const OPEN_FLYOVER: &str = "Open project overview";
 pub(crate) const YACH: &str = "Yach";
-pub(crate) const SHOW_EVERYTHING: &str = "Show me everything";
-pub(crate) const SHOW_EVERYTHING_REQUEST: &str = "Show me everything available in this project.";
 pub(crate) const USER_LOAD_FAILED: &str = "Could not load your unlocked views.";
 pub(crate) const JUST_DO_IT: &str = "Just do it";
 pub(crate) const NEW_TICKET: &str = "New ticket";

@@ -7,7 +7,7 @@ import { MobileLabels } from "../labels.slint";
 import { ChatMarkdownBlock, StateMark } from "../components/types.slint";
 import { StateDot } from "../components/status.slint";
 import { MobileIconButton, MobileIcons } from "../components/buttons.slint";
-import { SectionHeading } from "../components/rows.slint";
+import { SectionHeading, YachLinkRow } from "../components/rows.slint";
 import { MarkdownTable } from "../components/markdown-table.slint";
 import { SourceSpan } from "file.slint";
 import { ScrollView } from "std-widgets.slint";
@@ -316,7 +316,11 @@ export component TranscriptRow inherits Rectangle {
                     }
                     for block[index] in segment.markdown: VerticalLayout {
                         min-width: 0px;
-                        if !block.code && block.table.length == 0: HorizontalLayout {
+                        if block.yach-link != "": YachLinkRow {
+                            block: block;
+                            open-link(link) => { root.open-link(link); }
+                        }
+                        if block.yach-link == "" && !block.code && block.table.length == 0: HorizontalLayout {
                             padding-top: block.heading > 0 && index > 0 ? 10px : 0px;
                             spacing: 8px;
                             if block.quote: Rectangle {

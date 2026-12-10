@@ -26,7 +26,7 @@ use {
     crate::components::rail::rail_header,
     crate::components::rail::rail_section,
     crate::components::rail::rail_switch,
-    crate::components::rail::{PanelFollow, scroll_panel_follow},
+    crate::components::rail::scroll_panel,
     crate::labels::chat as labels,
 };
 
@@ -43,7 +43,8 @@ pub(crate) struct PanelNav {
     pub(crate) scope: Option<AnyElement>,
     /// Who the panel is about, drawn in place of the title (a project's tile and name).
     pub(crate) identity: Option<AnyElement>,
-    pub(crate) follow: Option<PanelFollow>,
+    /// The body supplies its own viewport and docked controls.
+    pub(crate) body_owns_scroll: bool,
 }
 
 /// A switch between the two sides of a subagent panel.
@@ -196,6 +197,11 @@ pub(crate) fn render_panel(
             },
         ));
     }
+    let body = if nav.body_owns_scroll {
+        body
+    } else {
+        scroll_panel(title, body, window, cx)
+    };
     div()
         .id(title)
         .flex()
@@ -204,7 +210,7 @@ pub(crate) fn render_panel(
         .size_full()
         .min_h_0()
         .child(header)
-        .child(scroll_panel_follow(title, body, nav.follow, window, cx))
+        .child(body)
         .into_any_element()
 }
 

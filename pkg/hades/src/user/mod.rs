@@ -6,12 +6,13 @@ mod types;
 
 use std::path::Path;
 
+use aves::auth::MachineIssuerId;
 use aves::coordination::UserId;
 use aves::utils::database::connect_database;
 
 use crate::enclave::certificates::PairingProfile;
 use crate::utils::database::open_local_db;
-use types::BillUnlock;
+use types::FirstTouch;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use messages::{UserRequest, UserRequestPayload, UserResponse};
@@ -19,6 +20,7 @@ pub use messages::{UserRequest, UserRequestPayload, UserResponse};
 pub(crate) use actor::{normalize_image, read_avatar_file};
 pub(crate) use domain::LocalSonyaProjectId;
 pub use domain::{UserDomain, UserSudoService};
+pub use messages::ClearPendingProfileImportInput;
 pub use messages::SavedResponseCreatedOutput;
 pub use messages::dispatch_get_user_state;
 pub use messages::{FinishFirstTouchInput, RecordExistingProfileInput, RecordProviderConnectedInput};
@@ -32,6 +34,7 @@ pub use messages::{
 };
 // --- bill evidence (subtask 14) ---
 pub(crate) use messages::AwardRoomBillInput;
+pub use messages::{ClearFirstTouchProjectFailureInput, RecordFirstTouchProjectFailureInput};
 pub use messages::{
     CreateSavedResponseInput, DeleteSavedResponseInput, ListSavedResponsesInput, UpdateSavedResponseInput,
     dispatch_create_saved_response, dispatch_delete_saved_response, dispatch_list_saved_responses,
@@ -41,16 +44,22 @@ pub use messages::{
     CreateStickyNoteInput, DeleteStickyNoteInput, ListStickyNotesInput, UpdateStickyNoteInput,
     dispatch_create_sticky_note, dispatch_delete_sticky_note, dispatch_list_sticky_notes, dispatch_update_sticky_note,
 };
+pub use messages::{
+    FailHelloWorldCueInput, FirstTouchTaskContextReadOutput, HelloWorldCueReadOutput, ReadFirstTouchTaskContextInput,
+    ReadHelloWorldCueInput, RecordHelloWorldCueInput, ResolveHelloWorldCueInput,
+};
 pub use messages::{GetUserStateInput, MarkCelebrationShownInput, MarkViewVisitedInput};
 pub use messages::{ReadLocalAvatarInput, SetLocalAvatarInput, dispatch_read_local_avatar};
+pub use messages::{RecordFirstTouchProjectInput, dispatch_record_first_touch_project};
 pub use messages::{RecordWelcomeSessionInput, dispatch_record_welcome_session};
 pub use messages::{SelectFirstTouchProviderInput, dispatch_select_first_touch_provider};
 pub use messages::{UserBroadcast, user_operation_descriptors_with_root_error};
 pub use messages::{dispatch_finish_first_touch, dispatch_record_existing_profile, dispatch_record_provider_connected};
 pub use types::{
     Bill, BillNumber, BillScene, DayBriefing, DayBriefingAction, DayBriefingMoved, DayBriefingWaiting,
-    PersonalChainPendingReason, PersonalChainState, PersonalValidatorRoster, PersonalValidatorSubmissionState,
-    PersonalValidatorUpdate, UserError, UserPublicIdentity, UserState, ViewKey, WorkshopRoom,
+    HelloWorldCueState, PersonalChainPendingReason, PersonalChainState, PersonalValidatorRoster,
+    PersonalValidatorSubmissionState, PersonalValidatorUpdate, UserError, UserPublicIdentity, UserState, ViewKey,
+    WorkshopRoom,
 };
 pub use types::{CreateResponse, Researcher, ResponseSourceSession, SavedResponse, UpdateResponse};
 pub use types::{CreateStickyNote, StickyNote, StickyNoteId, UpdateStickyNote};
@@ -72,9 +81,23 @@ pub(crate) async fn reset_for_adoption(config_dir: &Path, user_id: UserId) -> Re
     let database = open_local_db(config_dir).await?;
     let mut connection = connect_database(&database).await?;
     let transaction = connection.transaction().await?;
+    let mut rows = transaction.query(READ_SQL, ()).await?;
+    let selected_provider = match rows.next().await? {
+        Some(row) => {
+            serde_json::from_str::<UserState>(&row.get::<String>(0)?)?
+                .first_touch
+                .selected_provider
+        }
+        None => None,
+    };
+    drop(rows);
     transaction.execute_batch(ADOPTION_RESET_SQL).await?;
     let state = UserState {
         public_id: Some(user_id),
+        first_touch: FirstTouch {
+            selected_provider,
+            ..FirstTouch::default()
+        },
         ..UserState::default()
     };
     transaction
@@ -84,29 +107,31 @@ pub(crate) async fn reset_for_adoption(config_dir: &Path, user_id: UserId) -> Re
     Ok(())
 }
 
-/// Replaces the local user record with the verified adopted identity.
+/// Merges the verified adopted identity into the reset local record.
 pub(crate) async fn write_adopted_user(
     config_dir: &Path,
     user_id: UserId,
     profile: &PairingProfile,
+    source_machine: MachineIssuerId,
 ) -> Result<(), UserError> {
     let database = open_local_db(config_dir).await?;
-    let connection = connect_database(&database).await?;
-    let mut state = UserState {
-        public_id: Some(user_id),
-        sonya_project_id: profile.sonya_project_id.clone(),
-        display_name: profile.display_name.clone(),
-        avatar_letter: profile.avatar_letter.clone(),
-        identity_collected: profile.display_name.is_some() && profile.avatar_letter.is_some(),
-        ..UserState::default()
+    let mut connection = connect_database(&database).await?;
+    let transaction = connection.transaction().await?;
+    let mut rows = transaction.query(READ_SQL, ()).await?;
+    let mut state: UserState = match rows.next().await? {
+        Some(row) => serde_json::from_str(&row.get::<String>(0)?)?,
+        None => UserState::default(),
     };
+    drop(rows);
+    state.public_id = Some(user_id);
+    state.sonya_project_id = profile.sonya_project_id.clone();
+    state.display_name = profile.display_name.clone();
+    state.avatar_letter = profile.avatar_letter.clone();
+    state.identity_collected = profile.display_name.is_some() && profile.avatar_letter.is_some();
+    state.first_touch.finished = true;
+    state.first_touch.pending_profile_import = Some(source_machine);
+    state.bills.clear();
     for bill in &profile.bills {
-        if let BillUnlock::View(view) = bill.number.unlock() {
-            state.unlocked_views.insert(view);
-            if bill.number != BillNumber::Bill01 {
-                state.unlocked_views.insert(ViewKey::Now);
-            }
-        }
         state.bills.push(Bill {
             number: bill.number,
             reason: bill.reason.clone(),
@@ -115,9 +140,42 @@ pub(crate) async fn write_adopted_user(
             celebration_shown: true,
         });
     }
-    connection
+    if profile.approval_evidence.is_none()
+        && !state
+            .bills
+            .iter()
+            .any(|bill| bill.number == BillNumber::Bill02Approval)
+        && let Some(legacy) = state
+            .bills
+            .iter()
+            .find(|bill| bill.number == BillNumber::Bill01)
+            .cloned()
+    {
+        state.bills.push(Bill {
+            number: BillNumber::Bill02Approval,
+            scene: None,
+            celebration_shown: true,
+            ..legacy
+        });
+    }
+    if state.bills.iter().any(|bill| {
+        matches!(
+            bill.number,
+            BillNumber::Bill02Approval | BillNumber::Bill02s | BillNumber::Bill02r | BillNumber::Bill02c
+        )
+    }) {
+        state.unlocked_views.extend([
+            ViewKey::Now,
+            ViewKey::Flows,
+            ViewKey::River,
+            ViewKey::Context,
+            ViewKey::Terrain,
+        ]);
+    }
+    transaction
         .execute(WRITE_SQL, (serde_json::to_string(&state)?,))
         .await?;
+    transaction.commit().await?;
     Ok(())
 }
 

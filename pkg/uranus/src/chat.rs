@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 use agent_client_protocol::v1::schema::{ContentBlock, ToolCallContent, ToolCallStatus};
 use corv::{DiscussChatTurnRecord, DiscussSessionId, DiscussTranscriptCursor};
 use hades::ticket::TicketId;
+use hades::utils::ticket_link::YachLink;
 use hermes::{ChatLive, ChatMark, PipeClient, Snapshot, Store};
 use markdown::{ParseOptions, mdast::Node, to_mdast};
 use regex::Regex;
@@ -227,6 +228,17 @@ fn prune_models<T>(cache: &Nested<T>, keys: &HashSet<String>) {
 #[cfg(test)]
 mod activity_tests {
     use super::*;
+
+    #[test]
+    fn mixed_prose_keeps_ticket_links_as_rows() {
+        let color = slint::Color::default();
+        let blocks = chat_markdown("Before [Hello](yach://ticket/t-1/chat) after", color, color);
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[1].yach_link.as_str(), "yach://ticket/t-1/chat");
+        assert_eq!(blocks[1].link_title.as_str(), "Hello");
+        assert!(blocks[1].link_chat);
+        assert!(!blocks[1].link_room);
+    }
 
     #[test]
     fn expansion_follows_visibility_of_any_group_member() {
@@ -461,6 +473,44 @@ pub(crate) fn chat_markdown(source: &str, strong: slint::Color, code: slint::Col
     for node in &root.children {
         match node {
             Node::Definition(_) => {}
+            Node::Paragraph(paragraph)
+                if paragraph
+                    .children
+                    .iter()
+                    .any(|child| matches!(child, Node::Link(link) if link.url.parse::<YachLink>().is_ok())) =>
+            {
+                let mut pending = String::new();
+                for child in &paragraph.children {
+                    if let Node::Link(link) = child
+                        && let Ok(destination) = link.url.parse::<YachLink>()
+                    {
+                        if !pending.trim().is_empty() {
+                            blocks.push(crate::ChatMarkdownBlock {
+                                prose: prose(&pending),
+                                ..Default::default()
+                            });
+                        }
+                        pending.clear();
+                        let title = link.children.iter().filter_map(slice).collect::<String>();
+                        blocks.push(crate::ChatMarkdownBlock {
+                            yach_link: link.url.as_str().into(),
+                            link_title: title.into(),
+                            link_secondary: link.url.as_str().into(),
+                            link_chat: matches!(&destination, YachLink::TicketConversation(_)),
+                            link_room: matches!(&destination, YachLink::WorkshopRoom(_)),
+                            ..Default::default()
+                        });
+                    } else if let Some(text) = styled(child) {
+                        pending.push_str(&text);
+                    }
+                }
+                if !pending.trim().is_empty() {
+                    blocks.push(crate::ChatMarkdownBlock {
+                        prose: prose(&pending),
+                        ..Default::default()
+                    });
+                }
+            }
             Node::Code(code) => blocks.push(chat_code(code)),
             Node::Table(table) => {
                 let rows = markdown_table_cells(table, |nodes| {
@@ -539,6 +589,33 @@ fn inline_styles(node: &Node, styles: &mut Vec<(usize, Option<usize>)>) {
     }
     if let Some((_, position)) = span {
         styles.push((position.end.offset, None));
+    }
+}
+
+/// Resolve link presentation from the same ticket facts used by navigation.
+fn resolve_link_rows(blocks: &mut [crate::ChatMarkdownBlock], store: Option<&Store>) {
+    for block in blocks {
+        let Ok(destination) = block.yach_link.as_str().parse::<YachLink>() else {
+            continue;
+        };
+        let (ticket, chat) = match destination {
+            YachLink::Ticket(ticket) => (ticket, false),
+            YachLink::TicketConversation(ticket) => (ticket, true),
+            YachLink::WorkshopRoom(_) => continue,
+        };
+        let Some(held) = store.and_then(|store| store.ticket(&ticket)) else {
+            continue;
+        };
+        let ticket = &held.view.ticket;
+        block.link_title = ticket.title.as_str().into();
+        block.link_secondary = held.view.project_name.as_str().into();
+        if chat {
+            block.link_unavailable = ticket.current_interactive_session().is_none()
+                || !ticket.entries.iter().any(|entry| {
+                    entry.stage_number == ticket.current_stage
+                        && matches!(entry.session_state, Some(hades::ticket::InteractiveSessionState::Ready))
+                });
+        }
     }
 }
 
@@ -655,11 +732,10 @@ fn segment_rows(
                     } else {
                         raw.to_owned()
                     };
-                    let markdown = cached(
-                        models.markdown,
-                        &key,
-                        chat_markdown(&text, theme.get_warning(), theme.get_highlight_string()),
-                    );
+                    let mut blocks = chat_markdown(&text, theme.get_warning(), theme.get_highlight_string());
+                    let store = crate::shell::host_store();
+                    resolve_link_rows(&mut blocks, store.as_ref());
+                    let markdown = cached(models.markdown, &key, blocks);
                     return crate::ChatSegment {
                         text: text.into(),
                         markdown,

@@ -15,6 +15,8 @@ use crate::components::workbook_gallery::OpenGalleryImage;
 use crate::dashboard::DashboardEvent;
 use crate::labels::diagnostics as labels;
 use crate::labels::just_do_it as just_do_it_labels;
+use crate::onboarding::import_screen::{ImportComplete, ImportScreen};
+use crate::onboarding::returning_screen::{ReturningEvent, ReturningScreen};
 use crate::onboarding::welcome_screen::WelcomeScreen;
 use crate::profile::MyselfEvent;
 use crate::project::page::ProjectTab;
@@ -25,6 +27,35 @@ use {crate::onboarding::passphrase_screen::PassphraseEvent, crate::onboarding::p
 
 impl Render for YachUserInterface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.first_touch == FirstTouchScreen::Returning
+            && self.returning_screen.is_none()
+            && let Some(domains) = self.runtime_services.domains.clone()
+        {
+            let screen = cx.new(|cx| ReturningScreen::new(domains, window, cx));
+            let events = cx.subscribe(&screen, |shell, _, event: &ReturningEvent, cx| match event {
+                ReturningEvent::New => {
+                    shell.new_user_chosen = true;
+                    shell.refresh_first_touch(cx);
+                }
+                ReturningEvent::Staged(_peer) => {
+                    shell.first_touch_read_generation = shell.first_touch_read_generation.wrapping_add(1);
+                    shell.first_touch = FirstTouchScreen::RestartRequired;
+                    cx.notify();
+                }
+            });
+            self.returning_screen = Some(screen);
+            self.returning_events = Some(events);
+        }
+        if let FirstTouchScreen::ImportMapping { peer } = &self.first_touch
+            && self.import_screen.is_none()
+            && let Some(domains) = self.runtime_services.domains.clone()
+        {
+            let peer = peer.clone();
+            let screen = cx.new(|cx| ImportScreen::new(domains, peer, window, cx));
+            let events = cx.subscribe(&screen, |shell, _, _: &ImportComplete, cx| shell.finish_launch(cx));
+            self.import_screen = Some(screen);
+            self.import_events = Some(events);
+        }
         if self.welcome_session.is_some()
             && self.welcome_session != self.welcome_bound
             && let (Some(id), Some(domains), Some(inputs)) = (
@@ -259,9 +290,12 @@ impl YachUserInterface {
                     }
                 }
                 HostEvent::CelebrationPresented(_) => {}
+                HostEvent::CelebrationRetry => self.refresh_hello_world(true, false, cx),
                 HostEvent::CelebrationOpen(number) => {
                     let id = self.celebration_project.take();
-                    if let Some(room) = WorkshopRoom::of_bill(number) {
+                    if number == BillNumber::Bill01 {
+                        self.open_workshop(WorkshopDestination::App, cx);
+                    } else if let Some(room) = WorkshopRoom::of_bill(number) {
                         self.open_workshop(WorkshopDestination::Researcher(room), cx);
                     } else if let Some(id) = id {
                         self.open_project(id, window, cx);
@@ -372,6 +406,7 @@ impl YachUserInterface {
                 ChatPageEvent::TakeBack(id) => self.take_back_session(id, cx),
                 ChatPageEvent::OpenTicket(ticket) => self.open_ticket(&ticket, window, cx),
                 ChatPageEvent::OpenWorkshop(destination) => self.open_workshop(destination, cx),
+                ChatPageEvent::OpenSession(id) => self.open_session_in_chat(id, window, cx),
             }
         }
         let myself_events = std::mem::take(&mut self.pending_myself_events);
@@ -389,12 +424,37 @@ impl YachUserInterface {
 
 fn bill_tab(number: BillNumber) -> Option<ProjectTab> {
     match number {
-        BillNumber::Bill01 | BillNumber::Bill02r => Some(ProjectTab::Changes),
+        BillNumber::Bill02r => Some(ProjectTab::Changes),
         BillNumber::Bill02s => Some(ProjectTab::Context),
         BillNumber::Bill02c => Some(ProjectTab::Manage),
-        BillNumber::Bill03Stages
+        BillNumber::Bill01
+        | BillNumber::Bill03Stages
+        | BillNumber::Bill02Orientation
+        | BillNumber::Bill02Approval
+        | BillNumber::Bill03Build
         | BillNumber::Bill03Routines
         | BillNumber::Bill03Context
         | BillNumber::Bill03Terrain => None,
+    }
+}
+
+#[cfg(test)]
+mod bill_tests {
+    use super::{BillNumber, bill_tab};
+
+    #[test]
+    fn new_bills_do_not_target_project_tabs() {
+        for bill in [
+            BillNumber::Bill01,
+            BillNumber::Bill02Orientation,
+            BillNumber::Bill02Approval,
+            BillNumber::Bill03Stages,
+            BillNumber::Bill03Routines,
+            BillNumber::Bill03Build,
+            BillNumber::Bill03Context,
+            BillNumber::Bill03Terrain,
+        ] {
+            assert!(bill_tab(bill).is_none());
+        }
     }
 }

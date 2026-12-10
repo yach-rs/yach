@@ -13,6 +13,7 @@ use uuid::Uuid;
 use super::apply_builds::BuildValidationError;
 use super::permission_store::PermissionError;
 use crate::labels::user as labels;
+use crate::user::Researcher;
 
 use crate::documents::StageWorkbook;
 use crate::gate::GatePolicySelection;
@@ -22,6 +23,16 @@ use crate::ticket::{CommitPreparation, MergeBackConfig, StageWorkspace};
 /// The supported version of serialized room payloads.
 pub const ROOM_PAYLOAD_VERSION: u32 = 1;
 pub use crate::user::WorkshopRoom;
+
+/// A built-in colleague with a durable Workshop conversation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkshopColleague {
+    /// Sonya's application-wide conversation.
+    AppSonya,
+    /// A researcher's conversation shared by their Workshop rooms.
+    Researcher(Researcher),
+}
 
 impl WorkshopRoom {
     /// Returns the stable database name of this room.
@@ -50,6 +61,15 @@ impl WorkshopRoom {
 /// Failures encountered while operating the Workshop.
 #[derive(Debug, Error, specta::Type)]
 pub enum WorkshopError {
+    /// A direct brief cannot be addressed to its sender.
+    #[error("{}", crate::labels::project::DIRECT_BRIEF_SELF)]
+    DirectBriefSelf,
+    /// The target's pending brief capacity has been reached.
+    #[error("{}", crate::labels::project::DIRECT_BRIEF_CAPACITY)]
+    DirectBriefCapacity,
+    /// The brief exceeds the allowed byte length.
+    #[error("{}", crate::labels::project::DIRECT_BRIEF_TOO_LONG)]
+    DirectBriefTooLong,
     /// Permission definition not found.
     #[error("{}", labels::PERMISSION_SET_NOT_FOUND)]
     PermissionSetNotFound,
@@ -208,6 +228,9 @@ impl WorkshopError {
     /// Returns the stable RPC classification for this error.
     pub(crate) fn rpc_code(&self) -> &'static str {
         match self {
+            Self::DirectBriefSelf => "direct_brief_self",
+            Self::DirectBriefCapacity => "direct_brief_capacity",
+            Self::DirectBriefTooLong => "direct_brief_too_long",
             Self::PermissionSetNotFound => "permission_set_not_found",
             Self::PermissionStaleRevision => "permission_stale_revision",
             Self::PermissionHarnessImmutable => "permission_harness_immutable",

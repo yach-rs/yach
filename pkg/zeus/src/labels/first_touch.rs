@@ -9,6 +9,7 @@ pub(crate) const STEP_WELCOME: &str = "Opening the welcome chat";
 pub(crate) const STEP_PROJECTS: &str = "Loading your projects";
 pub(crate) const ON_PROVIDER: &str = "on";
 pub(crate) const WELCOME_OPENING: &str = "Hi Sonya, let's get started.";
+pub(crate) const PROJECT_LIST_UNAVAILABLE: &str = "Couldn't load projects. Try again.";
 /// The onboarding chat's fixed name; provider-suggested titles never replace it.
 pub(crate) const LOAD_FAILED: &str = "Couldn't load your setup. Try again.";
 pub(crate) const CHANGE_PROVIDER: &str = "Choose another provider";

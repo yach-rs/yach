@@ -44,6 +44,7 @@ pub(super) async fn expected_submitter(
         | WorkshopRequestPayload::ProposeWorkshopTrial { .. }
         | WorkshopRequestPayload::ProposeStageDraft { .. } => Some(ExpectedSubmitter::VerifiedAgent),
         WorkshopRequestPayload::SubmitRoomBillEvidence { .. } => Some(ExpectedSubmitter::Sonya),
+        WorkshopRequestPayload::AwardResearcherRoomBill { room, .. } => Some(ExpectedSubmitter::Researcher(*room)),
         WorkshopRequestPayload::RecordWorkshopTrialComparison { trial_id, .. } => {
             let database = open_local_db(config_dir).await?;
             let connection = connect_database(&database).await?;
@@ -52,7 +53,9 @@ pub(super) async fn expected_submitter(
             let room = WorkshopRoom::from_db(&row.get::<String>(0)?)?;
             Some(ExpectedSubmitter::Researcher(room))
         }
-        WorkshopRequestPayload::ListStageBuildingBlocks
+        WorkshopRequestPayload::StoreDirectBrief { .. }
+        | WorkshopRequestPayload::WakeDirectBriefs { .. }
+        | WorkshopRequestPayload::ListStageBuildingBlocks
         | WorkshopRequestPayload::CreateWorkshopPermissionSet { .. }
         | WorkshopRequestPayload::SaveWorkshopPermissionSetVersion { .. }
         | WorkshopRequestPayload::RenameWorkshopPermissionSet { .. }

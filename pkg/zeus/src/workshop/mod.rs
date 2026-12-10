@@ -62,7 +62,7 @@ pub(crate) enum WorkshopDestination {
 }
 
 impl WorkshopDestination {
-    pub(crate) const DEFAULT: Self = Self::Team(TeamSegment::Teams);
+    pub(crate) const DEFAULT: Self = Self::App;
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -139,7 +139,6 @@ pub(crate) enum TaskSegment {
 pub(crate) enum WorkshopPageEvent {
     OpenDashboard,
     OpenWorkshop { destination: WorkshopDestination },
-    SendSonyaMessage { text: String },
     SendResearcherMessage { room: WorkshopRoom, text: String },
     OpenIdentityKeys,
     Chat(crate::chat::ChatPageEvent),
@@ -242,7 +241,7 @@ const TABS: [(&str, &str, TabIcon, WorkshopDestination); 15] = [
 pub(crate) struct WorkshopPage {
     selection: WorkshopDestination,
     visible: bool,
-    unlocked_rooms: [bool; 4],
+    tabs_unlocked: bool,
     data: data::WorkshopState,
     room_selected_item: Option<String>,
     terrain_projects: Vec<(String, String)>,
@@ -289,7 +288,7 @@ impl WorkshopPage {
     pub(crate) fn new(
         selection: WorkshopDestination,
         visible: bool,
-        unlocked_rooms: [bool; 4],
+        tabs_unlocked: bool,
         domains: Option<DomainServices>,
         chat_inputs: Option<EmbeddedChatInputs>,
         cx: &mut Context<Self>,
@@ -308,9 +307,9 @@ impl WorkshopPage {
         });
         let workshop = cx.weak_entity();
         let mut page = Self {
-            selection: permitted_selection(selection, visible, unlocked_rooms),
+            selection: permitted_selection(selection, visible, tabs_unlocked),
             visible,
-            unlocked_rooms,
+            tabs_unlocked,
             terrain: domains
                 .clone()
                 .map(|domains| cx.new(|cx| RefinedTerrain::new(String::new(), domains, cx))),
@@ -389,11 +388,11 @@ impl WorkshopPage {
         &mut self,
         selection: WorkshopDestination,
         visible: bool,
-        unlocked_rooms: [bool; 4],
+        tabs_unlocked: bool,
         cx: &mut Context<Self>,
     ) {
         let previous = self.selection;
-        self.selection = permitted_selection(selection, visible, unlocked_rooms);
+        self.selection = permitted_selection(selection, visible, tabs_unlocked);
         if self.selection == WorkshopDestination::App && previous != self.selection {
             self.sonya_open = true;
             self.researcher_full = false;
@@ -409,7 +408,7 @@ impl WorkshopPage {
         self.room_selected_item = None;
         self.data.patch_confirmation = None;
         self.visible = visible;
-        self.unlocked_rooms = unlocked_rooms;
+        self.tabs_unlocked = tabs_unlocked;
         if let WorkshopDestination::Workbooks(segment) = self.selection {
             self.workbooks.update(cx, |view, cx| view.show(segment, cx));
         }
@@ -424,10 +423,10 @@ impl WorkshopPage {
         self.app_provider = provider;
     }
 
-    pub(crate) fn update_access(&mut self, visible: bool, unlocked_rooms: [bool; 4], cx: &mut Context<Self>) {
+    pub(crate) fn update_access(&mut self, visible: bool, tabs_unlocked: bool, cx: &mut Context<Self>) {
         self.visible = visible;
-        self.unlocked_rooms = unlocked_rooms;
-        let selection = permitted_selection(self.selection, visible, unlocked_rooms);
+        self.tabs_unlocked = tabs_unlocked;
+        let selection = permitted_selection(self.selection, visible, tabs_unlocked);
         if selection != self.selection {
             self.selection = selection;
             self.room_selected_item = None;
@@ -462,11 +461,7 @@ impl WorkshopPage {
 
     /// The Workshop's tabs in order, each as the destination it opens; `None` when its room is locked.
     fn tab_destinations(&self) -> [Option<WorkshopDestination>; TABS.len()] {
-        TABS.map(|(_, _, _, target)| match target {
-            WorkshopDestination::Researcher(WorkshopRoom::Build | WorkshopRoom::Terrain) => Some(target),
-            WorkshopDestination::Researcher(room) => self.unlocked_rooms[room_index(room)].then_some(target),
-            _ => Some(target),
-        })
+        TABS.map(|(_, _, _, target)| (target.lens() == Lens::App || self.tabs_unlocked).then_some(target))
     }
 
     /// Which tab a destination belongs to.
@@ -538,7 +533,7 @@ impl WorkshopPage {
     }
 
     pub(crate) fn select(&mut self, selection: WorkshopDestination, cx: &mut Context<Self>) {
-        if permitted_selection(selection, self.visible, self.unlocked_rooms) != selection {
+        if permitted_selection(selection, self.visible, self.tabs_unlocked) != selection {
             return;
         }
         let previous = self.selection;
@@ -655,34 +650,11 @@ fn lock_icon() -> Icon {
 // Phosphor Icons "lock" (regular), Copyright (c) 2023 Phosphor Icons, MIT License; full notice in ticket/frame.rs.
 const LOCK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M208,80H176V56a48,48,0,0,0-96,0V80H48A16,16,0,0,0,32,96V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V96A16,16,0,0,0,208,80ZM96,56a32,32,0,0,1,64,0V80H96ZM208,208H48V96H208V208Zm-68-56a12,12,0,1,1-12-12A12,12,0,0,1,140,152Z"/></svg>"#;
 
-fn permitted_selection(
-    selection: WorkshopDestination,
-    visible: bool,
-    unlocked_rooms: [bool; 4],
-) -> WorkshopDestination {
-    match selection {
-        WorkshopDestination::App => selection,
-        WorkshopDestination::MachineSettings => selection,
-        WorkshopDestination::Researcher(WorkshopRoom::Terrain) => selection,
-        WorkshopDestination::Researcher(room)
-            if room != WorkshopRoom::Tasks
-                && visible
-                && (room == WorkshopRoom::Build || unlocked_rooms[room_index(room)]) =>
-        {
-            selection
-        }
-        WorkshopDestination::Team(_)
-        | WorkshopDestination::Tasks(_)
-        | WorkshopDestination::ReviewSchemas
-        | WorkshopDestination::Permissions
-        | WorkshopDestination::Providers
-        | WorkshopDestination::Workbooks(_)
-        | WorkshopDestination::VaultSettings
-            if visible =>
-        {
-            selection
-        }
-        _ => WorkshopDestination::DEFAULT,
+fn permitted_selection(selection: WorkshopDestination, visible: bool, tabs_unlocked: bool) -> WorkshopDestination {
+    if selection == WorkshopDestination::App || (visible && (selection.lens() == Lens::App || tabs_unlocked)) {
+        selection
+    } else {
+        WorkshopDestination::App
     }
 }
 
@@ -693,7 +665,7 @@ impl Render for WorkshopPage {
         for (position, (lens, id, label, role)) in LENSES.into_iter().enumerate() {
             let target = self
                 .lens_destinations(lens)
-                .find(|target| permitted_selection(*target, self.visible, self.unlocked_rooms) == *target);
+                .find(|target| permitted_selection(*target, self.visible, self.tabs_unlocked) == *target);
             let selected = lens == current;
             let first = position == 0;
             nav = nav.child(match target {
@@ -703,7 +675,9 @@ impl Render for WorkshopPage {
                         page.on_lens = true;
                     },
                 )),
-                None => icon_segment(id, label, lock_icon(), role, false, selected, first, cx),
+                None => icon_segment(id, label, lock_icon(), role, false, selected, first, cx).tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(labels::ROOM_LOCKED).build(window, cx)
+                }),
             });
         }
         let docked = (current == Lens::App && self.selection != WorkshopDestination::Providers)
@@ -720,7 +694,6 @@ impl Render for WorkshopPage {
                         | WorkshopDestination::Researcher(WorkshopRoom::Context)
                 ));
         let body = self.selected_body(window, cx);
-        let toolbar = self.toolbar(cx);
         let researcher = match current {
             Lens::App if self.sonya_open => {
                 let body = self.render_app_chat(window, cx);
@@ -778,8 +751,7 @@ impl Render for WorkshopPage {
                             .min_w_0()
                             .overflow_x_scroll()
                             .child(nav),
-                    )
-                    .children(toolbar),
+                    ),
                 cx,
             ))
             .child(info)
@@ -973,7 +945,7 @@ impl WorkshopPage {
                 .map(|(_, (id, _))| id.clone());
             let visible = self.visible
                 && self.selection == WorkshopDestination::Researcher(WorkshopRoom::Terrain)
-                && self.unlocked_rooms[room_index(WorkshopRoom::Terrain)]
+                && self.tabs_unlocked
                 && selected.is_some();
             terrain.update(cx, |view, cx| {
                 if let Some(id) = selected {
@@ -983,7 +955,7 @@ impl WorkshopPage {
             });
         }
         if self.selection == WorkshopDestination::Researcher(WorkshopRoom::Terrain)
-            && (!self.visible || !self.unlocked_rooms[room_index(WorkshopRoom::Terrain)])
+            && (!self.visible || !self.tabs_unlocked)
         {
             let mut sections = self.machine_sections(cx);
             sections.push(
@@ -1103,7 +1075,7 @@ impl WorkshopPage {
                 .flex_col()
                 .child(self.workbooks.clone()),
             WorkshopDestination::Researcher(room) => {
-                let unlocked = room == WorkshopRoom::Build || self.unlocked_rooms[room_index(room)];
+                let unlocked = self.tabs_unlocked;
                 if !unlocked {
                     div().child(labels::ROOM_LOCKED)
                 } else if room == WorkshopRoom::Build {
@@ -1206,27 +1178,6 @@ impl WorkshopPage {
         };
         library::Cards::new(key, &self.order)
     }
-
-    /// Unlock all, shown while any room is locked; Sonya grants it from the app-level conversation.
-    fn toolbar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        if !self.visible
-            || [WorkshopRoom::Stages, WorkshopRoom::Context, WorkshopRoom::Terrain]
-                .into_iter()
-                .all(|room| self.unlocked_rooms[room_index(room)])
-        {
-            return None;
-        }
-        Some(
-            div().flex_none().child(
-                Button::new("workshop-unlock-all")
-                    .label(labels::UNLOCK_ALL)
-                    .outline()
-                    .small()
-                    .disabled(self.manage.unlocking)
-                    .on_click(cx.listener(|page, _, _, cx| page.unlock_all_rooms(cx))),
-            ),
-        )
-    }
 }
 
 fn room_index(room: WorkshopRoom) -> usize {
@@ -1236,5 +1187,25 @@ fn room_index(room: WorkshopRoom) -> usize {
         WorkshopRoom::Build => 1,
         WorkshopRoom::Context => 2,
         WorkshopRoom::Terrain => 3,
+    }
+}
+
+#[cfg(test)]
+mod access_tests {
+    use super::{WorkshopDestination, permitted_selection};
+    use hades::user::WorkshopRoom;
+
+    #[test]
+    fn approval_opens_every_lens_but_app_is_always_available() {
+        let app = WorkshopDestination::App;
+        assert_eq!(permitted_selection(app, true, false), app);
+        for target in [
+            WorkshopDestination::Researcher(WorkshopRoom::Stages),
+            WorkshopDestination::Researcher(WorkshopRoom::Context),
+            WorkshopDestination::Researcher(WorkshopRoom::Terrain),
+        ] {
+            assert_eq!(permitted_selection(target, true, false), app);
+            assert_eq!(permitted_selection(target, true, true), target);
+        }
     }
 }

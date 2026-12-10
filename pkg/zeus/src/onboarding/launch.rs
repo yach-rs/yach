@@ -20,6 +20,12 @@ use {
 impl YachUserInterface {
     /// Re-read progress after provider connection or welcome completion.
     pub(crate) fn refresh_first_touch(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.first_touch,
+            FirstTouchScreen::RestartRequired | FirstTouchScreen::ImportMapping { .. }
+        ) {
+            return;
+        }
         let Some(domains) = self.runtime_services.domains.clone() else {
             self.first_touch = FirstTouchScreen::Failed;
             cx.notify();
@@ -39,6 +45,17 @@ impl YachUserInterface {
                     return;
                 }
                 match result {
+                    Ok(Ok(output)) if output.state.first_touch.pending_profile_import.is_some() => {
+                        shell.first_touch = FirstTouchScreen::ImportMapping {
+                            peer: output
+                                .state
+                                .first_touch
+                                .pending_profile_import
+                                .expect("checked above"),
+                        };
+                        cx.notify();
+                        return;
+                    }
                     Ok(Ok(output)) if output.state.first_touch.finished => {
                         shell.launch_step = LaunchStep::Keys;
                         shell.welcome_generation = shell.welcome_generation.wrapping_add(1);
@@ -63,6 +80,15 @@ impl YachUserInterface {
                             || !state.unlocked_views.is_empty()
                             || !state.visited_views.is_empty();
                         match state.first_touch.selected_provider {
+                            Some(_)
+                                if !shell.new_user_chosen
+                                    && !state.first_touch.provider_connected
+                                    && state.first_touch.welcome_session_id.is_none()
+                                    && state.first_touch.project_id.is_none()
+                                    && !state.identity_collected =>
+                            {
+                                shell.first_touch = FirstTouchScreen::Returning;
+                            }
                             Some(provider) => shell.gate_onboarding(provider, established, cx),
                             None => {
                                 shell.welcome_generation = shell.welcome_generation.wrapping_add(1);

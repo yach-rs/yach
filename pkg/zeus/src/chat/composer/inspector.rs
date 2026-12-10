@@ -140,6 +140,8 @@ impl Composer {
             InspectorViewEvent::SaveResponse(identity, text) => {
                 cx.emit(ComposerEvent::SaveResponse(identity.clone(), text.clone()))
             }
+            InspectorViewEvent::LoadTicketLink(id) => cx.emit(ComposerEvent::LoadTicketLink(id.clone())),
+            InspectorViewEvent::OpenYachLink(link) => cx.emit(ComposerEvent::OpenYachLink(link.clone())),
         });
         self.load_subagent_model(viewer_session_id, capture_id.clone(), cx);
         self.inspector = Some(InspectorSurface {
@@ -303,6 +305,8 @@ pub(super) enum InspectorViewEvent {
     /// Routes table/image expansion through the existing fullscreen owner.
     Expand(TranscriptExpansion),
     SaveResponse(TurnIdentity, String),
+    LoadTicketLink(hades::ticket::TicketId),
+    OpenYachLink(hades::utils::ticket_link::YachLink),
 }
 
 /// Read-only child transcript bound to Corv's reserved viewer session.
@@ -319,6 +323,8 @@ pub(in crate::chat) struct InspectorView {
     snapshot_unavailable: bool,
     close_failed: bool,
     _bridge_watch: Task<()>,
+    _ticket_watch: Option<Subscription>,
+    _user_watch: Option<Subscription>,
 }
 
 impl EventEmitter<InspectorViewEvent> for InspectorView {}
@@ -334,6 +340,13 @@ impl InspectorView {
         cx: &mut Context<Self>,
     ) -> Self {
         let bridge_watch = watch_bridge(&bridge, cx);
+        let ticket_watch =
+            crate::components::project_store::ProjectStore::watch_tickets(cx, |_: &mut Self, cx| cx.notify());
+        let user_watch = crate::components::project_store::ProjectStore::watch_user(
+            hermes::UserUnit::State,
+            cx,
+            |_: &mut Self, cx| cx.notify(),
+        );
         Self {
             binding,
             parent_session_id,
@@ -347,6 +360,8 @@ impl InspectorView {
             snapshot_unavailable: false,
             close_failed: false,
             _bridge_watch: bridge_watch,
+            _ticket_watch: ticket_watch,
+            _user_watch: user_watch,
         }
     }
 
@@ -450,6 +465,8 @@ impl InspectorView {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(markdown));
                     }
                 }
+                TranscriptUiAction::LoadTicketLink(id) => cx.emit(InspectorViewEvent::LoadTicketLink(id)),
+                TranscriptUiAction::OpenYachLink(link) => cx.emit(InspectorViewEvent::OpenYachLink(link)),
                 TranscriptUiAction::RetryHistory(_)
                 | TranscriptUiAction::LoadEarlier(_)
                 | TranscriptUiAction::RetryMessage(_)

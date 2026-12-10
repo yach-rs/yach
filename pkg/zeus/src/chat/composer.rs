@@ -58,6 +58,8 @@ pub(super) enum ComposerEvent {
     TimingStart(TimingStart),
     TimingDiscard(DiscussSessionId, u64, u64),
     SaveResponse(TurnIdentity, String),
+    LoadTicketLink(hades::ticket::TicketId),
+    OpenYachLink(hades::utils::ticket_link::YachLink),
     /// The composer crossed the width below which footer controls show icons only.
     Compact(bool),
 }

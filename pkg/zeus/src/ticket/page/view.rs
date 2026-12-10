@@ -214,6 +214,7 @@ impl TicketPage {
                             .on_click(move |_, window, cx| {
                                 window.close_dialog(cx);
                                 let _ = page.update(cx, |page, cx| {
+                                    tracing::debug!(ticket_id = %page.ticket_id.0, stage_number = stage, attempt_id = %attempt, "Manual merge-back confirmation submitted");
                                     let task = ticket_commands::resolve_merge_back(
                                         page.domains.clone(),
                                         page.ticket_id.clone(),
@@ -223,6 +224,7 @@ impl TicketPage {
                                     );
                                     cx.spawn(async move |weak, cx| {
                                         let result = task.await;
+                                        tracing::debug!(attempt_id = %attempt, succeeded = matches!(&result, Ok(Ok(()))), "Manual merge-back confirmation replied to desktop");
                                         let _ = weak.update(cx, |page, cx| {
                                             page.setup_retry_error = match result {
                                                 Ok(Ok(())) => None,

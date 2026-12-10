@@ -11,11 +11,19 @@ use crate::utils::events::YachBroadcast;
 
 use super::handle;
 use super::messages::{
-    AdoptVerifiedIdentityInput, AwardRoomBillInput, CelebrationShownOutput, IdentityAdoptedOutput,
-    LocalAvatarReadOutput, MarkCelebrationShownInput, MarkViewVisitedInput, SetLocalAvatarInput, UserBroadcast,
-    UserPrivilegedAdoptVerifiedIdentity, UserPrivilegedAwardRoomBill, UserPrivilegedMarkCelebrationShown,
-    UserPrivilegedMarkViewVisited, UserPrivilegedSetLocalAvatar, UserRequest, UserRequestPayload,
+    AdoptVerifiedIdentityInput, AwardRoomBillInput, CelebrationShownOutput, ClearPendingProfileImportInput,
+    FailHelloWorldCueInput, FirstTouchTaskContextReadOutput, HelloWorldCueReadOutput, IdentityAdoptedOutput,
+    LocalAvatarReadOutput, MarkCelebrationShownInput, MarkViewVisitedInput, ReadFirstTouchTaskContextInput,
+    ReadHelloWorldCueInput, RecordHelloWorldCueInput, ResolveHelloWorldCueInput, SetLocalAvatarInput, UserBroadcast,
+    UserPrivilegedAdoptVerifiedIdentity, UserPrivilegedAwardRoomBill, UserPrivilegedClearPendingProfileImport,
+    UserPrivilegedFailHelloWorldCue, UserPrivilegedMarkCelebrationShown, UserPrivilegedMarkViewVisited,
+    UserPrivilegedReadFirstTouchTaskContext, UserPrivilegedReadHelloWorldCue, UserPrivilegedRecordHelloWorldCue,
+    UserPrivilegedResolveHelloWorldCue, UserPrivilegedSetLocalAvatar, UserRequest, UserRequestPayload,
     UserStateChangedOutput, UserSudoServicePrivilegeMapping, ViewVisitedOutput,
+};
+use super::messages::{
+    ClearFirstTouchProjectFailureInput, RecordFirstTouchProjectFailureInput,
+    UserPrivilegedClearFirstTouchProjectFailure, UserPrivilegedRecordFirstTouchProjectFailure,
 };
 use super::types::UserError;
 
@@ -38,6 +46,14 @@ aves::domain! {
         AdoptVerifiedIdentity => IdentityAdopted,
         AwardRoomBill => UserStateChanged,
         SetLocalAvatar => LocalAvatarRead,
+        ReadFirstTouchTaskContext => FirstTouchTaskContextRead,
+        RecordHelloWorldCue => UserStateChanged,
+        ResolveHelloWorldCue => UserStateChanged,
+        FailHelloWorldCue => UserStateChanged,
+        ReadHelloWorldCue => HelloWorldCueRead,
+        ClearPendingProfileImport => UserStateChanged,
+        RecordFirstTouchProjectFailure => UserStateChanged,
+        ClearFirstTouchProjectFailure => UserStateChanged,
     }
     outbound UserBroadcast => UserBroadcast {
         StateChanged => StateChanged,
@@ -75,6 +91,7 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for UserDomain {
             let enclave = facade.reader::<dyn EnclaveManagementService>();
             let root_signing = facade.reader::<dyn EnclaveRootSigningService>();
             let machine_signing = facade.reader::<dyn CoordinationSigningService>();
+            let discuss_identity = facade.reader::<dyn corv::DiscussIdentityService>();
             let context = facade.root_context().clone();
             let sonya = facade.input::<LocalSonyaProjectId>().map(|id| id.0.clone());
             let future = handle::new(
@@ -88,6 +105,7 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for UserDomain {
                     enclave,
                     root_signing,
                     machine_signing,
+                    discuss_identity,
                 },
                 context,
                 sonya,

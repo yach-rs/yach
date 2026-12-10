@@ -14,6 +14,7 @@ use hades::ticket::{
     ChildSource, CurrentFactText, EntryStatus, InteractiveSessionState, MergeBackState, SequenceDefinition, TicketId,
     TicketState,
 };
+use hades::utils::ticket_link::YachLink;
 use hermes::{Call, CallSuccess, PipeClient, Scope};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Weak};
 
@@ -100,6 +101,58 @@ pub(crate) fn accept_submission(app: &MobileApp, open: &mut OpenChat, id: uuid::
 
 impl Interaction {
     fn open_chat_link(&self, app: &MobileApp, link: String) {
+        if let Ok(destination) = link.parse::<YachLink>() {
+            let (ticket, conversation) = match destination {
+                YachLink::Ticket(ticket) => (ticket, false),
+                YachLink::TicketConversation(ticket) => (ticket, true),
+                YachLink::WorkshopRoom(_) => return,
+            };
+            let Some(client) = self.client() else {
+                with_chat(app, |open| {
+                    open.outcome = HostStatus::Unavailable(HostReason::TransportUnavailable)
+                });
+                return;
+            };
+            let weak = app.as_weak();
+            let entry = app.get_stack_entry_id();
+            let generation = self.state.snapshot().generation;
+            let state = self.state.clone();
+            self.runtime.spawn(async move {
+                let detail = match client.store() {
+                    Some(store) => store.fresh_ticket_detail(&ticket).await.ok(),
+                    None => None,
+                };
+                let _ = weak.upgrade_in_event_loop(move |app| {
+                    if app.get_stack_entry_id() != entry || state.snapshot().generation != generation {
+                        return;
+                    }
+                    let Some(detail) = detail else {
+                        with_chat(&app, |open| {
+                            open.outcome = HostStatus::Unavailable(HostReason::HostError)
+                        });
+                        return;
+                    };
+                    let project = detail.view.ticket.project_id.0.clone();
+                    if conversation {
+                        let current = &detail.view.ticket;
+                        let ready = current.entries.iter().any(|entry| {
+                            entry.stage_number == current.current_stage
+                                && matches!(entry.session_state, Some(InteractiveSessionState::Ready))
+                        });
+                        if let Some(session) = current.current_interactive_session().filter(|_| ready) {
+                            app.invoke_navigate_chat(project.into(), ticket.0.into(), session.to_string().into());
+                        } else {
+                            with_chat(&app, |open| {
+                                open.outcome = HostStatus::Unavailable(HostReason::StaleGeneration)
+                            });
+                        }
+                    } else {
+                        app.invoke_navigate_ticket(project.into(), ticket.0.into());
+                    }
+                });
+            });
+            return;
+        }
         let local = link.strip_prefix("file://").unwrap_or(&link);
         let provider_image = local.starts_with('/')
             || local

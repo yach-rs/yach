@@ -108,7 +108,7 @@ impl YachUserInterface {
         if self.first_touch != FirstTouchScreen::Finished
             && !(self.first_touch == FirstTouchScreen::Welcome && self.workspace == Workspace::Workshop)
         {
-            return match self.first_touch {
+            return match &self.first_touch {
                 FirstTouchScreen::Checking => self.launch_splash(cx),
                 FirstTouchScreen::Failed => div()
                     .p(px(crate::components::layout::PAGE_GUTTER))
@@ -142,6 +142,24 @@ impl YachUserInterface {
                         el.p(px(crate::components::layout::PAGE_GUTTER))
                             .child(first_touch::PROVIDER_PENDING)
                     })
+                    .into_any_element(),
+                FirstTouchScreen::Returning => div()
+                    .size_full()
+                    .when_some(self.returning_screen.clone(), |el, view| el.child(view))
+                    .into_any_element(),
+                FirstTouchScreen::ImportMapping { .. } => div()
+                    .size_full()
+                    .when_some(self.import_screen.clone(), |el, view| el.child(view))
+                    .into_any_element(),
+                FirstTouchScreen::RestartRequired => div()
+                    .p(px(crate::components::layout::PAGE_GUTTER))
+                    .child(crate::labels::returning_user::IMPORT_PENDING)
+                    .child(
+                        Button::new("returning-quit")
+                            .outline()
+                            .label(crate::labels::returning_user::RESTART)
+                            .on_click(cx.listener(|_, _, _, cx| cx.quit())),
+                    )
                     .into_any_element(),
                 FirstTouchScreen::Passphrase => div()
                     .size_full()

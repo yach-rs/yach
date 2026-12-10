@@ -112,7 +112,6 @@ pub(crate) enum ProjectViewEvent {
     /// Cancel an active ticket from the list, after confirmation.
     CancelTicket(TicketId),
     ExecuteCommand(&'static str, CommandContext),
-    ShowEverything(ProjectId),
     /// Opens the stories received for a project, which may be another project.
     OpenProjectRecords(ProjectId),
     OpenWorkshop {
@@ -983,21 +982,18 @@ impl ProjectView {
             if enabled {
                 item = item.on_click(cx.listener(move |view, _, _, cx| view.select_tab(tab, cx)));
             } else {
-                item = item.child(Icon::default().data(LOCK_ICON));
+                item = item
+                    .child(Icon::default().data(LOCK_ICON))
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(crate::labels::workshop::ROOM_LOCKED)
+                            .build(window, cx)
+                    });
             }
             if is_new {
                 item = item.child(div().size(px(6.0)).rounded_full().bg(cx.theme().primary));
             }
             tabs = tabs.child(item);
         }
-        let project_id = self.project_id.clone();
-        // Once every view is earned there is nothing left to ask Sonya to reveal.
-        let all_unlocked = self.user.as_ref().is_some_and(|user| {
-            ALL_TABS
-                .iter()
-                .filter_map(|tab| tab.view())
-                .all(|key| user.unlocked_views.contains(&key))
-        });
         div()
             .h_full()
             .min_w_0()
@@ -1005,17 +1001,6 @@ impl ProjectView {
             .items_center()
             .gap_3()
             .child(tabs)
-            .when(!all_unlocked, |row| {
-                row.child(
-                    Button::new("project-show-everything")
-                        .label(labels::SHOW_EVERYTHING)
-                        .ghost()
-                        .small()
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(ProjectViewEvent::ShowEverything(project_id.clone()))
-                        })),
-                )
-            })
     }
 
     /// Work's tickets, at the top of the tab.

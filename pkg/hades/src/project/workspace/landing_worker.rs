@@ -22,6 +22,7 @@ pub(crate) enum LandingWork {
     Release {
         flow_id: FlowId,
         execution_id: FlowExecutionId,
+        queued_at: Instant,
         reply:
             tokio::sync::oneshot::Sender<Result<crate::project::messages::LandedReleaseStatus, super::WorkspaceError>>,
     },
@@ -138,8 +139,12 @@ pub(crate) async fn run_landing_worker_with_results(
                         continue;
                     }
                     LandingWork::Landing(request) => request,
-                    LandingWork::Release { flow_id, execution_id, reply } => {
-                        let _ = reply.send(hook.release_landed_for_ticket(flow_id, execution_id).await);
+                    LandingWork::Release { flow_id, execution_id, queued_at, reply } => {
+                        let started = Instant::now();
+                        tracing::debug!(%flow_id, %execution_id, queue_ms = queued_at.elapsed().as_millis(), "Landing worker started workspace release");
+                        let result = hook.release_landed_for_ticket(flow_id, execution_id).await;
+                        tracing::debug!(%flow_id, %execution_id, elapsed_ms = started.elapsed().as_millis(), status = ?result.as_ref().ok(), "Landing worker finished workspace release");
+                        let _ = reply.send(result);
                         continue;
                     }
                     LandingWork::Capture(item) => {
@@ -156,11 +161,18 @@ pub(crate) async fn run_landing_worker_with_results(
                         continue;
                     }
                 };
-                let result = hook.decide_landing(&bus, request.execution_id, request.decision, request.commit_message).await;
+                let execution_id = request.execution_id;
+                let started = Instant::now();
+                tracing::debug!(%execution_id, "Landing worker started landing");
+                let result = hook.decide_landing(&bus, execution_id, request.decision, request.commit_message).await;
                 let landed = result.is_ok();
+                tracing::debug!(%execution_id, elapsed_ms = started.elapsed().as_millis(), landed, "Landing ceremony returned");
                 // Release before replying, so a landed workspace is gone once its landing is acknowledged.
                 if landed {
+                    let started = Instant::now();
+                    tracing::debug!(%execution_id, "Starting release sweep before acknowledging landing");
                     hook.release_landed_executions().await;
+                    tracing::debug!(%execution_id, elapsed_ms = started.elapsed().as_millis(), "Finished release sweep before acknowledging landing");
                 }
                 let _ = request.reply.send(result);
                 if landed {

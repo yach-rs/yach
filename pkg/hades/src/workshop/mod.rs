@@ -18,6 +18,7 @@ mod apply_terrain;
 mod drafts;
 pub use drafts::JUST_DO_IT_SET;
 // --- submissions (subtask 04) ---
+mod direct_briefs;
 mod domain;
 mod forwarder;
 mod handle;
@@ -37,6 +38,7 @@ mod trials_terrain;
 
 pub use apply_builds::BuildValidationError;
 pub(crate) use apply_builds::validate_build;
+pub(crate) use domain::wake as wake_direct_briefs;
 pub use domain::{WorkshopDomain, WorkshopSudoService};
 pub use messages::DismissSuggestionInput;
 pub use messages::WorkshopBroadcast;
@@ -60,6 +62,7 @@ pub use messages::{
     DeleteWorkshopPermissionSetInput, RenameWorkshopPermissionSetInput, dispatch_delete_workshop_permission_set,
     dispatch_rename_workshop_permission_set,
 };
+pub use messages::{DirectBriefStoredOutput, StoreDirectBriefInput};
 pub use messages::{
     DismissStageDraftInput, ListStageDraftsInput, SaveStageSetInput, dispatch_list_stage_drafts,
     dispatch_save_stage_set,
@@ -98,7 +101,7 @@ pub use types::{
     MissingInput, ProjectBuild, ProjectPatch, ProjectPatchRow, ProjectPatchStatus, PublicationStep,
     ROOM_PAYLOAD_VERSION, ReadinessCheck, ReadinessReport, RoomPayload, SetPayload, StageDraftRow, StagePayload,
     StageStep, SuggestionKind, SuggestionRow, SuggestionState, TerrainScope, TrialRow, TrialSource, TrialStatus,
-    WorkItemRow, WorkItemState, WorkshopError,
+    WorkItemRow, WorkItemState, WorkshopColleague, WorkshopError,
 };
 
 #[cfg(feature = "qa")]

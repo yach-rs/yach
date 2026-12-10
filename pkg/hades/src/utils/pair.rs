@@ -226,7 +226,13 @@ async fn recover_with_keyring(
             save_phase(config_dir, &marker)?;
         }
         if marker.phase == AdoptionPhase::Imported {
-            write_adopted_user(config_dir, marker.user_id, &bundle.profile).await?;
+            write_adopted_user(
+                config_dir,
+                marker.user_id,
+                &bundle.profile,
+                marker.source_machine.clone(),
+            )
+            .await?;
             marker.phase = AdoptionPhase::UserWritten;
             save_phase(config_dir, &marker)?;
         }
@@ -322,6 +328,7 @@ mod tests {
                     reason: "approved".into(),
                     earned_at: 123,
                 }],
+                approval_evidence: None,
             },
             creator_descriptor: None,
         }
@@ -339,6 +346,11 @@ mod tests {
         );
         let decoded: PairingBundle = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded.profile, original.profile);
+        let mut new_profile = original.profile;
+        new_profile.approval_evidence = Some(false);
+        let encoded = serde_json::to_value(&new_profile).unwrap();
+        assert_eq!(encoded["approval_evidence"], false);
+        assert_eq!(serde_json::from_value::<PairingProfile>(encoded).unwrap(), new_profile);
     }
 
     #[test]
@@ -492,11 +504,13 @@ mod tests {
         assert_eq!(state.avatar_letter.as_deref(), Some("A"));
         assert_eq!(state.sonya_project_id, Some(ProjectId("sonya-shared".into())));
         assert!(state.unlocked_views.contains(&ViewKey::Flows));
-        assert_eq!(state.bills.len(), 1);
+        assert_eq!(state.bills.len(), 2);
         assert_eq!(state.bills[0].number, BillNumber::Bill01);
         assert_eq!(state.bills[0].reason, "approved");
         assert_eq!(state.bills[0].earned_at, 123);
         assert!(state.bills[0].celebration_shown);
+        assert_eq!(state.bills[1].number, BillNumber::Bill02Approval);
+        assert!(state.bills[1].celebration_shown);
     }
 
     async fn resume_after_interruption(phase: AdoptionPhase) {
@@ -506,6 +520,20 @@ mod tests {
         let store = Store::new().unwrap();
         let keyring = AdoptionKeyring::isolated(store.clone());
         let bundle = bundle();
+        let database = crate::utils::database::open_local_db(config_dir)
+            .await
+            .unwrap();
+        let connection = aves::utils::database::connect_database(&database)
+            .await
+            .unwrap();
+        let mut initial = UserState::default();
+        initial.first_touch.selected_provider = Some("local-provider".into());
+        initial.first_touch.provider_connected = true;
+        initial.first_touch.project_id = Some(ProjectId("old-project".into()));
+        initial.first_touch.task_context = Some("old-task".into());
+        initial.first_touch.hello_world_cue = crate::user::HelloWorldCueState::Pending;
+        connection.execute("INSERT INTO user_state (id, state) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET state = excluded.state", (serde_json::to_string(&initial).unwrap(),)).await.unwrap();
+        drop(connection);
         let peer = iroh::SecretKey::generate().public().into();
         persist_pairing_bundle(config_dir, peer, &bundle).unwrap();
 
@@ -514,7 +542,7 @@ mod tests {
         reset_for_adoption(config_dir, bundle.user_id)
             .await
             .unwrap();
-        if phase == AdoptionPhase::ResetDone {
+        if phase == AdoptionPhase::ResetDone || phase == AdoptionPhase::Imported {
             let bytes = fs::read(config_dir.join(MARKER)).unwrap();
             let mut descriptor: AdoptionDescriptor = serde_json::from_slice(&bytes).unwrap();
             descriptor.phase = phase;
@@ -567,6 +595,12 @@ mod tests {
         let json: String = rows.next().await.unwrap().unwrap().get(0).unwrap();
         let state: UserState = serde_json::from_str(&json).unwrap();
         assert_eq!(state.public_id, Some(bundle.user_id));
+        assert_eq!(state.first_touch.selected_provider.as_deref(), Some("local-provider"));
+        assert!(state.first_touch.finished);
+        assert!(!state.first_touch.provider_connected);
+        assert!(state.first_touch.project_id.is_none());
+        assert!(state.first_touch.task_context.is_none());
+        assert_eq!(state.first_touch.hello_world_cue, crate::user::HelloWorldCueState::None);
     }
 
     #[tokio::test]
@@ -577,6 +611,84 @@ mod tests {
     #[tokio::test]
     async fn interrupted_reset_done_adoption_resumes_to_completion() {
         resume_after_interruption(AdoptionPhase::ResetDone).await;
+    }
+
+    #[tokio::test]
+    async fn interrupted_imported_adoption_resumes_to_completion() {
+        resume_after_interruption(AdoptionPhase::Imported).await;
+    }
+
+    #[tokio::test]
+    async fn new_regime_profile_only_unlocks_with_approval_bill() {
+        let directory = tempfile::tempdir().unwrap();
+        apply_all_migrations(directory.path()).await.unwrap();
+        let mut profile = bundle().profile;
+        profile.approval_evidence = Some(false);
+        let source: MachineIssuerId = iroh::SecretKey::generate().public().into();
+        write_adopted_user(directory.path(), UserId([7; 32]), &profile, source.clone())
+            .await
+            .unwrap();
+        let database = crate::utils::database::open_local_db(directory.path())
+            .await
+            .unwrap();
+        let connection = aves::utils::database::connect_database(&database)
+            .await
+            .unwrap();
+        let mut rows = connection
+            .query("SELECT state FROM user_state WHERE id = 1", ())
+            .await
+            .unwrap();
+        let state: UserState = serde_json::from_str(
+            &rows
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<String>(0)
+                .unwrap(),
+        )
+        .unwrap();
+        drop(rows);
+        assert_eq!(state.first_touch.pending_profile_import, Some(source.clone()));
+        assert!(!state.tabs_unlocked());
+        assert!(
+            !state
+                .bills
+                .iter()
+                .any(|bill| bill.number == BillNumber::Bill02Approval)
+        );
+        profile.approval_evidence = Some(true);
+        profile.bills.push(PairingBill {
+            number: BillNumber::Bill02Approval,
+            reason: "first approval".into(),
+            earned_at: 456,
+        });
+        write_adopted_user(directory.path(), UserId([7; 32]), &profile, source)
+            .await
+            .unwrap();
+        let mut rows = connection
+            .query("SELECT state FROM user_state WHERE id = 1", ())
+            .await
+            .unwrap();
+        let state: UserState = serde_json::from_str(
+            &rows
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<String>(0)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(state.tabs_unlocked());
+        let bill = state
+            .bills
+            .iter()
+            .find(|bill| bill.number == BillNumber::Bill02Approval)
+            .unwrap();
+        assert_eq!(bill.reason, "first approval");
+        assert_eq!(bill.earned_at, 456);
+        assert!(bill.celebration_shown);
     }
 
     #[test]

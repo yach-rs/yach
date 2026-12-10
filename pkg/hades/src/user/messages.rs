@@ -41,8 +41,39 @@ pub enum UserRequestPayload {
         display_name: String,
         avatar_letter: String,
     },
-    #[operation(name = "grantUnlock", kind = "mutation", response = UserStateChangedOutput, response_variant = "UserStateChanged")]
-    GrantUnlock { bill: BillNumber, reason: String },
+    /// Award orientation after the app Sonya has completed the tour.
+    #[operation(name = "grantOrientation", kind = "mutation", response = UserStateChangedOutput, response_variant = "UserStateChanged")]
+    GrantOrientation { reason: String },
+    /// Retain the user's stated task before creating a ticket; none explicitly clears it.
+    #[operation(name = "setFirstTouchTaskContext", kind = "mutation", response = UserStateChangedOutput, response_variant = "UserStateChanged")]
+    SetFirstTouchTaskContext { text: Option<String> },
+    /// Verified ingress only; cannot be constructed by a remote caller.
+    #[serde(skip)]
+    VerifiedSonya { payload: Box<UserRequestPayload> },
+    #[privileged(reason = "First-touch task context is read by application machinery")]
+    #[serde(skip)]
+    ReadFirstTouchTaskContext,
+    #[privileged(reason = "Handoff cues are managed by application machinery")]
+    #[serde(skip)]
+    RecordHelloWorldCue,
+    #[privileged(reason = "Handoff cues are managed by application machinery")]
+    #[serde(skip)]
+    ResolveHelloWorldCue,
+    #[privileged(reason = "Handoff cues are managed by application machinery")]
+    #[serde(skip)]
+    FailHelloWorldCue,
+    #[privileged(reason = "Handoff cues are managed by application machinery")]
+    #[serde(skip)]
+    ReadHelloWorldCue,
+    #[privileged(reason = "Pending profile import is managed by the local application")]
+    #[serde(skip)]
+    ClearPendingProfileImport,
+    #[privileged(reason = "First-touch import failures are managed by the application")]
+    #[serde(skip)]
+    RecordFirstTouchProjectFailure { path: String, error: String },
+    #[privileged(reason = "First-touch import failures are managed by the application")]
+    #[serde(skip)]
+    ClearFirstTouchProjectFailure,
     #[operation(name = "saveDayBriefing", kind = "mutation", response = DayBriefingSavedOutput, response_variant = "DayBriefingSaved")]
     SaveDayBriefing {
         greeting: String,
@@ -119,6 +150,7 @@ pub enum UserRequestPayload {
 )]
 mod responses {
     use super::{PersonalChainState, UserPublicIdentity, UserState};
+    use crate::user::types::HelloWorldCueState;
     use crate::user::types::{PersonalValidatorRoster, PersonalValidatorUpdate};
     use crate::user::types::{SavedResponse, StickyNote};
     use serde::{Deserialize, Serialize};
@@ -133,6 +165,8 @@ mod responses {
         UserStateRead { state: UserState },
         UserPublicIdentityRead { identity: UserPublicIdentity },
         UserStateChanged { state: UserState },
+        FirstTouchTaskContextRead { text: Option<String> },
+        HelloWorldCueRead { cue: HelloWorldCueState },
         DayBriefingSaved { state: UserState },
         CelebrationShown,
         ViewVisited,
@@ -150,11 +184,12 @@ mod responses {
 }
 
 pub use responses::{
-    CelebrationShownOutput, DayBriefingSavedOutput, IdentityAdoptedOutput, LocalAvatarReadOutput,
-    PersonalChainStateReadOutput, PersonalValidatorsReadOutput, PersonalValidatorsSetOutput,
-    SavedResponseCreatedOutput, SavedResponseDeletedOutput, SavedResponseUpdatedOutput, SavedResponsesListedOutput,
-    StickyNoteCreatedOutput, StickyNoteDeletedOutput, StickyNoteUpdatedOutput, StickyNotesListedOutput,
-    UserPublicIdentityReadOutput, UserResponse, UserStateChangedOutput, UserStateReadOutput, ViewVisitedOutput,
+    CelebrationShownOutput, DayBriefingSavedOutput, FirstTouchTaskContextReadOutput, HelloWorldCueReadOutput,
+    IdentityAdoptedOutput, LocalAvatarReadOutput, PersonalChainStateReadOutput, PersonalValidatorsReadOutput,
+    PersonalValidatorsSetOutput, SavedResponseCreatedOutput, SavedResponseDeletedOutput, SavedResponseUpdatedOutput,
+    SavedResponsesListedOutput, StickyNoteCreatedOutput, StickyNoteDeletedOutput, StickyNoteUpdatedOutput,
+    StickyNotesListedOutput, UserPublicIdentityReadOutput, UserResponse, UserStateChangedOutput, UserStateReadOutput,
+    ViewVisitedOutput,
 };
 
 /// An unlock committed to durable user state.

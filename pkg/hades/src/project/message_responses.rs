@@ -23,6 +23,7 @@ use super::instructions::{InstructionInventory, ProjectText};
 use super::messages::{
     DirectMergeLocation, DirectMergeResult, ExecutorDelegation, LandedReleaseStatus, SignedEffect, SonyaScopeSession,
 };
+use super::profile_transfer::ProfileImportSummary;
 use super::received_changes::ReceivedChange;
 use super::records::{
     DelegatedExecutionRecord, ProjectExecutionRecord, PublicationSnapshot, SharedStory, SharedStoryDescriptor,
@@ -31,6 +32,7 @@ use super::removal::RemovalStatus;
 use super::scripts::{ProjectCanvasScripts, ResolvedCanvasScript};
 use super::shared_records::{ReceivedStory, ReceivedStoryNotice, ReceivedStoryRecord};
 use super::sonya_session::SonyaScope;
+use super::types::KnownTransferProject;
 use super::types::{
     CommitInstructions, LandedLineAttribution, LandedSnapshotBinding, MemberMachineCertificationState, Project,
     ProjectChecksRead, ProjectCommitBack, ProjectLandingState, ProjectMyCollectiveParticipation,
@@ -46,6 +48,12 @@ use crate::ticket::CollaboratorArtifact;
 #[aves::bus_responses]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ProjectResponse {
+    PortableSettingsRead {
+        sections: BTreeMap<String, Value>,
+    },
+    ProfileImported {
+        summary: ProfileImportSummary,
+    },
     CollaboratorChangePublished {
         change_id: Uuid,
         state: String,
@@ -64,6 +72,9 @@ pub enum ProjectResponse {
     },
     SessionMessageResult {
         result: SessionMessageReply,
+    },
+    HelloWorldPrepared {
+        ticket_id: TicketId,
     },
     SonyaScopeSessionEnsured {
         session_id: DiscussSessionId,
@@ -214,6 +225,12 @@ pub enum ProjectResponse {
     },
     ProjectsListed {
         projects: Vec<Project>,
+    },
+    KnownProjectsListed {
+        projects: Vec<KnownTransferProject>,
+    },
+    PairedProjectsListed {
+        projects: Vec<KnownTransferProject>,
     },
     ProjectFound {
         project: Project,

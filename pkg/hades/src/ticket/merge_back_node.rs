@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Instant};
 use std::time::Duration;
 
 use aves::bus::BusRpcContext;
@@ -432,6 +433,8 @@ impl Actor {
                 || (record.state == MergeBackState::Verified
                     && record.terminal_evidence.as_deref() == Some("manual-return")))
         {
+            let started = Instant::now();
+            tracing::debug!(ticket_id = %ticket_id.0, stage_number, %attempt_id, "Manual merge-back confirmation entered Ticket handler");
             let ticket = self.get_ticket(&ticket_id).await?;
             if ticket.state != super::types::TicketState::Active || ticket.current_stage != stage_number {
                 return Err(TicketError::StageFrozen);
@@ -455,6 +458,7 @@ impl Actor {
                 }
                 active = Some(execution);
             }
+            tracing::debug!(ticket_id = %ticket_id.0, %attempt_id, elapsed_ms = started.elapsed().as_millis(), "Manual merge-back recovery execution checked");
             if record.state != MergeBackState::Verified {
                 let destination = match record.destination.clone() {
                     Some(destination) => destination,
@@ -500,6 +504,7 @@ impl Actor {
                     .await?
                     .ok_or(TicketError::NotFound)?;
             }
+            tracing::debug!(ticket_id = %ticket_id.0, %attempt_id, elapsed_ms = started.elapsed().as_millis(), "Manual merge-back result recorded");
             if let Some(execution_id) = active {
                 // Publish the recorded manual result; terminal handling publishes after cleanup.
                 let _ = self
@@ -509,6 +514,7 @@ impl Actor {
                 aves::flow::dispatch_abort(&self.bus_context, aves::flow::AbortInput { execution_id })
                     .await
                     .map_err(TicketStorageError::from)?;
+                tracing::debug!(%attempt_id, %execution_id, elapsed_ms = started.elapsed().as_millis(), "Manual merge-back recovery abort acknowledged");
                 return Ok(());
             }
             super::merge_back_terminal::finish_verified(

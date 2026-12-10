@@ -242,6 +242,9 @@ pub enum ProjectRequestPayload {
         provider: String,
         tooling: SessionLaunchConfig,
     },
+    /// Prepare the first-touch Hello World ticket and launch its current stage.
+    #[operation(name = "prepareHelloWorld", kind = "mutation", response = HelloWorldPreparedOutput, response_variant = "HelloWorldPrepared")]
+    PrepareHelloWorld {},
     /// List all current scope associations.
     #[operation(name = "listSonyaScopeSessions", kind = "query", response = SonyaScopeSessionsListedOutput, response_variant = "SonyaScopeSessionsListed")]
     ListSonyaScopeSessions {},
@@ -421,6 +424,18 @@ pub enum ProjectRequestPayload {
     #[privileged(reason = "Only a confirmed local pairing action may stage identity adoption")]
     #[serde(skip)]
     StagePairingAdoption { source_machine: MachineIssuerId },
+    /// Start the local post-pair import; this never changes the pairing exchange.
+    #[privileged(reason = "Only the user may import a paired profile")]
+    #[serde(skip)]
+    ImportPairedProfile {
+        peer: MachineIssuerId,
+        mappings: Vec<super::profile_history_transfer::ProjectMapping>,
+    },
+    /// Read projects available from a confirmed same-user peer before selecting mappings.
+    #[privileged(reason = "Only the user's import screen reads a paired machine's projects")]
+    #[serde(skip)]
+    #[operation(name = "listPairedProjects", kind = "query", response = PairedProjectsListedOutput, response_variant = "PairedProjectsListed")]
+    ListPairedProjects { peer: MachineIssuerId },
     #[privileged(reason = "Only an explicit user action may remove a machine")]
     #[serde(skip)]
     StartMachineRemoval { machine: MachineIssuerId },
@@ -518,6 +533,12 @@ pub enum ProjectRequestPayload {
         response_variant = "ProjectsListed"
     )]
     ListProjects,
+    /// List ordinary project identities without local paths for same-user transfer.
+    #[operation(name = "listKnownProjects", kind = "query", response = KnownProjectsListedOutput, response_variant = "KnownProjectsListed")]
+    ListKnownProjects,
+    /// Read only portable preferences for a paired profile transfer.
+    #[operation(name = "readPortableSettings", kind = "query", response = PortableSettingsReadOutput, response_variant = "PortableSettingsRead")]
+    ReadPortableSettings {},
     #[operation(
         name = "getProject",
         kind = "query",
@@ -1109,22 +1130,24 @@ pub use super::message_responses::{
     DelegatedExecutionRecordsListedOutput, DelegatedStageLandedOutput, DelegationForFlowReadOutput,
     DelegationReviewReadOutput, DelegationUpdatedOutput, DirectMergeAppliedOutput, DirectMergeLocationPreparedOutput,
     DocumentWorkbooksSetOutput, ExecutionRecordOpenedOutput, ExecutionRecordsListedOutput,
-    ExecutorDelegationsListedOutput, GlobalCanvasScriptsUploadedOutput, KnownProjectRegisteredOutput,
-    LandedAttributionReadOutput, LandedExecutionReleasedOutput, LandedFileReadOutput, LandingColumnsReadOutput,
-    LandingExecutedOutput, MachineRemovalStartedOutput, MachineRemovalsListedOutput, MachineUnbindingAppliedOutput,
+    ExecutorDelegationsListedOutput, GlobalCanvasScriptsUploadedOutput, HelloWorldPreparedOutput,
+    KnownProjectRegisteredOutput, KnownProjectsListedOutput, LandedAttributionReadOutput,
+    LandedExecutionReleasedOutput, LandedFileReadOutput, LandingColumnsReadOutput, LandingExecutedOutput,
+    MachineRemovalStartedOutput, MachineRemovalsListedOutput, MachineUnbindingAppliedOutput,
     MemberMachineRegisteredOutput, MergeBackCleanedUpOutput, MergeBackEligibilityReadOutput,
     MergeBackResultVerifiedOutput, MergeBackResultWrittenOutput, MergeBackWorktreePreparedOutput,
     MissingResearcherSessionHandledOutput, MyCollectiveParticipationReadOutput, MyValidatorSplitSetOutput,
-    PairingAdoptionStagedOutput, PairingBundleReadOutput, PreservedSourcePurgedOutput, PrivateArchiveRegisteredOutput,
-    ProjectBindingChangedOutput, ProjectCanvasContextFoundOutput, ProjectCanvasScriptsUploadedOutput,
-    ProjectChecksReadOutput, ProjectCreatedOutput, ProjectDirtyCountReadOutput, ProjectDocInspectedOutput,
-    ProjectFoundOutput, ProjectGitHistoryReadOutput, ProjectInstructionReadOutput, ProjectInstructionsListedOutput,
-    ProjectLogoReadOutput, ProjectRenamedOutput, ProjectResponse, ProjectRootValidatedOutput, ProjectSharingReadOutput,
-    ProjectSlotDefinitionUpsertedOutput, ProjectSlotDefinitionsListedOutput, ProjectSlotValueUpsertedOutput,
-    ProjectSlotValuesListedOutput, ProjectTaskAttachedOutput, ProjectTaskHandedOffOutput, ProjectTasksListedOutput,
-    ProjectTicketOrderListedOutput, ProjectTicketOrderSetOutput, ProjectTicketRefComparedOutput,
-    ProjectTicketsListedOutput, ProjectUserCopyComparedOutput, ProjectVaultFoundOutput, ProjectVaultRootSetOutput,
-    ProjectsListedOutput, PublicationContextReadOutput, PublicationRecordsReadOutput, ReceivedChangeDeletedOutput,
+    PairedProjectsListedOutput, PairingAdoptionStagedOutput, PairingBundleReadOutput, PortableSettingsReadOutput,
+    PreservedSourcePurgedOutput, PrivateArchiveRegisteredOutput, ProfileImportedOutput, ProjectBindingChangedOutput,
+    ProjectCanvasContextFoundOutput, ProjectCanvasScriptsUploadedOutput, ProjectChecksReadOutput, ProjectCreatedOutput,
+    ProjectDirtyCountReadOutput, ProjectDocInspectedOutput, ProjectFoundOutput, ProjectGitHistoryReadOutput,
+    ProjectInstructionReadOutput, ProjectInstructionsListedOutput, ProjectLogoReadOutput, ProjectRenamedOutput,
+    ProjectResponse, ProjectRootValidatedOutput, ProjectSharingReadOutput, ProjectSlotDefinitionUpsertedOutput,
+    ProjectSlotDefinitionsListedOutput, ProjectSlotValueUpsertedOutput, ProjectSlotValuesListedOutput,
+    ProjectTaskAttachedOutput, ProjectTaskHandedOffOutput, ProjectTasksListedOutput, ProjectTicketOrderListedOutput,
+    ProjectTicketOrderSetOutput, ProjectTicketRefComparedOutput, ProjectTicketsListedOutput,
+    ProjectUserCopyComparedOutput, ProjectVaultFoundOutput, ProjectVaultRootSetOutput, ProjectsListedOutput,
+    PublicationContextReadOutput, PublicationRecordsReadOutput, ReceivedChangeDeletedOutput,
     ReceivedChangeNoticeDismissedOutput, ReceivedChangeOpenedOutput, ReceivedChangeReadOutput,
     ReceivedChangesListedOutput, ReceivedStoriesListedOutput, ReceivedStoryDeletedOutput,
     ReceivedStoryNoticeDismissedOutput, ReceivedStoryNoticesListedOutput, ReceivedStoryOpenedOutput,

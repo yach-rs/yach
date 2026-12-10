@@ -406,6 +406,9 @@ impl Store {
         self.inner.runtime.spawn(async move {
             loop {
                 let result = read_ticket_detail(&store.inner.reads, &ticket_id).await;
+                if let Ok(detail) = &result {
+                    tracing::debug!(ticket_id = %ticket_id.0, stage = detail.view.ticket.current_stage, "Hermes read ticket state");
+                }
                 let (again, project_id) = store.store_ticket(&ticket_id, result, changed);
                 store.refresh_recipients();
                 // A further read is only ever asked for by a change.

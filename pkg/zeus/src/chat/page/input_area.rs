@@ -11,9 +11,17 @@ use {
 };
 
 impl ChatPage {
-    /// Whether this session's input is read-only: the embedded host says so, or the harness is driving it.
+    /// Whether this session belongs to a phase that no longer accepts turns.
+    pub(in crate::chat) fn phase_read_only(&self, id: DiscussSessionId) -> bool {
+        self.session_links.get(&id).is_some_and(|link| link.phase_read_only())
+    }
+
+    /// Whether this session's input is read-only.
     pub(super) fn read_only(&self, id: DiscussSessionId) -> bool {
-        self.embedded_read_only || self.harness_driven.contains(&id) || self.pending_new_defaults.contains_key(&id)
+        self.embedded_read_only
+            || self.phase_read_only(id)
+            || self.harness_driven.contains(&id)
+            || self.pending_new_defaults.contains_key(&id)
     }
 
     /// The message input, or a plain statement of why there is none: never an input that cannot deliver.
@@ -27,6 +35,14 @@ impl ChatPage {
     ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let note = |text: &'static str| div().text_color(muted).child(text);
+        if self.phase_read_only(id) {
+            return div()
+                .flex()
+                .justify_end()
+                .text_sm()
+                .child(note(labels::PHASE_READ_ONLY))
+                .into_any_element();
+        }
         if self.is_disconnected(id) && !self.embedded_read_only && !self.harness_driven.contains(&id) {
             return div()
                 .flex()

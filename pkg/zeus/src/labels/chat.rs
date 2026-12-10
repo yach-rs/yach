@@ -288,6 +288,7 @@ pub(crate) const REMOVE_SESSION_DESCRIPTION: &str = "This removes the local conv
 pub(crate) const SESSION_ACTION_FAILED: &str = "The conversation change could not be completed.";
 pub(crate) const RECONNECT_FAILED: &str = "The saved transcript loaded, but the live session could not reconnect.";
 pub(crate) const RETRY_HISTORY: &str = "Retry history load";
+pub(crate) const PHASE_READ_ONLY: &str = "Read-only";
 pub(crate) const HISTORY_ONLY_SESSION: &str =
     "This saved conversation has no provider session and is available as history only.";
 pub(crate) const UNREADABLE_SAVED_TURN: &str = "Saved turn content could not be interpreted.";

@@ -501,17 +501,19 @@ impl Actor {
                 {
                     return Err(TicketError::LaunchAmbiguous);
                 }
+                // The result is durable whether or not there is a recovery execution left to abort.
+                let _ = self
+                    .broadcasts
+                    .send(TicketBroadcast::TicketChanged {
+                        ticket_id: ticket_id.clone(),
+                    })
+                    .await;
                 record = queries::get_merge_back(&conn, &ticket_id, stage_number)
                     .await?
                     .ok_or(TicketError::NotFound)?;
             }
             tracing::debug!(ticket_id = %ticket_id.0, %attempt_id, elapsed_ms = started.elapsed().as_millis(), "Manual merge-back result recorded");
             if let Some(execution_id) = active {
-                // Publish the recorded manual result; terminal handling publishes after cleanup.
-                let _ = self
-                    .broadcasts
-                    .send(TicketBroadcast::TicketChanged { ticket_id })
-                    .await;
                 aves::flow::dispatch_abort(&self.bus_context, aves::flow::AbortInput { execution_id })
                     .await
                     .map_err(TicketStorageError::from)?;

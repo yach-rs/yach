@@ -434,6 +434,9 @@ impl ChatPage {
     }
 
     pub(super) fn reconnect(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
+        if self.phase_read_only(id) {
+            return;
+        }
         if let Some(session) = self.session_info(id).cloned() {
             self.reconnect_errors.remove(&id);
             self.retained_options.remove(&id);

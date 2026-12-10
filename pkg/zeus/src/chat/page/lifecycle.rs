@@ -778,7 +778,7 @@ impl ChatPage {
         }
         self.workspace_open_error = None;
         let saved_session = session.clone();
-        let read_only = self.embedded_read_only;
+        let read_only = self.embedded_read_only || self.phase_read_only(id);
         if self.session_id == Some(id) {
             self.selecting_provider = false;
             cx.notify();

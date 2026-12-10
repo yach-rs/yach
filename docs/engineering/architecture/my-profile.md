@@ -2,7 +2,7 @@
 title: My Profile and My Day
 description: Built architecture of the Myself page, root rotation dialog, All Bills album, and My Day overlay, with their user-domain, system-task, and shell support.
 type: architecture
-updated: 2026-11-27
+updated: 2026-12-10
 references:
   - pkg/zeus/src/profile/mod.rs
   - pkg/zeus/src/profile/myself.rs
@@ -33,6 +33,7 @@ references:
   - pkg/hades/src/project/my_day_routine.rs
   - pkg/hades/src/project/routines.rs
   - pkg/hades/src/project/routine_handoff.rs
+  - pkg/hades/src/project/workspace/intent.rs
   - pkg/hades/src/project/queries/list_project_routines.sql
   - pkg/hades/src/project/agent_project.rs
   - pkg/poseidon/src/desktop/application.rs
@@ -144,7 +145,7 @@ let fold_end = match fold_note(&note.markdown) {
 
 ## Sonya briefing task
 
-`project/my_day_routine.rs::ensure_my_day_task` provisions the task. It runs at startup (`application.rs`, detached after bus start) and when first touch completes (`shell/launch.rs`). On `Provisioned` the shell calls `DomainServices::invalidate()`.
+`project/my_day_routine.rs::ensure_my_day_task` provisions the task. It runs at startup (`pkg/poseidon/src/desktop/application.rs`, spawned after the backend starts) and when first touch completes (`pkg/zeus/src/onboarding/launch.rs`). Both callers log errors; neither calls a shell invalidation.
 
 **Inputs.**
 
@@ -153,13 +154,13 @@ let fold_end = match fold_note(&note.markdown) {
 - Schedule: `daily_schedule()` converts today's 08:00 local time to a UTC five-field cron (`M H * * *`) at provisioning time. If 08:00 does not exist today (a DST spring-forward gap), it uses 09:00 local instead.
 - Definition: one `AgentNode` (`chief-of-staff`, `application_mcp_enabled: true`, `max_turns 40`, `max_tool_calls 80`, `max_duration_secs 900`), runtime `max_ticks 20`, `max_duration_ms 900000`. The seed prompt lives in `labels/my_day.rs`.
 
-**Timezone limit.** The Aves cron checkout has no timezone field: a search for `timezone` in `aves/crates/aves/src/flow` finds none. The schedule is fixed UTC. A DST change therefore shifts the local firing hour. `ensure_system_task` never rewrites a provisioned task, so the shift persists until the row is changed by hand. This is the accepted limitation; a timezone-aware cron is not built.
+**Timezone limit.** The Aves cron checkout has no timezone field: a search for `timezone` in `aves/crates/aves/src/flow` finds none. The schedule is fixed UTC. A DST change therefore shifts the local firing hour. A provisioned task keeps its schedule (only its standing root is repaired), so the shift persists until the row is changed by hand. This is the accepted limitation; a timezone-aware cron is not built.
 
 **Singleton ensure** (`project/routines.rs::ensure_system_task`, serialized by `SYSTEM_TASK_LOCK`):
 
 1. Read by `(project_id, purpose)`.
 2. If absent, reserve with `INSERT OR IGNORE`, pinning `flow_id` and `trigger_id`, then re-read. An existing row's identity wins.
-3. If `provision_state = 'provisioned'`, return `Existing`. A deliberately disabled completed task is left alone.
+3. If `provision_state = 'provisioned'`, repair the standing root and return `Existing`. A deliberately disabled completed task is left alone. The current binding is canonicalized first (`HandedOverProjectRoot::new` in `ensure_my_day_task`); an invalid binding returns an error and no repair runs. `WorkspaceIntent::repair_project_root` then compares the stored raw `project_root` string with that canonical root. It updates only the `project_root` of an existing Project-sourced intent that differs, creates the intent if absent, and leaves a recorded-root intent, an equal root, and the enablement, identifiers and schedule unchanged. It does not load the old path, so a missing old folder is replaced.
 4. Ensure the flow (get, or create with the pinned id).
 5. Ensure the row's own trigger, created disabled if absent. Other triggers on the flow are never touched.
 6. `WorkspaceIntent::ensure`, which creates only if absent and verifies the retained identity.
@@ -189,8 +190,8 @@ Migration `0068_system_task_purpose.sql` adds nullable `purpose` and `provision_
 - **A1:** small album stamps show no earned date. Only the selected Bill shows one.
 - **Rotation steps 2 and 5** are described in the dialog but not performed by `rotate_root`. Their text is explanatory, not evidence.
 - **Timezone:** a DST change shifts the briefing hour until the task is changed by hand (see above).
-- **Tests:** no tests were added for the new backend behavior (user state scenes and briefing validation, the system-task ensure, and the list predicate).
-- **Native QA:** no live native GPUI check has been run. Browser mocks are not native verification.
+- **Tests:** root repair has in-process tests in `workspace/intent.rs`. No tests cover the user state scenes, the system-task ensure that calls the repair, or the list predicate.
+- **Native QA:** no live native GPUI check has been run. Browser mocks are not native verification. My Day launch-to-save could not be exercised, so the root repair has no live evidence.
 
 ## Related
 

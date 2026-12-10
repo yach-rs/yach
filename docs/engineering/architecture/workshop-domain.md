@@ -32,7 +32,7 @@ The Workshop is the user's personal lab for the Work they bring to projects: pro
 
 ## Rooms
 
-The Workshop has five rooms, a closed enum (`WorkshopRoom`: `Stages`, `Tasks`, `Publication`, `Context`, `Terrain`). Each room has one researcher agent, backed by its own Yach agent project. Adding a room is a product decision, not a configuration change.
+The Workshop has five rooms, a closed enum (`WorkshopRoom`: `Stages`, `Tasks`, `Build`, `Context`, `Terrain`). Each room has one researcher agent, backed by its own Yach agent project. Adding a room is a product decision, not a configuration change.
 
 The Team room (`pkg/zeus/src/workshop/rooms/team/`) is a UI destination, not a sixth room: it has no domain operations, no Bill and no researcher. Its agent and skill edits go through Corv's Discuss custom-asset operations, and its Responses through the User domain. See [Agents and skills](../concepts/agents-and-skills.md).
 
@@ -40,7 +40,7 @@ The Team room (`pkg/zeus/src/workshop/rooms/team/`) is a UI destination, not a s
 |---|---|---|
 | Stages | a named, ordered stage set; each stage a flow definition, gate policy and task setup (permission sets are Workshop-owned, not stage payload) | flow trial (one-stage sets only) |
 | Tasks | schedule and flow definition | flow trial (no cron firing) |
-| Publication | provider, destination, settings | read-only replay |
+| Build | a named list of build steps (`BuildPayload`: `name`, `steps` of `interpreter`, `command`, optional `cwd` and `timeout_secs`); saved with `saveBuild`, deleted with `deleteBuild`, each save an immutable revision, linked per project through `listProjectBuilds` | none: a trial run refuses with `trial_room_not_supported` |
 | Context | instructions, guidance, knowledge ids | Corv custom leader and team |
 | Terrain | machine placement and scope | delegated trial |
 

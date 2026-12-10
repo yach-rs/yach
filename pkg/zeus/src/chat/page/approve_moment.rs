@@ -528,8 +528,16 @@ impl ChatPage {
                 .on_click(cx.listener(|this, _, _, cx| this.dismiss_moment(cx)))
                 .into_any_element(),
         });
+        let spinner = if failure.is_some() || setup.is_some() {
+            StepSpinner::Progress(px(160.0))
+        } else {
+            StepSpinner::Waiting {
+                size: px(160.0),
+                reduce_motion: cx.reduce_motion(),
+            }
+        };
         step_screen(
-            StepSpinner::Progress(px(160.0)),
+            spinner,
             if returning {
                 labels::MOMENT_STEP_RETURN.into()
             } else {

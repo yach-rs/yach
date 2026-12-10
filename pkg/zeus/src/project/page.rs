@@ -1259,6 +1259,7 @@ impl ProjectView {
             RowAction::OpenTicket => cx.emit(ProjectViewEvent::OpenTicketPage(id)),
             RowAction::OpenChat(session) => cx.emit(ProjectViewEvent::OpenSession(*session)),
             RowAction::Reopen => cx.emit(ProjectViewEvent::ReopenTicket(id)),
+            RowAction::Refresh => crate::ticket::commands::refresh_ticket(&self.domains, id),
             RowAction::Archive => cx.emit(ProjectViewEvent::ArchiveTicket(id)),
             RowAction::Cancel => cx.emit(ProjectViewEvent::CancelTicket(id)),
         }

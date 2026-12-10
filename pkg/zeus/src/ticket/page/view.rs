@@ -612,6 +612,7 @@ impl TicketPage {
             )))),
             RowAction::OpenChat(session) => cx.emit(TicketPageEvent::OpenSession(*session)),
             RowAction::Reopen => cx.emit(command(ticket_commands::REOPEN_ID)),
+            RowAction::Refresh => ticket_commands::refresh_ticket(&self.domains, ticket.id.clone()),
             RowAction::Archive => cx.emit(command(ticket_commands::ARCHIVE_ID)),
             RowAction::Cancel => cx.emit(command(ticket_commands::CANCEL_ID)),
             RowAction::RetrySetup => self.retry_setup(ticket.current_stage, window, cx),

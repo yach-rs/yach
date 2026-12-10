@@ -284,7 +284,8 @@ impl ChatPage {
                             .hover(move |row| row.bg(selection))
                             .child(label)
                     };
-                    let (tasks, reviews) = (menu.clone(), menu.clone());
+                    let (tasks, reviews, refresh) = (menu.clone(), menu.clone(), menu.clone());
+                    let refresh_ticket = ticket.clone();
                     let (tasks_ticket, tasks_project, tasks_name) = (ticket.clone(), project.clone(), name.clone());
                     let (reviews_ticket, reviews_name) = (ticket.clone(), name.clone());
                     div()
@@ -332,6 +333,17 @@ impl ChatPage {
                                 });
                             }),
                         )
+                        .child(row("chat-track-menu-refresh", crate::labels::ticket::REFRESH).on_click(
+                            move |_, _, cx| {
+                                let _ = refresh.update(cx, |page, cx| {
+                                    page.track_menu = None;
+                                    if let Some(domains) = &page.workshop_domains {
+                                        crate::ticket::commands::refresh_ticket(domains, refresh_ticket.clone());
+                                    }
+                                    cx.notify();
+                                });
+                            },
+                        ))
                 })
                 .into_any_element()
         };

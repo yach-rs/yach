@@ -43,6 +43,16 @@ pub(crate) const EXPORT_ARCHIVE_ID: &str = "yach.ticket.export-archive";
 pub(crate) const REOPEN_ID: &str = "yach.ticket.reopen";
 pub(crate) const CANCEL_ID: &str = "yach.ticket.cancel";
 
+/// Has the store read the ticket again from the backend; the store logs what its held copy had wrong.
+pub(crate) fn refresh_ticket(domains: &DomainServices, ticket_id: TicketId) {
+    let store = domains.store.clone();
+    domains.runtime.spawn(async move {
+        if let Err(error) = store.reread_ticket(&ticket_id).await {
+            tracing::warn!(ticket_id = %ticket_id.0, %error, "Ticket refresh failed");
+        }
+    });
+}
+
 /// The phase being approved determines whether a destination must be offered.
 pub(crate) fn approval_needs_destination(view: &TicketReadView, stage_number: u32) -> bool {
     view.ticket.entries.iter().any(|entry| {

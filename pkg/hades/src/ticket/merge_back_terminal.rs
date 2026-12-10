@@ -231,6 +231,7 @@ pub(super) async fn finish_verified(
         }
     }
     queries::mark_cleanup_done(conn, &record.ticket_id, record.stage_number, record.attempt_id).await?;
+    tracing::debug!(ticket_id = %record.ticket_id.0, stage_number = record.stage_number, attempt_id = %record.attempt_id, "Merge-back cleanup committed; ticket can advance");
     Ok(())
 }
 

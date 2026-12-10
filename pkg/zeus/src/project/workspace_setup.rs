@@ -27,6 +27,9 @@ pub(crate) fn open(
     if window.has_active_dialog(cx) {
         return;
     }
+    if let Some(ticket_id) = &launch {
+        tracing::debug!(ticket_id = %ticket_id.0, "Opening workspace setup approval dialog");
+    }
     let title = if launch.is_some() {
         labels::SETUP_APPROVAL_TITLE
     } else {

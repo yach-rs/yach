@@ -289,6 +289,7 @@ impl Actor {
                         .send(LandingWork::Release {
                             flow_id,
                             execution_id,
+                            queued_at: Instant::now(),
                             reply,
                         })
                         .map_err(|_| WorkspaceError::LandingHandoffUnavailable)?;

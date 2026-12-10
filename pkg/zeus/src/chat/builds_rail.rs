@@ -5,8 +5,10 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Context, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, Window, div, px,
+    AnyElement,
 };
 use gpui_kit::component::Disableable as _;
+use gpui_kit::component::scroll::{Scrollbar};
 use hades::ticket::{
     BuildFailure, BuildRun, BuildRunState, CancelBuildRunInput, ListBuildRunsInput, ReadBuildRunInput,
     RunBuildAsUserInput, TicketId,
@@ -22,6 +24,7 @@ use crate::components::marks::MarkState;
 use crate::components::project_store::ProjectStore;
 use crate::components::rail::{
     PanelFollow, RailDetail, RailRow, rail_code_box, rail_empty, rail_failure, rail_section, rail_switch,
+    scroll_panel_follow,
 };
 use crate::labels::chat as labels;
 
@@ -317,11 +320,6 @@ impl BuildsRail {
         facts.join(labels::BUILD_SEPARATOR)
     }
 
-    /// The panel and live output feed share this follow state.
-    pub(super) fn log_follow(&self) -> PanelFollow {
-        self.follow.clone()
-    }
-
     fn render_builds(&self, cx: &mut Context<Self>) -> gpui::Div {
         let mut list = div()
             .flex()
@@ -381,19 +379,13 @@ impl BuildsRail {
         list
     }
 
-    fn render_detail(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let view = div().flex().flex_col().gap_3();
-        if self.detail_failed {
-            return view.child(rail_failure(
-                "chat-build-detail-retry",
-                labels::BUILD_RUN_FAILED_READ,
-                cx.listener(|rail, _, _, cx| rail.refresh(cx)),
-                cx,
-            ));
+    /// Run controls stay above the log viewport in both panel sizes.
+    fn detail_controls(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.selected_run?;
+        if self.load_failed || self.detail_failed {
+            return None;
         }
-        let Some(run) = &self.detail else {
-            return view.child(rail_empty(labels::BUILD_LOADING, cx));
-        };
+        let run = self.detail.as_ref()?;
         let cancelling = self.cancelling == Some(run.run_id);
         let state = match run.state {
             BuildRunState::Running if cancelling => labels::BUILD_CANCELLING,
@@ -427,16 +419,6 @@ impl BuildsRail {
                 });
             },
         );
-        let bytes = match tab {
-            LogTab::Stdout => &self.logs.stdout,
-            LogTab::Stderr => &self.logs.stderr,
-        };
-        // The log keeps its own colours, on the tool output's code-block background.
-        let log = if bytes.is_empty() {
-            rail_empty(labels::BUILD_LOG_EMPTY, cx).into_any_element()
-        } else {
-            rail_code_box(div().text_size(px(12.0)).child(ansi_log_text(bytes, cx)), cx).into_any_element()
-        };
         let running = run.state == BuildRunState::Running;
         let mut status_row = RailRow::new("chat-build-detail-status", status.join(labels::BUILD_SEPARATOR))
             .mark(Self::mark(run.state))
@@ -452,11 +434,43 @@ impl BuildsRail {
                     .on_click(cx.listener(move |rail, _, _, cx| rail.cancel(run_id, cx))),
             );
         }
-        view.child(status_row.render(cx))
-            .when(running && self.cancel_failed == Some(run.run_id), |view| {
-                view.child(rail_empty(labels::BUILD_CANCEL_FAILED, cx))
-            })
-            .child(switch)
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(status_row.render(cx))
+                .when(running && self.cancel_failed == Some(run.run_id), |view| {
+                    view.child(rail_empty(labels::BUILD_CANCEL_FAILED, cx))
+                })
+                .child(switch)
+                .into_any_element(),
+        )
+    }
+
+    fn render_detail(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let view = div().flex().flex_col().gap_3();
+        if self.detail_failed {
+            return view.child(rail_failure(
+                "chat-build-detail-retry",
+                labels::BUILD_RUN_FAILED_READ,
+                cx.listener(|rail, _, _, cx| rail.refresh(cx)),
+                cx,
+            ));
+        }
+        let Some(run) = &self.detail else {
+            return view.child(rail_empty(labels::BUILD_LOADING, cx));
+        };
+        let bytes = match self.log_tab.unwrap_or_else(|| default_log_tab(run.state)) {
+            LogTab::Stdout => &self.logs.stdout,
+            LogTab::Stderr => &self.logs.stderr,
+        };
+        let log = if bytes.is_empty() {
+            rail_empty(labels::BUILD_LOG_EMPTY, cx).into_any_element()
+        } else {
+            rail_code_box(div().text_size(px(12.0)).child(ansi_log_text(bytes, cx)), cx).into_any_element()
+        };
+        view
             .when(self.logs.unavailable, |view| {
                 view.child(rail_empty(labels::BUILD_LOGS_UNAVAILABLE, cx))
             })
@@ -489,8 +503,8 @@ impl RailDetail for BuildsRail {
     }
 }
 
-impl Render for BuildsRail {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl BuildsRail {
+    fn render_body(&self, cx: &mut Context<Self>) -> gpui::Div {
         let mut body = div().flex().flex_col().gap_3();
         if let Some(reason) = self.start_failed.clone() {
             body = body.child(
@@ -522,6 +536,22 @@ impl Render for BuildsRail {
         }
         body.child(self.render_builds(cx))
             .child(self.render_runs(cx))
+    }
+}
+
+impl Render for BuildsRail {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = self.render_body(cx).into_any_element();
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .children(self.detail_controls(cx).map(|controls| {
+                div().flex_shrink_0().pr(Scrollbar::width()).child(controls)
+            }))
+            .child(scroll_panel_follow(labels::BUILDS, body, Some(self.follow.clone()), window, cx))
     }
 }
 

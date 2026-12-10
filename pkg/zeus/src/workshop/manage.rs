@@ -51,8 +51,6 @@ pub(super) struct Manage {
     generation: u64,
     loading: bool,
     dirty: bool,
-    /// The Unlock all request is on its way to Sonya.
-    pub(super) unlocking: bool,
     _watch: Option<Subscription>,
 }
 
@@ -83,7 +81,6 @@ impl Manage {
             generation: 0,
             loading: false,
             dirty: false,
-            unlocking: false,
             _watch: watch,
         }
     }
@@ -180,18 +177,6 @@ impl WorkshopPage {
         .detach();
     }
 
-    /// Asks the app-level Sonya to unlock every room.
-    pub(super) fn unlock_all_rooms(&mut self, cx: &mut Context<Self>) {
-        if self.manage.unlocking {
-            return;
-        }
-        self.manage.unlocking = true;
-        cx.emit(WorkshopPageEvent::SendSonyaMessage {
-            text: labels::UNLOCK_ALL_REQUEST.to_owned(),
-        });
-        cx.notify();
-    }
-
     /// The shell's result for a message sent on the Workshop's behalf.
     pub(crate) fn workshop_send_finished(
         &mut self,
@@ -202,7 +187,6 @@ impl WorkshopPage {
         self.stages_send_finished(room, &result);
         match room {
             None => {
-                self.manage.unlocking = false;
                 if let Err(error) = result {
                     self.researcher_error = Some(error);
                 }

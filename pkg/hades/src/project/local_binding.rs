@@ -130,7 +130,11 @@ impl Actor {
             self.unregister_project_vault(&project_id).await;
         }
         // A name that still matches the old folder follows the new one; a name the user chose stays.
-        let folder_name = |root: &Path| root.file_name().and_then(|name| name.to_str()).map(str::to_owned);
+        let folder_name = |root: &Path| {
+            root.file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned)
+        };
         let renamed = path
             .as_deref()
             .map(Path::new)

@@ -246,6 +246,8 @@ pub(crate) const REMOTE_PROJECT_NAMES: &[&str] = &[
     "respondToSharingInvitation",
     "listSharingReceipts",
     "readPairingBundle",
+    "readPortableSettings",
+    "listKnownProjects",
     "applyMachineUnbinding",
     "applyRotatedCertificates",
     "registerKnownProject",
@@ -307,7 +309,12 @@ static DOCUMENTS_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcConte
     LazyLock::new(documents_operation_descriptors_with_root_error::<YachError>);
 static REVIEW_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(review_operation_descriptors_with_root_error::<YachError>);
-const REMOTE_WORKSHOP_NAMES: &[&str] = &["listProjectBuilds", "getJustDoItSet"];
+const REMOTE_WORKSHOP_NAMES: &[&str] = &[
+    "listProjectBuilds",
+    "getJustDoItSet",
+    "listWorkshopPermissionSets",
+    "listWorkshopWork",
+];
 static REMOTE_WORKSHOP_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(|| {
         workshop_operation_descriptors_with_root_error::<YachError>()
@@ -315,7 +322,7 @@ static REMOTE_WORKSHOP_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRp
             .filter(|operation| REMOTE_WORKSHOP_NAMES.contains(&operation.operation))
             .collect()
     });
-const REMOTE_TASK_NAMES: &[&str] = &["listStageTasks", "getStageTask"];
+const REMOTE_TASK_NAMES: &[&str] = &["listStageTasks", "getStageTask", "listTaskSchemas", "listTaskLists"];
 static REMOTE_TASK_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(|| {
         task_operation_descriptors_with_root_error::<YachError>()
@@ -328,6 +335,7 @@ const REMOTE_DOCUMENTS_NAMES: &[&str] = &[
     "getTicketDocument",
     "readTicketDocumentVersions",
     "getWorkbookSchema",
+    "listWorkbookSchemas",
 ];
 static REMOTE_DOCUMENTS_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(|| {
@@ -336,7 +344,7 @@ static REMOTE_DOCUMENTS_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusR
             .filter(|operation| REMOTE_DOCUMENTS_NAMES.contains(&operation.operation))
             .collect()
     });
-const REMOTE_REVIEW_NAMES: &[&str] = &["listReviews", "readReview"];
+const REMOTE_REVIEW_NAMES: &[&str] = &["listReviews", "readReview", "listReviewSchemas"];
 static REMOTE_REVIEW_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(|| {
         review_operation_descriptors_with_root_error::<YachError>()
@@ -826,6 +834,19 @@ mod tests {
     use super::{agent_publications, remote_operations};
 
     #[test]
+    fn ticket_history_import_is_not_published() {
+        for operation in agent_publications()
+            .into_iter()
+            .flat_map(|domain| domain.operations)
+        {
+            assert_ne!(operation.operation, "importTicketHistory");
+        }
+        for operation in remote_operations().into_iter().flatten() {
+            assert_ne!(operation.operation, "importTicketHistory");
+        }
+    }
+
+    #[test]
     fn delegated_capture_is_remote_only() {
         let project = agent_publications()
             .into_iter()
@@ -856,13 +877,12 @@ mod tests {
         assert_eq!(reviews.server_name, "yach reviews");
         assert!(!reviews.operations.is_empty());
         let remote = remote_operations();
-        let names: Vec<_> = remote[index]
+        let mut names: Vec<_> = remote[index]
             .iter()
             .map(|operation| operation.operation)
             .collect();
-        assert_eq!(names.len(), 2);
-        assert!(names.contains(&"listReviews"));
-        assert!(names.contains(&"readReview"));
+        names.sort_unstable();
+        assert_eq!(names, ["listReviewSchemas", "listReviews", "readReview"]);
         for operation in reviews.operations {
             if names.contains(&operation.operation) {
                 continue;

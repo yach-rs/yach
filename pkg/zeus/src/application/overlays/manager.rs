@@ -52,6 +52,7 @@ pub(crate) enum HostEvent {
     CelebrationPresented(BillNumber),
     CelebrationOpen(BillNumber),
     CelebrationSonya,
+    CelebrationRetry,
 }
 
 /// Owns overlay identity, retained surfaces, subscriptions and transition completion.
@@ -167,13 +168,21 @@ impl OverlayManager {
         let art = bill_art_path(bill.scene());
         let number = bill.number;
         let surface = cx.new(|cx| Celebration::new(number, bill.reason, art, turns_on_now, cx));
-        self.celebration_events = Some(cx.subscribe(&surface, |host, _, event, cx| {
+        self.celebration_events = Some(cx.subscribe(&surface, move |host, _, event, cx| {
+            if matches!(event, CelebrationEvent::Retry) {
+                host.pending_ticket_event = Some(HostEvent::CelebrationRetry);
+                cx.notify();
+                return;
+            }
             match event {
+                CelebrationEvent::OpenUnlockedView(_) | CelebrationEvent::ReturnToSonya
+                    if number == BillNumber::Bill02Approval => {}
                 CelebrationEvent::OpenUnlockedView(number) => {
                     host.pending_ticket_event = Some(HostEvent::CelebrationOpen(*number))
                 }
                 CelebrationEvent::ReturnToSonya => host.pending_ticket_event = Some(HostEvent::CelebrationSonya),
                 CelebrationEvent::Dismiss => {}
+                CelebrationEvent::Retry => unreachable!(),
             }
             host.request_dismiss();
             cx.notify();
@@ -183,6 +192,22 @@ impl OverlayManager {
         self.celebration_presented = false;
         self.coordinator.open(Overlay::Celebration, window, cx);
         cx.notify();
+    }
+
+    pub(crate) fn set_hello_world(
+        &mut self,
+        status: crate::profile::celebration::HelloWorldStatus,
+        cx: &mut Context<Self>,
+    ) {
+        if self.celebration_number == Some(BillNumber::Bill01)
+            && let Some(surface) = &self.celebration
+        {
+            surface.update(cx, |surface, cx| surface.set_hello_world(status, cx));
+        }
+    }
+
+    pub(crate) fn showing_first_bill(&self) -> bool {
+        self.coordinator.current() == Some(Overlay::Celebration) && self.celebration_number == Some(BillNumber::Bill01)
     }
 
     pub(crate) fn open(&mut self, overlay: Overlay, window: &Window, cx: &App) {

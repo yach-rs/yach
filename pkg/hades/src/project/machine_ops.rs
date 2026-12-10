@@ -13,7 +13,8 @@ use crate::enclave::{
     ReadMachineBindingInput, ReadRootStateInput, ReadSonyaPublicKeyInput, RootStatus, SignMachineBindingInput,
 };
 use crate::user::{
-    GetUserPublicIdentityInput, GetUserStateInput, dispatch_get_user_public_identity, dispatch_get_user_state,
+    BillNumber, GetUserPublicIdentityInput, GetUserStateInput, dispatch_get_user_public_identity,
+    dispatch_get_user_state,
 };
 use crate::utils::database::open_local_db;
 use crate::utils::pair::persist_pairing_bundle;
@@ -385,6 +386,12 @@ impl Actor {
             display_name: state.display_name,
             avatar_letter: state.avatar_letter,
             sonya_project_id: state.sonya_project_id,
+            approval_evidence: Some(
+                state
+                    .bills
+                    .iter()
+                    .any(|bill| bill.number == BillNumber::Bill02Approval),
+            ),
             bills: state
                 .bills
                 .into_iter()

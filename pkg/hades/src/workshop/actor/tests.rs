@@ -14,6 +14,315 @@ use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
 use crate::workshop::messages::{WorkshopRequestPayload, WorkshopResponse};
 use crate::workshop::types::{RoomPayload, WorkshopError};
 
+#[tokio::test]
+async fn direct_briefs_stay_ordered_while_target_is_closed_and_refuse_overflow() {
+    use crate::user::Researcher;
+    use crate::workshop::WorkshopColleague;
+    use crate::workshop::direct_briefs::{MAX_TEXT_BYTES, key, marker, pending, store};
+
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let sender = WorkshopColleague::AppSonya;
+    let target = WorkshopColleague::Researcher(Researcher::Phases);
+    let first = store(dir.path(), sender, target, "first".into())
+        .await
+        .unwrap();
+    let second = store(dir.path(), sender, target, "second".into())
+        .await
+        .unwrap();
+    let rows = pending(dir.path(), key(target)).await.unwrap();
+    assert_eq!(rows.iter().map(|row| row.0).collect::<Vec<_>>(), vec![first, second]);
+    assert!(rows[0].1.contains(&marker(first)));
+    assert!(rows[0].1.contains("first"));
+    assert!(matches!(
+        store(dir.path(), sender, target, "x".repeat(MAX_TEXT_BYTES + 1)).await,
+        Err(WorkshopError::DirectBriefTooLong)
+    ));
+    assert!(matches!(
+        store(dir.path(), sender, sender, "self".into()).await,
+        Err(WorkshopError::DirectBriefSelf)
+    ));
+    for _ in 2..100 {
+        store(dir.path(), sender, target, "more".into())
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        store(dir.path(), sender, target, "overflow".into()).await,
+        Err(WorkshopError::DirectBriefCapacity)
+    ));
+    let rows = pending(dir.path(), key(target)).await.unwrap();
+    assert_eq!(rows.len(), 100);
+    assert_eq!(rows[0].0, first);
+    assert_eq!(rows[1].0, second);
+}
+
+#[tokio::test]
+async fn waking_an_unreserved_colleague_never_opens_a_session_or_discards_the_brief() {
+    use crate::user::Researcher;
+    use crate::utils::session_enqueue::SessionEnqueueHandle;
+    use crate::workshop::WorkshopColleague;
+    use crate::workshop::direct_briefs::{deliver, key, pending, session, store};
+    use std::collections::HashSet;
+
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let target = WorkshopColleague::Researcher(Researcher::Context);
+    let id = store(dir.path(), WorkshopColleague::AppSonya, target, "hello".into())
+        .await
+        .unwrap();
+    deliver(
+        dir.path(),
+        &BusRpcContext::unavailable(),
+        &SessionEnqueueHandle::default(),
+        &mut HashSet::new(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(session(dir.path(), key(target)).await.unwrap().is_none());
+    assert_eq!(pending(dir.path(), key(target)).await.unwrap()[0].0, id);
+}
+
+#[tokio::test]
+async fn direct_brief_mailbox_coalesces_wakes_without_waiting_for_delivery() {
+    use crate::user::Researcher;
+    use crate::workshop::WorkshopColleague;
+
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let (wake, mut wakes) = mpsc::channel(1);
+    let actor = actor(dir.path()).with_direct_wake(wake);
+    let response = actor
+        .handle_message(WorkshopRequestPayload::StoreDirectBrief {
+            sender: WorkshopColleague::AppSonya,
+            target: WorkshopColleague::Researcher(Researcher::Phases),
+            text: "hello".into(),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(response, WorkshopResponse::DirectBriefStored { .. }));
+    let response = actor
+        .handle_message(WorkshopRequestPayload::WakeDirectBriefs { session_id: None })
+        .await
+        .unwrap();
+    assert!(matches!(response, WorkshopResponse::DirectBriefsWoken));
+    assert_eq!(wakes.try_recv(), Ok(()));
+    assert!(wakes.try_recv().is_err());
+}
+
+mod direct_brief_delivery_tests {
+    use std::collections::HashSet;
+    use std::path::Path;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    use aves::utils::database::connect_database;
+    use corv::DiscussSessionId;
+    use tempfile::tempdir;
+    use uuid::Uuid;
+
+    use crate::user::Researcher;
+    use crate::utils::database::open_local_db;
+    use crate::utils::migrations::apply_all_migrations;
+    use crate::utils::session_enqueue::{EnqueueOutcome, SessionEligibility, SessionEnqueue, SessionEnqueueHandle};
+    use crate::workshop::direct_briefs::{BriefReader, deliver_with, key, marker, pending, store};
+    use crate::workshop::{WorkshopColleague, WorkshopError};
+
+    #[derive(Default)]
+    struct Conversation {
+        queued: Mutex<Vec<String>>,
+        readable: AtomicBool,
+        publish_on_enqueue: AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl SessionEnqueue for Conversation {
+        fn eligibility(&self, _: DiscussSessionId) -> SessionEligibility {
+            SessionEligibility {
+                ready: true,
+                admitted: true,
+                busy: false,
+            }
+        }
+        async fn enqueue(&self, _: DiscussSessionId, text: String) -> EnqueueOutcome {
+            self.queued.lock().unwrap().push(text);
+            if self.publish_on_enqueue.load(Ordering::SeqCst) {
+                self.readable.store(true, Ordering::SeqCst);
+            }
+            EnqueueOutcome::Queued
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl BriefReader for Conversation {
+        async fn readable(&self, _: DiscussSessionId, id: Uuid) -> bool {
+            self.readable.load(Ordering::SeqCst)
+                && self
+                    .queued
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|text| text.lines().any(|line| line == marker(id)))
+        }
+    }
+
+    async fn setup(root: &Path) -> (DiscussSessionId, Arc<Conversation>, SessionEnqueueHandle) {
+        apply_all_migrations(root).await.unwrap();
+        let session = DiscussSessionId::new();
+        let db = open_local_db(root).await.unwrap();
+        connect_database(&db).await.unwrap().execute(
+            "INSERT INTO sonya_scope_sessions (scope_kind, provider, session_id, created_at, updated_at) VALUES ('application', 'test', ?1, 0, 0)",
+            (session.to_string(),),
+        ).await.unwrap();
+        let conversation = Arc::new(Conversation::default());
+        let handle = SessionEnqueueHandle::default();
+        handle.bind(conversation.clone());
+        (session, conversation, handle)
+    }
+
+    async fn add(root: &Path, text: &str) -> Uuid {
+        store(
+            root,
+            WorkshopColleague::Researcher(Researcher::Phases),
+            WorkshopColleague::AppSonya,
+            text.into(),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn queued_brief_is_not_delivered_until_a_later_read_sees_it() {
+        let dir = tempdir().unwrap();
+        let (session, conversation, handle) = setup(dir.path()).await;
+        let id = add(dir.path(), "hello").await;
+        let mut inflight = HashSet::new();
+        deliver_with(dir.path(), conversation.as_ref(), &handle, &mut inflight, Some(session))
+            .await
+            .unwrap();
+        assert_eq!(
+            pending(dir.path(), key(WorkshopColleague::AppSonya))
+                .await
+                .unwrap()[0]
+                .0,
+            id
+        );
+        assert_eq!(conversation.queued.lock().unwrap().len(), 1);
+        deliver_with(dir.path(), conversation.as_ref(), &handle, &mut inflight, Some(session))
+            .await
+            .unwrap();
+        assert_eq!(conversation.queued.lock().unwrap().len(), 1);
+        conversation.readable.store(true, Ordering::SeqCst);
+        deliver_with(dir.path(), conversation.as_ref(), &handle, &mut inflight, Some(session))
+            .await
+            .unwrap();
+        assert!(
+            pending(dir.path(), key(WorkshopColleague::AppSonya))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn wake_enqueues_all_closed_room_briefs_in_insertion_order() {
+        let dir = tempdir().unwrap();
+        let (session, conversation, handle) = setup(dir.path()).await;
+        let first = add(dir.path(), "first").await;
+        let second = add(dir.path(), "second").await;
+        let mut inflight = HashSet::new();
+        deliver_with(dir.path(), conversation.as_ref(), &handle, &mut inflight, Some(session))
+            .await
+            .unwrap();
+        let queued = conversation.queued.lock().unwrap();
+        assert_eq!(queued.len(), 2);
+        assert!(queued[0].contains(&marker(first)));
+        assert!(queued[1].contains(&marker(second)));
+        drop(queued);
+        assert_eq!(
+            pending(dir.path(), key(WorkshopColleague::AppSonya))
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        conversation.readable.store(true, Ordering::SeqCst);
+        deliver_with(dir.path(), conversation.as_ref(), &handle, &mut inflight, Some(session))
+            .await
+            .unwrap();
+        assert!(
+            pending(dir.path(), key(WorkshopColleague::AppSonya))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn restart_reenqueues_a_brief_not_yet_readable() {
+        let dir = tempdir().unwrap();
+        let (session, conversation, handle) = setup(dir.path()).await;
+        let id = add(dir.path(), "retry").await;
+        deliver_with(
+            dir.path(),
+            conversation.as_ref(),
+            &handle,
+            &mut HashSet::new(),
+            Some(session),
+        )
+        .await
+        .unwrap();
+        deliver_with(
+            dir.path(),
+            conversation.as_ref(),
+            &handle,
+            &mut HashSet::new(),
+            Some(session),
+        )
+        .await
+        .unwrap();
+        let queued = conversation.queued.lock().unwrap();
+        assert_eq!(queued.len(), 2);
+        assert!(queued.iter().all(|text| text.contains(&marker(id))));
+        drop(queued);
+        assert_eq!(
+            pending(dir.path(), key(WorkshopColleague::AppSonya))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn capacity_refusal_preserves_every_accepted_brief() {
+        let dir = tempdir().unwrap();
+        let _ = setup(dir.path()).await;
+        let mut ids = Vec::new();
+        for _ in 0..100 {
+            ids.push(add(dir.path(), "kept").await);
+        }
+        let refused = store(
+            dir.path(),
+            WorkshopColleague::Researcher(Researcher::Phases),
+            WorkshopColleague::AppSonya,
+            "refused".into(),
+        )
+        .await;
+        assert!(matches!(refused, Err(WorkshopError::DirectBriefCapacity)));
+        let actual: Vec<_> = pending(dir.path(), key(WorkshopColleague::AppSonya))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.0)
+            .collect();
+        assert_eq!(actual, ids);
+    }
+}
+
 // --- project patch (subtask 13) ---
 #[tokio::test]
 async fn proposed_patch_is_listed_and_dismissal_blocks_approval() {
@@ -384,6 +693,14 @@ mod bill_evidence_tests {
             actor.handle_message(request).await,
             Err(WorkshopError::SubmitterMismatch)
         ));
+        let award = super::WorkshopRequestPayload::AwardResearcherRoomBill {
+            room: WorkshopRoom::Stages,
+            reason: "done".into(),
+        };
+        assert!(matches!(
+            actor.handle_message(award).await,
+            Err(WorkshopError::SubmitterMismatch)
+        ));
     }
 }
 
@@ -648,6 +965,102 @@ fn actor(config_dir: &Path) -> Actor {
         ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
         observer_events,
     )
+}
+
+mod researcher_bill_awards {
+    use std::sync::{Arc, Mutex};
+
+    use async_trait::async_trait;
+
+    use super::super::super::bill_evidence::BillAwards;
+    use super::super::super::types::{Attribution, WorkshopError};
+    use super::{WorkshopRequestPayload, WorkshopResponse, actor};
+    use crate::user::{BillNumber, WorkshopRoom};
+
+    #[derive(Default)]
+    struct Awards {
+        calls: Mutex<Vec<(WorkshopRoom, String)>>,
+        bills: Mutex<Vec<BillNumber>>,
+    }
+
+    #[async_trait]
+    impl BillAwards for Awards {
+        async fn unlocked(&self, room: WorkshopRoom) -> Result<bool, WorkshopError> {
+            Ok(room
+                .bill()
+                .is_some_and(|bill| self.bills.lock().unwrap().contains(&bill)))
+        }
+
+        async fn award(&self, room: WorkshopRoom, reason: &str) -> Result<(), WorkshopError> {
+            self.calls.lock().unwrap().push((room, reason.to_owned()));
+            let bill = room.bill().ok_or(WorkshopError::InvalidInput)?;
+            let mut bills = self.bills.lock().unwrap();
+            if !bills.contains(&bill) {
+                bills.push(bill);
+            }
+            Ok(())
+        }
+    }
+
+    fn request(room: WorkshopRoom, agent_room: WorkshopRoom, reason: &str) -> WorkshopRequestPayload {
+        WorkshopRequestPayload::AttributedSubmission {
+            payload: Box::new(WorkshopRequestPayload::AwardResearcherRoomBill {
+                room,
+                reason: reason.to_owned(),
+            }),
+            attribution: Attribution {
+                session_id: Some("session".into()),
+                provider: Some("provider".into()),
+                agent: Some(agent_room.researcher().agent_id().to_owned()),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn attributed_room_award_is_recorded_once_even_when_repeated() {
+        let dir = tempfile::tempdir().unwrap();
+        let awards = Arc::new(Awards::default());
+        let mut actor = actor(dir.path());
+        actor.bill_awards = Some(awards.clone());
+        let room = WorkshopRoom::Tasks;
+        assert!(matches!(
+            actor
+                .handle_message(request(room, room, "Useful work"))
+                .await,
+            Ok(WorkshopResponse::ResearcherRoomBillAwarded)
+        ));
+        assert_eq!(*awards.calls.lock().unwrap(), vec![(room, "Useful work".into())]);
+        assert_eq!(*awards.bills.lock().unwrap(), vec![room.bill().unwrap()]);
+        assert!(matches!(
+            actor
+                .handle_message(request(room, room, "Useful work"))
+                .await,
+            Ok(WorkshopResponse::ResearcherRoomBillAwarded)
+        ));
+        assert_eq!(*awards.bills.lock().unwrap(), vec![room.bill().unwrap()]);
+        assert_eq!(*awards.calls.lock().unwrap(), vec![(room, "Useful work".into()); 2]);
+    }
+
+    #[tokio::test]
+    async fn wrong_researcher_and_blank_reason_are_rejected_before_award() {
+        let dir = tempfile::tempdir().unwrap();
+        let awards = Arc::new(Awards::default());
+        let mut actor = actor(dir.path());
+        actor.bill_awards = Some(awards.clone());
+        assert!(matches!(
+            actor
+                .handle_message(request(WorkshopRoom::Tasks, WorkshopRoom::Terrain, "Useful work"))
+                .await,
+            Err(WorkshopError::SubmitterMismatch)
+        ));
+        assert!(matches!(
+            actor
+                .handle_message(request(WorkshopRoom::Tasks, WorkshopRoom::Tasks, " \n "))
+                .await,
+            Err(WorkshopError::InvalidInput)
+        ));
+        assert!(awards.calls.lock().unwrap().is_empty());
+    }
 }
 
 mod permission_evidence {
@@ -2006,6 +2419,65 @@ mod forwarder_tests {
             verify_submitter(projection(), &reader(STAGES, "phase-researcher"), dir.path(), expected).await,
             Err(WorkshopError::SubmitterMismatch)
         ));
+    }
+
+    #[tokio::test]
+    async fn room_award_requires_its_reserved_researcher() {
+        use crate::workshop::forwarder::expected_submitter;
+        use crate::workshop::messages::WorkshopRequestPayload;
+        let dir = tempfile::tempdir().unwrap();
+        seed(dir.path()).await;
+        let payload = WorkshopRequestPayload::AwardResearcherRoomBill {
+            room: WorkshopRoom::Stages,
+            reason: "A meaningful action".into(),
+        };
+        let expected = expected_submitter(&payload, dir.path())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(expected, ExpectedSubmitter::Researcher(WorkshopRoom::Stages));
+        assert!(
+            verify_submitter(projection(), &reader(STAGES, "phase-researcher"), dir.path(), expected)
+                .await
+                .is_ok()
+        );
+        for (session, agent) in [
+            (TASKS, "context-researcher"),
+            (UNRESERVED, "phase-researcher"),
+            (SONYA, "chief-of-staff"),
+        ] {
+            assert!(matches!(
+                verify_submitter(projection(), &reader(session, agent), dir.path(), expected).await,
+                Err(WorkshopError::SubmitterMismatch)
+            ));
+        }
+        assert!(matches!(
+            verify_submitter(projection(), &Unbound, dir.path(), expected).await,
+            Err(WorkshopError::IdentityServiceUnavailable)
+        ));
+    }
+
+    #[test]
+    fn room_award_input_excludes_app_and_other_bills() {
+        use crate::workshop::messages::WorkshopRequestPayload;
+        assert!(
+            serde_json::from_str::<WorkshopRequestPayload>(
+                r#"{"AwardResearcherRoomBill":{"room":"app","reason":"done"}}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<WorkshopRequestPayload>(
+                r#"{"AwardResearcherRoomBill":{"room":"bill01","reason":"done"}}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<WorkshopRequestPayload>(
+                r#"{"AwardResearcherRoomBill":{"room":"bill02Approval","reason":"done"}}"#
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]

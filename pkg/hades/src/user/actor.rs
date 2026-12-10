@@ -34,10 +34,10 @@ use uuid::Uuid;
 use super::messages::{UserBroadcast, UserRequest, UserRequestPayload, UserResponse};
 use super::types::{
     Bill, BillNumber, BillUnlock, CreateResponse, CreateStickyNote, DayBriefing, DayBriefingMoved, DayBriefingWaiting,
-    PersonalChainPendingReason, PersonalChainRole, PersonalChainState, PersonalValidatorRoster,
-    PersonalValidatorSubmissionState, PersonalValidatorUpdate, PersonalValidatorWeight, ResponseSourceSession,
-    SavedResponse, StickyNote, StickyNoteId, UpdateResponse, UpdateStickyNote, UserError, UserPublicIdentity,
-    UserState, ViewKey,
+    FailedProjectAttempt, HelloWorldCueState, PersonalChainPendingReason, PersonalChainRole, PersonalChainState,
+    PersonalValidatorRoster, PersonalValidatorSubmissionState, PersonalValidatorUpdate, PersonalValidatorWeight,
+    ResponseSourceSession, SavedResponse, StickyNote, StickyNoteId, UpdateResponse, UpdateStickyNote, UserError,
+    UserPublicIdentity, UserState, ViewKey,
 };
 use super::{
     DELETE_RESPONSE_SQL, DELETE_STICKY_NOTE_SQL, INSERT_RESPONSE_SQL, INSERT_STICKY_NOTE_SQL, LIST_RESPONSES_SQL,
@@ -50,6 +50,7 @@ use crate::enclave::{
     ReadSonyaPublicKeyInput, RootRecord, RootStatus, SignRootRecordInput,
 };
 use crate::gate::{DecisionKind, GateSudoService, ListUnlockCandidatesInput};
+use crate::labels::user as labels;
 use crate::ticket::{IsJustDoItStageInput, ProjectId, TicketId, TicketSudoService};
 use crate::utils::database::open_local_db;
 
@@ -231,6 +232,26 @@ impl Actor {
     }
 
     async fn handle_message(&mut self, payload: UserRequestPayload) -> Result<UserResponse, UserError> {
+        let payload = match payload {
+            UserRequestPayload::VerifiedSonya { payload } => match *payload {
+                UserRequestPayload::GrantOrientation { reason } => {
+                    if reason.trim().is_empty() {
+                        return Err(UserError::InvalidInput);
+                    }
+                    UserRequestPayload::VerifiedSonya {
+                        payload: Box::new(UserRequestPayload::GrantOrientation { reason }),
+                    }
+                }
+                UserRequestPayload::SetFirstTouchTaskContext { text } => UserRequestPayload::VerifiedSonya {
+                    payload: Box::new(UserRequestPayload::SetFirstTouchTaskContext { text }),
+                },
+                _ => return Err(UserError::SonyaScopeRequired),
+            },
+            UserRequestPayload::GrantOrientation { .. } | UserRequestPayload::SetFirstTouchTaskContext { .. } => {
+                return Err(UserError::SonyaScopeRequired);
+            }
+            payload => payload,
+        };
         if matches!(payload, UserRequestPayload::ReadPersonalChainState) {
             return Ok(UserResponse::PersonalChainStateRead {
                 state: self.chain_state.borrow().clone(),
@@ -327,31 +348,35 @@ impl Actor {
         drop(rows);
         let before = state.clone();
         normalize_bill_scenes(&mut state);
-        let bill01_before = before
+        let approval_before = before
             .bills
             .iter()
-            .any(|bill| bill.number == BillNumber::Bill01);
+            .any(|bill| bill.number == BillNumber::Bill02Approval);
         if qualifies {
-            grant(&mut state, BillNumber::Bill01, FIRST_APPROVAL_REASON)?;
+            grant_first_approval(&mut state)?;
         }
         if matches!(payload, UserRequestPayload::GetUserState) {
-            let bill01_granted = !bill01_before
+            let approval_granted = !approval_before
                 && state
                     .bills
                     .iter()
-                    .any(|bill| bill.number == BillNumber::Bill01);
+                    .any(|bill| bill.number == BillNumber::Bill02Approval);
             if state != before {
                 transaction
                     .execute(WRITE_SQL, (serde_json::to_string(&state)?,))
                     .await?;
             }
             transaction.commit().await?;
-            if bill01_granted {
+            if approval_granted {
                 let _ = self
                     .broadcasts
                     .send(UserBroadcast::UnlockChanged {
-                        views: vec![ViewKey::Flows],
-                        bills: vec![BillNumber::Bill01],
+                        views: state
+                            .unlocked_views
+                            .difference(&before.unlocked_views)
+                            .copied()
+                            .collect(),
+                        bills: vec![BillNumber::Bill02Approval],
                     })
                     .await;
             } else if state != before {
@@ -365,6 +390,11 @@ impl Actor {
         let briefing_saved = matches!(payload, UserRequestPayload::SaveDayBriefing { .. });
         match payload {
             UserRequestPayload::GetUserState => unreachable!(),
+            UserRequestPayload::ClearPendingProfileImport => state.first_touch.pending_profile_import = None,
+            UserRequestPayload::RecordFirstTouchProjectFailure { path, error } => {
+                state.first_touch.failed_project_attempt = Some(FailedProjectAttempt { path, error });
+            }
+            UserRequestPayload::ClearFirstTouchProjectFailure => state.first_touch.failed_project_attempt = None,
             UserRequestPayload::ReadPersonalChainState => unreachable!(),
             UserRequestPayload::SetPersonalValidators { .. } | UserRequestPayload::ReadPersonalValidators => {
                 unreachable!()
@@ -393,8 +423,45 @@ impl Actor {
                 state.avatar_letter = Some(avatar_letter);
                 state.identity_collected = true;
             }
-            // Sonya may grant any Bill on the user's request, room Bills included, as an override of earned evidence.
-            UserRequestPayload::GrantUnlock { bill, reason } => grant(&mut state, bill, &reason)?,
+            UserRequestPayload::VerifiedSonya { payload } => match *payload {
+                UserRequestPayload::GrantOrientation { reason } => {
+                    grant(&mut state, BillNumber::Bill02Orientation, &reason)?
+                }
+                UserRequestPayload::SetFirstTouchTaskContext { text } => state.first_touch.task_context = text,
+                _ => return Err(UserError::SonyaScopeRequired),
+            },
+            UserRequestPayload::GrantOrientation { .. } | UserRequestPayload::SetFirstTouchTaskContext { .. } => {
+                unreachable!()
+            }
+            UserRequestPayload::ReadFirstTouchTaskContext => {
+                return Ok(UserResponse::FirstTouchTaskContextRead {
+                    text: state.first_touch.task_context,
+                });
+            }
+            UserRequestPayload::ReadHelloWorldCue => {
+                return Ok(UserResponse::HelloWorldCueRead {
+                    cue: state.first_touch.hello_world_cue,
+                });
+            }
+            UserRequestPayload::RecordHelloWorldCue => {
+                if !matches!(
+                    state.first_touch.hello_world_cue,
+                    HelloWorldCueState::None | HelloWorldCueState::SettledFailure
+                ) {
+                    return Err(UserError::CueStateInvalid);
+                }
+                state.first_touch.hello_world_cue = HelloWorldCueState::Pending;
+            }
+            UserRequestPayload::ResolveHelloWorldCue | UserRequestPayload::FailHelloWorldCue => {
+                if state.first_touch.hello_world_cue != HelloWorldCueState::Pending {
+                    return Err(UserError::CueStateInvalid);
+                }
+                state.first_touch.hello_world_cue = if matches!(payload, UserRequestPayload::ResolveHelloWorldCue) {
+                    HelloWorldCueState::Resolved
+                } else {
+                    HelloWorldCueState::SettledFailure
+                };
+            }
             UserRequestPayload::SaveDayBriefing {
                 greeting,
                 waiting,
@@ -492,6 +559,7 @@ impl Actor {
                     return Err(UserError::FirstTouchStale);
                 }
                 state.first_touch.finished = true;
+                grant(&mut state, BillNumber::Bill01, labels::FIRST_TOUCH_COMPLETED)?;
             }
             UserRequestPayload::MarkCelebrationShown { bill } => {
                 let earned = state
@@ -1701,16 +1769,27 @@ fn qualifies(kind: DecisionKind, just_do_it: bool) -> bool {
     matches!(kind, DecisionKind::Approval) || matches!(kind, DecisionKind::Override) && just_do_it
 }
 
-fn grant(state: &mut UserState, number: BillNumber, reason: &str) -> Result<(), UserError> {
-    if number == BillNumber::Bill03Routines {
-        return Err(UserError::InvalidInput);
+fn grant_first_approval(state: &mut UserState) -> Result<(), UserError> {
+    let already_earned = state
+        .bills
+        .iter()
+        .any(|bill| bill.number == BillNumber::Bill02Approval);
+    let previously_unlocked = !state.unlocked_views.is_empty();
+    grant(state, BillNumber::Bill02Approval, FIRST_APPROVAL_REASON)?;
+    if !already_earned
+        && previously_unlocked
+        && let Some(bill) = state
+            .bills
+            .iter_mut()
+            .find(|bill| bill.number == BillNumber::Bill02Approval)
+    {
+        bill.celebration_shown = true;
     }
-    let unlock = number.unlock();
-    let already_granted = match unlock {
-        BillUnlock::View(view) => state.unlocked_views.contains(&view),
-        BillUnlock::Room => state.bills.iter().any(|bill| bill.number == number),
-    };
-    if already_granted {
+    Ok(())
+}
+
+fn grant(state: &mut UserState, number: BillNumber, reason: &str) -> Result<(), UserError> {
+    if state.bills.iter().any(|bill| bill.number == number) {
         return Ok(());
     }
     if reason.trim().is_empty() {
@@ -1721,15 +1800,14 @@ fn grant(state: &mut UserState, number: BillNumber, reason: &str) -> Result<(), 
         .map_err(|_| UserError::Clock)?
         .as_secs();
     let earned_at = i64::try_from(seconds).map_err(|_| UserError::Clock)?;
-    match unlock {
-        BillUnlock::View(view) => {
-            state.unlocked_views.insert(view);
-            if number != BillNumber::Bill01 {
-                state.unlocked_views.insert(ViewKey::Now);
-                state.identity_collected = state.display_name.is_some() && state.avatar_letter.is_some();
-            }
-        }
-        BillUnlock::Room => {}
+    if matches!(number.unlock(), BillUnlock::View) {
+        state.unlocked_views.extend([
+            ViewKey::Now,
+            ViewKey::Flows,
+            ViewKey::River,
+            ViewKey::Context,
+            ViewKey::Terrain,
+        ]);
     }
     let mut bill = Bill {
         number,

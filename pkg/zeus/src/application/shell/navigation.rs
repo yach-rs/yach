@@ -2,7 +2,7 @@ use gpui::{AppContext as _, Context, Entity, Window};
 
 use super::app_row::WorkspaceChoice;
 use super::services::DomainServices;
-use super::view::{FirstTouchScreen, SonyaRequest, YachUserInterface, workshop_rooms};
+use super::view::{FirstTouchScreen, YachUserInterface};
 use super::workspace::Workspace;
 use crate::application::overlays::{coordinator::Overlay, manager::HostEvent};
 use crate::chat::EmbeddedChatInputs;
@@ -19,12 +19,25 @@ use {
     crate::ticket::TicketPageEvent,
 };
 
-async fn deliver_workshop_message(
+pub(super) enum WorkshopDeliveryError {
+    Unsent(String),
+    Unknown(String),
+}
+
+impl WorkshopDeliveryError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Unsent(message) | Self::Unknown(message) => message,
+        }
+    }
+}
+
+pub(super) async fn deliver_workshop_message(
     domains: &DomainServices,
     inputs: &EmbeddedChatInputs,
     id: corv::DiscussSessionId,
     text: Option<String>,
-) -> Result<Option<corv::DiscussSessionId>, String> {
+) -> Result<Option<corv::DiscussSessionId>, WorkshopDeliveryError> {
     let Some(text) = text else {
         return Ok(Some(id));
     };
@@ -36,22 +49,24 @@ async fn deliver_workshop_message(
         },
     )
     .await
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| WorkshopDeliveryError::Unsent(error.to_string()))?;
     if inputs.bridge.is_harness_driven(id).await {
-        return Err(crate::labels::workshop::FLYOVER_HARNESS_OWNED.to_owned());
+        return Err(WorkshopDeliveryError::Unsent(
+            crate::labels::workshop::FLYOVER_HARNESS_OWNED.to_owned(),
+        ));
     }
     let (_, error) = inputs
         .bridge
         .reconnect_saved_session(&domains.requests, id, &loaded.session)
         .await;
     if let Some(error) = error {
-        return Err(error.to_string());
+        return Err(WorkshopDeliveryError::Unsent(error.to_string()));
     }
     inputs
         .bridge
         .send_user_turn(id, text)
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| WorkshopDeliveryError::Unknown(error.to_string()))?;
     Ok(None)
 }
 
@@ -400,7 +415,10 @@ impl YachUserInterface {
             .user_state
             .as_ref()
             .is_some_and(UserState::workshop_visible);
-        let unlocked = workshop_rooms(self.user_state.as_ref());
+        let unlocked = self
+            .user_state
+            .as_ref()
+            .is_some_and(UserState::tabs_unlocked);
         if self.workshop.is_none() {
             let domains = self.runtime_services.domains.clone();
             let chat_inputs = self.workshop_chat_inputs.clone();
@@ -414,7 +432,6 @@ impl YachUserInterface {
             let events = cx.subscribe(&page, |shell, _, event, cx| match event {
                 WorkshopPageEvent::OpenDashboard => shell.select_project_collection(WorkspaceChoice::Machine, cx),
                 WorkshopPageEvent::OpenWorkshop { destination } => shell.open_workshop(*destination, cx),
-                WorkshopPageEvent::SendSonyaMessage { text } => shell.workshop_sonya(Some(text.clone()), cx),
                 WorkshopPageEvent::SendResearcherMessage { room, text } => {
                     shell.workshop_researcher(*room, Some(text.clone()), cx)
                 }
@@ -438,57 +455,6 @@ impl YachUserInterface {
         self.overlays
             .update(cx, |host, cx| host.set_selector_choice(WorkspaceChoice::Workshop, cx));
         self.select_workspace(Workspace::Workshop, cx);
-    }
-
-    fn workshop_sonya(&mut self, text: Option<String>, cx: &mut Context<Self>) {
-        let (Some(domains), Some(inputs)) = (self.runtime_services.domains.clone(), self.project_chat_inputs.clone())
-        else {
-            self.finish_workshop_message(
-                None,
-                text.is_some(),
-                Err(crate::labels::workshop::FLYOVER_SEND_UNAVAILABLE.to_owned()),
-                cx,
-            );
-            return;
-        };
-        let sending = text.is_some();
-        let provider = self
-            .user_state
-            .as_ref()
-            .and_then(|state| state.first_touch.selected_provider.clone());
-        let requests = domains.requests.clone();
-        let send_domains = domains.clone();
-        let roots = domains.roots.clone();
-        let task = domains.runtime.spawn(async move {
-            let project = hades::project::ensure_sonya_project(&roots)
-                .await
-                .map_err(|error| error.to_string())?;
-            let provider = hades::project::project_sonya_provider(roots.data_dir(), &project.id)
-                .await
-                .map_err(|error| error.to_string())?
-                .or(provider)
-                .ok_or_else(|| crate::labels::workshop::FLYOVER_SEND_UNAVAILABLE.to_owned())?;
-            let id = hades::project::dispatch_ensure_sonya_scope_session(
-                &requests,
-                hades::project::EnsureSonyaScopeSessionInput {
-                    scope: hades::project::SonyaScope::Application,
-                    mode: hades::project::EnsureMode::Launch,
-                    provider,
-                    tooling: corv::SessionLaunchConfig::default(),
-                },
-            )
-            .await
-            .map_err(|error| error.to_string())?
-            .session_id;
-            deliver_workshop_message(&send_domains, &inputs, id, text).await
-        });
-        cx.spawn(async move |weak, cx| {
-            let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
-            let _ = weak.update(cx, |shell, cx| {
-                shell.finish_workshop_message(None, sending, result, cx);
-            });
-        })
-        .detach();
     }
 
     fn workshop_researcher(&mut self, room: WorkshopRoom, text: Option<String>, cx: &mut Context<Self>) {
@@ -520,7 +486,9 @@ impl YachUserInterface {
                 .session_id
                 .parse()
                 .map_err(|_| crate::labels::workshop::DISPATCH.to_owned())?;
-            deliver_workshop_message(&send_domains, &inputs, id, text).await
+            deliver_workshop_message(&send_domains, &inputs, id, text)
+                .await
+                .map_err(WorkshopDeliveryError::into_message)
         });
         cx.spawn(async move |weak, cx| {
             let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
@@ -586,25 +554,6 @@ impl YachUserInterface {
             self.myself_events = Some(events);
         }
         self.myself.clone()
-    }
-
-    /// Opens a Project workspace with its durable identity as command context.
-    pub(crate) fn request_sonya(&mut self, request: SonyaRequest, window: &mut Window, cx: &mut Context<Self>) {
-        let SonyaRequest::ShowEverything(project_id) = request;
-        if !self
-            .project_view
-            .as_ref()
-            .is_some_and(|view| view.read(cx).project_id() == &project_id)
-        {
-            self.open_project(project_id.clone(), window, cx);
-        }
-        if let Some(view) = &self.project_view
-            && view.read(cx).project_id() == &project_id
-        {
-            view.update(cx, |view, cx| {
-                view.ask_sonya(crate::labels::project_view::SHOW_EVERYTHING_REQUEST.to_owned(), cx)
-            });
-        }
     }
 
     pub(crate) fn edit_workspace_setup(&mut self, project_id: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
@@ -694,12 +643,6 @@ impl YachUserInterface {
                     ProjectViewEvent::CancelTicket(id) => shell
                         .pending_dashboard_events
                         .push(DashboardEvent::CancelTicket(id.clone())),
-                    ProjectViewEvent::ShowEverything(project_id) => {
-                        shell.pending_host_events.push(HostEvent::ExecuteCommand(
-                            crate::project::commands::SHOW_EVERYTHING_ID,
-                            CommandContext::Project(project_id.clone()),
-                        ))
-                    }
                     ProjectViewEvent::OpenProjectRecords(id) => shell
                         .pending_host_events
                         .push(HostEvent::OpenProjectRecords(id.clone())),

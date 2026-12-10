@@ -7,6 +7,7 @@ use gpui_kit::component::{
     button::ButtonVariant,
     input::{InputEvent, InputState},
 };
+use hades::utils::ticket_link::YachLink;
 use hermes::SessionSnapshot;
 use tokio::sync::oneshot;
 
@@ -215,6 +216,59 @@ impl ChatPage {
                 TranscriptUiAction::RetryMessage(identity) => page.retry_message(id, &identity, cx),
                 TranscriptUiAction::SaveResponse(identity, text) => page.open_response_save(identity, text, cx),
                 TranscriptUiAction::OpenFile(path) => page.open_linked_file(id, path, cx),
+                TranscriptUiAction::LoadTicketLink(ticket) => {
+                    if page.requested_ticket_links.insert(ticket.clone())
+                        && let Some(domains) = &page.workshop_domains
+                    {
+                        let store = domains.store.clone();
+                        let task = page
+                            .runtime
+                            .spawn(async move { store.ticket_detail(&ticket).await });
+                        cx.spawn(async move |weak, cx| {
+                            let _ = task.await;
+                            let _ = weak.update(cx, |_, cx| cx.notify());
+                        })
+                        .detach();
+                    }
+                }
+                TranscriptUiAction::OpenYachLink(link) => match link {
+                    YachLink::WorkshopRoom(room) => {
+                        if page
+                            .workshop_domains
+                            .as_ref()
+                            .and_then(|domains| domains.store.user_state())
+                            .is_some_and(|state| {
+                                state.is_ok_and(|state| state.workshop_visible() && state.tabs_unlocked())
+                            })
+                        {
+                            cx.emit(crate::chat::page::ChatPageEvent::OpenWorkshop(
+                                crate::workshop::WorkshopDestination::Researcher(room),
+                            ));
+                        }
+                    }
+                    link @ (YachLink::Ticket(_) | YachLink::TicketConversation(_)) => {
+                        let ticket = match &link {
+                            YachLink::Ticket(ticket) | YachLink::TicketConversation(ticket) => ticket,
+                            _ => unreachable!(),
+                        };
+                        let Some(held) = page
+                            .workshop_domains
+                            .as_ref()
+                            .and_then(|domains| domains.store.ticket(ticket))
+                        else {
+                            return;
+                        };
+                        if matches!(link, YachLink::TicketConversation(_)) {
+                            if crate::chat::fullscreen::ticket_chat_ready(&held.view.ticket)
+                                && let Some(session) = held.view.ticket.current_interactive_session()
+                            {
+                                cx.emit(crate::chat::page::ChatPageEvent::OpenSession(session));
+                            }
+                        } else {
+                            cx.emit(crate::chat::page::ChatPageEvent::OpenTicket(Box::new(held.view.ticket)));
+                        }
+                    }
+                },
                 TranscriptUiAction::CopyMarkdown(identity) => {
                     let markdown = page
                         .transcripts

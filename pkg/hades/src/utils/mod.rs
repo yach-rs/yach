@@ -11,3 +11,4 @@ pub mod events;
 pub mod pair;
 pub mod response_template;
 pub mod session_enqueue;
+pub mod ticket_link;

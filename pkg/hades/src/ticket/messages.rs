@@ -22,8 +22,8 @@ use super::record_levels::TicketRecordView;
 use super::session::{SessionDriver, SessionStageResolution};
 use super::types::{
     ArchivedTicketRead, ArchivedTicketSummary, BuildGrant, BuildResult, BuildRun, InteractiveConfig, MyWork,
-    NewChatLaunch, PublicationContext, SequenceDefinition, StageIdentity, StageLaunch, Ticket, TicketError, TicketId,
-    TicketState,
+    NewChatLaunch, ProjectId, PublicationContext, SequenceDefinition, StageIdentity, StageLaunch, Ticket, TicketError,
+    TicketHistoryImportResult, TicketHistoryRecord, TicketId, TicketState,
 };
 
 /// One upcoming definition and the stage identity it retains, if any.
@@ -45,6 +45,20 @@ pub struct TicketRequest {
 #[aves::bus_requests(marker = TicketDomain, context = BusRpcContext, root_error = TicketError, domain_error = TicketError)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum TicketRequestPayload {
+    /// Export a bounded page of closed, execution-free ticket history.
+    #[operation(name = "exportTicketHistory", kind = "query", response = TicketHistoryExportedOutput, response_variant = "TicketHistoryExported")]
+    ExportTicketHistory {
+        project_id: ProjectId,
+        after: Option<TicketId>,
+        limit: u32,
+    },
+    /// Import closed, execution-free ticket history without overwriting local tickets.
+    #[privileged(reason = "Only the user's paired-profile import may write imported ticket history")]
+    #[serde(skip)]
+    ImportTicketHistory { records: Vec<TicketHistoryRecord> },
+    /// Read the portable snapshot of an imported ticket.
+    #[operation(name = "getTicketHistory", kind = "query", response = TicketHistoryFoundOutput, response_variant = "TicketHistoryFound")]
+    GetTicketHistory { ticket_id: TicketId },
     /// List this project's private artifact-indexed archives for the user.
     #[privileged(reason = "private ticket archives are available only to the user")]
     #[serde(skip)]
@@ -387,8 +401,8 @@ mod responses {
     use super::{
         ArchivedTicketRead, ArchivedTicketSummary, BTreeMap, BuildGrant, BuildResult, BuildRun, BuildStep,
         DiscussSessionId, JoinOutcome, MyWork, PathBuf, PublicationContext, SessionDriver, SessionStageResolution,
-        StageLaunch, Ticket, TicketDetail, TicketId, TicketLandingCapture, TicketReadView, TicketRecordView,
-        TicketState, Uuid, Value,
+        StageLaunch, Ticket, TicketDetail, TicketHistoryImportResult, TicketHistoryRecord, TicketId,
+        TicketLandingCapture, TicketReadView, TicketRecordView, TicketState, Uuid, Value,
     };
     use serde::{Deserialize, Serialize};
 
@@ -396,6 +410,16 @@ mod responses {
     #[aves::bus_responses]
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub enum TicketResponse {
+        TicketHistoryExported {
+            records: Vec<TicketHistoryRecord>,
+            next: Option<TicketId>,
+        },
+        TicketHistoryImported {
+            results: Vec<TicketHistoryImportResult>,
+        },
+        TicketHistoryFound {
+            history: Option<TicketHistoryRecord>,
+        },
         ArchivedTicketsListed {
             tickets: Vec<ArchivedTicketSummary>,
         },
@@ -568,9 +592,10 @@ pub use responses::{
     SessionTicketStateReadOutput, StageApprovedOutput, StageBaseRefreshedOutput, StageLaunchedOutput,
     StagePlacementSetOutput, StageRenamedOutput, TakeoffOverrideSetOutput, TicketArchiveRequestedOutput,
     TicketCancellationRequestedOutput, TicketCreatedOutput, TicketDetailFoundOutput, TicketFoundOutput,
-    TicketRecordFoundOutput, TicketRenamedOutput, TicketResponse, TicketSessionsListedOutput, TicketTagAddedOutput,
-    TicketTagRemovedOutput, TicketValueUpsertedOutput, TicketValuesCapturedOutput, TicketViewsListedOutput,
-    TicketsListedOutput, UpcomingStagesSetOutput, WorkbookMessageReadOutput,
+    TicketHistoryExportedOutput, TicketHistoryFoundOutput, TicketHistoryImportedOutput, TicketRecordFoundOutput,
+    TicketRenamedOutput, TicketResponse, TicketSessionsListedOutput, TicketTagAddedOutput, TicketTagRemovedOutput,
+    TicketValueUpsertedOutput, TicketValuesCapturedOutput, TicketViewsListedOutput, TicketsListedOutput,
+    UpcomingStagesSetOutput, WorkbookMessageReadOutput,
 };
 
 /// Changes to ticket records.

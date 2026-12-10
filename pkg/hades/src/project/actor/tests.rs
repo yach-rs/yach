@@ -36,6 +36,44 @@ use crate::utils::session_attribution::UnresolvedSessionClass;
 use crate::utils::session_enqueue::{EnqueueOutcome, EnqueueRefusal, SessionEligibility, SessionEnqueue};
 use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
 
+#[test]
+fn hello_world_readiness_requires_live_session_and_no_launch_failure() {
+    use crate::ticket::{
+        EntryStatus, HELLO_WORLD_CREATION_KEY, InteractiveSessionState, LaunchFailure, hello_world_ready,
+    };
+
+    let mut ticket: Ticket = serde_json::from_value(json!({
+        "id": "hello", "projectId": "project", "title": "Hello World",
+        "creationKey": HELLO_WORLD_CREATION_KEY, "justDoIt": true,
+        "state": "active", "currentStage": 1,
+        "entries": [{
+            "stageNumber": 1,
+            "definition": {"stage": {"stage": {
+                "child": {"interactive": {"config": {"provider": "test"}}},
+                "gate": "userOpen"
+            }}},
+            "status": "running", "childFlowId": null, "executionId": null,
+            "sessionId": null, "sessionState": "ready"
+        }]
+    }))
+    .unwrap();
+    assert!(hello_world_ready(&ticket));
+    ticket.entries[0].session_state = Some(InteractiveSessionState::UnknownInterrupted);
+    assert!(!hello_world_ready(&ticket));
+    ticket.entries[0].session_state = Some(InteractiveSessionState::Ready);
+    ticket.entries[0].status = EntryStatus::LaunchFailed;
+    assert!(!hello_world_ready(&ticket));
+    ticket.entries[0].status = EntryStatus::Running;
+    ticket.entries[0].launch_failure = Some(LaunchFailure::StartRejected);
+    assert!(!hello_world_ready(&ticket));
+    ticket.entries[0].launch_failure = None;
+    ticket.creation_key = None;
+    assert!(!hello_world_ready(&ticket));
+    ticket.creation_key = Some(HELLO_WORLD_CREATION_KEY.to_owned());
+    ticket.just_do_it = false;
+    assert!(!hello_world_ready(&ticket));
+}
+
 async fn received_change_fixture() -> (TempDir, aves::coordination::ChangeRecord, BusRpcContext, MockBus) {
     use aves::coordination::{
         BlobHash, ChangeRecord, ChangeRegistered, DomainId, EnvelopeRef, Height, MachineId, RecordHash, UserId,
@@ -1092,6 +1130,7 @@ fn remote_project_allowlist_preserves_previous_operations() {
                 !matches!(
                     *name,
                     "createProject"
+                        | "prepareHelloWorld"
                         | "bindProjectRoot"
                         | "unbindProject"
                         | "listExecutionRecords"
@@ -1276,6 +1315,7 @@ async fn project_sonya_sender_requires_live_admitted_session_before_any_ticket_r
             context: BusRpcContext::unavailable(),
             config_dir: Default::default(),
             enqueue: SessionEnqueueHandle::default(),
+            workshop: None,
         };
         let reads = Reads(AtomicUsize::new(0));
         let queue = Queue {
@@ -1366,6 +1406,14 @@ struct MessageReads {
     sender_stage: u32,
     sender_session: Option<corv::DiscussSessionId>,
     tickets: Vec<String>,
+    researcher: Option<crate::user::Researcher>,
+    briefs: std::sync::Mutex<
+        Vec<(
+            crate::workshop::WorkshopColleague,
+            crate::workshop::WorkshopColleague,
+            String,
+        )>,
+    >,
 }
 
 #[async_trait::async_trait]
@@ -1391,6 +1439,8 @@ impl crate::project::session_messaging::MessagingReads for MessageReads {
         Ok(session.map(|session| {
             (
                 Ticket {
+                    creation_key: None,
+                    just_do_it: false,
                     id: id.clone(),
                     project_id: ProjectId("project".into()),
                     title: "Sender title".into(),
@@ -1419,6 +1469,25 @@ impl crate::project::session_messaging::MessagingReads for MessageReads {
         _: &crate::ticket::ProjectId,
     ) -> Result<Option<corv::DiscussSessionId>, crate::project::ProjectError> {
         Ok(self.sonya)
+    }
+    async fn researcher(
+        &self,
+        _: corv::DiscussSessionId,
+    ) -> Result<Option<crate::user::Researcher>, crate::project::ProjectError> {
+        Ok(self.researcher)
+    }
+    async fn store_brief(
+        &self,
+        sender: crate::workshop::WorkshopColleague,
+        target: crate::workshop::WorkshopColleague,
+        text: String,
+    ) -> crate::project::SessionMessageReply {
+        self.briefs.lock().unwrap().push((sender, target, text));
+        crate::project::SessionMessageReply::Direct {
+            outcome: crate::project::SessionMessageOutcome::Stored {
+                brief_id: "brief-1".into(),
+            },
+        }
     }
 }
 
@@ -1490,6 +1559,7 @@ impl MessageFixture {
             context: BusRpcContext::unavailable(),
             config_dir: Default::default(),
             enqueue: SessionEnqueueHandle::default(),
+            workshop: None,
         };
         let eligible = SessionEligibility {
             ready: true,
@@ -1510,6 +1580,8 @@ impl MessageFixture {
                 sender_stage: 1,
                 sender_session: Some(sender),
                 tickets: vec!["sender".into(), "target".into()],
+                researcher: None,
+                briefs: Mutex::new(vec![]),
             },
             queue: MessageQueue {
                 sender,
@@ -1551,6 +1623,93 @@ impl MessageFixture {
             )
             .await
     }
+}
+
+#[tokio::test]
+async fn workshop_routing_is_isolated_and_attributes_the_verified_sender() {
+    use crate::project::{
+        SessionMessageDestination as D, SessionMessageOutcome as O, SessionMessageRefusal as R,
+        SessionMessageReply as Reply, SonyaScope,
+    };
+    use crate::user::Researcher;
+    use crate::workshop::WorkshopColleague as C;
+    let mut fixture = MessageFixture::new();
+    let target = C::Researcher(Researcher::Phases);
+    assert_eq!(
+        fixture.send(true, D::WorkshopColleague(target)).await,
+        Reply::Direct {
+            outcome: O::Refused {
+                reason: R::ProjectToWorkshop
+            }
+        }
+    );
+    fixture.reads.scope = Some(SonyaScope::Application);
+    assert_eq!(
+        fixture.send(false, D::ProjectTicketSessions).await,
+        Reply::Direct {
+            outcome: O::Refused {
+                reason: R::WorkshopToProject
+            }
+        }
+    );
+    assert_eq!(
+        fixture.send(false, D::WorkshopColleague(target)).await,
+        Reply::Direct {
+            outcome: O::Stored {
+                brief_id: "brief-1".into()
+            }
+        }
+    );
+    assert_eq!(
+        *fixture.reads.briefs.lock().unwrap(),
+        vec![(
+            C::AppSonya,
+            target,
+            "[Message from agent · Workshop]\n  original\ntext  ".into()
+        )]
+    );
+    assert!(fixture.queue.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn researcher_sender_uses_durable_association_and_preserves_attribution() {
+    use crate::project::{SessionMessageDestination as D, SessionMessageOutcome as O, SessionMessageReply as Reply};
+    use crate::ticket::SessionStageResolution;
+    use crate::user::Researcher;
+    use crate::utils::session_attribution::UnresolvedSessionClass;
+    use crate::workshop::WorkshopColleague as C;
+    let mut fixture = MessageFixture::new();
+    fixture.reads.researcher = Some(Researcher::Context);
+    let projection = aves::auth::AuthProjection::new(fixture.identity.issuer.clone(), "message-sender".into(), vec![]);
+    let result = fixture
+        .messaging
+        .handle_with(
+            projection,
+            "hello".into(),
+            D::WorkshopColleague(C::AppSonya),
+            &fixture.reads,
+            &MessageStages(SessionStageResolution::Absent {
+                class: UnresolvedSessionClass::WorkshopResearcher,
+            }),
+            &fixture.queue,
+        )
+        .await;
+    assert_eq!(
+        result,
+        Reply::Direct {
+            outcome: O::Stored {
+                brief_id: "brief-1".into()
+            }
+        }
+    );
+    assert_eq!(
+        *fixture.reads.briefs.lock().unwrap(),
+        vec![(
+            C::Researcher(Researcher::Context),
+            C::AppSonya,
+            "[Message from agent · Workshop]\nhello".into()
+        )]
+    );
 }
 
 #[tokio::test]
@@ -1721,7 +1880,7 @@ async fn session_message_sender_association_scope_and_broadcast_fail_closed() {
         fixture.send(false, D::ProjectTicketSessions).await,
         Reply::Direct {
             outcome: O::Refused {
-                reason: R::SenderUnresolved
+                reason: R::WorkshopToProject
             }
         }
     );
@@ -3759,6 +3918,123 @@ fn pairing_actor(temp: &TempDir) -> Actor {
 }
 
 #[tokio::test]
+async fn pending_peer_list_does_not_block_reads_and_rejects_another_import() {
+    use crate::project::messages::ProjectResponse;
+    use crate::project::profile_history_transfer::ProjectImportOutcome;
+    use crate::project::types::KnownTransferProject;
+
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let mut actor = pairing_actor(&temp);
+    let (started_tx, started_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    *actor.profile_list_gate.lock().unwrap() = Some((started_tx, release_rx));
+    let peer: MachineIssuerId = iroh::SecretKey::generate().public().into();
+    let mut captures = JoinSet::new();
+    let mut reads = JoinSet::new();
+    let mut attaches = JoinSet::new();
+    let (first_tx, first_rx) = oneshot::channel();
+    timeout(
+        Duration::from_secs(5),
+        actor.handle_message(
+            ProjectRequest {
+                payload: ProjectRequestPayload::ImportPairedProfile {
+                    peer: peer.clone(),
+                    mappings: vec![],
+                },
+                reply_to: first_tx,
+            },
+            &mut captures,
+            &mut reads,
+            &mut attaches,
+        ),
+    )
+    .await
+    .unwrap();
+    timeout(Duration::from_secs(5), started_rx)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let (read_tx, read_rx) = oneshot::channel();
+    timeout(
+        Duration::from_secs(5),
+        actor.handle_message(
+            ProjectRequest {
+                payload: ProjectRequestPayload::ListProjects,
+                reply_to: read_tx,
+            },
+            &mut captures,
+            &mut reads,
+            &mut attaches,
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        timeout(Duration::from_secs(5), read_rx)
+            .await
+            .unwrap()
+            .unwrap(),
+        Ok(ProjectResponse::ProjectsListed { .. })
+    ));
+
+    let (second_tx, second_rx) = oneshot::channel();
+    actor
+        .handle_message(
+            ProjectRequest {
+                payload: ProjectRequestPayload::ImportPairedProfile { peer, mappings: vec![] },
+                reply_to: second_tx,
+            },
+            &mut captures,
+            &mut reads,
+            &mut attaches,
+        )
+        .await;
+    assert!(matches!(second_rx.await.unwrap(), Err(ProjectError::ProfileImportBusy)));
+
+    release_tx
+        .send(vec![KnownTransferProject {
+            id: "remote-project".into(),
+            name: "Remote".into(),
+            ticket_count: 0,
+        }])
+        .unwrap();
+    let response = timeout(Duration::from_secs(5), first_rx)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let ProjectResponse::ProfileImported { summary } = response else {
+        panic!("unexpected import response")
+    };
+    assert_eq!(summary.projects.len(), 1);
+    assert_eq!(summary.projects[0].project_id, "remote-project");
+    assert_eq!(summary.projects[0].outcome, ProjectImportOutcome::Declined);
+    assert!(summary.projects_error.is_none());
+}
+
+#[tokio::test]
+async fn paired_profile_import_refuses_a_concurrent_run() {
+    let temp = TempDir::new().unwrap();
+    let mut actor = pairing_actor(&temp);
+    let lock = actor.profile_import_lock.clone();
+    let _in_flight = lock.lock().await;
+    let (reply_to, reply) = oneshot::channel();
+    let request = ProjectRequest {
+        payload: ProjectRequestPayload::ImportPairedProfile {
+            peer: iroh::SecretKey::generate().public().into(),
+            mappings: Vec::new(),
+        },
+        reply_to,
+    };
+    actor
+        .handle_message(request, &mut JoinSet::new(), &mut JoinSet::new(), &mut JoinSet::new())
+        .await;
+    assert!(matches!(reply.await.unwrap(), Err(ProjectError::ProfileImportBusy)));
+}
+
+#[tokio::test]
 async fn staging_purge_operation_refuses_unindexed_ticket() {
     let temp = TempDir::new().unwrap();
     apply_all_migrations(temp.path()).await.unwrap();
@@ -4468,6 +4744,8 @@ async fn publication_records_read_returns_unattested_then_attested() {
         }
     });
     let ticket = Ticket {
+        creation_key: None,
+        just_do_it: false,
         id: ticket_id,
         project_id: project_id.clone(),
         title: "Ticket".into(),
@@ -5528,4 +5806,15 @@ async fn respond_record_machine_status(bus: &mut MockBus) {
             },
         }))
         .unwrap();
+}
+#[test]
+fn first_touch_import_hook_is_scoped_to_app_sonya() {
+    use super::super::handle::import_failure_update;
+    assert_eq!(
+        import_failure_update(true, false, Some("failed".into())),
+        Some(Some("failed".into()))
+    );
+    assert_eq!(import_failure_update(false, false, Some("failed".into())), None);
+    assert_eq!(import_failure_update(true, true, Some("failed".into())), None);
+    assert_eq!(import_failure_update(true, false, None), Some(None));
 }

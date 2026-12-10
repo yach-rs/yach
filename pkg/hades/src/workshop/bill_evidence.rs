@@ -66,7 +66,9 @@ impl BillAwards for Actor {
             .await
             .map_err(|_| WorkshopError::EvidenceUnavailable)?
             .state;
-        Ok(state.room_unlocked(room))
+        Ok(room
+            .bill()
+            .is_some_and(|number| state.bills.iter().any(|bill| bill.number == number)))
     }
 
     async fn award(&self, room: WorkshopRoom, reason: &str) -> Result<(), WorkshopError> {

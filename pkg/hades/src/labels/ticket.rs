@@ -21,3 +21,5 @@ pub(crate) const OBJECT_MISSING: &str = "The merge-back commit is missing";
 pub(crate) const DESTINATION_MOVED: &str = "The merge-back destination has moved";
 pub(crate) const DESTINATION_MISSING: &str = "No merge-back destination branch is available";
 pub(crate) const OVERRIDE_MISSING: &str = "The selected merge-back destination branch does not exist";
+/// Imported ticket history is read-only.
+pub(crate) const HISTORY_ONLY: &str = "Imported ticket history cannot be resumed or changed.";

@@ -29,6 +29,7 @@ use crate::publishing::PublishingError;
 use crate::ticket::{ProjectId, TicketError, TicketId};
 use crate::user::UserError;
 use crate::utils::error::YachError;
+use crate::workshop::WorkshopColleague;
 
 /// Verified agent identity recorded when a task is completed.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
@@ -92,6 +93,7 @@ pub enum SessionMessageDestination {
     ProjectSonya,
     Ticket { ticket_id: TicketId },
     ProjectTicketSessions,
+    WorkshopColleague(WorkshopColleague),
 }
 
 /// Why a direct session message could not be queued.
@@ -106,6 +108,10 @@ pub enum SessionMessageRefusal {
     TargetUnavailable,
     EnqueueUnavailable,
     ResolverFailed,
+    WorkshopToProject,
+    ProjectToWorkshop,
+    WorkshopCapacityExceeded,
+    WorkshopTextTooLong,
 }
 
 /// Result of a direct session message request.
@@ -113,6 +119,7 @@ pub enum SessionMessageRefusal {
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum SessionMessageOutcome {
     Queued,
+    Stored { brief_id: String },
     Refused { reason: SessionMessageRefusal },
 }
 
@@ -138,6 +145,7 @@ pub enum SessionMessageReply {
 pub(crate) enum SessionMessageSource {
     Ticket { ticket_title: String },
     ProjectSonya,
+    WorkshopColleague,
 }
 
 /// Local binding lifecycle, with membership read from committed Coordination state.
@@ -512,6 +520,9 @@ pub enum ProjectRecordDependency {
 /// Typed Project persistence and handed-over-root failures.
 #[derive(Debug, Error, specta::Type)]
 pub enum ProjectError {
+    /// Only one post-pair import may run at a time.
+    #[error("{}", crate::labels::pairing::PROFILE_IMPORT_BUSY)]
+    ProfileImportBusy,
     /// Promotion requires two distinct vaults.
     #[error("{}", crate::labels::project::PROMOTION_SAME_VAULT)]
     PromotionSameVault,
@@ -772,6 +783,9 @@ pub enum ProjectError {
     /// The Discuss service needed to move Sonya's session is unavailable.
     #[error("Sonya's session service is unavailable")]
     SonyaServiceUnavailable,
+    /// The keyed onboarding ticket does not belong to the expected active Just do it.
+    #[error("{}", crate::labels::project::HELLO_WORLD_TICKET_INVALID)]
+    HelloWorldTicketInvalid,
     /// A ticket session cannot be used after its ticket stops being active.
     #[error("This ticket is no longer active.")]
     TicketNotActive,
@@ -990,10 +1004,12 @@ impl ProjectError {
             | Self::DelegationResult(_) => "task_data_invalid",
             Self::HandoffRemote(_) | Self::HandoffMachine(_) | Self::RemoteBuildTransport(_) => "remote_unavailable",
             Self::RotationPayloadConflict => "rotation_payload_conflict",
+            Self::ProfileImportBusy => "profile_import_busy",
             Self::Database(_) | Self::Query(_) => "database",
             Self::DispatchContext(_) | Self::Auth(_) | Self::ChannelSend | Self::ChannelReceive => "infrastructure",
             Self::TicketNotActive => "ticket_not_active",
             Self::SonyaServiceUnavailable => "sonya_service_unavailable",
+            Self::HelloWorldTicketInvalid => "hello_world_ticket_invalid",
             Self::SonyaSession(_) => "sonya_session_failed",
             Self::PeerIdentityMismatch => "peer_identity_mismatch",
             Self::StartOutcomeUnknown => "delegation_start_outcome_unknown",
@@ -1062,6 +1078,14 @@ impl From<GeneratedCallError<ProjectError>> for ProjectError {
 /// Canonicalized path explicitly handed to Yach by the caller.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct HandedOverProjectRoot(PathBuf);
+
+/// Portable project identity and its ticket count, without machine-local paths.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct KnownTransferProject {
+    pub id: String,
+    pub name: String,
+    pub ticket_count: u64,
+}
 
 impl HandedOverProjectRoot {
     pub(super) fn path(&self) -> &Path {

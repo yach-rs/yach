@@ -18,6 +18,7 @@ use crate::chat::EmbeddedAction;
 use crate::components::file_viewer::ViewerHost;
 use crate::utils::bus_watch::watch_bridge_with;
 use hades::project::SonyaScope;
+use hades::ticket::ProjectId;
 use hades::ticket::{ListArchivedTicketSessionsInput, dispatch_list_archived_ticket_sessions};
 
 use super::agent_menu::load_team_leaders;
@@ -79,6 +80,26 @@ fn provider_action_is_current(current_generation: u64, action_generation: u64) -
 
 fn next_provider_action_generation(generation: u64) -> u64 {
     generation.wrapping_add(1)
+}
+
+fn project_links(
+    associations: Vec<hades::project::SonyaScopeSession>,
+    projects: &[hades::project::Project],
+    sonya: Option<&hades::project::Project>,
+) -> HashMap<DiscussSessionId, (ProjectId, String)> {
+    associations
+        .into_iter()
+        .filter_map(|association| {
+            let id = match association.scope {
+                SonyaScope::Project { project_id } => project_id,
+                SonyaScope::Application => ProjectId(sonya?.id.clone()),
+            };
+            projects
+                .iter()
+                .find(|project| project.id == id.0)
+                .map(|project| (association.session_id, (id, project.name.clone())))
+        })
+        .collect()
 }
 
 fn is_model(option: &DiscussConfigOption) -> bool {
@@ -180,6 +201,7 @@ impl ChatPage {
             histories: HashMap::new(),
             earlier_history: HashMap::new(),
             transcripts: HashMap::new(),
+            requested_ticket_links: HashSet::new(),
             transcript_controls: HashMap::new(),
             transcript_panes: HashMap::new(),
             reconnect_errors: HashMap::new(),
@@ -465,6 +487,10 @@ impl ChatPage {
         let bus = self.bus.clone();
         let runtime = self.runtime.clone();
         let data_dir = self.data_dir.clone();
+        let roots = self
+            .workshop_domains
+            .as_ref()
+            .map(|domains| domains.roots.clone());
         let projects = store.projects();
         let task = runtime.spawn(async move {
             let sessions = shared::sessions().ask(&store).await;
@@ -473,6 +499,10 @@ impl ChatPage {
                 .ok();
             let leaders = load_team_leaders(&store).await;
             let associations = shared::scopes().ask(&store).await;
+            let sonya = match roots {
+                Some(roots) => hades::project::ensure_sonya_project(&roots).await.ok(),
+                None => None,
+            };
             let image_dirs = load_provider_image_dirs(&bus).await;
             // A failed read keeps the previous set rather than showing archived chats again.
             let archived = store
@@ -489,10 +519,11 @@ impl ChatPage {
                 projects.and_then(Result::ok),
                 archived,
                 (builtin, leaders),
+                sonya,
             )
         });
         cx.spawn(async move |weak, app| {
-            if let Ok((result, image_dirs, associations, projects, archived, (builtin, leaders))) = task.await {
+            if let Ok((result, image_dirs, associations, projects, archived, (builtin, leaders), sonya)) = task.await {
                 let _ = weak.update(app, |this, cx| {
                     if this.sessions_generation != generation {
                         return;
@@ -510,16 +541,7 @@ impl ChatPage {
                         this.image_dirs = image_dirs;
                     }
                     if let (Some(associations), Some(projects)) = (associations, projects) {
-                        this.project_links = associations
-                            .into_iter()
-                            .filter_map(|association| match association.scope {
-                                SonyaScope::Project { project_id } => projects
-                                    .iter()
-                                    .find(|project| project.id == project_id.0)
-                                    .map(|project| (association.session_id, (project_id, project.name.clone()))),
-                                SonyaScope::Application => None,
-                            })
-                            .collect();
+                        this.project_links = project_links(associations, &projects, sonya.as_ref());
                         this.refresh_composer_contexts(cx);
                     }
                     this.sessions = match result {
@@ -1906,10 +1928,56 @@ impl ChatPage {
 #[cfg(test)]
 mod tests {
     use super::{
-        ProviderStartSelection, next_provider_action_generation, options_response_is_current,
+        ProviderStartSelection, next_provider_action_generation, options_response_is_current, project_links,
         provider_action_is_current, provider_start_selection,
     };
     use corv::DiscussSessionId;
+    use hades::project::{Project, ProjectMachineKind, SonyaScope, SonyaScopeSession, read_confined_file};
+    use hades::ticket::ProjectId;
+
+    #[tokio::test]
+    async fn application_links_use_only_sonyas_confined_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("sonya");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("note.md"), "note").unwrap();
+        std::fs::write(dir.path().join("outside.md"), "outside").unwrap();
+        let project = Project {
+            id: "sonya".into(),
+            name: "Sonya".into(),
+            local_binding: Some(serde_json::from_value(serde_json::json!({ "root": root })).unwrap()),
+            created_at: 0,
+            machine_kind: ProjectMachineKind::YachAgent,
+            build_log_dir: None,
+        };
+        let session = DiscussSessionId::new();
+        let associations = vec![SonyaScopeSession {
+            scope: SonyaScope::Application,
+            provider: "provider".into(),
+            session_id: session,
+        }];
+        assert!(project_links(associations.clone(), std::slice::from_ref(&project), None).is_empty());
+        let links = project_links(associations, std::slice::from_ref(&project), Some(&project));
+        assert_eq!(links.get(&session).unwrap().0, ProjectId("sonya".into()));
+        let linked_root = project
+            .local_binding
+            .as_ref()
+            .unwrap()
+            .root
+            .as_ref()
+            .unwrap();
+        assert_eq!(read_confined_file(linked_root, "note.md").await.unwrap(), "note");
+        assert!(
+            read_confined_file(linked_root, "../outside.md")
+                .await
+                .is_err()
+        );
+        assert!(
+            read_confined_file(linked_root, dir.path().join("outside.md").to_str().unwrap())
+                .await
+                .is_err()
+        );
+    }
 
     #[test]
     fn refreshed_provider_inventory_drives_empty_single_and_multiple_start_paths() {

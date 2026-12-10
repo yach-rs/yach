@@ -898,3 +898,16 @@ pub(crate) fn session_issue(issue: &hermes::SessionIssue) -> String {
         SessionIssue::ProviderWarning(warning) => warning.clone(),
     }
 }
+pub(crate) const LINK_OPEN_TICKET: &str = "Open ticket";
+pub(crate) const LINK_OPEN_CHAT: &str = "Open in Chat";
+pub(crate) const LINK_OPEN_ROOM: &str = "Open room";
+pub(crate) const LINK_UNAVAILABLE: &str = "This ticket is unavailable.";
+pub(crate) const LINK_NO_SESSION: &str = "This ticket has no live conversation.";
+pub(crate) const LINK_WORKSHOP: &str = "Workshop room";
+pub(crate) const LINK_TICKET: &str = "Ticket";
+pub(crate) const LINK_ROOM_STAGES: &str = "Phases";
+pub(crate) const LINK_ROOM_TASKS: &str = "Tasks";
+pub(crate) const LINK_ROOM_BUILD: &str = "Build";
+pub(crate) const LINK_ROOM_CONTEXT: &str = "Context";
+pub(crate) const LINK_ROOM_TERRAIN: &str = "Terrain";
+pub(crate) const LINK_ROOM_LOCKED: &str = "This room opens when you approve your first ticket.";

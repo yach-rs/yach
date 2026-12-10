@@ -64,6 +64,8 @@ impl ReferenceLookup for Lookups {
 
     async fn ticket(&self, id: &TicketId) -> Result<Ticket, ReviewError> {
         Ok(Ticket {
+            creation_key: None,
+            just_do_it: false,
             id: id.clone(),
             project_id: ProjectId("project".into()),
             title: "Ticket".into(),

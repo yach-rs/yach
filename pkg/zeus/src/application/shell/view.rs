@@ -22,11 +22,14 @@ use crate::components::fullscreen::FullscreenEvent;
 use crate::components::project_store::ProjectStore;
 use crate::components::workbook_gallery::{GalleryFullscreen, GallerySelection};
 use crate::dashboard::{Dashboard, DashboardEvent};
+use crate::onboarding::import_screen::ImportScreen;
 use crate::onboarding::provider_screen::ProviderScreen;
+use crate::onboarding::returning_screen::ReturningScreen;
 use crate::profile::{MyselfEvent, MyselfPage};
 use crate::terminal::TerminalPage;
 use crate::utils::bus_watch::BusUpdate;
 use crate::workshop::WorkshopPage;
+use aves::auth::MachineIssuerId;
 use hades::ticket::{ProjectId, TicketId};
 use hades::user::{Bill, BillNumber, MarkCelebrationShownInput, UserState};
 use hades::utils::error::YachError;
@@ -79,6 +82,11 @@ pub(crate) struct YachUserInterface {
     pub(crate) passphrase_mode: Option<PassphraseMode>,
     pub(crate) provider_entity: Option<Entity<ProviderScreen>>,
     pub(crate) provider_events: Option<Subscription>,
+    pub(crate) returning_screen: Option<Entity<ReturningScreen>>,
+    pub(crate) returning_events: Option<Subscription>,
+    pub(crate) import_screen: Option<Entity<ImportScreen>>,
+    pub(crate) import_events: Option<Subscription>,
+    pub(crate) new_user_chosen: bool,
     pub(crate) command_context: CommandContext,
     pub(crate) dashboard: Entity<Dashboard>,
     pub(crate) chat: Option<Entity<ChatPage>>,
@@ -147,19 +155,21 @@ pub(crate) struct YachUserInterface {
     pub(crate) first_skill_bill: Option<BillNumber>,
     pub(crate) celebration_project: Option<ProjectId>,
     pub(crate) bill_acknowledging: Option<BillNumber>,
-}
-
-/// Requests for the project Sonya session.
-pub(crate) enum SonyaRequest {
-    ShowEverything(ProjectId),
+    pub(crate) hello_world_checking: bool,
+    pub(crate) hello_world_dirty: bool,
+    pub(crate) hello_world_settle: bool,
+    pub(crate) hello_world_retry: bool,
 }
 
 /// Authoritative first-touch read state, independent of configuration.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum FirstTouchScreen {
     Checking,
     Failed,
     Provider,
+    Returning,
+    RestartRequired,
+    ImportMapping { peer: MachineIssuerId },
     Passphrase,
     Welcome,
     Finished,
@@ -387,10 +397,12 @@ impl YachUserInterface {
             };
             loop {
                 // The user's own state drives the Bills; a ticket change drives the gate commands.
-                let (ticket, user) = match changes.recv().await {
-                    Ok(StoreChange::Ticket { .. } | StoreChange::Tickets | StoreChange::All) => (true, false),
-                    Ok(StoreChange::User(UserUnit::State | UserUnit::Avatar)) => (false, true),
-                    Err(RecvError::Lagged(_)) => (true, true),
+                let (ticket, user, session) = match changes.recv().await {
+                    Ok(StoreChange::Ticket { .. } | StoreChange::Tickets) => (true, false, false),
+                    Ok(StoreChange::All) => (true, true, true),
+                    Ok(StoreChange::Sessions) => (false, false, true),
+                    Ok(StoreChange::User(UserUnit::State | UserUnit::Avatar)) => (false, true, false),
+                    Err(RecvError::Lagged(_)) => (true, true, true),
                     Ok(_) => continue,
                     Err(RecvError::Closed) => break,
                 };
@@ -401,6 +413,9 @@ impl YachUserInterface {
                         }
                         if user {
                             shell.refresh_bills(cx);
+                        }
+                        if ticket || session {
+                            shell.refresh_hello_world(false, session, cx);
                         }
                         // A failure stays on screen with its message until the user retries or changes provider.
                         if !matches!(shell.first_touch, FirstTouchScreen::Finished | FirstTouchScreen::Failed) {
@@ -483,6 +498,9 @@ impl YachUserInterface {
             }
             HostEvent::CelebrationPresented(number) => {
                 this.acknowledge_bill(*number, cx);
+                if *number == BillNumber::Bill01 {
+                    this.refresh_hello_world(true, false, cx);
+                }
             }
             HostEvent::CelebrationOpen(number) => {
                 this.pending_host_events
@@ -492,6 +510,9 @@ impl YachUserInterface {
             HostEvent::CelebrationSonya => {
                 this.pending_host_events.push(HostEvent::CelebrationSonya);
                 cx.notify();
+            }
+            HostEvent::CelebrationRetry => {
+                this.refresh_hello_world(true, false, cx);
             }
         });
         let dashboard_events = cx.subscribe(&dashboard, |this, _, event, cx| {
@@ -511,6 +532,7 @@ impl YachUserInterface {
                     ChatPageEvent::TakeBack(id) => ChatPageEvent::TakeBack(*id),
                     ChatPageEvent::OpenTicket(ticket) => ChatPageEvent::OpenTicket(ticket.clone()),
                     ChatPageEvent::OpenWorkshop(destination) => ChatPageEvent::OpenWorkshop(*destination),
+                    ChatPageEvent::OpenSession(id) => ChatPageEvent::OpenSession(*id),
                 });
                 cx.notify();
             })
@@ -551,6 +573,11 @@ impl YachUserInterface {
             first_touch: FirstTouchScreen::Checking,
             launch_step: LaunchStep::Profile,
             provider_screen: None,
+            returning_screen: None,
+            returning_events: None,
+            import_screen: None,
+            import_events: None,
+            new_user_chosen: false,
             welcome_screen: None,
             welcome_chat_events: None,
             passphrase_screen: None,
@@ -597,6 +624,10 @@ impl YachUserInterface {
             avatar: None,
             first_skill_bill: None,
             celebration_project: None,
+            hello_world_checking: false,
+            hello_world_dirty: false,
+            hello_world_settle: false,
+            hello_world_retry: false,
             bill_acknowledging: None,
             _host_events: host_events,
             workspace_focus_handle,
@@ -856,6 +887,121 @@ impl YachUserInterface {
         }
     }
 
+    pub(crate) fn refresh_hello_world(&mut self, retry: bool, settle: bool, cx: &mut Context<Self>) {
+        use crate::profile::celebration::HelloWorldStatus;
+        if !self.overlays.read(cx).showing_first_bill() {
+            return;
+        }
+        if self.hello_world_checking {
+            self.hello_world_dirty = true;
+            self.hello_world_settle |= settle;
+            self.hello_world_retry |= retry;
+            return;
+        }
+        let (Some(domains), Some(inputs)) = (self.runtime_services.domains.clone(), self.project_chat_inputs.clone())
+        else {
+            self.overlays
+                .update(cx, |host, cx| host.set_hello_world(HelloWorldStatus::Failed, cx));
+            return;
+        };
+        self.hello_world_checking = true;
+        self.overlays
+            .update(cx, |host, cx| host.set_hello_world(HelloWorldStatus::Preparing, cx));
+        let runtime = domains.runtime.clone();
+        let task = runtime.spawn(async move {
+            use super::handoff::{HandoffRetry, handoff_present, retry_handoff, settle_cue};
+            use hades::project::{PrepareHelloWorldInput, dispatch_prepare_hello_world};
+            use hades::ticket::{EntryStatus, HELLO_WORLD_CREATION_KEY, hello_world_ready};
+            use hades::user::{GetUserStateInput, HelloWorldCueState, ReadHelloWorldCueInput, dispatch_get_user_state};
+            let Ok(state) = dispatch_get_user_state(&domains.requests, GetUserStateInput {}).await else {
+                return HelloWorldStatus::Failed;
+            };
+            let (Some(project), Some(session)) = (
+                state.state.first_touch.project_id,
+                state.state.first_touch.welcome_session_id,
+            ) else {
+                return HelloWorldStatus::Failed;
+            };
+            let prepared = if retry {
+                match dispatch_prepare_hello_world(&domains.requests, PrepareHelloWorldInput {}).await {
+                    Ok(output) => Some(output.ticket_id),
+                    Err(_) => return HelloWorldStatus::Failed,
+                }
+            } else {
+                None
+            };
+            let tickets = match domains.store.project_tickets(&project.0) {
+                Some(Ok(tickets)) => tickets,
+                None if prepared.is_some() => Vec::new(),
+                None => return HelloWorldStatus::Preparing,
+                Some(Err(())) => return HelloWorldStatus::Failed,
+            };
+            let ticket = tickets
+                .into_iter()
+                .map(|item| item.view.ticket)
+                .find(|ticket| {
+                    ticket.project_id == project && ticket.creation_key.as_deref() == Some(HELLO_WORLD_CREATION_KEY)
+                });
+            if !retry
+                && ticket.as_ref().is_some_and(|ticket| {
+                    ticket.entries.iter().any(|entry| {
+                        entry.stage_number == ticket.current_stage
+                            && (entry.launch_failure.is_some() || entry.status == EntryStatus::LaunchFailed)
+                    })
+                })
+            {
+                return HelloWorldStatus::Failed;
+            }
+            let id = prepared.or_else(|| ticket.as_ref().map(|ticket| ticket.id.clone()));
+            let Some(id) = id else { return HelloWorldStatus::Failed };
+            if settle {
+                settle_cue(&domains.requests, domains.user.as_ref(), session, &id).await;
+            }
+            let present = if retry {
+                match retry_handoff(&domains, &inputs, session, &id).await {
+                    HandoffRetry::Present => true,
+                    HandoffRetry::Pending => false,
+                    HandoffRetry::Failed => return HelloWorldStatus::Failed,
+                }
+            } else {
+                handoff_present(&domains.requests, session, &id).await
+            };
+            if present
+                && ticket
+                    .as_ref()
+                    .is_some_and(|ticket| ticket.id == id && hello_world_ready(ticket))
+            {
+                HelloWorldStatus::Ready
+            } else if !present
+                && domains
+                    .user
+                    .read_hello_world_cue(ReadHelloWorldCueInput {})
+                    .await
+                    .is_ok_and(|output| output.cue == HelloWorldCueState::SettledFailure)
+            {
+                HelloWorldStatus::Failed
+            } else {
+                HelloWorldStatus::Preparing
+            }
+        });
+        cx.spawn(async move |shell, cx| {
+            let status = task.await.unwrap_or(HelloWorldStatus::Failed);
+            let _ = shell.update(cx, |shell, cx| {
+                shell.hello_world_checking = false;
+                if std::mem::take(&mut shell.hello_world_dirty) {
+                    let retry = std::mem::take(&mut shell.hello_world_retry);
+                    let settle = std::mem::take(&mut shell.hello_world_settle);
+                    shell.refresh_hello_world(retry, settle, cx);
+                } else {
+                    shell
+                        .overlays
+                        .update(cx, |host, cx| host.set_hello_world(status, cx));
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn refresh_bills(&mut self, cx: &mut Context<Self>) {
         let Some(domains) = self.runtime_services.domains.clone() else {
             return;
@@ -887,11 +1033,7 @@ impl YachUserInterface {
         self.pending_bills = state
             .bills
             .iter()
-            .filter(|bill| {
-                !bill.celebration_shown
-                    && bill.number != BillNumber::Bill03Routines
-                    && self.bill_acknowledging != Some(bill.number)
-            })
+            .filter(|bill| !bill.celebration_shown && self.bill_acknowledging != Some(bill.number))
             .cloned()
             .collect();
         self.user_state = Some(state.as_ref().clone());
@@ -899,7 +1041,10 @@ impl YachUserInterface {
             .user_state
             .as_ref()
             .is_some_and(UserState::workshop_visible);
-        let unlocked = workshop_rooms(self.user_state.as_ref());
+        let unlocked = self
+            .user_state
+            .as_ref()
+            .is_some_and(UserState::tabs_unlocked);
         self.overlays
             .update(cx, |host, cx| host.set_workshop_visible(visible, cx));
         if let Some(page) = self.workshop.clone() {
@@ -937,16 +1082,6 @@ impl YachUserInterface {
         })
         .detach();
     }
-}
-
-pub(crate) fn workshop_rooms(state: Option<&UserState>) -> [bool; 4] {
-    [
-        hades::user::WorkshopRoom::Stages,
-        hades::user::WorkshopRoom::Tasks,
-        hades::user::WorkshopRoom::Context,
-        hades::user::WorkshopRoom::Terrain,
-    ]
-    .map(|room| state.is_some_and(|state| state.room_unlocked(room)))
 }
 
 #[cfg(test)]

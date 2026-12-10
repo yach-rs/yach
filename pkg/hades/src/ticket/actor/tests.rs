@@ -1,5 +1,229 @@
 use super::TicketRequestPayload;
 
+#[tokio::test]
+async fn export_history_paginates_closed_records_without_execution_identities() {
+    use crate::ticket::{
+        CloseReason, ProjectId, TicketHistoryDefinitionKind, TicketHistoryOutcome, TicketHistoryRecord,
+        TicketHistoryStage, TicketId, TicketState,
+    };
+    use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
+    use aves::utils::database::connect_database;
+
+    let dir = tempfile::tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let db = open_local_db(dir.path()).await.unwrap();
+    let conn = connect_database(&db).await.unwrap();
+    conn.execute(
+        "INSERT INTO projects (id, name, created_at) VALUES ('p', 'Project', 1)",
+        (),
+    )
+    .await
+    .unwrap();
+    let state = serde_json::to_string(&TicketState::Closed {
+        reason: CloseReason::Completed,
+    })
+    .unwrap();
+    conn.execute("INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path, work_instruction) VALUES ('a', 'p', 'Native', '\"active\"', 1, '', 'work')", ()).await.unwrap();
+    let definition = serde_json::to_string(&task_stage("Build")).unwrap();
+    let flow = uuid::Uuid::new_v4().to_string();
+    let execution = uuid::Uuid::new_v4().to_string();
+    conn.execute("INSERT INTO ticket_stages (ticket_id, stage_number, definition, status, child_flow_id, execution_id) VALUES ('a', 1, ?1, '\"running\"', ?2, ?3)", (definition, flow.as_str(), execution.as_str())).await.unwrap();
+    conn.execute(
+        "INSERT INTO flow_completions (flow_id, execution_id, status, completed_at) VALUES (?1, ?2, 'Succeeded', 19)",
+        (flow.as_str(), execution.as_str()),
+    )
+    .await
+    .unwrap();
+    conn.execute("INSERT INTO gate_decisions (id, ticket_id, stage_number, kind, signer, basis_ticket_id, basis_stage_number, basis_execution_id, recorded_at) VALUES ('d', 'a', 1, 'approval', 'user', 'a', 1, ?1, 20)", (execution.as_str(),)).await.unwrap();
+    conn.execute("UPDATE tickets SET state = ?1 WHERE id = 'a'", (state,))
+        .await
+        .unwrap();
+    conn.execute("INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES ('open', 'p', 'Open', '\"active\"', 1, '')", ()).await.unwrap();
+    let imported = TicketHistoryRecord {
+        id: TicketId("b".into()),
+        project_id: ProjectId("p".into()),
+        title: "Imported".into(),
+        work_instruction: None,
+        created_at: Some(1),
+        closed_at: Some(2),
+        close_reason: CloseReason::Completed,
+        stages: vec![TicketHistoryStage {
+            number: 1,
+            step_name: "Done".into(),
+            definition_kind: TicketHistoryDefinitionKind::Stage,
+            outcome: TicketHistoryOutcome::Succeeded,
+            decision: None,
+        }],
+    };
+    super::super::history_import::import(dir.path(), vec![imported])
+        .await
+        .unwrap();
+    let (first, next) = super::super::history_export::export(dir.path(), &ProjectId("p".into()), None, 1)
+        .await
+        .unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].id.0, "a");
+    assert_eq!(first[0].created_at, None);
+    assert!(first[0].closed_at.is_some());
+    assert_eq!(first[0].stages[0].outcome, TicketHistoryOutcome::Succeeded);
+    assert_eq!(first[0].stages[0].decision, Some(crate::gate::DecisionKind::Approval));
+    let encoded = serde_json::to_string(&first[0]).unwrap();
+    assert!(!encoded.contains(&flow));
+    assert!(!encoded.contains(&execution));
+    assert!(!encoded.contains("sessionId"));
+    let (second, next) = super::super::history_export::export(dir.path(), &ProjectId("p".into()), next, 1000)
+        .await
+        .unwrap();
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].id.0, "b");
+    assert_eq!(second[0].created_at, Some(1));
+    assert!(next.is_none());
+}
+
+#[tokio::test]
+async fn history_import_is_idempotent_and_rejects_invalid_records() {
+    use crate::ticket::{
+        CloseReason, ProjectId, TicketHistoryDefinitionKind, TicketHistoryImportOutcome, TicketHistoryOutcome,
+        TicketHistoryRecord, TicketHistoryRejection, TicketHistoryStage, TicketId,
+    };
+    use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
+    use aves::utils::database::connect_database;
+    let directory = tempfile::tempdir().unwrap();
+    apply_all_migrations(directory.path()).await.unwrap();
+    let database = open_local_db(directory.path()).await.unwrap();
+    let connection = connect_database(&database).await.unwrap();
+    connection
+        .execute(
+            "INSERT INTO projects (id, name, created_at) VALUES ('project-1', 'Project', 1)",
+            (),
+        )
+        .await
+        .unwrap();
+    let record = TicketHistoryRecord {
+        id: TicketId("history-1".into()),
+        project_id: ProjectId("project-1".into()),
+        title: "Original".into(),
+        work_instruction: None,
+        created_at: Some(1),
+        closed_at: Some(2),
+        close_reason: CloseReason::Completed,
+        stages: vec![TicketHistoryStage {
+            number: 1,
+            step_name: "Build".into(),
+            definition_kind: TicketHistoryDefinitionKind::Stage,
+            outcome: TicketHistoryOutcome::Succeeded,
+            decision: None,
+        }],
+    };
+    let first = super::super::history_import::import(directory.path(), vec![record.clone()])
+        .await
+        .unwrap();
+    assert_eq!(first[0].outcome, TicketHistoryImportOutcome::Imported);
+    let mut changed = record.clone();
+    changed.title = "Replacement".into();
+    let second = super::super::history_import::import(directory.path(), vec![changed])
+        .await
+        .unwrap();
+    assert_eq!(second[0].outcome, TicketHistoryImportOutcome::AlreadyPresent);
+    let stored = super::super::history_import::read(directory.path(), &record.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.title, "Original");
+    assert_eq!(stored.stages[0].outcome, TicketHistoryOutcome::Succeeded);
+    let mut without_creation = stored.clone();
+    without_creation.id = TicketId("unknown-creation".into());
+    without_creation.created_at = None;
+    let accepted = super::super::history_import::import(directory.path(), vec![without_creation])
+        .await
+        .unwrap();
+    assert_eq!(accepted[0].outcome, TicketHistoryImportOutcome::Imported);
+    let mut without_close = stored.clone();
+    without_close.id = TicketId("unknown-close".into());
+    without_close.closed_at = None;
+    let accepted = super::super::history_import::import(directory.path(), vec![without_close])
+        .await
+        .unwrap();
+    assert_eq!(accepted[0].outcome, TicketHistoryImportOutcome::Imported);
+    assert_eq!(
+        super::super::history_import::read(directory.path(), &TicketId("unknown-close".into()))
+            .await
+            .unwrap()
+            .unwrap()
+            .closed_at,
+        None
+    );
+    let mut backwards = stored.clone();
+    backwards.id = TicketId("backwards".into());
+    backwards.created_at = Some(3);
+    let rejected = super::super::history_import::import(directory.path(), vec![backwards])
+        .await
+        .unwrap();
+    assert_eq!(
+        rejected[0].outcome,
+        TicketHistoryImportOutcome::Rejected(TicketHistoryRejection::InvalidRecord)
+    );
+    let mut rows = connection.query("SELECT history_only, state, (SELECT count(*) FROM ticket_stages WHERE ticket_id = 'history-1') FROM tickets WHERE id = 'history-1'", ()).await.unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    assert_eq!(row.get::<i64>(0).unwrap(), 1);
+    assert!(row.get::<String>(1).unwrap().contains("closed"));
+    assert_eq!(row.get::<i64>(2).unwrap(), 0);
+    drop(rows);
+    let mut invalid = record;
+    invalid.id = TicketId("invalid".into());
+    invalid.stages.clear();
+    let rejected = super::super::history_import::import(directory.path(), vec![invalid])
+        .await
+        .unwrap();
+    assert_eq!(
+        rejected[0].outcome,
+        TicketHistoryImportOutcome::Rejected(TicketHistoryRejection::InvalidRecord)
+    );
+    let mut unknown = stored;
+    unknown.id = TicketId("unknown-project".into());
+    unknown.project_id = ProjectId("missing".into());
+    let rejected = super::super::history_import::import(directory.path(), vec![unknown])
+        .await
+        .unwrap();
+    assert_eq!(
+        rejected[0].outcome,
+        TicketHistoryImportOutcome::Rejected(TicketHistoryRejection::ProjectNotFound)
+    );
+}
+
+#[test]
+fn ticket_history_record_round_trips_without_execution_identities() {
+    use crate::gate::DecisionKind;
+    use crate::ticket::{
+        CloseReason, ProjectId, TicketHistoryDefinitionKind, TicketHistoryOutcome, TicketHistoryRecord,
+        TicketHistoryStage, TicketId,
+    };
+
+    let record = TicketHistoryRecord {
+        id: TicketId("ticket-1".into()),
+        project_id: ProjectId("project-1".into()),
+        title: "Finished work".into(),
+        work_instruction: Some("Do the work".into()),
+        created_at: Some(10),
+        closed_at: Some(20),
+        close_reason: CloseReason::Completed,
+        stages: vec![TicketHistoryStage {
+            number: 1,
+            step_name: "Build".into(),
+            definition_kind: TicketHistoryDefinitionKind::Stage,
+            outcome: TicketHistoryOutcome::Succeeded,
+            decision: Some(DecisionKind::Approval),
+        }],
+    };
+    let json = serde_json::to_value(&record).unwrap();
+    assert_eq!(json["stages"][0]["outcome"], "succeeded");
+    assert_eq!(json["stages"][0]["decision"], "approval");
+    assert!(json["stages"][0].get("executionId").is_none());
+    let decoded: TicketHistoryRecord = serde_json::from_value(json).unwrap();
+    assert_eq!(decoded.id.0, "ticket-1");
+    assert_eq!(decoded.stages[0].outcome, TicketHistoryOutcome::Succeeded);
+}
+
 #[test]
 fn release_refusals_keep_distinct_attempt_evidence_and_errors() {
     use crate::project::LandedReleaseRefusal;
@@ -819,6 +1043,8 @@ fn workbook_message_expands_context_and_preserves_nonblank_text() {
     use crate::project::{Project, ProjectMachineKind};
     use crate::ticket::{ProjectId, Ticket};
     let ticket = Ticket {
+        creation_key: None,
+        just_do_it: false,
         id: TicketId("t".into()),
         project_id: ProjectId("p".into()),
         title: "Title".into(),
@@ -2927,6 +3153,8 @@ fn stage_sessions_are_named_project_ticket_step() {
         flow_id: FlowId(Uuid::nil()),
     };
     let ticket = Ticket {
+        creation_key: None,
+        just_do_it: false,
         id: TicketId("ticket-1".to_owned()),
         project_id: ProjectId("project-1".to_owned()),
         title: "Tidy the README".to_owned(),
@@ -3079,4 +3307,13 @@ async fn publication_context_is_read_from_the_durable_launch() {
         .await
         .unwrap();
     assert_eq!(context.ticket_id, ticket.id);
+}
+#[test]
+fn ticket_history_import_is_not_a_public_operation() {
+    let operations = crate::ticket::ticket_operation_descriptors_with_root_error::<crate::utils::error::YachError>();
+    assert!(
+        operations
+            .iter()
+            .all(|operation| operation.operation != "importTicketHistory")
+    );
 }

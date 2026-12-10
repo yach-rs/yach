@@ -1,5 +1,12 @@
 use crate::project::SessionMessageSource;
 
+pub(crate) const DIRECT_BRIEF_SELF: &str = "A colleague cannot send a direct brief to itself.";
+pub(crate) const HELLO_WORLD_TITLE: &str = "Hello World";
+pub(crate) const HELLO_WORLD_TICKET_INVALID: &str =
+    "The Hello World ticket is not an active Just do it in the first-touch project.";
+pub(crate) const DIRECT_BRIEF_CAPACITY: &str = "This colleague has too many pending direct briefs.";
+pub(crate) const DIRECT_BRIEF_TOO_LONG: &str = "This direct brief exceeds the text length limit.";
+
 /// Prefixes agent text with its verified host-side source.
 pub(crate) fn session_message_text(agent: &str, source: &SessionMessageSource, text: &str) -> String {
     match source {
@@ -7,6 +14,7 @@ pub(crate) fn session_message_text(agent: &str, source: &SessionMessageSource, t
             format!("[Message from {agent} · ticket \"{ticket_title}\"]\n{text}")
         }
         SessionMessageSource::ProjectSonya => format!("[Message from {agent} · project Sonya]\n{text}"),
+        SessionMessageSource::WorkshopColleague => format!("[Message from {agent} · Workshop]\n{text}"),
     }
 }
 

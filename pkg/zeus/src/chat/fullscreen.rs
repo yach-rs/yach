@@ -2,6 +2,7 @@ use std::{
     future::Future,
     io::Cursor,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -27,7 +28,11 @@ use image_webp::{DecodingError as WebPDecodingError, WebPDecoder as WebPMetadata
 use thiserror::Error;
 use url::Url;
 
+use crate::chat::transcript::{TranscriptUiAction, TranscriptUiHandler};
 use crate::components::fullscreen::{FullscreenEvent, FullscreenFrame};
+use crate::components::project_store::ProjectStore;
+use crate::components::ticket_link_row::{TicketLinkRow, ticket_link_row};
+use hades::utils::ticket_link::YachLink;
 
 use {
     crate::chat::transcript::TranscriptExpansion, crate::chat::transcript::TranscriptExpansionHandler,
@@ -238,6 +243,136 @@ struct MarkdownImage {
     url: String,
     alt: String,
     source_offset: usize,
+}
+
+#[derive(Clone)]
+struct MarkdownYachLink {
+    link: YachLink,
+    offset: usize,
+}
+
+/// Recognizes application destinations in ordinary Markdown links.
+#[derive(Clone)]
+pub(super) struct YachLinkPlugin {
+    pub(super) on_action: TranscriptUiHandler,
+}
+
+impl MarkdownPlugin for YachLinkPlugin {
+    fn name(&self) -> &str {
+        "yach-destination"
+    }
+
+    fn parse(&self, node: &markdown_ast::Node, context: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let markdown_ast::Node::Link(link) = node else {
+            return None;
+        };
+        let destination = link.url.parse::<YachLink>().ok()?;
+        let offset = context
+            .offset()
+            .saturating_add(node.position()?.start.offset);
+        Some(
+            MarkdownNode::new(
+                self.name(),
+                MarkdownYachLink {
+                    link: destination,
+                    offset,
+                },
+            )
+            .text(link.url.clone())
+            .markdown(context.node_source(node)?.to_owned()),
+        )
+    }
+
+    fn render_inline(
+        &self,
+        node: &MarkdownNode,
+        _: &gpui_kit::component::text::InlineRenderContext,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Option<InlineElement> {
+        let data = node.data::<MarkdownYachLink>()?;
+        let store = ProjectStore::global(cx).and_then(|store| store.read(cx).shared());
+        let (title, secondary, action, unavailable) = match &data.link {
+            YachLink::WorkshopRoom(room) => (
+                labels::LINK_WORKSHOP.to_owned(),
+                match room {
+                    hades::user::WorkshopRoom::Stages => labels::LINK_ROOM_STAGES,
+                    hades::user::WorkshopRoom::Tasks => labels::LINK_ROOM_TASKS,
+                    hades::user::WorkshopRoom::Build => labels::LINK_ROOM_BUILD,
+                    hades::user::WorkshopRoom::Context => labels::LINK_ROOM_CONTEXT,
+                    hades::user::WorkshopRoom::Terrain => labels::LINK_ROOM_TERRAIN,
+                }
+                .to_owned(),
+                labels::LINK_OPEN_ROOM,
+                (!store
+                    .as_ref()
+                    .and_then(|store| store.user_state())
+                    .is_some_and(|state| state.is_ok_and(|state| state.workshop_visible() && state.tabs_unlocked())))
+                .then_some(labels::LINK_ROOM_LOCKED),
+            ),
+            YachLink::Ticket(id) | YachLink::TicketConversation(id) => {
+                let held = store.as_ref().and_then(|store| store.ticket(id));
+                if held.is_none() {
+                    let handler = Arc::clone(&self.on_action);
+                    let id = id.clone();
+                    cx.defer(move |cx| handler(TranscriptUiAction::LoadTicketLink(id), cx));
+                }
+                let chat = matches!(&data.link, YachLink::TicketConversation(_));
+                let title = held
+                    .as_ref()
+                    .map_or_else(|| labels::LINK_TICKET.to_owned(), |held| held.view.ticket.title.clone());
+                let secondary = held
+                    .as_ref()
+                    .and_then(|held| {
+                        let ticket = &held.view.ticket;
+                        ticket
+                            .entries
+                            .iter()
+                            .find(|entry| entry.stage_number == ticket.current_stage)
+                            .map(|entry| entry.definition.step_name(entry.stage_number))
+                    })
+                    .unwrap_or_default();
+                let unavailable = match held {
+                    None => Some(labels::LINK_UNAVAILABLE),
+                    Some(held) if chat && !ticket_chat_ready(&held.view.ticket) => Some(labels::LINK_NO_SESSION),
+                    Some(_) => None,
+                };
+                (
+                    title,
+                    secondary,
+                    if chat {
+                        labels::LINK_OPEN_CHAT
+                    } else {
+                        labels::LINK_OPEN_TICKET
+                    },
+                    unavailable,
+                )
+            }
+        };
+        let handler = Arc::clone(&self.on_action);
+        let link = data.link.clone();
+        let on_open =
+            Rc::new(move |_: &mut Window, cx: &mut App| handler(TranscriptUiAction::OpenYachLink(link.clone()), cx));
+        Some(InlineElement::new(ticket_link_row(
+            ("yach-link", data.offset),
+            TicketLinkRow {
+                title,
+                secondary,
+                action,
+                unavailable,
+                on_open,
+            },
+            cx,
+        )))
+    }
+}
+
+pub(super) fn ticket_chat_ready(ticket: &hades::ticket::Ticket) -> bool {
+    ticket.current_interactive_session().is_some()
+        && ticket.entries.iter().any(|entry| {
+            entry.stage_number == ticket.current_stage
+                && matches!(entry.session_state, Some(hades::ticket::InteractiveSessionState::Ready))
+        })
 }
 
 #[derive(Clone)]

@@ -79,6 +79,131 @@ impl DelegationPeer {
             .find(|descriptor| descriptor.operation == operation)
             .map(|descriptor| descriptor.qualified_operation)
             .ok_or(DelegationClientError::RemoteUnavailable)?;
+        self.call_qualified(target, qualified, input).await
+    }
+
+    /// Calls a registered Ticket operation over the same authenticated peer transport.
+    pub(crate) async fn call_ticket<I: Serialize, O: DeserializeOwned>(
+        &self,
+        target: MachineIssuerId,
+        operation: &str,
+        input: I,
+    ) -> Result<O, DelegationClientError> {
+        let descriptors =
+            crate::ticket::ticket_operation_descriptors_with_root_error::<crate::utils::error::YachError>();
+        let qualified = descriptors
+            .iter()
+            .find(|descriptor| descriptor.operation == operation)
+            .map(|descriptor| descriptor.qualified_operation)
+            .ok_or(DelegationClientError::RemoteUnavailable)?;
+        self.call_qualified(target, qualified, input).await
+    }
+
+    /// Calls a registered Task catalog operation over the authenticated peer transport.
+    pub(crate) async fn call_task<I: Serialize, O: DeserializeOwned>(
+        &self,
+        target: MachineIssuerId,
+        operation: &str,
+        input: I,
+    ) -> Result<O, DelegationClientError> {
+        let descriptors = crate::tasks::task_operation_descriptors_with_root_error::<crate::utils::error::YachError>();
+        let qualified = descriptors
+            .iter()
+            .find(|descriptor| descriptor.operation == operation)
+            .map(|descriptor| descriptor.qualified_operation)
+            .ok_or(DelegationClientError::RemoteUnavailable)?;
+        self.call_qualified(target, qualified, input).await
+    }
+
+    /// Calls a registered Review operation over the authenticated peer transport.
+    pub(crate) async fn call_review<I: Serialize, O: DeserializeOwned>(
+        &self,
+        target: MachineIssuerId,
+        operation: &str,
+        input: I,
+    ) -> Result<O, DelegationClientError> {
+        let descriptors =
+            crate::reviews::review_operation_descriptors_with_root_error::<crate::utils::error::YachError>();
+        let qualified = descriptors
+            .iter()
+            .find(|descriptor| descriptor.operation == operation)
+            .map(|descriptor| descriptor.qualified_operation)
+            .ok_or(DelegationClientError::RemoteUnavailable)?;
+        self.call_qualified(target, qualified, input).await
+    }
+
+    /// Calls a registered User operation over the authenticated peer transport.
+    pub(crate) async fn call_user<I: Serialize, O: DeserializeOwned>(
+        &self,
+        target: MachineIssuerId,
+        operation: &str,
+        input: I,
+    ) -> Result<O, DelegationClientError> {
+        let descriptors = crate::user::user_operation_descriptors_with_root_error::<crate::utils::error::YachError>();
+        let qualified = descriptors
+            .iter()
+            .find(|descriptor| descriptor.operation == operation)
+            .map(|descriptor| descriptor.qualified_operation)
+            .ok_or(DelegationClientError::RemoteUnavailable)?;
+        self.call_qualified(target, qualified, input).await
+    }
+
+    /// Calls a registered Workshop operation over the authenticated peer transport.
+    pub(crate) async fn call_workshop<I: Serialize, O: DeserializeOwned>(
+        &self,
+        target: MachineIssuerId,
+        operation: &str,
+        input: I,
+    ) -> Result<O, DelegationClientError> {
+        let descriptors =
+            crate::workshop::workshop_operation_descriptors_with_root_error::<crate::utils::error::YachError>();
+        let qualified = descriptors
+            .iter()
+            .find(|descriptor| descriptor.operation == operation)
+            .map(|descriptor| descriptor.qualified_operation)
+            .ok_or(DelegationClientError::RemoteUnavailable)?;
+        self.call_qualified(target, qualified, input).await
+    }
+
+    /// Calls a registered Documents operation over the authenticated peer transport.
+    pub(crate) async fn call_documents<I: Serialize, O: DeserializeOwned>(
+        &self,
+        target: MachineIssuerId,
+        operation: &str,
+        input: I,
+    ) -> Result<O, DelegationClientError> {
+        let descriptors =
+            crate::documents::documents_operation_descriptors_with_root_error::<crate::utils::error::YachError>();
+        let qualified = descriptors
+            .iter()
+            .find(|descriptor| descriptor.operation == operation)
+            .map(|descriptor| descriptor.qualified_operation)
+            .ok_or(DelegationClientError::RemoteUnavailable)?;
+        self.call_qualified(target, qualified, input).await
+    }
+
+    /// Calls a registered Discuss operation over the authenticated peer transport.
+    pub(crate) async fn call_discuss<I: Serialize, O: DeserializeOwned>(
+        &self,
+        target: MachineIssuerId,
+        operation: &str,
+        input: I,
+    ) -> Result<O, DelegationClientError> {
+        let descriptors = corv::discuss_operation_descriptors_with_root_error::<crate::utils::error::YachError>();
+        let qualified = descriptors
+            .iter()
+            .find(|descriptor| descriptor.operation == operation)
+            .map(|descriptor| descriptor.qualified_operation)
+            .ok_or(DelegationClientError::RemoteUnavailable)?;
+        self.call_qualified(target, qualified, input).await
+    }
+
+    async fn call_qualified<I: Serialize, O: DeserializeOwned>(
+        &self,
+        target: MachineIssuerId,
+        qualified: &str,
+        input: I,
+    ) -> Result<O, DelegationClientError> {
         let input = serde_json::to_value(input).map_err(DelegationClientError::Wire)?;
         let auth_service = self
             .auth_service

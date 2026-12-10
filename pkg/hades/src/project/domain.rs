@@ -76,6 +76,10 @@ use super::messages::{
     CommitInstructionsSetOutput, ProjectPrivilegedSetCommitInstructions, SetCommitInstructionsInput,
 };
 use super::messages::{
+    ImportPairedProfileInput, ListPairedProjectsInput, PairedProjectsListedOutput, ProfileImportedOutput,
+    ProjectPrivilegedImportPairedProfile, ProjectPrivilegedListPairedProjects,
+};
+use super::messages::{
     InterruptDelegatedStageInput, LandDelegatedStageInput, ProjectPrivilegedInterruptDelegatedStage,
     ProjectPrivilegedLandDelegatedStage,
 };
@@ -146,6 +150,8 @@ aves::domain! {
         ReadDelegationReview => DelegationReviewRead,
         ReadDelegationForFlow => DelegationForFlowRead,
         StagePairingAdoption => PairingAdoptionStaged,
+        ImportPairedProfile => ProfileImported,
+        ListPairedProjects => PairedProjectsListed,
         BindProjectRoot => ProjectBindingChanged,
         SetProjectLogo => ProjectBindingChanged,
         SetBuildLogDir => ProjectBindingChanged,

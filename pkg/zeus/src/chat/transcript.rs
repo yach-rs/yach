@@ -186,6 +186,10 @@ pub(crate) enum TranscriptUiAction {
     RetryMessage(TurnIdentity),
     /// Show a file the agent linked to, by the link's path, in the chat's file viewer.
     OpenFile(String),
+    /// Load a linked ticket through the shared store before presenting it.
+    LoadTicketLink(hades::ticket::TicketId),
+    /// Navigate to a resolved Yach destination.
+    OpenYachLink(hades::utils::ticket_link::YachLink),
 }
 
 pub(crate) type TranscriptUiHandler = Arc<dyn Fn(TranscriptUiAction, &mut App) + Send + Sync>;
@@ -879,6 +883,8 @@ struct TranscriptBody {
     focus: FocusHandle,
     on_action: TranscriptUiHandler,
     _page_changes: Subscription,
+    _ticket_changes: Option<Subscription>,
+    _user_changes: Option<Subscription>,
 }
 
 impl TranscriptBody {
@@ -897,6 +903,19 @@ impl TranscriptBody {
         let list = ListState::new(0, ListAlignment::Top, px(LIST_OVERDRAW));
         list.set_follow_mode(FollowMode::Tail);
         let on_action = ChatPage::transcript_handler(page.downgrade(), session);
+        let ticket_changes =
+            crate::components::project_store::ProjectStore::watch_tickets(cx, |body: &mut Self, cx| {
+                body.list.remeasure();
+                cx.notify();
+            });
+        let user_changes = crate::components::project_store::ProjectStore::watch_user(
+            hermes::UserUnit::State,
+            cx,
+            |body: &mut Self, cx| {
+                body.list.remeasure();
+                cx.notify();
+            },
+        );
         // Scrolling up to the first rows asks for the page of saved history before them.
         list.set_scroll_handler({
             let on_action = Arc::clone(&on_action);
@@ -916,6 +935,8 @@ impl TranscriptBody {
             focus: cx.focus_handle(),
             on_action,
             _page_changes: page_changes,
+            _ticket_changes: ticket_changes,
+            _user_changes: user_changes,
         }
     }
 
@@ -1175,6 +1196,9 @@ pub(super) fn markdown_view(
         on_expand,
         image_dir: image_dir.map(Path::to_path_buf),
         column_width,
+    })
+    .plugin(crate::chat::fullscreen::YachLinkPlugin {
+        on_action: Arc::clone(on_action),
     })
     .table_actions({
         let on_action = Arc::clone(on_action);

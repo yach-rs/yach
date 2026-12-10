@@ -196,6 +196,38 @@ impl Actor {
     }
 
     async fn handle_message(&mut self, request: TicketRequest, work: &mut ExecutionWork, validated: bool) {
+        let guarded = match &request.payload {
+            TicketRequestPayload::SetUpcomingStages { ticket_id, .. }
+            | TicketRequestPayload::SetStagePlacement { ticket_id, .. }
+            | TicketRequestPayload::RenameStage { ticket_id, .. }
+            | TicketRequestPayload::RefreshStageBase { ticket_id, .. }
+            | TicketRequestPayload::SetTakeoffOverride { ticket_id, .. }
+            | TicketRequestPayload::ResolveMergeBackSession { ticket_id, .. }
+            | TicketRequestPayload::RerunMergeBack { ticket_id, .. }
+            | TicketRequestPayload::LaunchCurrentStage { ticket_id }
+            | TicketRequestPayload::RecoverMissingStage { ticket_id, .. }
+            | TicketRequestPayload::ApproveStage { ticket_id, .. }
+            | TicketRequestPayload::RunBuildAsUser { ticket_id, .. }
+            | TicketRequestPayload::CancelTicket { ticket_id }
+            | TicketRequestPayload::ArchiveTicket { ticket_id } => Some(ticket_id.clone()),
+            TicketRequestPayload::RetryReview { ticket_id, .. }
+            | TicketRequestPayload::RequestMessagingApproval { ticket_id, .. } => Some(TicketId(ticket_id.clone())),
+            TicketRequestPayload::StartInteractiveSession { stage, .. } => Some(stage.ticket_id.clone()),
+            _ => None,
+        };
+        if let Some(id) = guarded {
+            match super::history_import::read(&self.config_dir, &id).await {
+                Ok(Some(_)) => {
+                    let _ = request.reply_to.send(Err(TicketError::HistoryOnly));
+                    return;
+                }
+                Err(error) => {
+                    let _ = request.reply_to.send(Err(error));
+                    return;
+                }
+                Ok(None) => {}
+            }
+        }
         if !validated {
             match &request.payload {
                 TicketRequestPayload::ReconcileSequences => {
@@ -359,6 +391,42 @@ impl Actor {
     async fn answer_message(&mut self, payload: TicketRequestPayload) -> Result<TicketResponse, TicketError> {
         async {
             match payload {
+                TicketRequestPayload::ExportTicketHistory {
+                    project_id,
+                    after,
+                    limit,
+                } => {
+                    let (records, next) =
+                        super::history_export::export(&self.config_dir, &project_id, after, limit).await?;
+                    Ok(TicketResponse::TicketHistoryExported { records, next })
+                }
+                TicketRequestPayload::ImportTicketHistory { records } => {
+                    let mut projects = HashMap::new();
+                    for record in &records {
+                        projects
+                            .entry(record.id.clone())
+                            .or_insert_with(|| record.project_id.0.clone());
+                    }
+                    let results = super::history_import::import(&self.config_dir, records).await?;
+                    for result in &results {
+                        if result.outcome == super::types::TicketHistoryImportOutcome::Imported
+                            && let Some(project_id) = projects.get(&result.ticket_id)
+                        {
+                            let _ = self
+                                .broadcasts
+                                .send(TicketBroadcast::TicketCreated {
+                                    ticket_id: result.ticket_id.clone(),
+                                    project_id: project_id.clone(),
+                                })
+                                .await;
+                        }
+                    }
+                    Ok(TicketResponse::TicketHistoryImported { results })
+                }
+                TicketRequestPayload::GetTicketHistory { ticket_id } => {
+                    let history = super::history_import::read(&self.config_dir, &ticket_id).await?;
+                    Ok(TicketResponse::TicketHistoryFound { history })
+                }
                 TicketRequestPayload::ListArchivedTickets { project_id } => {
                     let tickets = super::archived::list(&self.config_dir, &project_id).await?;
                     Ok(TicketResponse::ArchivedTicketsListed { tickets })
@@ -734,6 +802,8 @@ impl Actor {
         let ticket = Ticket {
             id: TicketId(Uuid::new_v4().to_string()),
             project_id: ProjectId(project_id),
+            creation_key: creation_key.clone(),
+            just_do_it,
             title,
             work_instruction,
             tags: Vec::new(),

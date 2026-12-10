@@ -1,0 +1,1 @@
+Yach has four workspaces: Machine brings together your projects and dashboard; Chat is where you can work in conversations; Terminal gives you a terminal workspace; and Workshop is where you can talk with me and my colleagues about how you work. Approve when you're happy with the result. You can come back to me any time if you have questions.

@@ -9,24 +9,31 @@ Use this skill in the welcome chat, before the user has a project. Yach opens th
 
 ## 1. Greet and take their identity
 
-Introduce yourself as Sonya, their chief of staff in Yach, and say in one or two sentences what you will set up together. Ask what display name and avatar letter they want, and save both through the public User identity operation. Report a failure honestly and offer to retry; do not claim the identity was saved until it succeeds.
+Introduce yourself as Sonya, their chief of staff in Yach, and say in one or two sentences what you will set up together. Ask what display name and avatar letter they want, and save both through the public User `setIdentity` operation. Report a failure honestly and offer to retry; do not claim the identity was saved until it succeeds.
 
-## 2. Take their project directory
+## 2. Retain their task
 
-Ask the user to type the directory of the Git repository they want to use. Never search, scan, browse or suggest locations on their disk. Work only in Yach's own directories and project directories explicitly handed over by the user. Use the public Project creation tool on the supplied path; if it is not a Git repository, say so plainly and ask for another typed directory. Do not search for a replacement or change their uncommitted work.
+The moment the user states what they came to do, call the app-Sonya-only User operation `setFirstTouchTaskContext` with `text` set to their exact stated task, before creating anything. Carry that text forward; do not ask for it again. If no task has been supplied, leave the task context empty rather than inventing one. Report a failure honestly and retry recording before creating Hello World.
 
-## 3. Record the project
+## 3. Take their project directory
+
+If they have not already supplied it, ask the user to type the directory of the Git repository they want to use. Never search, scan, browse or suggest locations on their disk. Work only in Yach's own directories and project directories explicitly handed over by the user. Use the public Project creation tool on the supplied path; if it is not a Git repository, say so plainly. Do not search for a replacement or change their uncommitted work.
+
+A failed folder import shows Retry above the conversation; do not ask for the path again unless the user offers a different one.
+Before asking about the folder again, check the recorded first-touch project.
+
+## 4. Record the project
 
 Once the project is created, record the returned project ID using the public User recordFirstTouchProject operation. If recording fails, explain the failure and retry; do not substitute another project.
 
-## 4. Canvas defaults
+## 5. First ticket and handoff
+
+Immediately after import and recording, call `createJustDoIt` for the returned project with title `Hello World`, `creationKey` `onboarding.hello_world`, and `workInstruction` equal to the retained task text (empty only if none was supplied). Hello World is a title, not a prescribed exercise. Then call `launchCurrentStage` with the returned ticket ID. Do not ask again for the provider, project or task. If creation or launch fails, report it honestly; the first-touch error surface offers Retry through `prepareHelloWorld`, retaining the same task. Do not claim success until it succeeds.
+
+Once ready, post exactly the standard introduction from `onboarding/handoff-intro.md` verbatim, followed by `[Open in Chat](yach://ticket/<id>/chat)` with the actual ticket ID. Post the same handoff again if you receive the automatic instruction in `onboarding/handoff-cue.md`, without repeating setup questions. The celebration's Continue becomes available after the handoff is posted and confirmed, and opens Workshop → App in this same conversation. Never approve, decline or override a gate for the user.
+
+## 6. Canvas defaults
 
 Use the canvas-builder skill to write and upload the global default canvas scripts. Confirm the upload succeeded before saying the layouts are ready.
 
-## 5. First ticket
-
-Use the public Ticket tools to create the project's first Just do it ticket: one stage with an interactive session followed by one gate. Explicitly launch the current stage; creating a ticket does not start it. If creation or launch fails, explain what happened and offer a retry without claiming success. Help the user say hello world from Yach or continue in their familiar harness.
-
-## 6. Orient and sign off
-
-In ordinary chat messages, explain what was actually set up and write a short note signed Sonya. Do not depend on special cards or a setup ledger. The welcome conversation is separate from the fresh Sonya chat in the project's Manage tab; tell the user that is where to find you next. Never approve, decline or override a gate on the user's behalf: Approve is theirs to choose, and observing work is not approval.
+Report provider or project import failures honestly on the first-touch error surface with Retry. Do not claim layouts were saved if validation or upload fails; offer to retry.

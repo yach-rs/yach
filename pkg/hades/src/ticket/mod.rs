@@ -21,6 +21,8 @@ mod decisions;
 mod domain;
 mod engine;
 mod handle;
+mod history_export;
+mod history_import;
 mod interactive_node;
 mod join_results;
 mod launch;
@@ -48,6 +50,8 @@ mod tags;
 mod types;
 mod values;
 
+pub use types::{HELLO_WORLD_CREATION_KEY, hello_world_ready};
+
 pub use build_grants::BuildGrantDeny;
 pub(crate) use compose::configure_graph_agents;
 #[cfg(feature = "qa")]
@@ -63,6 +67,11 @@ pub use messages::{
     RunningBuildsListedOutput,
 };
 pub use messages::{CreateTicketInput, dispatch_create_ticket};
+pub use messages::{ExportTicketHistoryInput, TicketHistoryExportedOutput, dispatch_export_ticket_history};
+pub use messages::{
+    GetTicketHistoryInput, ImportTicketHistoryInput, TicketHistoryFoundOutput, TicketHistoryImportedOutput,
+    dispatch_get_ticket_history,
+};
 pub use messages::{
     JustDoItCreatedOutput, StageLaunchedOutput, TicketCreatedOutput, TicketDetailFoundOutput, TicketFoundOutput,
     TicketRenamedOutput, TicketViewsListedOutput, TicketsListedOutput,
@@ -126,6 +135,10 @@ pub use types::{
     StageTakeoffRecord, StageWorkspace, Ticket, TicketError, TicketId, TicketState, WorkshopProvenance,
 };
 pub use types::{NewChatChoice, NewChatLaunch};
+pub use types::{
+    TicketHistoryDefinitionKind, TicketHistoryImportOutcome, TicketHistoryImportResult, TicketHistoryOutcome,
+    TicketHistoryRecord, TicketHistoryRejection, TicketHistoryStage,
+};
 
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;

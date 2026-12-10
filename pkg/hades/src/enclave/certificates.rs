@@ -99,6 +99,9 @@ pub struct PairingProfile {
     pub avatar_letter: Option<String>,
     pub sonya_project_id: Option<ProjectId>,
     pub bills: Vec<PairingBill>,
+    /// Present on new-regime bundles, indicating trusted first-approval evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_evidence: Option<bool>,
 }
 
 impl PairingProfile {

@@ -18,6 +18,7 @@ use crate::enclave::{EnclaveManagementService, EnclaveRootSigningService};
 use crate::gate::GateSudoService;
 use crate::publishing::PublishingSharedRecordsService;
 use crate::ticket::{CaptureTicketValuesInput, GetTicketInput, TicketSudoService, dispatch_get_ticket};
+use crate::user::UserSudoService;
 use crate::utils::error::YachError;
 
 use super::canvas::ProjectCanvasContext;
@@ -101,6 +102,7 @@ pub(super) struct Actor {
     requests: mpsc::Receiver<ProjectRequest>,
     pub(super) broadcasts: mpsc::Sender<ProjectBroadcast>,
     pub(super) tickets: ServiceReader<dyn TicketSudoService>,
+    pub(super) user: Option<ServiceReader<dyn UserSudoService>>,
     pub(super) discuss: Option<ServiceReader<dyn DiscussStreamingService>>,
     pub(super) gate: Option<ServiceReader<dyn GateSudoService>>,
     pub(super) enclave: Option<ServiceReader<dyn EnclaveManagementService>>,
@@ -120,6 +122,9 @@ pub(super) struct Actor {
     pub(super) machine_peer: Option<MachinePeerServices>,
     pub(super) landing: Option<mpsc::UnboundedSender<LandingWork>>,
     pub(super) stage_review_lock: Arc<Mutex<()>>,
+    pub(super) profile_import_lock: Arc<Mutex<()>>,
+    #[cfg(test)]
+    pub(super) profile_list_gate: std::sync::Mutex<Option<super::profile_history_transfer::TestListGate>>,
     pub(super) workspace_hook: Option<Arc<YachWorkspaceHook>>,
     pub(super) context: BusRpcContext,
     pub(super) sharing_bootstrap_descriptors: Option<Vec<QualifiedOperation>>,
@@ -143,6 +148,7 @@ impl Actor {
             requests,
             broadcasts,
             tickets,
+            user: None,
             discuss: None,
             gate: None,
             enclave: None,
@@ -155,6 +161,9 @@ impl Actor {
             machine_peer: None,
             landing: None,
             stage_review_lock: Arc::new(Mutex::new(())),
+            profile_import_lock: Arc::new(Mutex::new(())),
+            #[cfg(test)]
+            profile_list_gate: std::sync::Mutex::new(None),
             workspace_hook: None,
             vault_registry: Arc::new(context.clone()),
             context,
@@ -173,6 +182,11 @@ impl Actor {
 
     pub(super) fn with_gate(mut self, gate: ServiceReader<dyn GateSudoService>) -> Self {
         self.gate = Some(gate);
+        self
+    }
+
+    pub(super) fn with_user(mut self, user: ServiceReader<dyn UserSudoService>) -> Self {
+        self.user = Some(user);
         self
     }
 
@@ -228,6 +242,49 @@ impl Actor {
         reads: &mut JoinSet<()>,
         attaches: &mut JoinSet<AttachCompletion>,
     ) {
+        if let ProjectRequestPayload::ImportPairedProfile { peer, mappings } = &request.payload {
+            let peer = peer.clone();
+            let mappings = mappings.clone();
+            let transport = self.delegation_peer.clone();
+            let context = self.context.clone();
+            let root = self.config_dir.clone();
+            let guard = match self.profile_import_lock.clone().try_lock_owned() {
+                Ok(guard) => guard,
+                Err(_) => {
+                    let _ = request.reply_to.send(Err(ProjectError::ProfileImportBusy));
+                    return;
+                }
+            };
+            let (_, requests) = mpsc::channel(1);
+            let mut importer = Actor::new(
+                self.roots.clone(),
+                self.settings.clone(),
+                requests,
+                self.broadcasts.clone(),
+                self.tickets.clone(),
+                context.clone(),
+            );
+            importer.delegation_peer = transport.clone();
+            importer.vault_registry = self.vault_registry.clone();
+            #[cfg(test)]
+            {
+                *importer.profile_list_gate.lock().unwrap() = self.profile_list_gate.lock().unwrap().take();
+            }
+            reads.spawn(async move {
+                let _guard = guard;
+                let projects = importer.import_projects(peer.clone(), mappings).await;
+                let mut summary =
+                    super::profile_transfer::import_paired_profile(peer, transport.as_ref(), &context, &root).await;
+                match projects {
+                    Ok(entries) => summary.projects = entries,
+                    Err(_) => summary.projects_error = Some(super::profile_transfer::ProfileImportFailure::ReadFailed),
+                }
+                let _ = request
+                    .reply_to
+                    .send(Ok(ProjectResponse::ProfileImported { summary }));
+            });
+            return;
+        }
         let merge_project = match &request.payload {
             ProjectRequestPayload::PrepareMergeBackWorktree { project_id, .. }
             | ProjectRequestPayload::WriteMergeBackResult { project_id, .. }
@@ -300,6 +357,25 @@ impl Actor {
                 }
                 .await;
                 let _ = request.reply_to.send(result);
+            });
+            return;
+        }
+        if let ProjectRequestPayload::PrepareHelloWorld {} = &request.payload {
+            let context = self.context.clone();
+            let user = self.user.as_ref().and_then(ServiceReader::get);
+            let reply_to = request.reply_to;
+            reads.spawn(async move {
+                let result = match user {
+                    Some(user) => super::sonya_session::prepare_hello_world(&context, user.as_ref())
+                        .await
+                        .map(|ticket_id| ProjectResponse::HelloWorldPrepared { ticket_id })
+                        .map_err(|error| match error {
+                            YachError::Project(error) => error,
+                            error => ProjectError::SonyaSession(Box::new(error)),
+                        }),
+                    None => Err(ProjectError::SonyaServiceUnavailable),
+                };
+                let _ = reply_to.send(result);
             });
             return;
         }

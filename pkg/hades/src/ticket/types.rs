@@ -682,6 +682,77 @@ impl SequenceDefinition {
     }
 }
 
+/// Portable, execution-free record of a closed ticket from another machine.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketHistoryRecord {
+    pub id: TicketId,
+    pub project_id: ProjectId,
+    pub title: String,
+    pub work_instruction: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<i64>,
+    #[serde(default)]
+    pub closed_at: Option<i64>,
+    pub close_reason: CloseReason,
+    pub stages: Vec<TicketHistoryStage>,
+}
+
+/// The historical composition and terminal result of a single stage.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketHistoryStage {
+    pub number: u32,
+    pub step_name: String,
+    pub definition_kind: TicketHistoryDefinitionKind,
+    pub outcome: TicketHistoryOutcome,
+    pub decision: Option<crate::gate::DecisionKind>,
+}
+
+/// Whether a historical entry was a stage or publication.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum TicketHistoryDefinitionKind {
+    Stage,
+    Publication,
+}
+
+/// Terminal result retained without an execution identity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum TicketHistoryOutcome {
+    Succeeded,
+    Failed,
+    Aborted,
+    Cancelled,
+    NeverStarted,
+}
+
+/// Result of importing one original ticket identity.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketHistoryImportResult {
+    pub ticket_id: TicketId,
+    pub outcome: TicketHistoryImportOutcome,
+}
+
+/// An existing ticket is never overwritten by an import.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum TicketHistoryImportOutcome {
+    Imported,
+    AlreadyPresent,
+    Rejected(TicketHistoryRejection),
+}
+
+/// Invalid historical data is rejected without creating a ticket.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum TicketHistoryRejection {
+    InvalidRecord,
+    ProjectNotFound,
+}
+
 /// Outcome of a stage that was started.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -870,6 +941,12 @@ impl TicketEntry {
 pub struct Ticket {
     pub id: TicketId,
     pub project_id: ProjectId,
+    /// Stable creation identity, when one was supplied.
+    #[serde(default)]
+    pub creation_key: Option<String>,
+    /// Whether the first stage was created as a Just do it.
+    #[serde(default)]
+    pub just_do_it: bool,
     pub title: String,
     /// The full work instruction supplied when the ticket was created.
     #[serde(default)]
@@ -883,6 +960,24 @@ pub struct Ticket {
     /// Unix seconds when the ticket last closed; none while it is open.
     #[serde(default)]
     pub closed_at: Option<i64>,
+}
+
+/// The reserved first-touch ticket creation key: `onboarding.hello_world`.
+pub const HELLO_WORLD_CREATION_KEY: &str = "onboarding.hello_world";
+
+/// Whether the keyed Just do it has a live interactive session without a launch failure.
+/// The caller must additionally match the ticket's project to the first-touch project.
+pub fn hello_world_ready(ticket: &Ticket) -> bool {
+    ticket.creation_key.as_deref() == Some(HELLO_WORLD_CREATION_KEY)
+        && ticket.just_do_it
+        && ticket.state == TicketState::Active
+        && ticket.entries.iter().any(|entry| {
+            entry.stage_number == 1
+                && matches!(&entry.definition, SequenceDefinition::Stage { .. })
+                && matches!(entry.session_state, Some(InteractiveSessionState::Ready))
+                && entry.launch_failure.is_none()
+                && entry.status != EntryStatus::LaunchFailed
+        })
 }
 
 impl Ticket {
@@ -1192,6 +1287,9 @@ pub enum ArchivedChatEventKind {
 /// Failures validating or persisting a ticket and its immutable shape.
 #[derive(Debug, Error, specta::Type)]
 pub enum TicketError {
+    /// Imported history cannot be resumed or changed as a live stage.
+    #[error("{}", crate::labels::ticket::HISTORY_ONLY)]
+    HistoryOnly,
     /// An indexed private archive could not be verified or read.
     #[error("{}", crate::labels::ticket_archive_artifact::INVALID)]
     ArchiveArtifactUnavailable,
@@ -1462,6 +1560,7 @@ impl TicketError {
 
     pub(crate) fn rpc_code(&self) -> &'static str {
         match self {
+            Self::HistoryOnly => "history_only",
             Self::ArchiveArtifactUnavailable | Self::ArchiveSource(_) => "archive_artifact_unavailable",
             Self::InvalidTag => "invalid_tag",
             Self::TooManyTags => "too_many_tags",

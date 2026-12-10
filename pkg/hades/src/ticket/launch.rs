@@ -1300,6 +1300,8 @@ mod tests {
 
     fn ticket(instruction: Option<&str>) -> Ticket {
         Ticket {
+            creation_key: None,
+            just_do_it: false,
             id: TicketId("ticket-1".into()),
             project_id: ProjectId("project-1".into()),
             title: "Ticket title".into(),
@@ -1349,6 +1351,8 @@ mod tests {
             build_log_dir: None,
         };
         let mut ticket = Ticket {
+            creation_key: None,
+            just_do_it: false,
             id: TicketId("t".into()),
             project_id: ProjectId("p".into()),
             title: "Ticket".into(),

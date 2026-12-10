@@ -51,8 +51,11 @@ pub(super) struct Actor {
     pub(super) trial_runtime: Arc<dyn TrialRuntime>,
     researcher_sessions: Arc<dyn ResearcherSessions>,
     stage_node_kinds: StageNodeKinds,
+    direct_wake: Option<Sender<()>>,
     #[cfg(test)]
     pub(super) link_applier: Option<Arc<dyn super::apply::RoomApplier>>,
+    #[cfg(test)]
+    bill_awards: Option<Arc<dyn super::bill_evidence::BillAwards + Send>>,
 }
 
 struct ActorServices {
@@ -224,8 +227,11 @@ impl Actor {
             trial_runtime,
             researcher_sessions,
             stage_node_kinds: StageNodeKinds::default(),
+            direct_wake: None,
             #[cfg(test)]
             link_applier: None,
+            #[cfg(test)]
+            bill_awards: None,
         };
         debug_assert_eq!(actor.config_dir, actor.roots.data_dir());
         actor
@@ -236,6 +242,17 @@ impl Actor {
         self
     }
 
+    pub(super) fn with_direct_wake(mut self, wake: Sender<()>) -> Self {
+        self.direct_wake = Some(wake);
+        self
+    }
+
+    fn wake_direct_briefs(&self) {
+        if let Some(wake) = &self.direct_wake {
+            let _ = wake.try_send(());
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn with_researcher_sessions(mut self, sessions: Arc<dyn ResearcherSessions>) -> Self {
         self.researcher_sessions = sessions;
@@ -244,6 +261,15 @@ impl Actor {
 
     async fn handle_message(&self, payload: WorkshopRequestPayload) -> Result<WorkshopResponse, WorkshopError> {
         match payload {
+            WorkshopRequestPayload::StoreDirectBrief { sender, target, text } => {
+                let brief_id = super::direct_briefs::store(&self.config_dir, sender, target, text).await?;
+                self.wake_direct_briefs();
+                Ok(WorkshopResponse::DirectBriefStored { brief_id })
+            }
+            WorkshopRequestPayload::WakeDirectBriefs { .. } => {
+                self.wake_direct_briefs();
+                Ok(WorkshopResponse::DirectBriefsWoken)
+            }
             payload @ (WorkshopRequestPayload::CreateWorkshopPermissionSet { .. }
             | WorkshopRequestPayload::SaveWorkshopPermissionSetVersion { .. }
             | WorkshopRequestPayload::RenameWorkshopPermissionSet { .. }
@@ -269,6 +295,7 @@ impl Actor {
             WorkshopRequestPayload::SubmitWorkshopSuggestion { .. }
             // --- bill evidence (subtask 14) ---
             | WorkshopRequestPayload::SubmitRoomBillEvidence { .. }
+            | WorkshopRequestPayload::AwardResearcherRoomBill { .. }
             | WorkshopRequestPayload::ProposeProjectPatch { .. }
             | WorkshopRequestPayload::ProposeWorkshopTrial { .. }
             | WorkshopRequestPayload::RecordWorkshopTrialComparison { .. }
@@ -403,7 +430,28 @@ impl Actor {
                     },
                 })
             }
-            WorkshopRequestPayload::AttributedSubmission { payload, attribution } => self.handle_submission(*payload, attribution).await,
+            WorkshopRequestPayload::AttributedSubmission { payload, attribution } => {
+                match *payload {
+                    WorkshopRequestPayload::AwardResearcherRoomBill { room, reason } => {
+                        if attribution.agent.as_deref() != Some(room.researcher().agent_id()) || attribution.session_id.is_none() {
+                            return Err(WorkshopError::SubmitterMismatch);
+                        }
+                        if reason.trim().is_empty() {
+                            return Err(WorkshopError::InvalidInput);
+                        }
+                        #[cfg(test)]
+                        let awards: &dyn super::bill_evidence::BillAwards = match &self.bill_awards {
+                            Some(awards) => awards.as_ref(),
+                            None => self,
+                        };
+                        #[cfg(not(test))]
+                        let awards: &dyn super::bill_evidence::BillAwards = self;
+                        awards.award(room, &reason).await?;
+                        Ok(WorkshopResponse::ResearcherRoomBillAwarded)
+                    }
+                    payload => self.handle_submission(payload, attribution).await,
+                }
+            },
         }
     }
 

@@ -1,4 +1,7 @@
 pub(crate) const STICKY_NOTE_BLANK: &str = "Enter a note.";
+pub(crate) const SONYA_SCOPE_REQUIRED: &str = "Only the application Sonya session may do this.";
+pub(crate) const CUE_STATE_INVALID: &str = "The handoff cue is not in the required state.";
+pub(crate) const FIRST_TOUCH_COMPLETED: &str = "Completed your first setup";
 pub(crate) const STICKY_NOTE_NOT_FOUND: &str = "The note no longer exists.";
 pub(crate) const PERMISSION_SET_NOT_FOUND: &str = "The permission set was not found";
 pub(crate) const PERMISSION_SET_ASSIGNED: &str = "Remove this set from every team and agent before deleting it";

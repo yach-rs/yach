@@ -31,7 +31,7 @@ use super::session::{SessionDriver, SessionStore};
 use super::types::{
     ApprovalBehavior, ChildSource, CurrentFactText, EntryStatus, InstructionState, LandingNote, LaunchFailure,
     MergeBackState, SequenceDefinition, StageLandingState, StageTakeoffRecord, Ticket, TicketEntry, TicketError,
-    TicketId,
+    TicketHistoryRecord, TicketId,
 };
 use crate::utils::database::open_local_db;
 
@@ -148,6 +148,9 @@ pub struct ReconciliationView {
 #[serde(rename_all = "camelCase")]
 pub struct TicketReadView {
     pub ticket: Ticket,
+    /// Execution-free stage outcomes imported from another machine.
+    #[serde(default)]
+    pub history: Option<TicketHistoryRecord>,
     pub project_name: String,
     pub gates: Vec<Option<GateReadView>>,
     pub current_fact: CurrentFact,
@@ -938,6 +941,7 @@ pub(super) fn artifact_detail(
         archived: true,
         next_shape_revision: None,
         view: TicketReadView {
+            history: None,
             ticket,
             project_name,
             gates,
@@ -1059,6 +1063,7 @@ pub fn archived_detail(
         archived: true,
         next_shape_revision: None,
         view: TicketReadView {
+            history: None,
             ticket,
             project_name,
             gates,
@@ -1352,6 +1357,28 @@ pub(super) async fn read(
     .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
     .project
     .name;
+    if let Some(history) = super::history_import::read(config_dir, &ticket.id).await? {
+        return Ok(TicketReadView {
+            ticket,
+            history: Some(history),
+            project_name,
+            gates: Vec::new(),
+            current_fact: CurrentFact {
+                kind: CurrentFactKind::Closed,
+                text: CurrentFactText::Closed,
+                instruction_uncertain: false,
+            },
+            record: TicketRecordView {
+                level: RecordDisplayLevel::GitOnly,
+                reason: None,
+                shape: None,
+                files: Vec::new(),
+                commits: Vec::new(),
+                scripts: None,
+            },
+            placements: Vec::new(),
+        });
+    }
     // The record, every phase's gate facts and the placements are independent reads; run them together.
     let (record, gates, placements) = try_join3(
         record_levels::read(config_dir, project, ticket.clone()),
@@ -1394,6 +1421,7 @@ pub(super) async fn read(
         }
     }
     Ok(TicketReadView {
+        history: None,
         ticket,
         project_name,
         gates,

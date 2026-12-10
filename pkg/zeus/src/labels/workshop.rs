@@ -223,10 +223,8 @@ pub(crate) fn team_contents(agents: usize, skills: usize) -> String {
 pub(crate) fn team_count(label: &str, count: usize) -> String {
     format!("{label} {count}")
 }
-pub(crate) const ROOM_LOCKED: &str = "This room opens when you earn its Bill 03, or ask Sonya to unlock it.";
-pub(crate) const UNLOCK_ALL: &str = "Unlock all";
-pub(crate) const UNLOCK_ALL_REQUEST: &str = "Unlock every Workshop room for me.";
-pub(crate) const WORKSHOP_LOCKED: &str = "Workshop opens after you earn Bill 02s, Bill 02r and Bill 02c.";
+pub(crate) const ROOM_LOCKED: &str = "Opens when you approve your first ticket.";
+pub(crate) const WORKSHOP_LOCKED: &str = "Workshop opens after first touch.";
 pub(crate) const WORKSHOP_RESEARCHER_OFFER: &str = "Ask a Workshop researcher";
 
 // --- shared Workshop loading ---

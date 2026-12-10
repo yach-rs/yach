@@ -158,6 +158,7 @@ pub(crate) struct ChatPage {
     /// Where each chat's saved history continues before what is shown; absent once its start is shown.
     earlier_history: HashMap<DiscussSessionId, corv::DiscussTranscriptCursor>,
     pub(super) transcripts: HashMap<DiscussSessionId, TranscriptProjection>,
+    pub(super) requested_ticket_links: HashSet<TicketId>,
     pub(super) transcript_controls: HashMap<DiscussSessionId, TranscriptControls>,
     /// Per-session transcript scroll position, kept so the view can follow new messages.
     /// Cached transcript views; redrawn when this page notifies, not when the composer does.
@@ -290,6 +291,8 @@ pub(crate) enum ChatPageEvent {
     OpenTicket(Box<hades::ticket::Ticket>),
     /// Open a Workshop room, such as Phases where a phase chooses its workbook.
     OpenWorkshop(WorkshopDestination),
+    /// Open a ticket's interactive conversation in the Chat workspace.
+    OpenSession(DiscussSessionId),
 }
 
 impl EventEmitter<ChatPageEvent> for ChatPage {}

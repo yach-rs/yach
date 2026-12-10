@@ -694,6 +694,8 @@ async fn read_ticket_on(
     let work_instruction = row.get(5)?;
     let closed_at = row.get::<Option<i64>>(6)?;
     let tags = serde_json::from_str(&row.get::<String>(7)?)?;
+    let creation_key = row.get(8)?;
+    let just_do_it = row.get::<i64>(9)? != 0;
     let mut rows = connection.query(LIST_STAGES, (id.0.as_str(),)).await?;
     let mut entries = Vec::new();
     while let Some(row) = rows.next().await? {
@@ -754,6 +756,8 @@ async fn read_ticket_on(
     Ok(Ticket {
         id: id.clone(),
         project_id,
+        creation_key,
+        just_do_it,
         title,
         work_instruction,
         tags,

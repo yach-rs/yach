@@ -31,6 +31,7 @@ pub(crate) mod project_view;
 pub(crate) mod providers;
 pub(crate) mod publishing;
 pub(crate) mod reports;
+pub(crate) mod returning_user;
 pub(crate) mod reviews;
 pub(crate) mod session_names;
 pub(crate) mod settings;

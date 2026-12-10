@@ -33,6 +33,7 @@ mod rotation;
 pub(crate) mod sonya_bar;
 pub(crate) mod task_order;
 pub(crate) mod task_workbooks;
+pub(crate) mod ticket_link_row;
 pub(crate) mod ticket_row;
 pub(crate) mod vault_search;
 pub(crate) mod workbook_editor;

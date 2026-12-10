@@ -20,6 +20,12 @@ export enum FileHighlight {
     export struct FileBlame { commit: string, author: string, detail: string }
     export struct FileLine { number: int, spans: [FileSpan], blame: FileBlame }
     export struct ChatMarkdownBlock {
+        yach-link: string,
+        link-title: string,
+        link-chat: bool,
+        link-room: bool,
+        link-unavailable: bool,
+        link-secondary: string,
         table: [MarkdownTableRow],
         prose: styled-text,
         heading: int,

@@ -101,6 +101,8 @@ mod tests {
 
     fn ticket() -> Ticket {
         Ticket {
+            creation_key: None,
+            just_do_it: false,
             id: TicketId("t1".into()),
             project_id: ProjectId("p1".into()),
             title: "Title".into(),

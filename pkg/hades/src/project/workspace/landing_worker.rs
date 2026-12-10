@@ -86,7 +86,7 @@ pub(crate) async fn run_landing_worker_with_results(
                         worker.peer.as_ref(),
                         &worker.broadcasts,
                     ).await {
-                        tracing::warn!(%error, "machine removal recovery deferred");
+                        tracing::warn!(%error, cause = ?error, "machine removal recovery deferred");
                     }
                     if let Err(error) = crate::project::rotation_delivery::retry_pending(
                         &config_dir,

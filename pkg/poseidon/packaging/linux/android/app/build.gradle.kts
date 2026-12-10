@@ -19,6 +19,15 @@ android {
             versionCode = code
         }
         releaseVersionName.orNull?.let { versionName = it }
+        manifestPlaceholders["appLabel"] = "Yach"
+    }
+
+    buildTypes {
+        // A separate app ID lets the sideloaded debug APK sit beside the Play install.
+        getByName("debug") {
+            applicationIdSuffix = ".debug"
+            manifestPlaceholders["appLabel"] = "Yach Debug"
+        }
     }
 }
 

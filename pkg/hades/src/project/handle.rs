@@ -271,7 +271,7 @@ where
                         super::removal::recover(&config, &bus, &enclave, &machine_signing, peer.as_ref(), &broadcasts)
                             .await
                     {
-                        tracing::warn!(%error, "machine removal recovery deferred");
+                        tracing::warn!(%error, cause = ?error, "machine removal recovery deferred");
                     }
                     if let Err(error) =
                         super::rotation_delivery::retry_pending(&config, &bus, &machine_signing, peer.as_ref()).await

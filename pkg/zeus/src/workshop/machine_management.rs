@@ -673,7 +673,7 @@ impl MachinesView {
             let mut row = div()
                 .flex()
                 .flex_col()
-                .child(mono_text(removal.machine_id.to_uppercase()))
+                .child(div().min_w_0().truncate().child(mono_text(removal_machine_label(&removal.machine_id))))
                 .child(if removal.state == "removed" {
                     labels::REMOVED
                 } else {
@@ -778,6 +778,19 @@ struct PairingDialog {
     _watch: Subscription,
 }
 
+/// A removal names its machine as stored bytes; they are shown as the same uppercase hex as machine keys.
+fn removal_machine_label(machine_id: &str) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+    match serde_json::from_str::<Vec<u8>>(machine_id) {
+        Ok(bytes) => bytes
+            .iter()
+            .flat_map(|byte| [DIGITS[usize::from(byte >> 4)], DIGITS[usize::from(byte & 15)]])
+            .map(char::from)
+            .collect(),
+        Err(_) => machine_id.to_uppercase(),
+    }
+}
+
 impl Render for PairingDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = div().w_full().flex().flex_col().gap_3();
@@ -805,8 +818,15 @@ impl Render for PairingDialog {
                                 div()
                                     .flex()
                                     .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
                                     .child(labels::MOBILE_CONNECTED)
-                                    .child(mono_text(peer.to_string().to_uppercase())),
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(mono_text(peer.to_string().to_uppercase())),
+                                    ),
                             ),
                     )
                 } else {

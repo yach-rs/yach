@@ -540,9 +540,12 @@ async fn run(
                     PairingNext::Cancel => { pairing.flow = None; }
                     PairingNext::Continue => {}
                     PairingNext::Wait => {
-                        let detail = pairing.retry_detail.clone().unwrap_or_default();
-                        let _ = ui.upgrade_in_event_loop(move |app| {
-                            app.set_failure_message(detail.into());
+                        // Waiting on the desktop is not a failure: a retry's cause is logged, never shown.
+                        if let Some(detail) = &pairing.retry_detail {
+                            tracing::debug!(%detail, "Pairing is still waiting for host confirmation");
+                        }
+                        let _ = ui.upgrade_in_event_loop(|app| {
+                            app.set_failure_message("".into());
                             set_screen(&app, Screen::WaitingForHost);
                         });
                     }

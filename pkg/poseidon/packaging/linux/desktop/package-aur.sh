@@ -12,4 +12,8 @@ checksum=$(sha256sum "$output.tar.gz")
 mkdir "$recipe"
 sed -e "s/@VERSION@/$version/g" -e "s/@TAG@/$tag/g" \
     -e "s/@SHA256@/${checksum%% *}/g" "$packaging/PKGBUILD.in" > "$recipe/PKGBUILD"
+docker run --rm --user 65534:65534 \
+    --volume "$recipe:/recipe:ro" --workdir /tmp \
+    archlinux:base bash -ec 'cp /recipe/PKGBUILD .; makepkg --printsrcinfo' > "$recipe/.SRCINFO"
+test -s "$recipe/.SRCINFO"
 tar -czf "$dist/yach-bin-$version-PKGBUILD.tar.gz" -C "$stage" yach-bin

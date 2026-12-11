@@ -59,6 +59,8 @@ cat > "$app/Info.plist" <<EOF
 EOF
 if [[ ${1:-} == --app-only ]]; then exit 0; fi
 plutil -lint "$app/Info.plist"
+codesign --force --sign - "$payload/Yach.app"
+codesign --verify --strict "$payload/Yach.app"
 mkdir -p dist
 ln -s /Applications "$payload/Applications"
 dmg="dist/yach-$version-macos-arm64.dmg"

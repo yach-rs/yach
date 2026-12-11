@@ -221,7 +221,7 @@ async fn local_phase(
     }
 }
 
-/// Resolve build, `awaitBuildResult` and `myWork` calls before the generated Ticket handler.
+/// Resolve build, `awaitBuildResult`, `myWork` and `myAllocation` calls before the generated Ticket handler.
 pub(super) async fn forward(
     mut requests: mpsc::Receiver<(TicketRequest, AuthProjection)>,
     forwarded: mpsc::Sender<(TicketRequest, AuthProjection)>,
@@ -350,6 +350,23 @@ pub(super) async fn forward(
                                     .0
                                     .reply_to
                                     .send(Err(TicketError::BuildAttributionDenied));
+                            }
+                        }
+                        Err(error) => {
+                            let _ = reply_to.send(Err(error));
+                        }
+                    }
+                });
+            }
+            TicketRequestPayload::MyAllocation => {
+                let identity = identity.clone();
+                let actor = actor.clone();
+                tokio::spawn(async move {
+                    match super::my_allocation::attribute(projection, &identity).await {
+                        Ok(caller) => {
+                            let payload = TicketRequestPayload::AttributedMyAllocation { caller };
+                            if let Err(error) = actor.send(TicketRequest { payload, reply_to }).await {
+                                let _ = error.0.reply_to.send(Err(TicketError::CallerUnverified));
                             }
                         }
                         Err(error) => {

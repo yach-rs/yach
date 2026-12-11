@@ -25,6 +25,7 @@ use crate::dashboard::{Dashboard, DashboardEvent};
 use crate::onboarding::import_screen::ImportScreen;
 use crate::onboarding::provider_screen::ProviderScreen;
 use crate::onboarding::returning_screen::ReturningScreen;
+use crate::onboarding::welcome_screen::WelcomeScreen;
 use crate::profile::{MyselfEvent, MyselfPage};
 use crate::terminal::TerminalPage;
 use crate::utils::bus_watch::BusUpdate;
@@ -75,6 +76,8 @@ pub(crate) struct YachUserInterface {
     pub(crate) launch_step: LaunchStep,
     pub(crate) provider_screen: Option<AnyView>,
     pub(crate) welcome_screen: Option<AnyView>,
+    pub(crate) welcome_entity: Option<Entity<WelcomeScreen>>,
+    pub(crate) polling_visibility: Option<(Option<Workspace>, bool)>,
     pub(crate) welcome_chat_events: Option<Subscription>,
     pub(crate) passphrase_screen: Option<AnyView>,
     pub(crate) passphrase_entity: Option<Entity<PassphraseScreen>>,
@@ -579,6 +582,8 @@ impl YachUserInterface {
             import_events: None,
             new_user_chosen: false,
             welcome_screen: None,
+            welcome_entity: None,
+            polling_visibility: None,
             welcome_chat_events: None,
             passphrase_screen: None,
             passphrase_entity: None,

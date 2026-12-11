@@ -71,6 +71,44 @@ pub(super) async fn deliver_workshop_message(
 }
 
 impl YachUserInterface {
+    /// Match polling leases to the workspace actually presented by the shell.
+    pub(super) fn sync_polling_visibility(&mut self, visible: bool, cx: &mut Context<Self>) {
+        let workspace = (visible
+            && (self.first_touch == FirstTouchScreen::Finished
+                || (self.first_touch == FirstTouchScreen::Welcome && self.workspace == Workspace::Workshop)))
+            .then_some(self.workspace);
+        let welcome = visible
+            && self.first_touch == FirstTouchScreen::Welcome
+            && self.workspace != Workspace::Workshop
+            && self.welcome_screen.is_some();
+        if self.polling_visibility == Some((workspace, welcome)) {
+            return;
+        }
+        self.polling_visibility = Some((workspace, welcome));
+        self.dashboard.update(cx, |page, cx| {
+            page.set_shown(workspace == Some(Workspace::Dashboard), cx)
+        });
+        if let Some(chat) = &self.chat {
+            chat.update(cx, |chat, cx| {
+                chat.set_workspace_shown(workspace == Some(Workspace::Chat), cx)
+            });
+        }
+        if let Some(page) = &self.project_view {
+            page.update(cx, |page, cx| page.set_shown(workspace == Some(Workspace::Project), cx));
+        }
+        if let Some(page) = &self.ticket_page {
+            page.update(cx, |page, cx| page.set_shown(workspace == Some(Workspace::Ticket), cx));
+        }
+        if let Some(page) = &self.workshop {
+            page.update(cx, |page, cx| {
+                page.set_shown(workspace == Some(Workspace::Workshop), cx)
+            });
+        }
+        if let Some(page) = &self.welcome_entity {
+            page.update(cx, |page, cx| page.set_shown(welcome, cx));
+        }
+    }
+
     pub(crate) fn next_chat_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cycle_page_tab(1, window, cx);
     }
@@ -233,6 +271,14 @@ impl YachUserInterface {
                 self.command_context = CommandContext::None;
             }
         }
+        let visible = self.gallery.is_none()
+            && !matches!(
+                self.overlays.read(cx).current(),
+                Some(
+                    Overlay::ApplicationSettings | Overlay::KeyboardShortcuts | Overlay::Myself | Overlay::Celebration
+                )
+            );
+        self.sync_polling_visibility(visible, cx);
         if workspace == Workspace::Dashboard {
             self.command_context = self
                 .dashboard
@@ -445,6 +491,7 @@ impl YachUserInterface {
                 }
             });
             self.workshop = Some(page);
+            self.polling_visibility = None;
             self.workshop_events = Some(events);
         } else if let Some(page) = &self.workshop {
             page.update(cx, |page, cx| {
@@ -614,7 +661,6 @@ impl YachUserInterface {
         };
         let reuse = reuse || kept.is_some();
         if let Some((view, events)) = kept {
-            view.update(cx, |view, cx| view.set_shown(true, cx));
             self.project_view = Some(view);
             self.project_view_events = Some(events);
         }
@@ -664,6 +710,7 @@ impl YachUserInterface {
             self.project_view_events = Some(events);
         }
         self.command_context = CommandContext::Project(project_id);
+        self.polling_visibility = None;
         self.select_workspace(Workspace::Project, cx);
     }
 
@@ -708,7 +755,10 @@ impl YachUserInterface {
                 // The full page shows documents in its own file viewer and never hands one on.
                 TicketPageEvent::OpenFile(_) => {}
             });
-            self.ticket_page = Some(page);
+            if let Some(old) = self.ticket_page.replace(page) {
+                old.update(cx, |page, cx| page.set_shown(false, cx));
+            }
+            self.polling_visibility = None;
             self.ticket_page_events = Some(subscription);
         }
         self.command_context = CommandContext::Ticket {

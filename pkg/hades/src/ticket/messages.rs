@@ -16,6 +16,7 @@ use super::build_attribution::BuildAttribution;
 use super::capture::TicketLandingCapture;
 use super::domain::TicketDomain;
 use super::join_results::JoinOutcome;
+use super::my_allocation::{AllocationCaller, MyAllocation};
 use super::my_work::MyWorkCaller;
 use super::read_model::{TicketDetail, TicketReadView};
 use super::record_levels::TicketRecordView;
@@ -313,6 +314,12 @@ pub enum TicketRequestPayload {
     /// resolved from your verified identity. Sessions outside a ticket phase learn what kind of session they are.
     #[operation(name = "myWork", kind = "query", response = MyWorkFoundOutput, response_variant = "MyWorkFound")]
     MyWork,
+    /// Read-only caller-scoped allocation; unavailable unless the caller's credential scope is verified.
+    #[operation(name = "myAllocation", kind = "query", response = MyAllocationFoundOutput, response_variant = "MyAllocationFound")]
+    MyAllocation,
+    /// Allocation caller resolved by authenticated ingress.
+    #[serde(skip)]
+    AttributedMyAllocation { caller: AllocationCaller },
     /// An internal request bound to a verified caller.
     #[serde(skip)]
     AttributedMyWork { caller: MyWorkCaller },
@@ -400,9 +407,9 @@ pub enum TicketRequestPayload {
 mod responses {
     use super::{
         ArchivedTicketRead, ArchivedTicketSummary, BTreeMap, BuildGrant, BuildResult, BuildRun, BuildStep,
-        DiscussSessionId, JoinOutcome, MyWork, PathBuf, PublicationContext, SessionDriver, SessionStageResolution,
-        StageLaunch, Ticket, TicketDetail, TicketHistoryImportResult, TicketHistoryRecord, TicketId,
-        TicketLandingCapture, TicketReadView, TicketRecordView, TicketState, Uuid, Value,
+        DiscussSessionId, JoinOutcome, MyAllocation, MyWork, PathBuf, PublicationContext, SessionDriver,
+        SessionStageResolution, StageLaunch, Ticket, TicketDetail, TicketHistoryImportResult, TicketHistoryRecord,
+        TicketId, TicketLandingCapture, TicketReadView, TicketRecordView, TicketState, Uuid, Value,
     };
     use serde::{Deserialize, Serialize};
 
@@ -516,6 +523,9 @@ mod responses {
         MyWorkFound {
             work: MyWork,
         },
+        MyAllocationFound {
+            allocation: MyAllocation,
+        },
         BuildResultAwaited {
             result: BuildResult,
         },
@@ -586,16 +596,16 @@ pub use responses::{
     InteractiveSessionRootFoundOutput, InteractiveSessionStartedOutput, InteractiveSessionTickedOutput,
     JoinOutcomeFoundOutput, JoinOutcomeRecordedOutput, JustDoItCreatedOutput, JustDoItStageCheckedOutput,
     LandingCapturedOutput, MergeBackRerunOutput, MergeBackSessionResolvedOutput, MessagingApprovalRequestedOutput,
-    MyWorkFoundOutput, ProjectTicketIdsListedOutput, PublicationContextReadOutput, RecordedSessionRootFoundOutput,
-    RemoteBuildAuthorizedOutput, ReviewRetriedOutput, RunningBuildsListedOutput, SequencesReconciledOutput,
-    SessionDriverFoundOutput, SessionHandedOverOutput, SessionStageResolvedOutput, SessionTakenBackOutput,
-    SessionTicketStateReadOutput, StageApprovedOutput, StageBaseRefreshedOutput, StageLaunchedOutput,
-    StagePlacementSetOutput, StageRenamedOutput, TakeoffOverrideSetOutput, TicketArchiveRequestedOutput,
-    TicketCancellationRequestedOutput, TicketCreatedOutput, TicketDetailFoundOutput, TicketFoundOutput,
-    TicketHistoryExportedOutput, TicketHistoryFoundOutput, TicketHistoryImportedOutput, TicketRecordFoundOutput,
-    TicketRenamedOutput, TicketResponse, TicketSessionsListedOutput, TicketTagAddedOutput, TicketTagRemovedOutput,
-    TicketValueUpsertedOutput, TicketValuesCapturedOutput, TicketViewsListedOutput, TicketsListedOutput,
-    UpcomingStagesSetOutput, WorkbookMessageReadOutput,
+    MyAllocationFoundOutput, MyWorkFoundOutput, ProjectTicketIdsListedOutput, PublicationContextReadOutput,
+    RecordedSessionRootFoundOutput, RemoteBuildAuthorizedOutput, ReviewRetriedOutput, RunningBuildsListedOutput,
+    SequencesReconciledOutput, SessionDriverFoundOutput, SessionHandedOverOutput, SessionStageResolvedOutput,
+    SessionTakenBackOutput, SessionTicketStateReadOutput, StageApprovedOutput, StageBaseRefreshedOutput,
+    StageLaunchedOutput, StagePlacementSetOutput, StageRenamedOutput, TakeoffOverrideSetOutput,
+    TicketArchiveRequestedOutput, TicketCancellationRequestedOutput, TicketCreatedOutput, TicketDetailFoundOutput,
+    TicketFoundOutput, TicketHistoryExportedOutput, TicketHistoryFoundOutput, TicketHistoryImportedOutput,
+    TicketRecordFoundOutput, TicketRenamedOutput, TicketResponse, TicketSessionsListedOutput, TicketTagAddedOutput,
+    TicketTagRemovedOutput, TicketValueUpsertedOutput, TicketValuesCapturedOutput, TicketViewsListedOutput,
+    TicketsListedOutput, UpcomingStagesSetOutput, WorkbookMessageReadOutput,
 };
 
 /// Changes to ticket records.

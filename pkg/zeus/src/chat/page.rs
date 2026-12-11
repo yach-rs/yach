@@ -115,6 +115,7 @@ pub(super) struct RetainedOptions {
 
 /// Retained chat surface and provider-direct session launcher.
 pub(crate) struct ChatPage {
+    pub(super) allowance: super::page_allowance::AllowanceState,
     pub(super) bridge: DiscussBridge,
     pub(super) runtime: Handle,
     pub(super) bus: BusRpcContext,

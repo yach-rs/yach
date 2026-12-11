@@ -35,6 +35,7 @@ impl ProjectView {
             return;
         }
         self.shown = shown;
+        self.reconcile_chat_visibility(cx);
         for canvas in &self.canvases {
             canvas.update(cx, |canvas, _| canvas.set_active(shown));
         }

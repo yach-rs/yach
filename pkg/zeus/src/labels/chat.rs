@@ -576,6 +576,24 @@ pub(crate) fn context_usage(used: u64, size: u64) -> String {
     format!("{}k of {}k tokens in context", used / 1000, size / 1000)
 }
 
+pub(crate) fn allowance_values(used: f64, pace: f64) -> String {
+    format!("{used:.0}% used / {pace:.0}% pace")
+}
+
+pub(crate) fn allowance_reset(reset_ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(reset_ms)
+        .map(|at| format!("Resets {}", chrono_humanize::HumanTime::from(at - chrono::Utc::now())))
+        .unwrap_or_default()
+}
+
+pub(crate) fn allowance_detail(name: &str, used: f64, pace: f64, reset_ms: i64) -> String {
+    format!(
+        "{name}: {}, {}",
+        allowance_values(used, pace),
+        allowance_reset(reset_ms)
+    )
+}
+
 /// Where a saved session belongs, e.g. "yach · Just do it".
 pub(crate) fn session_link(project: &str, ticket: &str) -> String {
     format!("{project} · {ticket}")

@@ -179,7 +179,7 @@ impl Render for ReportsPage {
                     .flex()
                     .flex_col()
                     .gap(px(16.0))
-                    .child(body),
+                    .child(div().flex_shrink_0().w_full().child(body)),
             )
     }
 }

@@ -54,6 +54,14 @@ pub(crate) struct ProviderMark {
 }
 
 impl ProviderMark {
+    /// Uses the registry's presentation without changing the caller's provider key.
+    pub(crate) fn from_registry(id: &str) -> Self {
+        Self::new(
+            hades::utils::acp_registry::icon(id),
+            crate::labels::providers::registry_name(id),
+        )
+    }
+
     pub(crate) fn new(icon: Option<Arc<[u8]>>, name: impl Into<SharedString>) -> Self {
         Self {
             icon,

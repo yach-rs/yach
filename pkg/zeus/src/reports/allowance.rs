@@ -47,7 +47,6 @@ struct Trend {
 }
 
 struct WindowRow<'a> {
-    key: WindowKey<'a>,
     name: String,
     window: &'a DiscussAllowanceWindow,
 }
@@ -178,7 +177,7 @@ impl AllowanceState {
         balances = balances.children(
             readings
                 .into_iter()
-                .map(|(entry, at)| self.provider(entry, at, now, chart, cx)),
+                .map(|(entry, at)| self.provider(entry, at, now, history, chart, cx)),
         );
         balances
     }
@@ -229,6 +228,7 @@ impl AllowanceState {
         entry: &DiscussAllowanceProjection,
         observed_at: DateTime<Utc>,
         now: DateTime<Utc>,
+        history: Option<&AllowanceHistoryReply>,
         chart: AllowanceChart,
         cx: &mut Context<ReportsPage>,
     ) -> AnyElement {
@@ -269,10 +269,10 @@ impl AllowanceState {
         let mut card = div().child(header);
         if let Some(windows) = &entry.windows {
             for (index, window) in window_list(windows).into_iter().enumerate() {
-                card = card.child(self.window_row(
-                    entry,
+                let trend = Self::trend(entry, window.key, window.window, history, now.timestamp_millis());
+                card = card.child(Self::window_row(
+                    trend,
                     WindowRow {
-                        key: window.key,
                         name: window_display_name(&window),
                         window: window.window,
                     },
@@ -569,15 +569,13 @@ impl AllowanceState {
     }
 
     fn window_row(
-        &self,
-        entry: &DiscussAllowanceProjection,
+        trend: Option<Trend>,
         row: WindowRow<'_>,
         chart: AllowanceChart,
         first: bool,
         cx: &mut Context<ReportsPage>,
     ) -> AnyElement {
-        let WindowRow { key, name, window } = row;
-        let trend = self.trend(entry, key, window);
+        let WindowRow { name, window } = row;
         let visual = match (chart, &trend) {
             (AllowanceChart::Burn, Some(trend)) => Self::burn_chart(Some(trend), first, cx),
             (AllowanceChart::Pace, Some(trend)) => Self::pace_bar(trend, cx),
@@ -650,18 +648,14 @@ impl AllowanceState {
 
     /// The window's observations inside its current span, with its pace figures.
     fn trend(
-        &self,
         entry: &DiscussAllowanceProjection,
         key: WindowKey<'_>,
         window: &DiscussAllowanceWindow,
+        history: Option<&AllowanceHistoryReply>,
+        now: i64,
     ) -> Option<Trend> {
-        let pace = Pace::new(window, Utc::now().timestamp_millis())?;
-        let history = effective_reading(
-            self.history.as_ref().and_then(PollLease::latest),
-            self.retained_history.as_ref(),
-        )
-        .and_then(|reading| reading.value);
-        let samples = trend_samples(entry, key, &pace, history.as_ref(), Utc::now().timestamp_millis());
+        let pace = Pace::new(window, now)?;
+        let samples = trend_samples(entry, key, &pace, history, now);
         Some(Trend { pace, samples })
     }
 
@@ -973,7 +967,11 @@ fn trend_samples(
         .into_iter()
         .flat_map(|reply| &reply.report.rows)
         .flat_map(|row| &row.observations)
-        .filter(|sample| sample.provider == entry.provider && sample.projection.account == entry.account)
+        .filter(|sample| {
+            (pace.start_ms..=pace.reset_ms).contains(&sample.observed_at_ms)
+                && sample.provider == entry.provider
+                && sample.projection.account == entry.account
+        })
         .filter_map(|sample| {
             let window = sample
                 .projection

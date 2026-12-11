@@ -1,6 +1,6 @@
 //! Pure projections of measured usage and durable session ownership.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::NaiveDate;
 use corv::DiscussSessionInfo;
@@ -12,7 +12,6 @@ use super::queries::{ReportRange, UsageRow, UsageTokens};
 use crate::labels::reports_usage;
 
 const DAY: i64 = 86_400_000;
-pub(super) const CHILD_CHUNK: usize = 12;
 
 pub(super) fn naive_date(year: i16, month: i8, day: i8) -> Option<NaiveDate> {
     NaiveDate::from_ymd_opt(i32::from(year), u32::try_from(month).ok()?, u32::try_from(day).ok()?)
@@ -41,6 +40,7 @@ pub(super) enum Attribution {
         project_name: String,
         ticket_id: TicketId,
         ticket_title: String,
+        stage_number: u32,
         phase: String,
     },
     OutsideTickets {
@@ -134,6 +134,7 @@ pub(super) fn attribute_sessions(
                     project_name: name(&view.ticket.project_id.0),
                     ticket_id: view.ticket.id.clone(),
                     ticket_title: view.ticket.title.clone(),
+                    stage_number: entry.stage_number,
                     phase: entry.definition.step_name(entry.stage_number),
                 };
             }
@@ -157,9 +158,12 @@ pub(super) fn figures(rows: &[UsageRow]) -> Figures {
     let output = sum(|r| Some(r.tokens.throughput_output_tokens));
     let elapsed = sum(|r| Some(r.tokens.throughput_end_to_end_ms));
     Figures {
-        tokens: sum(|r| r.tokens.total_tokens),
+        tokens: rows
+            .iter()
+            .filter_map(|row| row.tokens.total_tokens)
+            .reduce(u64::saturating_add),
         turns: sum(|r| Some(r.coverage.turns_total)),
-        cached_read: sum(|r| r.tokens.cached_read_tokens),
+        cached_read: sum(|r| r.tokens.total_tokens.and(r.tokens.cached_read_tokens)),
         tokens_per_second: output
             .zip(elapsed.filter(|v| *v > 0))
             .map(|(o, d)| o as f64 * 1000.0 / d as f64),
@@ -522,38 +526,49 @@ fn work_sessions(
     models: &HashMap<String, Vec<(String, UsageRow)>>,
     outside_tickets: &str,
 ) -> Vec<TreeNode> {
-    rows.iter()
-        .filter_map(|row| {
-            let sid = session(row)?;
-            let title = match &facts.get(sid)?.attribution {
-                Attribution::Ticket { phase, .. } => phase.clone(),
-                Attribution::OutsideTickets { title, .. } => {
-                    title.clone().unwrap_or_else(|| outside_tickets.to_owned())
-                }
-                Attribution::Unattributed => return None,
-            };
-            let path = key(&key(path, "session"), sid);
-            let children = models
-                .get(sid)
+    let mut groups = BTreeMap::<_, (String, Vec<UsageRow>, BTreeSet<&str>)>::new();
+    for row in rows {
+        let Some((sid, facts)) = session(row).and_then(|sid| Some((sid, facts.get(sid)?))) else {
+            continue;
+        };
+        let (group, title) = match &facts.attribution {
+            Attribution::Ticket {
+                stage_number, phase, ..
+            } => (stage_number.to_string(), phase.clone()),
+            Attribution::OutsideTickets { title, .. } => (
+                sid.to_owned(),
+                title.clone().unwrap_or_else(|| outside_tickets.to_owned()),
+            ),
+            Attribution::Unattributed => continue,
+        };
+        let (_, rows, sessions) = groups
+            .entry(group)
+            .or_insert_with(|| (title, Vec::new(), BTreeSet::new()));
+        rows.push(row.clone());
+        sessions.insert(sid);
+    }
+    groups
+        .into_iter()
+        .map(|(group, (title, rows, sessions))| {
+            let path = key(path, &group);
+            let mut by_model = BTreeMap::<_, Vec<_>>::new();
+            for (model, row) in sessions.iter().filter_map(|sid| models.get(*sid)).flatten() {
+                by_model
+                    .entry(model.as_str())
+                    .or_default()
+                    .push(row.clone());
+            }
+            let children = by_model
                 .into_iter()
-                .flatten()
-                .map(|(model, row)| {
-                    node(
-                        &key(&path, model),
-                        model.clone(),
-                        std::slice::from_ref(row),
-                        vec![],
-                        false,
-                    )
-                })
+                .map(|(model, rows)| node(&key(&path, model), model.to_owned(), &rows, vec![], false))
                 .collect();
-            Some(node(
+            node(
                 &path,
                 title,
-                std::slice::from_ref(row),
+                &rows,
                 children,
-                !models.contains_key(sid),
-            ))
+                sessions.iter().any(|sid| !models.contains_key(*sid)),
+            )
         })
         .collect()
 }
@@ -703,10 +718,6 @@ pub(super) fn sort_tree(nodes: &mut [TreeNode], sort: SortState) {
     for node in nodes {
         sort_tree(&mut node.children, sort);
     }
-}
-pub(super) fn visible_children(children: &[TreeNode], shown: usize) -> (&[TreeNode], usize) {
-    let n = shown.min(children.len());
-    (&children[..n], children.len() - n)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -976,13 +987,18 @@ mod tests {
     }
 
     #[test]
-    fn sort_toggle_and_chunk_are_bounded() {
+    fn sort_toggles_direction() {
         let initial = SortState::default();
         assert!(!initial.toggled(SortColumn::Tokens).descending);
         assert!(initial.toggled(SortColumn::Turns).descending);
-        assert_eq!(visible_children(&[], 12).1, 0);
-        assert_eq!(CHILD_CHUNK, 12);
         assert!(figures(&[]).tokens.is_none());
+    }
+
+    #[test]
+    fn missing_session_tokens_do_not_erase_measured_totals() {
+        let mut missing = row("missing", None, 0);
+        missing.tokens.total_tokens = None;
+        assert_eq!(figures(&[row("measured", None, 42), missing]).tokens, Some(42));
     }
 
     #[test]
@@ -1087,12 +1103,13 @@ mod tests {
     }
 
     #[test]
-    fn work_tree_uses_phase_for_each_session_and_identity_for_keys() {
+    fn work_tree_groups_sessions_by_phase_then_model() {
         let attribution = || Attribution::Ticket {
             project_id: "p".into(),
             project_name: "Project".into(),
             ticket_id: TicketId("t".into()),
             ticket_title: "Ticket".into(),
+            stage_number: 1,
             phase: "Build".into(),
         };
         let facts = HashMap::from([
@@ -1114,15 +1131,25 @@ mod tests {
         let tree = work_tree(
             &facts,
             &[row("one", None, 2), row("two", None, 3)],
-            &HashMap::new(),
+            &HashMap::from([
+                ("one".into(), vec![("Model A".into(), row("one", None, 2))]),
+                ("two".into(), vec![("Model B".into(), row("two", None, 3))]),
+            ]),
             &[],
             "Outside tickets",
         );
-        let sessions = &tree[0].children[0].children;
-        assert_eq!(sessions.len(), 2);
-        assert_eq!(sessions[0].label, "Build");
-        assert_eq!(sessions[1].label, "Build");
-        assert!(sessions[0].key != sessions[1].key);
+        let phases = &tree[0].children[0].children;
+        assert_eq!(phases.len(), 1);
+        assert_eq!(phases[0].label, "Build");
+        assert_eq!(phases[0].tokens, Some(5));
+        assert_eq!(
+            phases[0]
+                .children
+                .iter()
+                .map(|model| model.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Model A", "Model B"]
+        );
     }
 
     #[test]
@@ -1136,6 +1163,7 @@ mod tests {
             project_name: "Project".into(),
             ticket_id: TicketId("t".into()),
             ticket_title: "Ticket".into(),
+            stage_number: 1,
             phase: "Build".into(),
         };
         let facts = HashMap::from([

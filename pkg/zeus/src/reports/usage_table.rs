@@ -1,6 +1,6 @@
 //! Stateless presentation of the measured usage tree.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 #[expect(
@@ -21,15 +21,14 @@ use gpui_kit::component::{
 
 use super::page::ReportsPage;
 use super::usage_model::{
-    CHILD_CHUNK, FilterChange, FilterEntry, FilterSection, FilterState, Mix, NodeKey, SortColumn, SortState, TreeNode,
-    sort_tree, visible_children,
+    FilterChange, FilterEntry, FilterSection, FilterState, Mix, NodeKey, SortColumn, SortState, TreeNode, sort_tree,
 };
 use crate::application::theme;
+use crate::components::ProviderMark;
 use crate::labels::{reports as numbers, reports_usage_table as labels};
 
 pub(super) enum TableEvent {
     Toggle(NodeKey),
-    ShowMore(NodeKey),
     Sort(SortColumn),
     Filter(FilterChange),
     FilterOpen(bool),
@@ -41,8 +40,8 @@ pub(super) enum TableEvent {
 )]
 pub(super) struct TableModel<'a> {
     pub roots: &'a [TreeNode],
+    pub provider_roots: bool,
     pub expanded: &'a BTreeSet<NodeKey>,
-    pub shown: &'a BTreeMap<NodeKey, usize>,
     pub sort: SortState,
     pub filter: &'a FilterState,
     pub filter_open: bool,
@@ -139,16 +138,19 @@ fn filter_menu(model: &TableModel<'_>, on_event: Handler, cx: &mut Context<Repor
             .map(|(_, entries)| entries.as_slice())
             .unwrap_or(&[]);
         if let Some(value) = &selected {
-            active.push(
+            active.push(if section == FilterSection::Provider {
+                crate::labels::providers::registry_name(value)
+            } else {
                 entries
                     .iter()
                     .find(|entry| entry.value.as_ref() == Some(value))
-                    .map_or_else(|| value.clone(), |entry| entry.label.clone()),
-            );
+                    .map_or_else(|| value.clone(), |entry| entry.label.clone())
+            });
         }
         let total = entries
             .iter()
-            .try_fold(0u64, |sum, entry| sum.checked_add(entry.tokens?));
+            .filter_map(|entry| entry.tokens)
+            .reduce(u64::saturating_add);
         let mut choices = vec![(None, section_text(section).1.to_owned(), total)];
         choices.extend(
             entries
@@ -173,26 +175,56 @@ fn filter_menu(model: &TableModel<'_>, on_event: Handler, cx: &mut Context<Repor
                 .label(labels::filter_heading(open)),
         )
         .overlay_closable(true)
-        .content(move |_, _, _| {
-            let mut menu = div().flex().flex_col().w(px(300.)).gap_1();
+        .content(move |_, _, cx| {
+            let mut menu = div()
+                .id("usage-filter-options")
+                .flex()
+                .flex_col()
+                .w(px(300.))
+                .max_h(px(360.))
+                .overflow_y_scroll();
             for (section_index, (section, selected, choices)) in sections.iter().enumerate() {
-                menu = menu.child(div().child(section_text(*section).0));
+                menu = menu.child(
+                    div()
+                        .flex_shrink_0()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .font_semibold()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(section_text(*section).0.to_uppercase()),
+                );
                 for (index, (value, label, total)) in choices.iter().enumerate() {
                     let handler = on_event.clone();
                     let owner = owner.clone();
                     let value = value.clone();
                     let section = *section;
-                    menu = menu.child(
-                        Button::new(("usage-filter-entry", section_index * 100000 + index))
-                            .text()
-                            .label(labels::menu_entry(label, *total, value == *selected))
-                            .on_click(move |_, _, cx| {
-                                let _ = owner.update(cx, |page, cx| {
-                                    handler(TableEvent::FilterOpen(false), page, cx);
-                                    handler(TableEvent::Filter(FilterChange::Set(section, value.clone())), page, cx);
-                                });
-                            }),
-                    );
+                    let provider = value
+                        .as_deref()
+                        .filter(|_| section == FilterSection::Provider);
+                    let label = provider.map_or_else(|| label.clone(), crate::labels::providers::registry_name);
+                    let choice = labels::filter_choice(&label, *total);
+                    let mut button = Button::new(("usage-filter-entry", section_index * 100000 + index))
+                        .ghost()
+                        .w_full()
+                        .flex_shrink_0()
+                        .justify_start()
+                        .selected(value == *selected);
+                    button = if let Some(provider) = provider {
+                        button
+                            .accessibility_label(choice.clone())
+                            .child(ProviderMark::new(hades::utils::acp_registry::icon(provider), choice))
+                    } else {
+                        button.label(choice)
+                    };
+                    menu = menu.child(button.on_click(move |_, _, cx| {
+                        let _ = owner.update(cx, |page, cx| {
+                            handler(TableEvent::FilterOpen(false), page, cx);
+                            handler(TableEvent::Filter(FilterChange::Set(section, value.clone())), page, cx);
+                        });
+                    }));
                 }
             }
             menu.into_any_element()
@@ -213,6 +245,7 @@ fn render_node(
 ) -> Vec<AnyElement> {
     let expanded = model.expanded.contains(&node.key);
     let can_expand = node.expandable || !node.children.is_empty();
+    let provider = depth == 0 && model.provider_roots;
     let mut name = div()
         .flex()
         .items_center()
@@ -230,7 +263,11 @@ fn render_node(
                 } else {
                     IconName::ChevronRight
                 })
-                .accessibility_label(node.label.clone())
+                .accessibility_label(if provider {
+                    crate::labels::providers::registry_name(&node.label)
+                } else {
+                    node.label.clone()
+                })
                 .on_click(cx.listener(move |page, _, _, cx| handler(TableEvent::Toggle(key.clone()), page, cx))),
         );
     } else {
@@ -245,7 +282,11 @@ fn render_node(
     {
         name = name.child(div().size(px(10.)).rounded_sm().bg(color));
     }
-    name = name.child(div().truncate().child(node.label.clone()));
+    name = if provider {
+        name.child(ProviderMark::from_registry(&node.label))
+    } else {
+        name.child(div().truncate().child(node.label.clone()))
+    };
     if let Some(detail) = &node.detail {
         name = name.child(
             div()
@@ -256,7 +297,7 @@ fn render_node(
     }
     let number = |value: Option<u64>| {
         value
-            .map(numbers::count)
+            .map(labels::compact_count)
             .unwrap_or_else(|| labels::UNAVAILABLE.to_owned())
     };
     let cached = node
@@ -288,31 +329,8 @@ fn render_node(
         .child(cell(number(node.turns), 80.));
     let mut rows = vec![row.into_any_element()];
     if expanded {
-        let (children, remaining) = visible_children(
-            &node.children,
-            model.shown.get(&node.key).copied().unwrap_or(CHILD_CHUNK),
-        );
-        for child in children {
+        for child in &node.children {
             rows.extend(render_node(child, depth + 1, model, on_event, cx));
-        }
-        if remaining > 0 {
-            let handler = on_event.clone();
-            let key = node.key.clone();
-            rows.push(
-                div()
-                    .pl(px((depth + 1) as f32 * 20.))
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        Button::new(ElementId::Name(["usage-more-", &key.0].concat().into()))
-                            .text()
-                            .label(labels::show_more(remaining))
-                            .on_click(
-                                cx.listener(move |page, _, _, cx| handler(TableEvent::ShowMore(key.clone()), page, cx)),
-                            ),
-                    )
-                    .into_any_element(),
-            );
         }
     }
     rows
@@ -323,6 +341,7 @@ fn cell(value: String, width: f32) -> AnyElement {
         .w(px(width))
         .flex_shrink_0()
         .text_right()
+        .whitespace_nowrap()
         .child(theme::mono_text(value))
         .into_any_element()
 }

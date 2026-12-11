@@ -25,7 +25,7 @@ One row per packaging mechanism. A Build check means packaging is in place. A Di
 |---|---|---|---|---|
 | DEB | Debian-family, x86-64 | ✓ | ✓ | — |
 | RPM | RPM-based Linux, x86-64 | ✓ | ✓ | — |
-| PKGBUILD | Arch-based Linux, x86-64 | ✓ | ✓ | CI prepares `PKGBUILD` and `.SRCINFO`; register the SSH key and enable AUR pushes when registration reopens |
+| PKGBUILD | Arch-based Linux, x86-64 | ✓ | ✓ | Submit to the AUR |
 | Flatpak | Linux (x86-64) | ✓ | ✓ | Submit to Flathub |
 | Snap | Linux (x86-64) | ✓ | ✓ | Submit to the Snap Store |
 | AppImage | Linux (x86-64) | ✓ | ✓ | — |

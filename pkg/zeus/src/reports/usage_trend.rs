@@ -20,6 +20,7 @@ use super::{
 };
 use crate::{
     application::theme,
+    components::ProviderMark,
     labels::{reports as labels, reports_usage},
 };
 
@@ -142,6 +143,7 @@ pub(super) fn render_trend(
     columns: &[DayColumn],
     series: &[TrendSeries],
     filtered: bool,
+    provider_series: bool,
     cx: &mut Context<ReportsPage>,
 ) -> AnyElement {
     let peak = columns
@@ -176,7 +178,21 @@ pub(super) fn render_trend(
             total
         };
         let detail = reports_usage::day_detail(&labels::usage_tooltip_date(day.day_ms), &labels::tooltip_value(shown));
-        let tip = detail.clone();
+        let mut tip = detail.clone();
+        for &(series_index, all, lit) in &day.stacks {
+            let amount = if filtered && day.lit_total.is_none() { lit } else { all };
+            if amount > 0
+                && let Some(item) = series.get(series_index)
+            {
+                let name = if provider_series {
+                    crate::labels::providers::registry_name(&item.label)
+                } else {
+                    item.label.clone()
+                };
+                tip.push('\n');
+                tip.push_str(&reports_usage::day_detail(&name, &labels::tooltip_value(amount)));
+            }
+        }
         let focused_text = cx.theme().foreground;
         let mut column = div()
             .id(("usage-day", index))
@@ -250,12 +266,16 @@ pub(super) fn render_trend(
         .flex_wrap()
         .gap_4()
         .children(series.iter().enumerate().map(|(index, item)| {
-            div()
+            let mark = div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().size(px(10.0)).bg(series_colour(index, cx)))
-                .child(item.label.clone())
+                .child(div().size(px(10.0)).bg(series_colour(index, cx)));
+            if provider_series {
+                mark.child(ProviderMark::from_registry(&item.label))
+            } else {
+                mark.child(item.label.clone())
+            }
         }));
     div()
         .flex()

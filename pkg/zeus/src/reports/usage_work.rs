@@ -11,7 +11,7 @@ use hermes::{PollKey, PollLease, PollReading, shared};
 use super::page::ReportsPage;
 use super::queries::{ReportRange, TokenUsageReply, UsageGroupBy, UsageRow, token_usage_input};
 use super::usage_model::{
-    self, Attribution, CHILD_CHUNK, FilterChange, FilterSection, FilterState, LitShare, NodeKey, SortState, UsagePreset,
+    self, Attribution, FilterChange, FilterSection, FilterState, LitShare, NodeKey, SortState, UsagePreset,
 };
 use super::usage_table::{TableEvent, TableModel, render_table};
 use super::usage_trend::{PeriodChange, PeriodControl, render_figures, render_trend, series_colour};
@@ -34,7 +34,6 @@ pub(super) struct UsageWorkState {
     range: ReportRange,
     active: bool,
     expanded: BTreeSet<NodeKey>,
-    shown: BTreeMap<NodeKey, usize>,
     sort: SortState,
     filter: FilterState,
     filter_open: bool,
@@ -53,7 +52,6 @@ impl UsageWorkState {
             range: ReportRange::preset_days(30, Utc::now().date_naive()),
             active: false,
             expanded: BTreeSet::new(),
-            shown: BTreeMap::new(),
             sort: SortState::default(),
             filter: FilterState::default(),
             filter_open: false,
@@ -295,9 +293,6 @@ impl UsageWorkState {
                 }
                 self.sync_reads(cx);
             }
-            TableEvent::ShowMore(key) => {
-                *self.shown.entry(key).or_insert(CHILD_CHUNK) += CHILD_CHUNK;
-            }
             TableEvent::Sort(column) => self.sort = self.sort.toggled(column),
             TableEvent::Filter(FilterChange::Set(section, value)) => {
                 let previous: BTreeSet<_> = self.reads.keys().cloned().collect();
@@ -518,13 +513,13 @@ impl UsageWorkState {
         }) {
             body = body.child(labels::TRUNCATED);
         }
-        let trend = render_trend(&columns, &stacks.series, filtered, cx);
+        let trend = render_trend(&columns, &stacks.series, filtered, false, cx);
         let figures = render_figures(&usage_model::figures(&selected), cx);
         let table = render_table(
             TableModel {
                 roots: &tree,
+                provider_roots: false,
                 expanded: &self.expanded,
-                shown: &self.shown,
                 sort: self.sort,
                 filter: &self.filter,
                 filter_open: self.filter_open,

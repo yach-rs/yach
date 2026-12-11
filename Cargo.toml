@@ -46,6 +46,7 @@ ignore = { version = "=0.4.32" }
 nucleo-matcher = { version = "=0.3.1" }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
 chrono-humanize = "=0.2.3"
+human_format = "=1.2.1"
 croner = { version = "=5.0.1" }
 chacha20poly1305 = { version = "=0.11.0" }
 clap = { version = "=4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }

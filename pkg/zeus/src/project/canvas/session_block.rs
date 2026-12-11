@@ -1,4 +1,8 @@
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use corv::DiscussSessionId;
 use gpui::{
@@ -30,9 +34,33 @@ pub(crate) struct SessionRouting {
 /// Host capability retaining the owner independently of canvas renders.
 pub(crate) struct LiveSessionBuilder {
     owner: Entity<SessionOwner>,
+    rendered: RefCell<HashSet<String>>,
+    tree_generation: Rc<Cell<u64>>,
 }
 
 impl LiveSessionBuilder {
+    pub(crate) fn clear_rendered(&self, cx: &mut App) {
+        self.tree_generation
+            .set(self.tree_generation.get().wrapping_add(1));
+        self.rendered.borrow_mut().clear();
+        self.owner.update(cx, |owner, cx| {
+            if !owner.rendered.is_empty() {
+                owner.rendered.clear();
+                owner.reconcile_visibility(cx);
+            }
+        });
+    }
+
+    pub(crate) fn set_shown(&self, shown: bool, cx: &mut App) {
+        self.owner.update(cx, |owner, cx| {
+            if owner.shown == shown {
+                return;
+            }
+            owner.shown = shown;
+            owner.reconcile_visibility(cx);
+        });
+    }
+
     pub(crate) fn new(
         ticket_id: TicketId,
         domains: DomainServices,
@@ -43,7 +71,11 @@ impl LiveSessionBuilder {
         cx: &mut App,
     ) -> Self {
         let owner = cx.new(|cx| SessionOwner::new(ticket_id, domains, bridge, reading, routing, window, cx));
-        Self { owner }
+        Self {
+            owner,
+            rendered: RefCell::new(HashSet::new()),
+            tree_generation: Rc::new(Cell::new(0)),
+        }
     }
 
     /// Retain this subscription in the embedding canvas owner.
@@ -53,6 +85,29 @@ impl LiveSessionBuilder {
 }
 
 impl CanvasHost for LiveSessionBuilder {
+    fn begin_tree(&self) {
+        self.tree_generation
+            .set(self.tree_generation.get().wrapping_add(1));
+        self.rendered.borrow_mut().clear();
+    }
+
+    fn end_tree(&self, cx: &mut App) {
+        let rendered = self.rendered.borrow().clone();
+        let owner = self.owner.downgrade();
+        let generation = self.tree_generation.clone();
+        let current = generation.get();
+        cx.defer(move |cx| {
+            if generation.get() == current {
+                let _ = owner.update(cx, |owner, cx| {
+                    if owner.rendered != rendered {
+                        owner.rendered = rendered;
+                        owner.reconcile_visibility(cx);
+                    }
+                });
+            }
+        });
+    }
+
     fn live_session(&self, session: &CanvasSession, _window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         let owner = self.owner.read(cx);
         if owner.failed {
@@ -94,7 +149,12 @@ impl CanvasHost for LiveSessionBuilder {
             SessionDriver::Yach => CanvasController::Yach,
             SessionDriver::Harness => CanvasController::Harness,
         };
-        (session.controller == controller).then(|| view.clone().into_any_element())
+        (session.controller == controller).then(|| {
+            self.rendered
+                .borrow_mut()
+                .insert(session.session_id.clone());
+            view.clone().into_any_element()
+        })
     }
 }
 
@@ -111,6 +171,8 @@ struct SessionOwner {
     lagged: bool,
     closed: bool,
     ticket_active: bool,
+    shown: bool,
+    rendered: HashSet<String>,
     sessions: HashMap<String, (SessionDriver, Entity<SessionBlock>)>,
     _watch: Task<()>,
 }
@@ -137,6 +199,7 @@ impl SessionOwner {
                         if weak
                             .update(app, |owner, cx| {
                                 owner.lagged = true;
+                                owner.reconcile_visibility(cx);
                                 owner.refresh(cx);
                                 cx.notify();
                             })
@@ -151,6 +214,7 @@ impl SessionOwner {
                             owner.failed = true;
                             owner.closed = true;
                             owner.generation = owner.generation.wrapping_add(1);
+                            owner.reconcile_visibility(cx);
                             for (_, block) in owner.sessions.values() {
                                 block.update(cx, |block, cx| block.suspend(cx));
                             }
@@ -178,6 +242,8 @@ impl SessionOwner {
             lagged: false,
             closed: false,
             ticket_active: false,
+            shown: false,
+            rendered: HashSet::new(),
             sessions: HashMap::new(),
             _watch: watch,
         };
@@ -228,6 +294,7 @@ impl SessionOwner {
                         owner.lagged = false;
                     }
                 }
+                owner.reconcile_visibility(cx);
                 cx.notify();
             });
         })
@@ -253,7 +320,32 @@ impl SessionOwner {
             };
             current.insert(key, (driver, view));
         }
+        for (_, block) in self.sessions.values() {
+            block.update(cx, |block, cx| {
+                if block.shown {
+                    block.shown = false;
+                    block
+                        .page
+                        .update(cx, |page, cx| page.set_workspace_shown(false, cx));
+                }
+            });
+        }
         self.sessions = current;
+        self.reconcile_visibility(cx);
+    }
+
+    fn reconcile_visibility(&self, cx: &mut Context<Self>) {
+        for (id, (_, block)) in &self.sessions {
+            let shown = self.shown && !self.failed && !self.lagged && self.rendered.contains(id);
+            block.update(cx, |block, cx| {
+                if block.shown != shown {
+                    block.shown = shown;
+                    block
+                        .page
+                        .update(cx, |page, cx| page.set_workspace_shown(shown, cx));
+                }
+            });
+        }
     }
 }
 
@@ -268,6 +360,7 @@ struct SessionBlock {
     pending: bool,
     failed: bool,
     read_only: bool,
+    shown: bool,
 }
 
 impl SessionBlock {
@@ -290,6 +383,7 @@ impl SessionBlock {
                 cx,
             )
         });
+        page.update(cx, |page, cx| page.set_workspace_shown(false, cx));
         let chat_event = owner.chat_event.clone();
         let page_events = cx.subscribe(&page, move |_, _, event: &ChatPageEvent, cx| {
             chat_event(event.clone(), cx)
@@ -305,6 +399,7 @@ impl SessionBlock {
             pending: false,
             failed: false,
             read_only: !owner.ticket_active,
+            shown: false,
         }
     }
 

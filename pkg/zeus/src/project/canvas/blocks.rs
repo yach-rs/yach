@@ -549,9 +549,11 @@ fn render_accordion(
         });
     for (index, section) in sections.into_iter().enumerate() {
         let mut content = div().flex().flex_col().gap_3();
-        for (child_index, child) in section.children.into_iter().enumerate() {
-            let child_path = [path.as_str(), ".s", &index.to_string(), ".", &child_index.to_string()].concat();
-            content = content.child(render_block(child, child_path, state, window, cx));
+        if index == open {
+            for (child_index, child) in section.children.into_iter().enumerate() {
+                let child_path = [path.as_str(), ".s", &index.to_string(), ".", &child_index.to_string()].concat();
+                content = content.child(render_block(child, child_path, state, window, cx));
+            }
         }
         accordion = accordion.item(|item| item.title(section.title).open(index == open).child(content));
     }

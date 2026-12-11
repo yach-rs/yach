@@ -232,6 +232,7 @@ impl ChatPage {
                 self.retain_session_state(id);
             }
             self.session_id = None;
+            self.reconcile_allowance(cx);
             self.selecting_provider = false;
         }
         if cleanup_error.is_some() {

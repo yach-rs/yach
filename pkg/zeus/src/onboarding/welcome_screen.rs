@@ -107,6 +107,11 @@ pub(crate) struct WelcomeScreen {
 impl EventEmitter<ChatPageEvent> for WelcomeScreen {}
 
 impl WelcomeScreen {
+    pub(crate) fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.chat
+            .update(cx, |chat, cx| chat.set_workspace_shown(shown, cx));
+    }
+
     /// Bind a prepared session; the host remains responsible for durable recording.
     pub(crate) fn new(
         id: DiscussSessionId,

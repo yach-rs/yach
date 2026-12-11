@@ -599,6 +599,7 @@ pub(crate) struct DomainServices {
     /// Root custody service; absent when custody is unavailable.
     pub(crate) enclave: Option<Arc<dyn EnclaveManagementService>>,
     pub(crate) runtime: Handle,
+    pub(crate) poller: hermes::Poller,
     pub(crate) roots: ProfileRoots,
     pub(crate) terminal_settings: watch::Receiver<Option<TerminalSettings>>,
     pub(crate) readers: ReaderWatches,
@@ -642,6 +643,7 @@ impl DomainServices {
             workshop: None,
             enclave: Some(hades::enclave::rootless_test_service(&runtime)),
             store: Store::start(requests.clone(), runtime.clone(), broadcasts.subscribe(), None),
+            poller: hermes::Poller::new(runtime.clone()),
             requests,
             runtime,
             roots: ProfileRoots::new(Default::default(), Default::default()),
@@ -719,6 +721,7 @@ impl UserInterfaceInputs {
             workshop: Some(application.workshop_sudo_service()),
             enclave: Some(application.enclave_management_service()),
             runtime: runtime.clone(),
+            poller: hermes::Poller::new(runtime.clone()),
             roots,
             terminal_settings: terminal,
             readers,

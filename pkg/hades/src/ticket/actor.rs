@@ -367,6 +367,10 @@ impl Actor {
                         .await;
                     return;
                 }
+                TicketRequestPayload::AttributedMyAllocation { .. } => {
+                    self.start_my_allocation(request, &mut work.operations);
+                    return;
+                }
                 TicketRequestPayload::AttributedMyWork { .. } => {
                     self.start_my_work(request, &mut work.operations);
                     return;
@@ -582,9 +586,11 @@ impl Actor {
                 | TicketRequestPayload::AuthorizeRemoteBuild { .. } => unreachable!(),
                 TicketRequestPayload::RunBuild { .. } => Err(TicketError::BuildAttributionDenied),
                 TicketRequestPayload::MyWork => Err(TicketError::CallerUnverified),
+                TicketRequestPayload::MyAllocation => Err(TicketError::CallerUnverified),
                 TicketRequestPayload::AwaitBuildResult { .. } => Err(TicketError::BuildAttributionDenied),
                 TicketRequestPayload::AttributedAwaitBuildResult { .. } => unreachable!(),
                 TicketRequestPayload::AttributedMyWork { .. } => unreachable!(),
+                TicketRequestPayload::AttributedMyAllocation { .. } => unreachable!(),
                 TicketRequestPayload::UpsertTicketValue { .. }
                 | TicketRequestPayload::AddTicketTag { .. }
                 | TicketRequestPayload::RemoveTicketTag { .. } => {

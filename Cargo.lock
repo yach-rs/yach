@@ -23762,7 +23762,6 @@ dependencies = [
  "chrono-humanize",
  "data-url",
  "dirs 7.0.0",
- "futures-util",
  "gif 0.14.2",
  "gpui-kit",
  "gpui-pre",

@@ -30,6 +30,7 @@ mod merge_back_compose;
 mod merge_back_node;
 mod merge_back_terminal;
 mod messages;
+mod my_allocation;
 mod my_work;
 mod placement;
 #[expect(

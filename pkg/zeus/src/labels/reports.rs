@@ -3,12 +3,11 @@ use chrono_humanize::HumanTime;
 
 pub(crate) const MENU: &str = "Reports";
 pub(crate) const OPEN_MENU: &str = "Open Reports Menu";
-pub const TAB_USAGE: &str = "Usage";
+pub(crate) const USAGE_BY_WORK: &str = "Usage by Work";
+pub(crate) const USAGE_BY_PROVIDER: &str = "Usage by Provider";
 pub(crate) const ALLOWANCE_BURN: &str = "Allowance Burn";
 pub(crate) const ALLOWANCE_PACE: &str = "Allowance Pace";
 pub const TAB_VELOCITY: &str = "Velocity";
-pub const REFRESH: &str = "Refresh";
-pub const NEVER_FETCHED: &str = "Never fetched";
 pub const LOADING: &str = "Loading reports…";
 pub const TRUNCATED: &str = "Results are truncated; some records are not shown.";
 pub const UNAVAILABLE: &str = "—";
@@ -30,7 +29,7 @@ pub(crate) const RESET_USED: &str = "Saved reset used.";
 pub(crate) const RESET_NOTHING: &str = "No eligible usage to reset.";
 pub(crate) const RESET_NO_CREDIT: &str = "No saved reset available.";
 pub(crate) const RESET_ALREADY_USED: &str = "This reset was already redeemed.";
-pub(crate) const RESET_FAILED: &str = "Could not confirm the reset. Refresh before trying again.";
+pub(crate) const RESET_FAILED: &str = "Could not confirm the reset.";
 pub(crate) const RESET_CANCEL: &str = "Cancel";
 
 pub(crate) fn reset_action(kind: Option<&str>) -> String {
@@ -45,6 +44,7 @@ pub(crate) fn confirm_saved_reset(provider: &str, account: &str) -> String {
 }
 pub const USED: &str = "used";
 pub const PACE: &str = "pace";
+pub const LIMIT: &str = "limit";
 pub const RESET_EXPIRY_UNAVAILABLE: &str = "Expiry unavailable";
 pub const ALLOWANCES_UNAVAILABLE: &str = "No provider allowance could be read.";
 pub const WINDOW_PRIMARY: &str = "Primary";
@@ -53,65 +53,18 @@ pub const WINDOW_TERTIARY: &str = "Tertiary";
 pub const WINDOW_EXTRA: &str = "Additional limit";
 pub const UNLIMITED: &str = "Unlimited";
 
-pub const USAGE_TITLE: &str = "Usage";
-pub const USAGE_SUBTITLE: &str = "Daily token usage across all providers.";
-pub const BREAKDOWN_TITLE: &str = "Provider breakdown";
-pub const DETAILS_TITLE: &str = "Breakdown";
-pub const GROUP_BY: &str = "Group by";
-pub const SHOW: &str = "Show";
-pub const PROVIDER: &str = "Provider";
-pub const MODEL: &str = "Model";
-pub const SESSION: &str = "Session";
-pub const METRIC_TOKENS: &str = "Tokens";
-pub const METRIC_RATE: &str = "Tokens/sec";
-pub const METRIC_COST: &str = "Cost";
-pub const METRIC_CACHE: &str = "Cached read %";
-pub const TURNS: &str = "Turns";
-pub const SPLIT_PROVIDER: &str = "Split by provider";
-pub const CLOSE_BREAKDOWN: &str = "Close breakdown";
-pub const SORT_ASCENDING: &str = "Sort ascending";
-pub const SORT_DESCENDING: &str = "Sort descending";
-pub const FILTER_PROVIDER: &str = "Filter provider";
-pub const FILTER_MODEL: &str = "Filter model";
-
-pub fn remove_filter(kind: &str, value: &str) -> String {
-    format!("Remove {kind} filter: {value}")
-}
-pub const BREAKDOWN_SUBTITLE: &str = "Token usage by provider.";
-pub const LEGEND_HEADING: &str = "Token mix";
-pub const CATEGORY_INPUT: &str = "Input";
-pub const CATEGORY_OUTPUT: &str = "Output";
-pub const CATEGORY_THOUGHT: &str = "Thought";
-pub const CATEGORY_CACHED_READ: &str = "Cached read";
-pub const CATEGORY_CACHED_WRITE: &str = "Cached write";
 pub const SUMMARY_TOKENS: &str = "tokens";
 pub const SUMMARY_TURNS: &str = "turns";
 pub const SUMMARY_CACHED_READ: &str = "cached read";
 pub const SUMMARY_TOKENS_PER_SECOND: &str = "tokens/sec";
-pub const SUMMARY_COST: &str = "Calculated cost";
-pub const EMPTY_PERIOD: &str = "No usage recorded in this period.";
-
 pub const VELOCITY_TITLE: &str = "Where time went";
-pub const VELOCITY_SUBTITLE: &str = "Elapsed time for completed tickets, broken down by flows and gate waits.";
 pub const SCOPE_ALL: &str = "All projects";
-pub const AXIS_CAPTION: &str = "Hours since first flow started";
-pub const LEGEND_FLOW: &str = "Flow segment";
 pub const LEGEND_GATE_WAIT: &str = "Gate wait";
 pub const LEGEND_UNAVAILABLE: &str = "Unavailable";
 pub const PARTIAL: &str = "Partial timing";
 pub const OVERLAP_PARTIAL: &str = "Overlapping timing; category totals unavailable";
-pub const REMOTE_TIMING_UNAVAILABLE: &str = "Remote execution timing is unavailable in this release.";
 pub const EMPTY_VELOCITY: &str = "No completed tickets in this period.";
 pub const UNTIMED: &str = "Timing unavailable";
-
-/// Formats the time of the last successful report read.
-pub fn last_fetched(at: &DateTime<Utc>) -> String {
-    format!("Fetched {}", at.format("%b %-d %H:%M UTC"))
-}
-
-pub fn allowance_last_fetched(at: &DateTime<Utc>) -> String {
-    format!("Fetched {}", HumanTime::from(*at - Utc::now()))
-}
 
 /// Formats the time of the provider observation, not the report read.
 pub fn observed_at(at: &DateTime<Utc>) -> String {
@@ -238,11 +191,6 @@ pub fn rate(value: f64) -> String {
     format!("{value:.1}")
 }
 
-/// Formats a calculated display estimate in US dollars.
-pub fn money_usd(value: f64) -> String {
-    format!("${value:.2}")
-}
-
 /// Formats a daily bucket as a UTC date, or unavailable if out of range.
 pub fn day_label(bucket_start_ms: i64) -> String {
     DateTime::<Utc>::from_timestamp_millis(bucket_start_ms)
@@ -286,11 +234,6 @@ pub fn duration(ms: i64) -> String {
 /// Formats an hour-axis tick.
 pub fn axis_hours(hours: i64) -> String {
     hours.to_string()
-}
-
-/// Summarizes measured flow, gate and elapsed time.
-pub fn breakdown(flows: &str, gates: &str, elapsed: &str) -> String {
-    format!("{flows} in flows / {gates} at gates / {elapsed} elapsed")
 }
 
 /// Labels an individual timing segment.

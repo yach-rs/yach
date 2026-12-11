@@ -12,7 +12,7 @@ use std::{cmp::Reverse, collections::HashMap};
 
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, button::ButtonVariants as _, input::Input,
-    popover::Popover, progress::ProgressCircle, tooltip::Tooltip,
+    popover::Popover, tooltip::Tooltip,
 };
 
 use super::{
@@ -806,26 +806,13 @@ impl ChatPage {
         });
         self.sync_model_menu(matches!(status, HeaderStatus::Disconnected), cx);
         self.sync_agent_menu(matches!(status, HeaderStatus::Disconnected), cx);
-        let context = self
+        let context_usage = self
             .transcripts
             .get(&id)
-            .and_then(|transcript| transcript.context_usage())
-            .map(|context| {
-                div()
-                    .id("chat-context-usage")
-                    .flex_none()
-                    .tooltip(move |window, cx| {
-                        Tooltip::new(labels::context_usage(context.used, context.size)).build(window, cx)
-                    })
-                    .child(
-                        ProgressCircle::new("chat-context-ring")
-                            .value(context.percent())
-                            .color(cx.theme().primary)
-                            .size(px(20.0))
-                            .accessibility_label(labels::context_usage(context.used, context.size)),
-                    )
-                    .into_any_element()
-            });
+            .and_then(|transcript| transcript.context_usage());
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let windows = self.indicator_windows(id, now_ms);
+        let context = crate::chat::indicator::render_indicator(context_usage, &windows, cx);
         SessionParts {
             dot,
             text: status_text,

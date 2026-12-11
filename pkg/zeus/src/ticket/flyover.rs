@@ -44,6 +44,7 @@ impl TicketFlyover {
         let page = cx.new(|cx| {
             let mut page = TicketPage::new(ticket_id.clone(), domains, bridge, reading, window, cx);
             page.set_flyover(cx);
+            page.set_shown(true, cx);
             page
         });
         let events = cx.subscribe(&page, |_, _, event, cx| {
@@ -135,7 +136,10 @@ impl Render for TicketFlyover {
                     .accessibility_label(labels::CLOSE_FLYOVER)
                     .ghost()
                     .small()
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(TicketFlyoverEvent::DismissRequested))),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.page.update(cx, |page, cx| page.set_shown(false, cx));
+                        cx.emit(TicketFlyoverEvent::DismissRequested)
+                    })),
             );
         let header = rail_header(div().min_w_0().truncate().child(section_heading(title)), actions)
             .pb_3()
@@ -149,7 +153,10 @@ impl Render for TicketFlyover {
             .left_0()
             .id("ticket-flyover-backdrop")
             .bg(cx.theme().background.opacity(0.38))
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(TicketFlyoverEvent::DismissRequested)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.page.update(cx, |page, cx| page.set_shown(false, cx));
+                cx.emit(TicketFlyoverEvent::DismissRequested)
+            }))
             .child(
                 div()
                     .absolute()

@@ -1,6 +1,7 @@
 //! Shared pieces every page builds from. Reuse Kit controls directly; add a Yach composition here once two
 //! pages need it.
 
+pub(crate) mod allowance;
 mod app_spinner;
 mod back_button;
 mod bill_art;

@@ -33,6 +33,7 @@ fn researcher_index(room: WorkshopRoom) -> usize {
 struct Bound {
     id: DiscussSessionId,
     chat: Entity<ChatPage>,
+    shown: bool,
     _events: Subscription,
     _controls: Subscription,
 }
@@ -87,6 +88,31 @@ impl Manage {
 }
 
 impl WorkshopPage {
+    pub(crate) fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.shown = shown;
+        self.reconcile_chat_visibility(cx);
+    }
+
+    pub(super) fn reconcile_chat_visibility(&mut self, cx: &mut Context<Self>) {
+        let lens = self.selection.lens();
+        let selected = if lens == Lens::App {
+            (self.shown && self.sonya_open).then_some(APP_CHAT)
+        } else {
+            (self.shown && self.visible && self.researcher_open).then_some(researcher_index(lens.researcher()))
+        };
+        for (index, bound) in self.manage.chats.iter_mut().enumerate() {
+            if let Some(bound) = bound {
+                let shown = selected == Some(index);
+                if bound.shown != shown {
+                    bound.shown = shown;
+                    bound
+                        .chat
+                        .update(cx, |chat, cx| chat.set_workspace_shown(shown, cx));
+                }
+            }
+        }
+    }
+
     pub(crate) fn set_full_chat_inputs(&mut self, inputs: Option<EmbeddedChatInputs>) {
         self.manage.full_chat_inputs = inputs;
     }
@@ -228,11 +254,21 @@ impl WorkshopPage {
         let events = cx.subscribe(&chat, |_, _, event: &ChatPageEvent, cx| {
             cx.emit(WorkshopPageEvent::Chat(event.clone()));
         });
-        self.manage.chats[index] = Some(Bound {
+        let previous = self.manage.chats[index].replace(Bound {
             id,
             chat: chat.clone(),
+            shown: false,
             _events: events,
             _controls: controls,
+        });
+        let weak = cx.weak_entity();
+        cx.defer(move |cx| {
+            if let Some(previous) = previous {
+                previous
+                    .chat
+                    .update(cx, |chat, cx| chat.set_workspace_shown(false, cx));
+            }
+            let _ = weak.update(cx, |page, cx| page.reconcile_chat_visibility(cx));
         });
         Some(chat)
     }

@@ -1,7 +1,7 @@
 ---
 title: Install Yach
 type: guide
-updated: 2026-12-10
+updated: 2026-12-11
 references:
   - .github/workflows/publish.yaml
   - Makefile
@@ -15,9 +15,21 @@ references:
 
 # Install Yach
 
-Open [GitHub Releases](https://github.com/yach-rs/yach/releases/latest) and choose an asset for your platform. File availability varies by release. If an asset is missing, check the matching [Publish run](https://github.com/yach-rs/yach/actions/workflows/publish.yaml) for a workflow artifact ZIP, or build from source. Extract the ZIP before installing.
+Open [GitHub Releases](https://github.com/yach-rs/yach/releases) and choose an asset for your platform. Not every release has every package. If yours is missing, check earlier releases or build from source.
+
+## macOS (Apple Silicon)
+
+Install from the [Yach Homebrew tap](https://github.com/yach-rs/homebrew-tap):
+
+```sh
+brew install --cask yach-rs/tap/yach
+```
+
+Or open `yach-<version>-macos-arm64.dmg` and drag `Yach.app` into Applications. The app is not currently notarized, so either install method may require manual approval on first launch.
 
 ## Linux (x86-64)
+
+The release DEB and RPM require glibc 2.43 or newer. Check your distribution before adding a repository.
 
 ### APT: Debian, Ubuntu and derivatives
 
@@ -53,7 +65,7 @@ EOF
 sudo dnf install yach
 ```
 
-On older systems, use `yum install yach` with the same repository file.
+On systems that use yum, run `sudo yum install yach` with the same repository file.
 
 Alternatively, download the latest release and run `sudo dnf install ./yach-<version>-linux-x86_64.rpm`.
 
@@ -67,7 +79,7 @@ sudo zypper install yach
 
 Both repositories are signed with the same key. Its public half is also in the repository at `pkg/poseidon/packaging/linux/desktop/yach-linux-release.asc`.
 
-### Linux (any): Release files
+### Other Linux release files
 
 Replace `<version>` with the version in the downloaded filename.
 
@@ -79,19 +91,15 @@ Replace `<version>` with the version in the downloaded filename.
 
 The local Snap file uses classic confinement, and `--dangerous` permits installation without a store signature.
 
-## macOS (Apple Silicon)
-
-Open `yach-<version>-macos-arm64.dmg` and drag `Yach.app` into Applications. The current packaging workflow does not sign or notarize the app. A Homebrew cask is not available yet.
-
 ## Windows (x86-64)
 
-Run `yach-<version>-windows-x86_64.exe`. If it isn't attached to the release, check the Windows workflow artifact ZIP.
+Run `yach-<version>-windows-x86_64.exe`. The installer is unsigned, so Windows may show an unknown-publisher warning.
 
 ## Android (arm64)
 
-Download `yach-<version>-android-arm64.apk` from GitHub Releases and install it on your phone. Transfer it to the phone and open it there to install.
+Download `yach-<version>-android-arm64.apk` from the most recent GitHub release that includes one. Open it on your phone to install **Yach Debug**, which can coexist with the Google Play build.
 
-**N.b.**, we are actively looking for testers for Google Play. If you're willing to be a tester please get in touch.
+Google Play distribution is limited to testing tracks. Get in touch if you'd like to join.
 
 ## Nix
 
@@ -151,7 +159,7 @@ make build_desktop
 
 Launch `./target/release/yach` on Linux or macOS, or `target\release\yach.exe` on Windows. On Windows, use native Rust/MSVC and run `make build_desktop DESKTOP_ENV=` instead of the direnv commands above.
 
-## Build the android app from source
+## Build the Android app from source
 
 Build the arm64 debug APK from the repository root on Linux with Nix, direnv, and Make:
 

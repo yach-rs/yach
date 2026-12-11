@@ -38,7 +38,6 @@ use tyto::{
 use crate::documents::{DocumentsDomain, documents_operation_descriptors_with_root_error};
 use crate::enclave::{EnclaveDomain, EnclaveManagementService, LoadRootInput};
 use crate::gate::{GateDomain, GateSudoService, gate_operation_descriptors_with_root_error};
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::labels::project as labels;
 use crate::project::ProjectError;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

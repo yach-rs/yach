@@ -102,8 +102,8 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ needs.resolve.outputs.run }}
-          name: binary-android-arm64-${{ needs.resolve.outputs.suffix }}
+          run-id: ${{ needs.resolve-builds.outputs.run }}
+          name: binary-android-arm64-${{ needs.resolve-builds.outputs.suffix }}
           path: pkg/poseidon/packaging/linux/android/app/src/main/jniLibs/arm64-v8a
 
       - name: Package
@@ -150,8 +150,8 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ needs.resolve.outputs.run }}
-          name: binary-linux-x86_64-${{ needs.resolve.outputs.suffix }}
+          run-id: ${{ needs.resolve-builds.outputs.run }}
+          name: binary-linux-x86_64-${{ needs.resolve-builds.outputs.suffix }}
 
       - &extract-linux-binary
         name: Restore executable
@@ -358,8 +358,8 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ needs.resolve.outputs.run }}
-          name: binary-macos-arm64-${{ needs.resolve.outputs.suffix }}
+          run-id: ${{ needs.resolve-builds.outputs.run }}
+          name: binary-macos-arm64-${{ needs.resolve-builds.outputs.suffix }}
 
       - name: Package
         run: |
@@ -393,8 +393,8 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ needs.resolve.outputs.run }}
-          name: binary-windows-x86_64-${{ needs.resolve.outputs.suffix }}
+          run-id: ${{ needs.resolve-builds.outputs.run }}
+          name: binary-windows-x86_64-${{ needs.resolve-builds.outputs.suffix }}
           path: target/release
 
       - name: Package
@@ -654,9 +654,9 @@ jobs:
     name: Distribute SHA256SUMS
     runs-on: ubuntu-latest
     environment: distributor
-    if: ${{ !cancelled() && needs.resolve.result == 'success' }}
+    if: ${{ !cancelled() && needs.resolve-builds.result == 'success' }}
     needs:
-      - resolve
+      - resolve-builds
       - package-apk
       - package-deb
       - package-rpm

@@ -532,12 +532,6 @@ pub enum ReviewError {
     ChannelReceive,
 }
 
-impl rspc::Error for ReviewError {
-    fn into_procedure_error(self) -> rspc::ProcedureError {
-        rspc::ProcedureError::Resolver(rspc::ResolverError::new(self.to_string(), Some(self)))
-    }
-}
-
 impl From<TursoError> for ReviewError {
     fn from(error: TursoError) -> Self {
         Self::Storage(DatabaseError::from(error))

@@ -1,13 +1,9 @@
 //! Read-only report queries over Corv's published operations.
 
-use aves::OperationDispatchFuture;
-use aves::bus::BusRpcContext;
 use chrono::NaiveDate;
-use corv::{DiscussAllowanceProjection, DiscussError, discuss_operation_descriptors_with_root_error};
+use corv::DiscussAllowanceProjection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-
-use hades::utils::error::YachError;
 
 /// Inclusive UTC millisecond boundaries for a report.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,10 +81,32 @@ struct TokenUsageInput {
     group_by: UsageGroupBy,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct CurrentAllowanceReply {
-    pub(super) entries: Vec<DiscussAllowanceProjection>,
+/// Construct the wire input used by token usage polling.
+pub(super) fn token_usage_input(
+    group_by: UsageGroupBy,
+    range: ReportRange,
+    provider: Option<&str>,
+    model: Option<&str>,
+) -> Value {
+    serde_json::to_value(TokenUsageInput {
+        from_ms: range.from_ms,
+        to_ms: range.to_ms,
+        provider_name: provider.map(str::to_owned),
+        model_id: model.map(str::to_owned),
+        group_by,
+    })
+    .expect("token usage input is serializable")
+}
+
+/// Construct the wire input used by allowance history polling.
+pub(super) fn allowance_history_input(range: ReportRange) -> Value {
+    serde_json::to_value(AllowanceHistoryInput {
+        from_ms: range.from_ms,
+        to_ms: range.to_ms,
+        provider_name: None,
+        group_by: AllowanceGroupBy::Provider,
+    })
+    .expect("allowance history input is serializable")
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -137,7 +155,6 @@ pub(super) struct UsageRow {
     pub(super) key: UsageKey,
     pub(super) tokens: UsageTokens,
     pub(super) coverage: UsageCoverage,
-    pub(super) calculated_cost_usd: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -166,70 +183,27 @@ pub(super) struct UsageTokens {
 #[serde(rename_all = "camelCase")]
 pub(super) struct UsageCoverage {
     pub(super) turns_total: u64,
-    pub(super) turns_with_calculated_cost: u64,
 }
 
-fn dispatch(
-    requests: BusRpcContext,
-    operation: &str,
-    input: Value,
-) -> Result<OperationDispatchFuture<YachError>, YachError> {
-    let descriptor = discuss_operation_descriptors_with_root_error::<YachError>()
-        .into_iter()
-        .find(|descriptor| descriptor.qualified_operation == operation)
-        .ok_or_else(|| DiscussError::UnsupportedCapability {
-            capability: operation.to_owned(),
-        })?;
-    Ok((descriptor.dispatch)(requests, input))
-}
+#[cfg(test)]
+mod input_tests {
+    use super::{ReportRange, UsageGroupBy, allowance_history_input, token_usage_input};
+    use serde_json::json;
 
-/// Read the shared current allowance snapshot.
-pub(super) async fn read_current_allowance(requests: BusRpcContext) -> Result<CurrentAllowanceReply, YachError> {
-    let input = serde_json::to_value(serde_json::Map::<String, Value>::new()).map_err(DiscussError::from)?;
-    let output = dispatch(requests.clone(), "discuss.getCurrentAllowance", input)?.await?;
-    Ok(serde_json::from_value(output).map_err(DiscussError::from)?)
-}
-
-/// Read historical allowance grouped by provider.
-pub(super) async fn read_allowance_history(
-    requests: BusRpcContext,
-    range: ReportRange,
-) -> Result<AllowanceHistoryReply, YachError> {
-    let input = serde_json::to_value(AllowanceHistoryInput {
-        from_ms: range.from_ms,
-        to_ms: range.to_ms,
-        provider_name: None,
-        group_by: AllowanceGroupBy::Provider,
-    })
-    .map_err(DiscussError::from)?;
-    let output = dispatch(requests.clone(), "discuss.getAllowanceReport", input)?.await?;
-    Ok(serde_json::from_value(output).map_err(DiscussError::from)?)
-}
-
-/// Read token usage for the selected grouping.
-pub(super) async fn read_token_usage(
-    requests: BusRpcContext,
-    range: ReportRange,
-    group_by: UsageGroupBy,
-) -> Result<TokenUsageReply, YachError> {
-    read_filtered_token_usage(requests, range, group_by, None, None).await
-}
-
-pub(super) async fn read_filtered_token_usage(
-    requests: BusRpcContext,
-    range: ReportRange,
-    group_by: UsageGroupBy,
-    provider_name: Option<String>,
-    model_id: Option<String>,
-) -> Result<TokenUsageReply, YachError> {
-    let input = serde_json::to_value(TokenUsageInput {
-        from_ms: range.from_ms,
-        to_ms: range.to_ms,
-        provider_name,
-        model_id,
-        group_by,
-    })
-    .map_err(DiscussError::from)?;
-    let output = dispatch(requests.clone(), "discuss.getTokenUsageReport", input)?.await?;
-    Ok(serde_json::from_value(output).map_err(DiscussError::from)?)
+    #[test]
+    fn builders_preserve_the_wire_input_shape() {
+        let range = ReportRange { from_ms: 1, to_ms: 2 };
+        assert_eq!(
+            token_usage_input(UsageGroupBy::UtcDay, range, Some("p"), None),
+            json!({
+                "fromMs": 1, "toMs": 2, "providerName": "p", "modelId": null, "groupBy": "utc_day"
+            })
+        );
+        assert_eq!(
+            allowance_history_input(range),
+            json!({
+                "fromMs": 1, "toMs": 2, "providerName": null, "groupBy": "provider"
+            })
+        );
+    }
 }

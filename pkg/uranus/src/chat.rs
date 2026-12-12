@@ -14,7 +14,7 @@ use hades::utils::ticket_link::YachLink;
 use hermes::{ChatLive, ChatMark, PipeClient, Snapshot, Store};
 use markdown::{ParseOptions, mdast::Node, to_mdast};
 use regex::Regex;
-use slint::{ComponentHandle, Model, ModelRc, StyledText, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, StyledText, VecModel};
 use uuid::Uuid;
 
 use crate::chat_pickers::Pickers;
@@ -679,8 +679,8 @@ fn tool_line(part: &Part) -> Option<crate::ChatToolLine> {
             ..
         } => Some(crate::ChatToolLine {
             id: id.as_str().into(),
-            title: title.as_str().into(),
-            location: location.as_deref().unwrap_or_default().into(),
+            title: activity_preview(title),
+            location: activity_preview(location.as_deref().unwrap_or_default()),
             mark: match status {
                 Some(ToolCallStatus::Pending) => crate::StateMark::Waiting,
                 Some(ToolCallStatus::InProgress) => crate::StateMark::Active,
@@ -692,6 +692,10 @@ fn tool_line(part: &Part) -> Option<crate::ChatToolLine> {
         }),
         _ => None,
     }
+}
+
+fn activity_preview(text: &str) -> SharedString {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").into()
 }
 
 struct SegmentModels<'a> {
@@ -785,7 +789,7 @@ fn segment_rows(
                 .filter_map(|part| match part {
                     Part::Thought(text) => Some(crate::ChatActivityMember {
                         thought: text.as_str().into(),
-                        thought_preview: text.split_whitespace().collect::<Vec<_>>().join(" ").into(),
+                        thought_preview: activity_preview(text),
                         is_thought: true,
                         ..Default::default()
                     }),

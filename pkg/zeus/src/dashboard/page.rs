@@ -89,6 +89,7 @@ pub(crate) struct Dashboard {
     reports_focus: FocusHandle,
     page_focus: FocusHandle,
     showing_report: bool,
+    shown: bool,
     build_box: Option<Entity<BuildBox>>,
     _build_box_events: Option<Subscription>,
     build_box_project: Option<(ProjectId, String)>,
@@ -150,6 +151,7 @@ impl Dashboard {
             reports_focus: cx.focus_handle(),
             page_focus: cx.focus_handle(),
             showing_report: false,
+            shown: false,
             build_box: None,
             _build_box_events: None,
             build_box_project: None,
@@ -168,6 +170,17 @@ impl Dashboard {
 
     pub(crate) fn selected_project(&self) -> Option<ProjectId> {
         self.selected_project.clone()
+    }
+
+    pub(crate) fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.shown = shown;
+        self.sync_report_visibility(cx);
+    }
+
+    fn sync_report_visibility(&self, cx: &mut Context<Self>) {
+        if let Some(page) = &self.reports {
+            page.update(cx, |page, cx| page.set_visible(self.shown && self.showing_report, cx));
+        }
     }
 
     /// The selected project's masthead, with Open project at its right edge.
@@ -453,6 +466,7 @@ impl Dashboard {
             self.reports = Some(cx.new(|cx| ReportsPage::new(domains, report, cx)));
         }
         self.showing_report = self.reports.is_some();
+        self.sync_report_visibility(cx);
         if self.showing_report {
             // The popover may have restored focus to a control in the outgoing project body.
             self.page_focus.focus(window, cx);
@@ -561,6 +575,7 @@ impl Dashboard {
 
     fn choose_project(&mut self, id: ProjectId, cx: &mut Context<Self>) {
         self.showing_report = false;
+        self.sync_report_visibility(cx);
         if self.selected_project.as_ref() != Some(&id) {
             self.selected_project = Some(id.clone());
             self.reset_build_box = true;

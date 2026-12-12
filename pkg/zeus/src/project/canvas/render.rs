@@ -21,6 +21,8 @@ use super::{blocks, errors};
 /// The host supplies a retained session view; canvas never accesses feature internals.
 pub(crate) trait CanvasHost {
     fn live_session(&self, session: &CanvasSession, window: &mut Window, cx: &mut App) -> Option<AnyElement>;
+    fn begin_tree(&self) {}
+    fn end_tree(&self, _cx: &mut App) {}
 }
 
 /// The host must forward this event with its context to the shell's registered
@@ -156,6 +158,7 @@ impl Render for CanvasView {
 
 impl CanvasView {
     fn render_tree(&self, tree: Vec<CanvasBlock>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        self.host.begin_tree();
         let mut root = div().flex().flex_col().gap_3();
         let state = blocks::RenderState {
             workspace: &self.workspace,
@@ -168,6 +171,7 @@ impl CanvasView {
         for (index, block) in tree.into_iter().enumerate() {
             root = root.child(blocks::render_block(block, index.to_string(), &state, window, cx));
         }
+        self.host.end_tree(cx);
         root
     }
 }

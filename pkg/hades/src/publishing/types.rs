@@ -58,12 +58,6 @@ impl From<TursoError> for PublishingError {
     }
 }
 
-impl rspc::Error for PublishingError {
-    fn into_procedure_error(self) -> rspc::ProcedureError {
-        rspc::ProcedureError::Resolver(rspc::ResolverError::new(self.to_string(), Some(self)))
-    }
-}
-
 impl PublishingError {
     pub(crate) fn rpc_code(&self) -> &'static str {
         match self {

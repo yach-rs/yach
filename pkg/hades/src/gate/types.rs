@@ -257,12 +257,6 @@ pub enum GateError {
     UnexpectedResponse { expected: String, actual: String },
 }
 
-impl rspc::Error for GateError {
-    fn into_procedure_error(self) -> rspc::ProcedureError {
-        rspc::ProcedureError::Resolver(rspc::ResolverError::new(self.to_string(), Some(self)))
-    }
-}
-
 impl GateError {
     /// Stable client-facing error code for Gate bus failures.
     pub(crate) fn rpc_code(&self) -> &'static str {

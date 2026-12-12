@@ -64,12 +64,17 @@ impl Render for YachUserInterface {
                 self.project_chat_inputs.clone(),
             )
         {
+            if let Some(old) = self.welcome_entity.take() {
+                cx.defer(move |cx| old.update(cx, |screen, cx| screen.set_shown(false, cx)));
+            }
             let welcome = cx.new(|cx| WelcomeScreen::new(id, inputs.bridge, &domains, inputs.reading, window, cx));
             self.welcome_chat_events = Some(cx.subscribe(&welcome, |shell, _, event: &ChatPageEvent, cx| {
                 shell.pending_chat_events.push(event.clone());
                 cx.notify();
             }));
-            self.welcome_screen = Some(welcome.into());
+            self.welcome_screen = Some(welcome.clone().into());
+            self.welcome_entity = Some(welcome);
+            self.polling_visibility = None;
             self.welcome_bound = Some(id);
         }
         if let Some(mode) = self.passphrase_mode.take() {
@@ -159,6 +164,22 @@ impl Render for YachUserInterface {
             ) => false,
             Some(Overlay::TopbarMenu | Overlay::TicketFlyover | Overlay::ProjectFlyover | Overlay::MyDay) => true,
         };
+
+        let visible = workspace_visible && self.gallery.is_none();
+        let workspace = (visible
+            && (self.first_touch == FirstTouchScreen::Finished
+                || (self.first_touch == FirstTouchScreen::Welcome && self.workspace == Workspace::Workshop)))
+            .then_some(self.workspace);
+        let welcome = visible
+            && self.first_touch == FirstTouchScreen::Welcome
+            && self.workspace != Workspace::Workshop
+            && self.welcome_screen.is_some();
+        if self.polling_visibility != Some((workspace, welcome)) {
+            let weak = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = weak.update(cx, |this, cx| this.sync_polling_visibility(visible, cx));
+            });
+        }
 
         let view = self.framed_workspace_view(window, cx);
         let root = div()

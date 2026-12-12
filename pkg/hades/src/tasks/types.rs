@@ -345,12 +345,6 @@ pub enum TaskError {
     ChannelReceive,
 }
 
-impl rspc::Error for TaskError {
-    fn into_procedure_error(self) -> rspc::ProcedureError {
-        rspc::ProcedureError::Resolver(rspc::ResolverError::new(self.to_string(), Some(self)))
-    }
-}
-
 impl From<turso::Error> for TaskError {
     fn from(error: turso::Error) -> Self {
         Self::Storage(DatabaseError::from(error))

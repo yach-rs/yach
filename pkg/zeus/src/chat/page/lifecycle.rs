@@ -149,12 +149,14 @@ impl ChatPage {
     ) -> Self {
         let bridge_watch = watch_bridge_with(&bridge, cx, |page, cx| {
             page.bridge_changed(cx);
+            page.reconcile_allowance(cx);
             page.advance_moment(cx);
         });
         let project_store =
             ProjectStore::global(cx).map(|store| cx.observe(&store, |page: &mut Self, _, cx| page.read_sessions(cx)));
         let tickets_unit = ProjectStore::watch_tickets(cx, |page: &mut Self, cx| {
             page.sync_ticket_links(cx);
+            page.reconcile_allowance(cx);
             page.advance_moment(cx);
             cx.notify();
         });
@@ -264,6 +266,7 @@ impl ChatPage {
             approve_error: None,
             approve_moment: None,
             _bridge_watch: bridge_watch,
+            allowance: Default::default(),
             _project_store: project_store,
             _tickets_unit: tickets_unit,
             _sessions_unit: sessions_unit,
@@ -540,6 +543,7 @@ impl ChatPage {
                     if let Some(image_dirs) = image_dirs {
                         this.image_dirs = image_dirs;
                     }
+                    this.set_allowance_associations_if_present(associations.as_deref());
                     if let (Some(associations), Some(projects)) = (associations, projects) {
                         this.project_links = project_links(associations, &projects, sonya.as_ref());
                         this.refresh_composer_contexts(cx);
@@ -549,6 +553,7 @@ impl ChatPage {
                         // This machine reads its own bus, so a failed read always carries its error.
                         Err(error) => SessionListLoad::Failed(Arc::new(error.unwrap_or(DiscussError::ChannelRecv))),
                     };
+                    this.reconcile_allowance(cx);
                     this.hide_workshop_tabs(cx);
                     this.restore_selected_tab(cx);
                     this.advance_moment(cx);
@@ -702,6 +707,7 @@ impl ChatPage {
                         }
                         this.reset_options_for_session(session_id);
                         this.session_id = Some(session_id);
+                        this.reconcile_allowance(cx);
                         this.open_tab(session_id, cx);
                         this.created_sessions.insert(session_id);
                         this.session_menu_open = false;
@@ -790,6 +796,7 @@ impl ChatPage {
             self.retain_session_state(previous);
         }
         self.session_id = Some(id);
+        self.reconcile_allowance(cx);
         let generation_changed = self.retained_generation_changed(id);
         if !generation_changed && self.bind_session_state(id) {
             self.session_menu_open = false;
@@ -1897,6 +1904,7 @@ impl ChatPage {
                             this.composers.remove(&id);
                             if this.session_id == Some(id) {
                                 this.session_id = None;
+                                this.reconcile_allowance(cx);
                                 this.rename_open = false;
                                 this.conversation_menu_open = false;
                             }

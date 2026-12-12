@@ -1,12 +1,11 @@
-use std::io::{Error as IoError, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Instant;
 
 use aves::auth::{AuthSudoService, PairingOwner};
 use aves::bus::{
-    BusControlError, BusRpcContext, BusSudoService, DomainPublication, EventBus, McpRouteMetadata,
-    RemoteOperationInstaller, RequestOperationDescriptor, TransportBindings,
+    BusRpcContext, BusSudoService, DomainPublication, EventBus, McpRouteMetadata, RemoteOperationInstaller,
+    RequestOperationDescriptor, TransportBindings,
 };
 use aves::config::{
     BootDirectories, ConfigDomain, ConfigRegistrationSudoService, config_operation_descriptors_with_root_error,
@@ -38,7 +37,6 @@ use tyto::{
 use crate::documents::{DocumentsDomain, documents_operation_descriptors_with_root_error};
 use crate::enclave::{EnclaveDomain, EnclaveManagementService, LoadRootInput};
 use crate::gate::{GateDomain, GateSudoService, gate_operation_descriptors_with_root_error};
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::labels::project as labels;
 use crate::project::ProjectError;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -568,7 +566,6 @@ impl YachBackend {
                 keyring_service_namespace: ProfileRoots::keyring_service_for(&data_dir, APPLICATION_NAME),
                 construction_inputs: Box::new(construction_inputs),
                 transport_bindings: TransportBindings::new(
-                    |_, _, _| Box::pin(disabled_listener("RPC")),
                     |listener, bus, shutdown| {
                         Box::pin(run_mcp_with_resources(
                             listener,
@@ -831,16 +828,6 @@ impl YachBackend {
         );
         Ok(())
     }
-}
-
-async fn disabled_listener(protocol: &'static str) -> Result<(), BusControlError> {
-    Err(BusControlError::Serve {
-        protocol,
-        source: Box::new(IoError::new(
-            ErrorKind::Unsupported,
-            "Yach does not serve a frontend RPC API",
-        )),
-    })
 }
 
 #[cfg(test)]

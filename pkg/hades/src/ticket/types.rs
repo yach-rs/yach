@@ -1547,12 +1547,6 @@ impl From<TicketStorageError> for TicketError {
     }
 }
 
-impl rspc::Error for TicketError {
-    fn into_procedure_error(self) -> rspc::ProcedureError {
-        rspc::ProcedureError::Resolver(rspc::ResolverError::new(self.to_string(), Some(self)))
-    }
-}
-
 impl TicketError {
     pub(super) fn archive_source(error: impl std::error::Error + Send + Sync + 'static) -> Self {
         Self::ArchiveSource(Box::new(error))

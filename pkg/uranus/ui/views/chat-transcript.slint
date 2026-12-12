@@ -125,16 +125,11 @@ component ActivityGroup inherits Rectangle {
         if root.expanded || root.segment.standalone: VerticalLayout {
             for member[index] in root.segment.members: VerticalLayout {
                 if root.segment.standalone || root.visible-member(member.is-thought ? root.thinking-preference : member.delegation ? root.subagent-preference : root.tool-preference): VerticalLayout {
-                    padding-bottom: 4px;
-
-                    activity-card := UCard {
-                        border-width: 1px;
-                        border-color: MobileTheme.edge;
+                    activity-row := Rectangle {
                         property <string> detail-key: member.is-thought ? "thought-" + index : member.tool.id;
 
                         VerticalLayout {
                             padding-left: 8px;
-                            padding-right: 8px;
 
                             activity-header := HorizontalLayout {
                                 private property <bool> has-location: !member.is-thought && member.tool.location != "" && member.tool.location != member.tool.title;
@@ -143,21 +138,24 @@ component ActivityGroup inherits Rectangle {
 
                                 UText {
                                     text: member.is-thought ? member.thought-preview : member.tool.title;
-                                    font-family: MobileTheme.default-code;
+                                    font-family: member.is-thought ? MobileTheme.default-interface : MobileTheme.default-code;
+                                    color: member.is-thought ? MobileTheme.muted : MobileTheme.foreground;
                                     font-size: 12px;
+                                    wrap: no-wrap;
                                     overflow: elide;
                                     vertical-alignment: center;
                                     min-width: 0px;
-                                    max-width: activity-header.has-location ? activity-header.width / 3 : activity-header.width;
-                                    horizontal-stretch: activity-header.has-location ? 0 : 1;
+                                    horizontal-stretch: 1;
                                 }
 
-                                if !member.is-thought && member.tool.location != "" && member.tool.location != member.tool.title: UText {
+                                if activity-header.has-location: UText {
                                     text: member.tool.location;
                                     color: MobileTheme.muted;
                                     font-size: 12px;
                                     min-width: 0px;
-                                    horizontal-stretch: 1;
+                                    max-width: activity-header.width / 4;
+                                    horizontal-stretch: 0;
+                                    wrap: no-wrap;
                                     overflow: elide;
                                     vertical-alignment: center;
                                 }
@@ -169,17 +167,16 @@ component ActivityGroup inherits Rectangle {
                                     }
                                 }
                                 if member.is-thought || member.tool.input != "" || member.tool.output != "" || member.tool.location != "" || member.tool.content != "": ActivityDetails {
-                                    clicked => { root.open-tool = root.open-tool == activity-card.detail-key ? "" : activity-card.detail-key; }
+                                    clicked => { root.open-tool = root.open-tool == activity-row.detail-key ? "" : activity-row.detail-key; }
                                 }
                             }
 
-                            if root.open-tool == activity-card.detail-key: VerticalLayout {
+                            if root.open-tool == activity-row.detail-key: VerticalLayout {
                                 spacing: 6px;
                                 padding-bottom: 8px;
                                 if member.is-thought: UText {
                                     text: member.thought;
                                     wrap: word-wrap;
-                                    font-family: MobileTheme.default-code;
                                     font-size: 12px;
                                 }
                                 for section in (member.is-thought ? [] : [
@@ -198,6 +195,10 @@ component ActivityGroup inherits Rectangle {
                                         font-size: 12px;
                                     }
                                 }
+                            }
+                            Rectangle {
+                                height: 1px;
+                                background: MobileTheme.edge;
                             }
                         }
                     }

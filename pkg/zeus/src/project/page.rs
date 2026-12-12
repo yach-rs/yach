@@ -241,6 +241,19 @@ pub(crate) struct ProjectView {
 impl EventEmitter<ProjectViewEvent> for ProjectView {}
 
 impl ProjectView {
+    pub(super) fn reconcile_chat_visibility(&self, cx: &mut Context<Self>) {
+        if let Some(chat) = &self.manage_chat {
+            let shown = self.shown && self.records.is_none() && self.tab == ProjectTab::Manage;
+            chat.update(cx, |chat, cx| chat.set_workspace_shown(shown, cx));
+        }
+    }
+
+    fn clear_manage_chat(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = self.manage_chat.take() {
+            chat.update(cx, |chat, cx| chat.set_workspace_shown(false, cx));
+        }
+    }
+
     pub(crate) fn refresh_sharing(&mut self, cx: &mut Context<Self>) {
         self.sharing.update(cx, |sharing, cx| sharing.refresh(cx));
     }
@@ -390,7 +403,7 @@ impl ProjectView {
         self.manage_generation = self.manage_generation.wrapping_add(1);
         self.sonya_session = None;
         let generation = self.manage_generation;
-        self.manage_chat = None;
+        self.clear_manage_chat(cx);
         self.manage_chat_events = None;
         self.manage_loading = true;
         self.manage_failed = false;
@@ -432,6 +445,7 @@ impl ProjectView {
                             cx.emit(ProjectViewEvent::Chat(event.clone()));
                         }));
                         view.manage_chat = Some(chat);
+                        view.reconcile_chat_visibility(cx);
                         if view.open_sonya_when_ready {
                             view.open_sonya_when_ready = false;
                             cx.emit(ProjectViewEvent::OpenSession(id));
@@ -479,6 +493,7 @@ impl ProjectView {
 
     pub(crate) fn open_tab(&mut self, tab: ProjectTab, cx: &mut Context<Self>) {
         self.records = None;
+        self.reconcile_chat_visibility(cx);
         self.records_generation = self.records_generation.wrapping_add(1);
         if self.user.is_none() && tab.view().is_some() {
             self.pending_tab = Some(tab);
@@ -494,6 +509,7 @@ impl ProjectView {
         self.records_generation = self.records_generation.wrapping_add(1);
         let generation = self.records_generation;
         self.records = Some(RecordsView::Loading);
+        self.reconcile_chat_visibility(cx);
         self.records_failed = false;
         self.archived_tickets = None;
         let service = self.domains.ticket.clone();
@@ -781,7 +797,7 @@ impl ProjectView {
                         if let Some(bar) = &self.sonya_bar {
                             bar.update(cx, |bar, cx| bar.bind(None, cx));
                         }
-                        self.manage_chat = None;
+                        self.clear_manage_chat(cx);
                         self.manage_chat_events = None;
                         self.manage_loading = false;
                         self.manage_failed = false;
@@ -831,6 +847,7 @@ impl ProjectView {
         self.records = None;
         self.records_generation = self.records_generation.wrapping_add(1);
         self.tab = tab;
+        self.reconcile_chat_visibility(cx);
         if tab == ProjectTab::Files {
             self.refresh_files(cx);
         }

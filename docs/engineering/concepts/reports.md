@@ -1,68 +1,98 @@
 ---
 title: Reports
 type: concept
-updated: 2026-11-28
+updated: 2026-12-11
 references:
   - pkg/zeus/src/reports/mod.rs
   - pkg/zeus/src/reports/page.rs
   - pkg/zeus/src/reports/queries.rs
   - pkg/zeus/src/reports/allowance.rs
-  - pkg/zeus/src/reports/usage.rs
+  - pkg/zeus/src/reports/usage_model.rs
+  - pkg/zeus/src/reports/usage_work.rs
+  - pkg/zeus/src/reports/usage_provider.rs
+  - pkg/zeus/src/reports/usage_trend.rs
   - pkg/zeus/src/reports/velocity.rs
   - pkg/zeus/src/reports/velocity_model.rs
-  - pkg/zeus/src/dashboard/page.rs
   - pkg/zeus/src/labels/reports.rs
+  - pkg/zeus/src/dashboard/page.rs
+  - pkg/zeus/src/chat/indicator.rs
+  - pkg/zeus/src/chat/page_allowance.rs
+  - pkg/hermes/src/poll.rs
+  - pkg/hades/src/ticket/my_allocation.rs
+  - pkg/hades/src/utils/allowance.rs
 ---
 
 # Reports
 
-Reports is a read-only view inside the Machine dashboard. It has no backend domain or storage of its own: every number is read from Corv's published Discuss operations or from Ticket, Gate and Aves execution read models.
+Reports is a read-only view in the Machine dashboard. It owns no backend domain or storage. Values come through Hermes polling of Corv Discuss operations and of Ticket and Aves execution read models.
 
-## Key points
+## Use it
 
-- The **Reports** action at the right of the project tab bar opens **Usage**, **Allowance Burn**, **Allowance Pace**, or **Velocity**. Selecting a project returns to project work.
-- The dashboard retains the report entity after first use. Report selection is not persisted across restarts.
-- Burn and Pace show the same allowance observations in different charts and share their fetch state. **Refresh** is in the upper right for every report. Both allowance views offer **Use saved reset** when the current account observation reports an available credit, with confirmation before spending it.
+1. Open the Reports menu from the dashboard. Up, Down, Enter and Escape move and choose (`dashboard/page.rs`).
+2. Pick one of five reports, in order: Usage by Work, Usage by Provider, Allowance Burn, Allowance Pace, Velocity (`Report::ALL`, `page.rs`). Selecting a project returns to project work.
+3. Change the period on the section heading row: Usage 7d, 30d, 90d or Custom; Velocity 7d, 4w, 90d or Custom. Presets re-resolve against today's UTC date on each fetch.
+4. In Usage, open the name heading's menu to filter by Project, Provider or Model. Filters are per tab.
+5. Expand a Usage row with its chevron. Session breakdowns load only for expanded provider and model rows that match the filters, or while a Project filter is active.
+6. In Velocity, hover or focus a bar to see its ticket card: each phase and gate wait with its duration.
 
-## How it works
+There is no Refresh control on any report. A tab fetches on first activation and when its period or filter changes. After that, data updates by polling (below).
 
-Completion flow: each async read ends in `ReportsPage::complete(ReportsCompletion)`, which dispatches to one tab's `apply`. Each tab records a generation and, for Usage and Velocity, a filter key; a completion whose generation or key no longer matches is discarded.
+## Usage
 
-Fetch rules:
+- **Figures:** tokens, turns, cached read, and tokens/sec. Tokens/sec is Σ output tokens × 1000 ÷ Σ end-to-end ms. No cost figure is shown.
+- **Work attribution** (`usage_model.rs::attribute_sessions`): a session belongs to a ticket through its entries and merge-back sessions, named by phase; to a project's Outside tickets through a Sonya project scope; or to neither.
+- **Work stacks** place each session on its last-interaction UTC day. Sessions with no last-interaction time stay out of the stacks. Dated sessions with no attribution form one Unattributed stack and get no tree row. Attributed rows with no in-range close day stay in the tree and figures, not the chart.
+- **Provider stacks** use measured UTC turn-day buckets; a Project filter lights one neutral total per day, not an estimated per-provider split.
+- **Demand-driven reads** (`usage_provider.rs::sync_reads`): model breakdowns load for every provider. Session breakdowns load only for expanded provider and model rows that match the filters, or while a Project filter is active. Per-day session reads load only when a Project filter is active.
+- **Day keys** cap at the latest 90, ending at the range end (`MAX_DAY_KEYS`, `usage_provider.rs::days`).
 
-- The first activation of a tab fetches lazily. **Refresh** re-fetches the selected tab only.
-- Presets (7/30/90 days, 4 weeks) are re-resolved against today's UTC date on every fetch.
-- The stamp advances only when every source of the tab succeeded.
-- There is no invalidation subscription; a tab is stale until the user refreshes it or re-selects a preset.
+## Allowance
 
-Corv reads: `queries.rs` looks up `discuss.getTokenUsageReport`, `discuss.getAllowanceReport` and `discuss.getCurrentAllowance` by `qualified_operation` in `corv::discuss_operation_descriptors_with_root_error::<YachError>()`, because typed dispatchers are not re-exported. Request and reply structs are camelCase JSON mirrors holding only the fields Reports consumes. Token-usage and allowance-history row types are local camelCase JSON mirrors holding only the fields Reports consumes; the current-allowance and history-sample replies reuse Corv's exported `DiscussAllowanceProjection` directly, and the operation dispatch itself is not compile-time linked to Corv's typed inputs/outputs.
+- Burn and Pace share one fetch state: the current snapshot (`discuss.getCurrentAllowance`) plus 30 days of history. Switching between them does not re-read.
+- **Account rule in Reports:** the freshest usable observation per (provider, account) within 24 hours. One provider can show several accounts.
+- With no snapshot the view shows "No allowance observations recorded."
+- **Saved reset:** offered only when the current observation reports one. `confirm_reset` (`allowance.rs`) asks first; its text comes from `labels::confirm_saved_reset`.
 
-## Reports
+## Human and model boundaries
 
-- **Allowance Burn** and **Allowance Pace**: the current in-memory snapshot plus 30 days of history. No snapshot yields `AccountingUnavailable`, shown as "no observations". Provider branding comes from Hermes's models.dev catalog using the observation's `apiProvider`. Refresh never forces a quota fetch.
-- **Usage**: a Kit `LineChart` of total tokens per `utc_day`, provider composition bars, and a summary column. The summary rate is Σ`throughput_output_tokens` × 1000 ÷ Σ`throughput_end_to_end_ms`. Cost is a display estimate shown with "N/M turns priced".
-- **Velocity**: one row per closed ticket (population: `Closed{Completed|Published}`), with a segment bar of flows and gate waits on a shared axis. The pure model lives in `velocity_model.rs`, with its unit tests in the same file.
+Two consumers read allowance data under different rules.
 
-## Velocity rules
+- **Human display.** Reports uses the account rule above. The Chat indicator (`chat/page_allowance.rs`) is stricter: it renders only when usable observations from the last 24 hours name exactly one account. Without one usable account the ring stays context-only; without context usage there is no ring. The ring shows at most the two shortest renderable windows; hover or focus shows every renderable window using the shared Zeus allowance bar. Hades owns pace math; visuals need usable use, duration and reset together, whereas the model response can retain partial measurements.
+- **Model-facing `myAllocation`** (`hades/src/ticket/my_allocation.rs`) is a read-only Ticket query for the calling session. It takes no input and is not a Reports surface. It returns `Available` only with trusted credential-scope evidence. `production_evidence` always returns `Unavailable`, because the pinned graph has no trusted scope source. Production responses are therefore `NoObservation` (no usable observation in 24 hours) or `ScopeNotVerified`. Caller and read errors are separate failures. `NoApplicableWindow` is reachable only through the bound-scope seam. `Available` can carry window reset timestamps, but no account and no way to redeem a reset.
+- Hades (`myAllocation`) and Hermes (poll reads) each dispatch `discuss.getCurrentAllowance` separately.
 
-- Filter date is the last child flow's actual `completed_at`, never `flow_completions.completed_at` (receipt time).
-- Origin is the first entry's start; a missing first start yields no origin rather than a later one.
-- Completed tickets end at the later of the final flow finish and the final real gate opening; published tickets end at the publication finish.
+## Polling (Hermes, `hermes/src/poll.rs`)
+
+- `register` shares one entry per (type, operation, discriminator). A joining lease requests a read only when none is in flight.
+- While a lease is held, its entry reads every 60 seconds (`POLL_INTERVAL`). Reads use existing operations. No quota is fetched.
+- At most 8 reads run at once across all entries (`MAX_CONCURRENT_READS`).
+- `refresh` coalesces: during a read it sets a dirty flag, and one trailing read follows. Otherwise it starts a read now. Velocity also refreshes when the project store changes; Usage refreshes when its filter changes.
+- A failed read keeps the last good value and records the error.
+- Dropping the last lease aborts the task and removes the entry.
+- Hiding Reports drops every lease. Each of the four state owners (Allowance, Usage by Work, Usage by Provider, Velocity) keeps its last good value for the same selection. Showing the same selection again displays that value while the new lease reads.
+
+## Velocity
+
+- Velocity timing rules: the filter date is the last child flow's actual `completed_at`, never `flow_completions.completed_at` (receipt time).
+- Origin is the first entry's start. A missing first start yields no origin rather than a later one.
+- Completed tickets end at the later of the final flow finish and the final real gate opening. Published tickets end at the publication finish.
 - Gate evidence is used only on an exact `execution_id` match.
 - `OpeningBasis::Historical` and `opened_at == 0` (migration 0067 sentinel) are not timing evidence.
-- `opened_at` is Unix seconds; `FlowTimestamp` is converted through its serde string into RFC 3339.
-- Overlapping intervals make that category's total `None`; intervals are not merged.
-- Remote timing is not available and the page says so.
+- `opened_at` is Unix seconds. `FlowTimestamp` converts through its serde string into RFC 3339.
+- Overlapping intervals make that category's total `None`. Intervals are not merged.
+- Remote timing is not available, and the page says so.
+- Source has the heading controls, the per-phase hue mapping (`phase_index`), gate-wait segment drawing (`segment_shape`) and the hover card. This concept does not assess visual match.
 
-## Known pitfalls
+## Known pitfalls and open limits
 
-- Usage trend drops days whose `totalTokens` is absent (`usage.rs`, the `filter_map` on the trend rows). Known gap A1; no fix is planned.
 - Velocity rows with no finish are excluded and counted, not estimated.
-- The QA profile has no usage records and no completed tickets, so the chart and velocity rows were not observed with real data.
+- A Chat allowance lease can exist without a context observation. The indicator then renders nothing, although polling continues. Open.
+- Untested: Chat selection, `myAllocation` recency, and Provider key derivation. The Hades and Hermes dispatches of `getCurrentAllowance` are separate. No fix planned.
+- Native QA was not observed. An attempt under the normal root returned AlreadyRunning and was deferred. Charts and velocity rows have not been checked on screen with real data.
 
 ## Related
 
-- [Root agent index](../../../AGENTS.md) — peer feature UI modules.
+- [Root agent index](../../../AGENTS.md): peer feature UI modules.
 - [Shared UI rules](../../../pkg/zeus/src/application/AGENTS.md)
 - [Flow completion evidence](flow-completion-evidence.md)
 - [Job records](job-records.md)

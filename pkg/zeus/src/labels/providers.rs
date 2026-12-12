@@ -4,6 +4,11 @@ pub(crate) const ANTIGRAVITY: &str = "Google Antigravity";
 pub(crate) const GROK: &str = "Grok Build";
 pub(crate) const OPENCODE: &str = "OpenCode";
 
+/// Resolve a provider key for display, retaining the key only when it is unknown.
+pub(crate) fn registry_name(id: &str) -> String {
+    hades::utils::acp_registry::display_name(id).map_or_else(|| id.to_owned(), provider_name)
+}
+
 /// Word a provider identity or preserve the registry's own name.
 pub(crate) fn provider_name(name: hades::utils::acp_registry::ProviderName) -> String {
     use hades::utils::acp_registry::{ProviderName, WellKnownProvider};

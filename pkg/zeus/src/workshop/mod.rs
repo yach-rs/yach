@@ -249,6 +249,7 @@ pub(crate) struct WorkshopPage {
     machine_identity: Option<Entity<machine_identity::MachineIdentity>>,
     machine_management: Option<(Entity<machine_management::MachinesView>, Subscription)>,
     active: bool,
+    shown: bool,
     refined_project: Option<String>,
     context: Entity<context::WorkshopContext>,
     _context_events: Subscription,
@@ -316,6 +317,7 @@ impl WorkshopPage {
             machine_identity: None,
             machine_management: None,
             active: false,
+            shown: false,
             data: data::WorkshopState::new(domains.clone(), cx),
             room_selected_item: None,
             terrain_projects: Vec::new(),
@@ -409,6 +411,7 @@ impl WorkshopPage {
         self.data.patch_confirmation = None;
         self.visible = visible;
         self.tabs_unlocked = tabs_unlocked;
+        self.reconcile_chat_visibility(cx);
         if let WorkshopDestination::Workbooks(segment) = self.selection {
             self.workbooks.update(cx, |view, cx| view.show(segment, cx));
         }
@@ -432,6 +435,7 @@ impl WorkshopPage {
             self.room_selected_item = None;
             self.data.patch_confirmation = None;
         }
+        self.reconcile_chat_visibility(cx);
         cx.notify();
     }
 
@@ -442,6 +446,7 @@ impl WorkshopPage {
 
     pub(crate) fn hide(&mut self, cx: &mut Context<Self>) {
         self.active = false;
+        self.set_shown(false, cx);
         self.data.dirty = false;
         if let Some(terrain) = &self.terrain {
             terrain.update(cx, |view, cx| view.set_visible(false, cx));
@@ -559,6 +564,7 @@ impl WorkshopPage {
         }
         self.room_selected_item = None;
         self.data.patch_confirmation = None;
+        self.reconcile_chat_visibility(cx);
         cx.emit(WorkshopPageEvent::OpenWorkshop { destination: selection });
         cx.notify();
     }
@@ -776,6 +782,7 @@ impl WorkshopPage {
         if self.selection.lens() == Lens::App {
             self.sonya_open = !self.sonya_open;
             self.researcher_full = false;
+            self.reconcile_chat_visibility(cx);
             cx.notify();
             return;
         }
@@ -784,6 +791,7 @@ impl WorkshopPage {
         }
         self.researcher_open = !self.researcher_open;
         self.researcher_full = false;
+        self.reconcile_chat_visibility(cx);
         self.refresh_suggestions(cx);
         cx.notify();
     }
@@ -982,6 +990,7 @@ impl WorkshopPage {
                         .label(labels::WORKSHOP_RESEARCHER_OFFER)
                         .on_click(cx.listener(|page, _, _, cx| {
                             page.researcher_open = true;
+                            page.reconcile_chat_visibility(cx);
                             cx.notify();
                         })),
                 );

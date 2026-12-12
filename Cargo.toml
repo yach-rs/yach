@@ -6,7 +6,7 @@ resolver = "3"
 
 [workspace.package]
 edition = "2024"
-version = "0.4.0"
+version = "0.5.0"
 publish = false
 
 [workspace.lints.clippy]
@@ -22,14 +22,14 @@ zeus = { path = "pkg/zeus" }
 uranus = { path = "pkg/uranus" }
 
 # framework
-aves = { package = "aves", version = "=0.42.0" }
-corv = { package = "aves-corv", version = "=0.42.0" }
-kea = { package = "aves-kea", version = "=0.42.0" }
-tyto = { package = "aves-tyto", version = "=0.42.0" }
-aves-utils = { git = "https://github.com/aves-rs/aves", tag = "v0.42.0" }
+aves = { package = "aves", version = "=0.43.0" }
+corv = { package = "aves-corv", version = "=0.43.0" }
+kea = { package = "aves-kea", version = "=0.43.0" }
+tyto = { package = "aves-tyto", version = "=0.43.0" }
+aves-utils = { git = "https://github.com/aves-rs/aves", tag = "v0.43.0" }
 
 # external
-agent-client-protocol = { version = "=5.6.1", features = ["process", "schemars", "unstable_mcp_over_acp"] }
+agent-client-protocol = { version = "=5.8.0", features = ["process", "schemars", "unstable_mcp_over_acp"] }
 android-native-keyring-store = { version = "=2.0.0" }
 ansi-to-tui = { version = "=9.0.0" }
 anyhow = { version = "=1.0.105" }
@@ -44,9 +44,10 @@ cap-std = { version = "=4.0.3" }
 cap-std-ext = { version = "=5.1.2" }
 ignore = { version = "=0.4.32" }
 nucleo-matcher = { version = "=0.3.1" }
-chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
+chrono = { version = "=0.4.46", default-features = false, features = ["clock"] }
 chrono-humanize = "=0.2.3"
-croner = { version = "=5.0.1" }
+human_format = "=1.2.1"
+croner = { version = "=5.0.2" }
 chacha20poly1305 = { version = "=0.11.0" }
 clap = { version = "=4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 ctap-hid-fido2 = { version = "=3.6.1" }
@@ -57,7 +58,7 @@ ed25519-dalek = { version = "=3.0.0" }
 flate2 = { version = "=1.1.10" }
 gif = { version = "=0.14.2", default-features = false, features = ["std"] }
 futures-util = { version = "=0.3.34" }
-getrandom = { version = "=0.4.3" }
+getrandom = { version = "=0.4.4" }
 gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui-kit = { version = "=0.11.0", features = ["tree-sitter-languages"] }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
@@ -66,7 +67,7 @@ gix-pack = { version = "=0.77.0", features = ["generate", "streaming-input"] } #
 grit-lib = { version = "=0.5.33", default-features = false, features = ["http-ureq"] }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 image-webp = { version = "=0.2.4" }
-iroh = { version = "=1.4.1" }
+iroh = { version = "=1.7.0" }
 jni = { version = "=0.22.4" }
 jsonschema = { version = "=0.63.2", default-features = false }
 jj-lib = { version = "=0.47.1" }
@@ -92,18 +93,17 @@ reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"]
 resvg = { version = "=0.50.0", default-features = false, features = ["text"] }
 rhai = { version = "=1.27.0", features = ["internals"] }
 rio-vt = { version = "=0.5.32" }
-rmcp = { version = "=3.12.1", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest"] }
+rmcp = { version = "=3.13.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest"] }
 roxmltree = { version = "=0.21.2" }
-rspc = { version = "=0.4.1", features = ["typescript"] }
 semver = { version = "=1.0.28" }
 schemars = { version = "=1.2.3", features = ["uuid1"] }
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = { version = "=1.0.154" }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157" }
 sha2 = { version = "=0.11.3" }
 slint = { version = "=1.19.1" }
 smallvec = { version = "=1.16.6" }
 slint-build = { version = "=1.19.1" }
-specta = { version = "=2.0.0-rc.22", features = ["derive", "serde_json", "uuid"] }
+specta = { version = "=2.0.0-rc.29", features = ["derive", "serde_json1", "uuid1"] }
 thiserror = { version = "=2.0.21" }
 tempfile = { version = "=3.27.0" }
 tokio = { version = "=1.54.1", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
@@ -132,7 +132,7 @@ tree-sitter-typescript = "=0.23.2"
 tree-sitter-xml = "=0.7.0"
 tree-sitter-yaml = "=0.7.2"
 turso = { version = "=0.8.4", default-features = false }
-turbovault-core = { version = "=4.2.0" }
+turbovault-core = { version = "=4.2.1" }
 url = { version = "=2.5.9" }
 uuid = { version = "=1.29.3", features = ["v4", "serde"] }
 vergen-gitcl = { version = "=10.1.0" }

@@ -3375,3 +3375,311 @@ fn ticket_history_import_is_not_a_public_operation() {
             .all(|operation| operation.operation != "importTicketHistory")
     );
 }
+
+mod my_allocation_tests {
+    use std::sync::Arc;
+
+    use aves::flow::NodeExecutionId;
+    use aves::runtime::ServiceReader;
+    use chrono::{DateTime, Utc};
+    use corv::{
+        DiscussAllowanceProjection, DiscussAllowanceStale, DiscussAllowanceWindow, DiscussAllowanceWindows,
+        DiscussError, DiscussIdentityService, ResolveSessionIdentityInput, SessionIdentityResolvedOutput,
+    };
+    use uuid::Uuid;
+
+    use crate::ticket::messages::TicketResponse;
+    use crate::ticket::my_allocation::{
+        AllocationCaller, AllocationUnavailable, BoundScope, MyAllocation, ScopeEvidence, allocation_from_snapshot,
+        attribute, entries_or_empty, production_evidence,
+    };
+    use crate::ticket::types::{TicketError, TicketShapeError};
+    use crate::utils::{allowance::Pace, error::YachError};
+
+    fn now() -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339("2026-01-01T00:30:00Z")
+            .unwrap()
+            .to_utc()
+    }
+
+    fn caller() -> AllocationCaller {
+        AllocationCaller {
+            session_id: corv::DiscussSessionId::new(),
+            provider: "provider-one".into(),
+        }
+    }
+
+    fn bound(provider: &str, account: Option<&str>) -> ScopeEvidence {
+        ScopeEvidence::Bound(BoundScope {
+            provider: provider.into(),
+            account: account.map(str::to_owned),
+        })
+    }
+
+    fn window(used: f64, minutes: Option<i64>, reset: Option<&str>) -> DiscussAllowanceWindow {
+        DiscussAllowanceWindow {
+            used_percent: used,
+            raw_used_percent: None,
+            resets_at: reset.map(str::to_owned),
+            window_minutes: minutes,
+            window_kind: None,
+            used_count: None,
+            total_count: None,
+        }
+    }
+
+    fn entry(provider: &str, account: Option<&str>) -> DiscussAllowanceProjection {
+        DiscussAllowanceProjection {
+            provider: provider.into(),
+            display_provider: provider.into(),
+            api_provider: Some("shared-api".into()),
+            account: account.map(str::to_owned),
+            account_info: None,
+            fetched_at: Some("2026-01-01T00:29:00Z".into()),
+            stale: None,
+            error: None,
+            error_class: None,
+            windows: Some(DiscussAllowanceWindows {
+                primary: Some(window(25.0, Some(60), Some("2026-01-01T01:00:00Z"))),
+                secondary: None,
+                tertiary: None,
+                extra_rate_windows: None,
+            }),
+            pools: None,
+            saved_resets: None,
+        }
+    }
+
+    fn assert_unavailable(
+        entries: &[DiscussAllowanceProjection],
+        evidence: &ScopeEvidence,
+        expected: AllocationUnavailable,
+    ) {
+        assert!(
+            matches!(allocation_from_snapshot(&caller(), entries, evidence, now()), MyAllocation::Unavailable { reason } if reason == expected)
+        );
+    }
+
+    #[test]
+    fn bound_allocation_returns_only_measured_windows_and_shared_pace() {
+        let mut observation = entry("provider-one", Some("account-a"));
+        observation.stale = Some(DiscussAllowanceStale {
+            since: "2026-01-01T00:29:30Z".into(),
+            class: None,
+        });
+        observation.windows.as_mut().unwrap().secondary = Some(window(42.0, None, None));
+        let pace = Pace::new(
+            observation
+                .windows
+                .as_ref()
+                .unwrap()
+                .primary
+                .as_ref()
+                .unwrap(),
+            now().timestamp_millis(),
+        )
+        .unwrap();
+        let allocation = allocation_from_snapshot(
+            &caller(),
+            &[observation],
+            &bound("provider-one", Some("account-a")),
+            now(),
+        );
+        let MyAllocation::Available(reading) = &allocation else {
+            panic!("expected verified allocation")
+        };
+        assert_eq!(reading.provider, "provider-one");
+        assert_eq!(reading.observed_at.as_deref(), Some("2026-01-01T00:29:00Z"));
+        assert_eq!(reading.age_seconds, Some(60));
+        assert!(reading.stale);
+        assert_eq!(reading.windows.len(), 2);
+        assert_eq!(reading.windows[0].name, "primary");
+        assert_eq!(reading.windows[0].used_percent, Some(25.0));
+        assert_eq!(reading.windows[0].window_minutes, Some(60));
+        assert_eq!(reading.windows[0].resets_at.as_deref(), Some("2026-01-01T01:00:00Z"));
+        assert_eq!(reading.windows[0].even_pace_percent, Some(50.0));
+        assert_eq!(reading.windows[0].even_pace_percent, Some(pace.even_pace_percent()));
+        assert_eq!(reading.windows[1].used_percent, Some(42.0));
+        assert_eq!(reading.windows[1].window_minutes, None);
+        assert_eq!(reading.windows[1].resets_at, None);
+        assert_eq!(reading.windows[1].even_pace_percent, None);
+        let json = serde_json::to_string(&TicketResponse::MyAllocationFound { allocation }).unwrap();
+        for forbidden in ["account", "accountInfo", "credential"] {
+            assert!(!json.contains(forbidden));
+        }
+    }
+
+    #[test]
+    fn selection_requires_exact_provider_and_unambiguous_bound_scope() {
+        let a = entry("provider-one", Some("account-a"));
+        let b = entry("provider-one", Some("account-b"));
+        assert_unavailable(
+            &[a.clone(), b],
+            &bound("provider-one", Some("account-a")),
+            AllocationUnavailable::ScopeNotVerified,
+        );
+        assert_unavailable(
+            &[a.clone()],
+            &bound("provider-one", Some("account-b")),
+            AllocationUnavailable::ScopeNotVerified,
+        );
+        assert_unavailable(
+            &[a],
+            &bound("provider-other", Some("account-a")),
+            AllocationUnavailable::ScopeNotVerified,
+        );
+        for provider in ["provider-other", "provider-one-extra"] {
+            assert_unavailable(
+                &[entry(provider, Some("account-a"))],
+                &bound("provider-one", Some("account-a")),
+                AllocationUnavailable::NoObservation,
+            );
+        }
+    }
+
+    #[test]
+    fn unbound_and_null_accounts_never_imply_scope() {
+        let unlabelled = entry("provider-one", None);
+        let a = entry("provider-one", Some("account-a"));
+        let b = entry("provider-one", Some("account-b"));
+        assert!(matches!(production_evidence(&caller()), ScopeEvidence::Unavailable));
+        for entries in [vec![unlabelled.clone()], vec![a.clone()], vec![a, b]] {
+            assert_unavailable(
+                &entries,
+                &ScopeEvidence::Unavailable,
+                AllocationUnavailable::ScopeNotVerified,
+            );
+        }
+        assert!(matches!(
+            allocation_from_snapshot(&caller(), &[unlabelled.clone()], &bound("provider-one", None), now()),
+            MyAllocation::Available(_)
+        ));
+        assert_unavailable(
+            &[unlabelled],
+            &bound("provider-one", Some("account-a")),
+            AllocationUnavailable::ScopeNotVerified,
+        );
+    }
+
+    #[test]
+    fn empty_windows_are_distinct_from_missing_observations() {
+        let mut observation = entry("provider-one", Some("account-a"));
+        observation.windows.as_mut().unwrap().primary = Some(window(f64::NAN, None, Some("invalid")));
+        assert_unavailable(
+            &[observation],
+            &bound("provider-one", Some("account-a")),
+            AllocationUnavailable::NoApplicableWindow,
+        );
+        assert_unavailable(
+            &[],
+            &bound("provider-one", Some("account-a")),
+            AllocationUnavailable::NoObservation,
+        );
+    }
+
+    #[test]
+    fn accounting_absence_is_empty_but_other_errors_are_preserved() {
+        let entries = entries_or_empty(Err(YachError::Discuss(DiscussError::AccountingUnavailable))).unwrap();
+        assert!(entries.is_empty());
+        assert_unavailable(
+            &entries,
+            &ScopeEvidence::Unavailable,
+            AllocationUnavailable::NoObservation,
+        );
+        assert!(
+            matches!(entries_or_empty(Err(YachError::Discuss(DiscussError::SessionIdentityUnknown))), Err(TicketError::Shape(error)) if matches!(*error, TicketShapeError::Discuss(DiscussError::SessionIdentityUnknown)))
+        );
+        assert!(
+            matches!(entries_or_empty(Err(YachError::DataDirectoryUnavailable)), Err(TicketError::ArchiveSource(error)) if matches!(error.downcast_ref::<YachError>(), Some(YachError::DataDirectoryUnavailable)))
+        );
+    }
+
+    struct FlowIdentity {
+        provider: &'static str,
+    }
+
+    #[async_trait::async_trait]
+    impl DiscussIdentityService for FlowIdentity {
+        async fn resolve_session_identity(
+            &self,
+            input: ResolveSessionIdentityInput,
+        ) -> Result<SessionIdentityResolvedOutput, DiscussError> {
+            let projection = super::my_work_projection();
+            assert_eq!(input.issuer, projection.issuer);
+            assert_eq!(input.subject, projection.sub);
+            assert!(!input.allow_provider_label);
+            Ok(SessionIdentityResolvedOutput {
+                active_agent: None,
+                discuss_session_id: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+                agent_provider: self.provider.into(),
+                agent_name: "agent".into(),
+                node_execution_id: Some(NodeExecutionId(Uuid::nil())),
+            })
+        }
+    }
+
+    struct UnavailableIdentity;
+
+    #[async_trait::async_trait]
+    impl DiscussIdentityService for UnavailableIdentity {
+        async fn resolve_session_identity(
+            &self,
+            _: ResolveSessionIdentityInput,
+        ) -> Result<SessionIdentityResolvedOutput, DiscussError> {
+            Err(DiscussError::UnsupportedCapability {
+                capability: "identity service unavailable".into(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn verified_flow_node_and_failed_identity_attribution() {
+        let reader = |provider| {
+            ServiceReader::from_published_test_service(
+                Arc::new(FlowIdentity { provider }) as Arc<dyn DiscussIdentityService>
+            )
+        };
+        let resolved = attribute(super::my_work_projection(), &reader("provider-one"))
+            .await
+            .unwrap();
+        assert_eq!(resolved.provider, "provider-one");
+        assert_eq!(resolved.session_id.to_string(), "00000000-0000-4000-8000-000000000001");
+        assert!(matches!(
+            attribute(super::my_work_projection(), &reader(" ")).await,
+            Err(TicketError::CallerUnverified)
+        ));
+        let unknown = ServiceReader::from_published_test_service(
+            Arc::new(super::MyWorkIdentity { session: None }) as Arc<dyn DiscussIdentityService>
+        );
+        assert!(matches!(
+            attribute(super::my_work_projection(), &unknown).await,
+            Err(TicketError::CallerUnverified)
+        ));
+        let unavailable = ServiceReader::from_published_test_service(
+            Arc::new(UnavailableIdentity) as Arc<dyn DiscussIdentityService>
+        );
+        assert!(matches!(
+            attribute(super::my_work_projection(), &unavailable).await,
+            Err(TicketError::CallerUnverified)
+        ));
+    }
+
+    #[tokio::test]
+    async fn actor_rejects_unattributed_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut actor = super::task_test_actor(dir.path());
+        let (reply_to, reply) = tokio::sync::oneshot::channel();
+        let mut work = super::super::ExecutionWork::new();
+        actor
+            .handle_message(
+                crate::ticket::messages::TicketRequest {
+                    payload: super::TicketRequestPayload::MyAllocation,
+                    reply_to,
+                },
+                &mut work,
+                false,
+            )
+            .await;
+        assert!(matches!(reply.await.unwrap(), Err(TicketError::CallerUnverified)));
+    }
+}

@@ -438,8 +438,8 @@ jobs:
 
       - *release-upload
 
-  package-tarball:
-    name: Package PKGBUILD (Linux x86-64)
+  package-aur:
+    name: Package AUR (Linux x86-64)
     runs-on: ubuntu-latest
     environment: packager
     needs: build-linux-x86_64
@@ -458,7 +458,14 @@ jobs:
       - *download-linux-binary
 
       - name: Package
-        run: make package_tarball
+        run: make package_aur
+
+      - name: Upload AUR recipe
+        uses: actions/upload-artifact@v7
+        with:
+          name: yach-bin-aur-${{ env.YACH_PACKAGE_VERSION }}
+          path: dist/yach-bin-${{ env.YACH_PACKAGE_VERSION }}-PKGBUILD.tar.gz
+          if-no-files-found: error
 
       - *release-upload
 
@@ -514,6 +521,12 @@ jobs:
 
       - name: Package
         run: make package_windows_installer
+
+      # - name: Sign and verify installer
+      #   env:
+      #     WINDOWS_SIGNING_PFX: ${{ secrets.WINDOWS_SIGNING_PFX }}
+      #     WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+      #   run: ./pkg/poseidon/packaging/windows/sign-installer.ps1
 
       - *release-upload
 
@@ -599,37 +612,6 @@ jobs:
 
       - *release-upload
 
-  # Distribute jobs let systems know about our new packages
-  distribute-checksums:
-    name: Distribute SHA256SUMS
-    runs-on: ubuntu-latest
-    environment: distributor
-    if: ${{ !cancelled() }}
-    needs:
-      - package-apk
-      - package-deb
-      - package-rpm
-      - package-appimage
-      - package-flatpak
-      - package-snap
-      - package-tarball
-      - package-dmg
-      - package-windows-installer
-      - package-winget
-      - package-chocolatey
-      - package-aab
-    permissions:
-      contents: write
-
-    steps:
-      - name: Publish SHA256SUMS
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir sums --pattern '*.sha256'
-          cat sums/*.sha256 | sort -k 2 > SHA256SUMS
-          gh release upload "$RELEASE_TAG" SHA256SUMS --repo "$GITHUB_REPOSITORY"
-
   distribute-apt:
     name: Distribute APT (Linux x86-64)
     runs-on: ubuntu-latest
@@ -697,6 +679,70 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
         run: make distribute_dnf
 
+  distribute-aur:
+    name: Distribute AUR recipe
+    runs-on: ubuntu-latest
+    environment: distributor
+    needs: package-aur
+
+    steps:
+      - *checkout
+
+      - *package-version
+
+      - name: Download AUR recipe
+        uses: actions/download-artifact@v8
+        with:
+          name: yach-bin-aur-${{ env.YACH_PACKAGE_VERSION }}
+          path: aur-recipe
+
+      - name: Unpack recipe
+        run: |
+          tar -xzf "aur-recipe/yach-bin-$YACH_PACKAGE_VERSION-PKGBUILD.tar.gz" -C aur-recipe
+          test -s aur-recipe/yach-bin/PKGBUILD
+          test -s aur-recipe/yach-bin/.SRCINFO
+
+      # Enable after AUR registration reopens and the account has write access.
+      # - name: Submit yach-bin to the AUR
+      #   env:
+      #     AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+      #     AUR_SSH_KNOWN_HOSTS: ${{ vars.AUR_SSH_KNOWN_HOSTS }}
+      #   run: make distribute_aur
+
+  distribute-homebrew:
+    name: Update Homebrew tap
+    runs-on: ubuntu-latest
+    environment: distributor
+    needs: package-dmg
+
+    steps:
+      - *checkout
+
+      - *package-version
+
+      - name: Create Homebrew tap token
+        id: tap-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.HOMEBREW_TAP_APP_CLIENT_ID }}
+          private-key: ${{ secrets.HOMEBREW_TAP_APP_PRIVATE_KEY }}
+          owner: yach-rs
+          repositories: homebrew-tap
+          permission-contents: write
+
+      - name: Check out Homebrew tap
+        uses: actions/checkout@v7
+        with:
+          repository: yach-rs/homebrew-tap
+          ref: main
+          token: ${{ steps.tap-token.outputs.token }}
+          path: homebrew-tap
+
+      - name: Update cask
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash pkg/poseidon/packaging/macos/desktop/distribute-homebrew.sh homebrew-tap
+
   distribute-play:
     name: Distribute Google Play (Android arm64)
     runs-on: ubuntu-latest
@@ -722,3 +768,49 @@ jobs:
           releaseName: ${{ env.RELEASE_TAG }}
           tracks: internal,alpha # TODO: add ,beta,production
           status: completed
+
+  # Distribute jobs let systems know about our new packages
+  distribute-checksums:
+    name: Distribute SHA256SUMS
+    runs-on: ubuntu-latest
+    environment: distributor
+    if: ${{ !cancelled() }}
+    needs:
+      - package-apk
+      - package-deb
+      - package-rpm
+      - package-appimage
+      - package-flatpak
+      - package-snap
+      - package-aur
+      - package-dmg
+      - package-windows-installer
+      - package-winget
+      - package-chocolatey
+      - package-aab
+    permissions:
+      contents: write
+
+    steps:
+      - name: Publish SHA256SUMS
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          assets=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          if ! grep -q '\.sha256$' <<< "$assets"; then
+            echo 'No package checksums to publish'
+            exit 0
+          fi
+
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir sums --pattern '*.sha256'
+          LC_ALL=C sort -k 2 sums/*.sha256 > SHA256SUMS
+
+          if grep -qxF SHA256SUMS <<< "$assets"; then
+            gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --output sums/published
+            if cmp -s SHA256SUMS sums/published; then
+              echo 'SHA256SUMS is already current'
+              exit 0
+            fi
+          fi
+
+          gh release upload "$RELEASE_TAG" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber

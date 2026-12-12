@@ -42,9 +42,9 @@ clean_android:
 	rm --recursive --force pkg/poseidon/packaging/linux/android/build
 	rm --recursive --force pkg/poseidon/packaging/linux/android/.gradle
 
-.PHONY: build_linux_production package_deb package_rpm sign_rpm package_appimage package_flatpak package_snap package_tarball
+.PHONY: build_linux_production package_deb package_rpm sign_rpm package_appimage package_flatpak package_snap package_aur
 .PHONY: package_dmg package_windows_installer package_winget package_chocolatey package_android build_android package_android_bundle sign_aab package_ios
-.PHONY: distribute_apt distribute_dnf prep_release release
+.PHONY: distribute_apt distribute_dnf distribute_aur prep_release release
 LINUX_PACKAGING_DIR := pkg/poseidon/packaging/linux
 MACOS_PACKAGING_DIR := pkg/poseidon/packaging/macos
 WINDOWS_PACKAGING_DIR := pkg/poseidon/packaging/windows
@@ -74,14 +74,17 @@ package_flatpak:
 package_snap:
 	bash $(LINUX_PACKAGING_DIR)/desktop/package-snap.sh
 
-package_tarball:
-	$(LINUX_DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/desktop/package-tarball.sh
+package_aur:
+	$(LINUX_DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/desktop/package-aur.sh
 
 distribute_apt:
 	bash $(LINUX_PACKAGING_DIR)/desktop/distribute-apt.sh
 
 distribute_dnf:
 	bash $(LINUX_PACKAGING_DIR)/desktop/distribute-dnf.sh
+
+distribute_aur:
+	bash $(LINUX_PACKAGING_DIR)/desktop/distribute-aur.sh
 
 package_dmg:
 	$(DESKTOP_ENV) bash $(MACOS_PACKAGING_DIR)/desktop/package-desktop.sh

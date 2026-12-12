@@ -27,7 +27,7 @@ ansi-to-tui = { workspace = true }
 ratatui-core = { workspace = true }
 chrono = { workspace = true }
 chrono-humanize = { workspace = true }
-futures-util = { workspace = true }
+human_format = { workspace = true }
 data-url = { workspace = true }
 dirs = { workspace = true }
 gif = { workspace = true }

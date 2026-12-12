@@ -5,6 +5,7 @@
 mod discuss;
 mod errors;
 mod pipe;
+mod poll;
 mod store;
 
 pub use corv::{
@@ -26,6 +27,10 @@ pub use pipe::types::{
 pub use pipe::{
     ApplicationFrame, ChatLive, ChatWorkspaceFiles, ConnectionPhase, HostSelection, PeerProof, PipeAttempt, PipeBridge,
     PipeClient, PipeHostServices, SelectedHost, Snapshot, list_chat_workspace_files, notify_review_finalized,
+};
+pub use poll::{
+    CurrentAllowanceReply, MAX_CONCURRENT_READS, MAX_DAY_KEYS, POLL_INTERVAL, PollError, PollKey, PollLease, PollRead,
+    PollReading, Poller, current_allowance_key, current_allowance_read, discuss_read,
 };
 pub use store::{
     Approval, Avatar, BuildLogs, BuildRunFeed, CanvasContext, FLOWS_KEY, GlobalUnit, Held, Landings, MessageRecipient,

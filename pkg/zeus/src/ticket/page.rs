@@ -81,6 +81,8 @@ pub(crate) struct TicketPage {
     certification: machine_row::CertificationFacts,
     selected: Option<CanvasSelection>,
     tab: Tab,
+    shown: bool,
+    session_host: Rc<LiveSessionBuilder>,
     generation: u64,
     failed: bool,
     canvas: Entity<CanvasView>,
@@ -221,6 +223,8 @@ impl TicketPage {
             certification: machine_row::CertificationFacts::default(),
             selected: None,
             tab: Tab::Flows,
+            shown: false,
+            session_host: host,
             generation: 0,
             failed: false,
             canvas,
@@ -675,6 +679,7 @@ impl TicketPage {
                         page.store_detail = None;
                         page.refresh_tasks(cx);
                         page.failed = true;
+                        page.session_host.set_shown(false, cx);
                     }
                 }
                 cx.notify();
@@ -893,7 +898,23 @@ impl TicketPage {
     fn open_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.stage_rename = None;
         self.tab = tab;
+        self.reconcile_session_visibility(cx);
         self.sync_canvas(cx);
+    }
+
+    pub(crate) fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.shown = shown;
+        self.reconcile_session_visibility(cx);
+    }
+
+    fn reconcile_session_visibility(&self, cx: &mut Context<Self>) {
+        let shown = self.shown
+            && self.surface == CanvasSurface::Page
+            && self.tab == Tab::Flows
+            && !self.canvas_empty
+            && !self.capture_unavailable
+            && self.width > 0.0;
+        self.session_host.set_shown(shown, cx);
     }
 
     /// Opens a workbook document: in the full page's own file viewer, or in the host's when the page is a flyover.
@@ -1000,6 +1021,7 @@ impl TicketPage {
     pub(crate) fn focus_review(&mut self, cx: &mut Context<Self>) {
         if let Some(detail) = &self.detail {
             self.tab = Tab::Flows;
+            self.reconcile_session_visibility(cx);
             self.select(
                 Some(CanvasSelection {
                     stage_number: detail.view.ticket.current_stage as usize,
@@ -1037,6 +1059,7 @@ impl TicketPage {
         let Some(detail) = &self.detail else {
             return;
         };
+        self.session_host.clear_rendered(cx);
         let location = WorkLocation::from_detail(detail.view.ticket.project_id.0.clone(), detail);
         self.continuation
             .update(cx, |continuation, _| continuation.set_location(location));
@@ -1055,6 +1078,7 @@ impl TicketPage {
             cx,
         );
         self.canvas_empty = canvas_host::work_body_empty(detail, self.selected.clone(), (self.surface, self.width));
+        self.reconcile_session_visibility(cx);
         cx.notify();
     }
 }

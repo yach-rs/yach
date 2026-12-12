@@ -1,6 +1,6 @@
 import { MobileTheme, MeTypography } from "theme.slint";
 import { MobileButton } from "components/buttons.slint";
-import { USpinner } from "../vendor/sleek-ui/widgets/spinner.slint";
+import { YakMark } from "components/yak.slint";
 export { MobileTheme }
 import { MobileLabels } from "labels.slint";
 export { MobileLabels }
@@ -320,9 +320,13 @@ export component MobileApp inherits Window {
             }
             if stack.current-view == MobileView.chat && root.chat-approval-waiting: VerticalLayout {
                 alignment: center;
-                spacing: 12px;
-                if root.chat-approval-result == "": USpinner { }
+                padding: 32px;
+                spacing: 20px;
+                if root.chat-approval-result == "": YakMark {
+                    indeterminate: true;
+                }
                 Text {
+                    font-family: MobileTheme.default-interface;
                     horizontal-alignment: center;
                     wrap: word-wrap;
                     color: MobileTheme.foreground;

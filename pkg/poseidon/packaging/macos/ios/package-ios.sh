@@ -18,6 +18,8 @@ build_dir="$repo_root/target/ios"
 archive="$build_dir/Yach.xcarchive"
 cargo_bin=$(command -v cargo)
 mkdir -p "$build_dir"
+# Xcode resolves the catalog beside the generated project; copy the linked icon as a file.
+cp -RL "$ios_dir/Assets.xcassets" "$build_dir/"
 xcodegen generate --spec "$ios_dir/project.yml" --project "$build_dir"
 
 # Let Xcode select the iOS SDK and toolchain, not the Nix host compiler or linker.

@@ -17,10 +17,7 @@ fn main() {
         println!("cargo::rustc-link-arg-bin=yach=-Wl,-rpath,@executable_path/Frameworks");
     }
 
-    let git = Gitcl::builder()
-        .sha(true)
-        .describe(true, true, None)
-        .build();
+    let git = Gitcl::builder().sha(true).build();
     Emitter::default()
         .add_instructions(&git)
         .expect("Git metadata instructions must be valid")

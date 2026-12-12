@@ -9,35 +9,60 @@ permissions:
   contents: read
 
 jobs:
-  test-rs:
-    if: github.event.pull_request.draft == false
-    name: Vet Merge
+  source:
+    name: Commit specifics
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - &checkout
+        name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
+      - id: source
+        name: Read workspace version
+        run: |
+          version=$(sed -nE '/^\[workspace\.package\]/,/^\[/s/^version = "([^"]+)"$/\1/p' Cargo.toml)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          {
+            echo "version=$version"
+            echo "suffix=$GITHUB_SHA-$version"
+          } >> "$GITHUB_OUTPUT"
+
+    outputs:
+      version: ${{ steps.source.outputs.version }}
+      suffix: ${{ steps.source.outputs.suffix }}
+
+  test-rs:
+    name: Vet Merge
+    runs-on: ubuntu-latest
+    needs: source
+
+    steps:
       - name: Make room for desktop test binaries
         run: |
           # This GitHub-hosted runner only builds desktop Rust; it does not need the Android SDK.
           sudo rm -rf -- /usr/local/lib/android/sdk
           df -h .
 
-      - name: Install native dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes libfontconfig1-dev libxkbcommon-x11-dev libudev-dev
+      - *checkout
 
-      - name: Setup Rust
+      - &linux-rust
+        name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           rustflags: ""
           components: clippy,rustfmt
           cache: true
-          cache-shared-key: yach-v1
           cache-workspace-crates: true
           cache-on-failure: true
+          cache-shared-key: yach-linux-v1
+
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libfontconfig1-dev libxkbcommon-x11-dev libudev-dev
 
       - name: Lint packages
         run: |
@@ -53,5 +78,178 @@ jobs:
 
       - name: Test packages
         run: |
-          df -h .
           cargo test --no-default-features
+
+  build-linux-x86_64:
+    name: Build Linux (x86-64)
+    runs-on: ubuntu-latest
+    needs: source
+
+    steps:
+      - *checkout
+
+      - *linux-rust
+
+      - name: Install dependencies
+        run: |
+          sudo rm -rf -- /usr/local/lib/android/sdk
+          sudo apt-get install --update --yes --no-install-recommends \
+            cmake \
+            pkg-config \
+            libdbus-1-dev \
+            libfontconfig-dev \
+            libudev-dev \
+            libvulkan-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-x11-dev
+
+      - name: Build
+        run: |
+          make build_linux_production
+          tar -cf yach.tar -C target/x86_64-unknown-linux-gnu/release yach
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: binary-linux-x86_64-${{ needs.source.outputs.suffix }}
+          path: yach.tar
+          retention-days: 30
+          overwrite: true
+          if-no-files-found: error
+
+  build-macos-arm64:
+    name: Build macOS (Apple Silicon)
+    runs-on: macos-latest
+    needs: source
+
+    steps:
+      - *checkout
+
+      - &install-nix
+        name: Install Nix
+        uses: cachix/install-nix-action@v32
+
+      - &macos-cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: yach-macos-v1
+          cache-workspace-crates: true
+
+      - name: Install dependencies
+        run: |
+          brew install direnv
+          direnv allow pkg/poseidon/packaging/macos/desktop
+
+      - name: Build
+        run: |
+          direnv exec pkg/poseidon/packaging/macos/desktop make build_desktop DESKTOP_ENV=
+          tar -cf yach.tar -C target/release yach
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: binary-macos-arm64-${{ needs.source.outputs.suffix }}
+          path: yach.tar
+          retention-days: 30
+          overwrite: true
+          if-no-files-found: error
+
+  build-windows-x86_64:
+    name: Build Windows (x86-64)
+    runs-on: windows-latest
+    needs: source
+
+    steps:
+      - name: Enable checkout of brand asset symlinks
+        run: git config --global core.symlinks true
+
+      - *checkout
+
+      - name: Set up Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rustflags: ""
+          cache: true
+          cache-shared-key: yach-windows-v1
+          cache-workspace-crates: true
+
+      - name: Install make
+        run: choco install make --yes --no-progress
+
+      - name: Build
+        run: make build_desktop DESKTOP_ENV=
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: binary-windows-x86_64-${{ needs.source.outputs.suffix }}
+          path: target/release/yach.exe
+          retention-days: 30
+          overwrite: true
+          if-no-files-found: error
+
+  build-android-arm64:
+    name: Build Android (arm64)
+    runs-on: ubuntu-latest
+    needs: source
+
+    steps:
+      - *checkout
+
+      - *linux-rust
+
+      - *install-nix
+
+      - name: Set up Android shell
+        run: |
+          sudo rm -rf -- /usr/local/lib/android/sdk
+          sudo apt-get install --update --yes --no-install-recommends direnv
+          direnv allow pkg/poseidon/packaging/linux/android
+
+      - name: Build
+        run: make build_android
+
+      - name: Upload native library
+        uses: actions/upload-artifact@v7
+        with:
+          name: binary-android-arm64-${{ needs.source.outputs.suffix }}
+          path: pkg/poseidon/packaging/linux/android/app/src/main/jniLibs/arm64-v8a/libposeidon.so
+          retention-days: 30
+          overwrite: true
+          if-no-files-found: error
+
+  build-ios-arm64:
+    name: Build iOS (arm64)
+    runs-on: macos-latest
+    needs: source
+
+    steps:
+      - *checkout
+
+      - *install-nix
+
+      - *macos-cache
+
+      - name: Install dependencies
+        run: |
+          brew install direnv
+          direnv allow pkg/poseidon/packaging/macos/ios
+
+      - name: Build unsigned archive
+        env:
+          YACH_PACKAGE_VERSION: ${{ needs.source.outputs.version }}
+        run: make package_ios IOS_ARCHIVE_ONLY=1
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: binary-ios-arm64-${{ needs.source.outputs.suffix }}
+          path: dist/*.xcarchive.tar.gz
+          retention-days: 30
+          overwrite: true
+          if-no-files-found: error
+          compression-level: 0

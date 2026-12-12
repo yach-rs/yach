@@ -199,10 +199,7 @@ fn version_info() -> String {
     let sha = option_env!("VERGEN_GIT_SHA")
         .filter(|value| *value != "VERGEN_IDEMPOTENT_OUTPUT")
         .unwrap_or(labels::UNKNOWN_REVISION);
-    let describe = option_env!("VERGEN_GIT_DESCRIBE")
-        .filter(|value| *value != "VERGEN_IDEMPOTENT_OUTPUT")
-        .unwrap_or("");
-    labels::version(pkg_version, sha, describe)
+    labels::version(pkg_version, sha)
 }
 
 async fn invite(auth: Arc<dyn AuthSudoService>, project: Arc<dyn ProjectSudoService>) -> Result<(), YachError> {

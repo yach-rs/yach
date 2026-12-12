@@ -9,152 +9,76 @@ permissions:
   contents: read
 
 env:
-  CARGO_TARGET_DIR: target
   RELEASE_TAG: ${{ github.event.release.tag_name }}
 
 jobs:
-  # Build jobs produce raw binaries
-  build-linux-x86_64:
-    name: Build Linux (x86-64)
-    runs-on: ubuntu-latest
+  build-nix:
+    needs: resolve-builds
+    runs-on: ${{ matrix.runner }}
     environment: builder
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - ubuntu-latest
+          - macos-latest
 
     steps:
       - &checkout
-        name: Checkout
+        name: Checkout release commit
         uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          ref: ${{ github.sha }}
           persist-credentials: false
-
-      - name: Set up Rust
-        uses: actions-rust-lang/setup-rust-toolchain@v1
-        with:
-          rustflags: ""
-          cache: true
-          cache-shared-key: yach-v1
-          cache-workspace-crates: true
-          cache-on-failure: true
-
-      - name: Install dependencies
-        run: |
-          sudo rm -rf -- /usr/local/lib/android/sdk
-          sudo apt-get install --update --yes --no-install-recommends \
-            cmake \
-            pkg-config \
-            libdbus-1-dev \
-            libfontconfig-dev \
-            libudev-dev \
-            libvulkan-dev \
-            libwayland-dev \
-            libx11-dev \
-            libxcb-render0-dev \
-            libxcb-shape0-dev \
-            libxcb-xfixes0-dev \
-            libxkbcommon-x11-dev
-
-      - name: Build
-        run: make build_linux_production
-
-      - name: Upload binary
-        uses: actions/upload-artifact@v7
-        with:
-          name: binary-linux-x86_64
-          path: target/x86_64-unknown-linux-gnu/release/yach
-          if-no-files-found: error
-
-  build-macos-arm64:
-    name: Build macOS (Apple Silicon)
-    runs-on: macos-latest
-    environment: builder
-
-    steps:
-      - *checkout
 
       - &install-nix
         name: Install Nix
         uses: cachix/install-nix-action@v32
 
-      - name: Install dependencies
+      - uses: cachix/cachix-action@v18.0.0
+        with:
+          name: yach
+          skipPush: true
+
+      - name: Build Yach
+        run: nix build .#yach
+
+      - name: Publish Yach to Cachix
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
         run: |
-          brew install direnv
-          direnv allow pkg/poseidon/packaging/macos/desktop
+          : "${CACHIX_AUTH_TOKEN:?Set the Cachix push token}"
+          cachix push yach ./result
 
-      - name: Build
-        run: direnv exec pkg/poseidon/packaging/macos/desktop make build_desktop DESKTOP_ENV=
-
-      - name: Upload binary
-        uses: actions/upload-artifact@v7
-        with:
-          name: binary-macos-arm64
-          path: target/release/yach
-          if-no-files-found: error
-
-  build-windows-x86_64:
-    name: Build Windows (x86-64)
-    runs-on: windows-latest
-    environment: builder
-
-    steps:
-      - &windows-symlinks
-        name: Enable checkout of brand asset symlinks
-        run: git config --global core.symlinks true
-
-      - *checkout
-
-      - name: Set up Rust
-        uses: actions-rust-lang/setup-rust-toolchain@v1
-        with:
-          rustflags: ""
-          cache: false
-
-      - &windows-make
-        name: Install make
-        run: choco install make --yes --no-progress
-
-      - name: Build
-        run: make build_desktop DESKTOP_ENV=
-
-      - name: Upload binary
-        uses: actions/upload-artifact@v7
-        with:
-          name: binary-windows-x86_64
-          path: target/release/yach.exe
-          if-no-files-found: error
-
-  build-android-arm64:
-    name: Build Android (arm64)
+  resolve-builds:
+    name: Verify release version and all Land artifacts
     runs-on: ubuntu-latest
-    environment: builder
+    permissions:
+      actions: read
+      contents: read
 
     steps:
       - *checkout
 
-      - *install-nix
-
-      - &android-shell
-        name: Set up Android shell
+      - id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          sudo rm -rf -- /usr/local/lib/android/sdk
-          sudo apt-get install --update --yes --no-install-recommends direnv
-          direnv allow pkg/poseidon/packaging/linux/android
+          [[ $RELEASE_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          VERSION=${RELEASE_TAG#v} bash pkg/poseidon/packaging/linux/desktop/release.sh resolve_build >> "$GITHUB_OUTPUT"
 
-      - name: Build
-        run: make build_android
+    outputs:
+      run: ${{ steps.build.outputs.run }}
+      suffix: ${{ steps.build.outputs.suffix }}
 
-      - name: Upload native library
-        uses: actions/upload-artifact@v7
-        with:
-          name: binary-android-arm64
-          path: pkg/poseidon/packaging/linux/android/app/src/main/jniLibs/arm64-v8a/libposeidon.so
-          if-no-files-found: error
-
-  build-ios-arm64:
-    name: Build iOS (arm64)
-    runs-on: macos-latest
-    environment: builder
-    # Temporarily skip until Aves can use the upstream iOS-compatible netdev.
-    if: ${{ false }}
+  package-apk:
+    name: Package APK (Android arm64)
+    runs-on: ubuntu-latest
+    environment: packager
+    needs: resolve-builds
+    permissions:
+      actions: read
+      contents: write
 
     steps:
       - *checkout
@@ -166,91 +90,20 @@ jobs:
 
       - *install-nix
 
-      - name: Install dependencies
+      - &android-shell
+        name: Set up Android shell
         run: |
-          brew install direnv
-          direnv allow pkg/poseidon/packaging/macos/ios
-
-      # TODO: add signing and remove the env var
-      - name: Build & Package
-        run: make package_ios IOS_ARCHIVE_ONLY=1
-
-      - name: Upload
-        uses: actions/upload-artifact@v7
-        with:
-          name: yach-ios-arm64
-          path: dist/*
-          if-no-files-found: error
-          compression-level: 0
-
-  build-nix-linux-x86_64:
-    name: Build Nix package (Linux x86-64)
-    runs-on: ubuntu-latest
-    environment: builder
-
-    steps:
-      - *checkout
-
-      - *install-nix
-
-      - &use-cachix
-        name: Set up yach binary cache
-        uses: cachix/cachix-action@v18.0.0
-        with:
-          name: yach
-          skipPush: true
-
-      - &build-nix
-        name: Build Yach
-        run: nix build .#yach
-
-      - &push-cachix
-        name: Publish Yach to Cachix
-        env:
-          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
-        run: |
-          : "${CACHIX_AUTH_TOKEN:?Set the Cachix push token}"
-          cachix push yach ./result
-
-  build-nix-macos-arm64:
-    name: Build Nix package (macOS Apple Silicon)
-    runs-on: macos-latest
-    environment: builder
-
-    steps:
-      - *checkout
-
-      - *install-nix
-
-      - *use-cachix
-
-      - *build-nix
-
-      - *push-cachix
-
-  # Package jobs produce releaseable assets
-  package-apk:
-    name: Package APK (Android arm64)
-    runs-on: ubuntu-latest
-    environment: packager
-    needs: build-android-arm64
-    permissions:
-      contents: write
-
-    steps:
-      - *checkout
-
-      - *package-version
-
-      - *install-nix
-
-      - *android-shell
+          sudo rm -rf -- /usr/local/lib/android/sdk
+          sudo apt-get install --update --yes --no-install-recommends direnv
+          direnv allow pkg/poseidon/packaging/linux/android
 
       - &download-android-library
         name: Download native library
         uses: actions/download-artifact@v8
         with:
-          name: binary-android-arm64
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.resolve-builds.outputs.run }}
+          name: binary-android-arm64-${{ needs.resolve-builds.outputs.suffix }}
           path: pkg/poseidon/packaging/linux/android/app/src/main/jniLibs/arm64-v8a
 
       - name: Package
@@ -274,8 +127,9 @@ jobs:
     name: Package DEB (Linux x86-64)
     runs-on: ubuntu-latest
     environment: packager
-    needs: build-linux-x86_64
+    needs: resolve-builds
     permissions:
+      actions: read
       contents: write
 
     steps:
@@ -295,8 +149,15 @@ jobs:
         name: Download Linux binary
         uses: actions/download-artifact@v8
         with:
-          name: binary-linux-x86_64
-          path: target/x86_64-unknown-linux-gnu/release
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.resolve-builds.outputs.run }}
+          name: binary-linux-x86_64-${{ needs.resolve-builds.outputs.suffix }}
+
+      - &extract-linux-binary
+        name: Restore executable
+        run: |
+          mkdir -p target/x86_64-unknown-linux-gnu/release
+          tar -xf yach.tar -C target/x86_64-unknown-linux-gnu/release
 
       - name: Package
         run: make package_deb
@@ -307,8 +168,9 @@ jobs:
     name: Package RPM (Linux x86-64)
     runs-on: ubuntu-latest
     environment: packager
-    needs: build-linux-x86_64
+    needs: resolve-builds
     permissions:
+      actions: read
       contents: write
 
     steps:
@@ -321,6 +183,7 @@ jobs:
       - *linux-packaging-shell
 
       - *download-linux-binary
+      - *extract-linux-binary
 
       - name: Package
         run: make package_rpm
@@ -337,8 +200,9 @@ jobs:
     name: Package AppImage (Linux x86-64)
     runs-on: ubuntu-latest
     environment: packager
-    needs: build-linux-x86_64
+    needs: resolve-builds
     permissions:
+      actions: read
       contents: write
 
     steps:
@@ -367,6 +231,7 @@ jobs:
             libxkbcommon-x11-0
 
       - *download-linux-binary
+      - *extract-linux-binary
 
       - name: Package
         run: make package_appimage
@@ -377,8 +242,9 @@ jobs:
     name: Package Flatpak (Linux x86-64)
     runs-on: ubuntu-latest
     environment: packager
-    needs: build-linux-x86_64
+    needs: resolve-builds
     permissions:
+      actions: read
       contents: write
 
     steps:
@@ -391,6 +257,7 @@ jobs:
       - *linux-packaging-shell
 
       - *download-linux-binary
+      - *extract-linux-binary
 
       - name: Package
         run: make package_flatpak
@@ -401,8 +268,9 @@ jobs:
     name: Package Snap (Linux x86-64)
     runs-on: ubuntu-latest
     environment: packager
-    needs: build-linux-x86_64
+    needs: resolve-builds
     permissions:
+      actions: read
       contents: write
 
     steps:
@@ -432,6 +300,7 @@ jobs:
           sudo snap install core26
 
       - *download-linux-binary
+      - *extract-linux-binary
 
       - name: Package
         run: make package_snap
@@ -442,8 +311,9 @@ jobs:
     name: Package AUR (Linux x86-64)
     runs-on: ubuntu-latest
     environment: packager
-    needs: build-linux-x86_64
+    needs: resolve-builds
     permissions:
+      actions: read
       contents: write
 
     steps:
@@ -456,6 +326,7 @@ jobs:
       - *linux-packaging-shell
 
       - *download-linux-binary
+      - *extract-linux-binary
 
       - name: Package
         run: make package_aur
@@ -473,8 +344,9 @@ jobs:
     name: Package DMG (macOS Apple Silicon)
     runs-on: macos-latest
     environment: packager
-    needs: build-macos-arm64
+    needs: resolve-builds
     permissions:
+      actions: read
       contents: write
 
     steps:
@@ -485,12 +357,14 @@ jobs:
       - name: Download macOS binary
         uses: actions/download-artifact@v8
         with:
-          name: binary-macos-arm64
-          path: target/release
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.resolve-builds.outputs.run }}
+          name: binary-macos-arm64-${{ needs.resolve-builds.outputs.suffix }}
 
       - name: Package
         run: |
-          chmod +x target/release/yach
+          mkdir -p target/release
+          tar -xf yach.tar -C target/release
           make package_dmg DESKTOP_ENV=
 
       - *release-upload
@@ -499,12 +373,14 @@ jobs:
     name: Package .exe (Windows x86-64)
     runs-on: windows-latest
     environment: packager
-    needs: build-windows-x86_64
+    needs: resolve-builds
     permissions:
+      actions: read
       contents: write
 
     steps:
-      - *windows-symlinks
+      - name: Enable checkout of brand asset symlinks
+        run: git config --global core.symlinks true
 
       - *checkout
 
@@ -516,7 +392,9 @@ jobs:
       - name: Download Windows binary
         uses: actions/download-artifact@v8
         with:
-          name: binary-windows-x86_64
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.resolve-builds.outputs.run }}
+          name: binary-windows-x86_64-${{ needs.resolve-builds.outputs.suffix }}
           path: target/release
 
       - name: Package
@@ -543,7 +421,9 @@ jobs:
 
       - *package-version
 
-      - *windows-make
+      - &windows-make
+        name: Install make
+        run: choco install make --yes --no-progress
 
       - &download-windows-installer
         name: Download Windows installer
@@ -585,8 +465,9 @@ jobs:
     name: Package Play bundle (Android arm64)
     runs-on: ubuntu-latest
     environment: packager
-    needs: build-android-arm64
+    needs: resolve-builds
     permissions:
+      actions: read
       contents: write
 
     steps:
@@ -606,7 +487,6 @@ jobs:
       - name: Sign
         env:
           ANDROID_UPLOAD_KEYSTORE: ${{ secrets.ANDROID_UPLOAD_KEYSTORE }}
-          # The upload keystore shares the Linux signing passphrase.
           ANDROID_UPLOAD_PASSWORD: ${{ secrets.LINUX_SIGNING_PASSPHRASE }}
         run: make sign_aab
 
@@ -680,7 +560,7 @@ jobs:
         run: make distribute_dnf
 
   distribute-aur:
-    name: Distribute AUR recipe
+    name: Distribute AUR (Linux x86-64)
     runs-on: ubuntu-latest
     environment: distributor
     needs: package-aur
@@ -710,7 +590,7 @@ jobs:
       #   run: make distribute_aur
 
   distribute-homebrew:
-    name: Update Homebrew tap
+    name: Distribute Homebrew (Apple Silicon)
     runs-on: ubuntu-latest
     environment: distributor
     needs: package-dmg
@@ -774,8 +654,9 @@ jobs:
     name: Distribute SHA256SUMS
     runs-on: ubuntu-latest
     environment: distributor
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.resolve-builds.result == 'success' }}
     needs:
+      - resolve-builds
       - package-apk
       - package-deb
       - package-rpm

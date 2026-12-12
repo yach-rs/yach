@@ -2,31 +2,33 @@ name: Pull Requests
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+    paths:
+      - 'Cargo.*'
+      - 'pkg/**'
 
 permissions:
   contents: read
 
 jobs:
   test-rs:
-    if: github.event.pull_request.draft == false
     name: Vet Pull Request
     runs-on: ubuntu-latest
+    if: github.event.pull_request.draft == false
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
       - name: Make room for desktop test binaries
         run: |
           # This GitHub-hosted runner only builds desktop Rust; it does not need the Android SDK.
           sudo rm -rf -- /usr/local/lib/android/sdk
           df -h .
 
-      - name: Install native dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes libfontconfig1-dev libxkbcommon-x11-dev libudev-dev
+      - name: Checkout
+        uses: actions/checkout@v7
 
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -34,9 +36,14 @@ jobs:
           rustflags: ""
           components: clippy,rustfmt
           cache: true
-          cache-shared-key: yach-v1
           cache-workspace-crates: true
           cache-on-failure: true
+          cache-shared-key: yach-linux-v1
+
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libfontconfig1-dev libxkbcommon-x11-dev libudev-dev
 
       - name: Lint packages
         run: |
@@ -52,5 +59,4 @@ jobs:
 
       - name: Test packages
         run: |
-          df -h .
           cargo test --no-default-features

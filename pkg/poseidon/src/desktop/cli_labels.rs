@@ -27,12 +27,8 @@ pub(crate) const ACCEPT_ADOPTION_NOTICE: &str =
 pub(crate) const ADOPTION_RESTART_REQUIRED: &str =
     "Identity adoption is staged. Yach will exit; restart it to continue. Local history will be replaced.";
 
-pub(crate) fn version(package: &str, sha: &str, describe: &str) -> String {
-    if describe.is_empty() || describe == sha {
-        format!("{package} (commit {sha})")
-    } else {
-        format!("{package} ({describe}, commit {sha})")
-    }
+pub(crate) fn version(package: &str, sha: &str) -> String {
+    format!("{package} (commit {sha})")
 }
 
 pub(crate) fn version_output(version: &str) -> String {

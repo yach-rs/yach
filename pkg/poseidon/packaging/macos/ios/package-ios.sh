@@ -36,6 +36,7 @@ archive_args=(
     "YACH_REPO_ROOT=$repo_root"
     "YACH_RUST_BIN=${cargo_bin%/*}"
     "YACH_IOS_DIR=$ios_dir"
+    "MARKETING_VERSION=${YACH_PACKAGE_VERSION:-1.0}"
 )
 if [[ "$archive_only" == 1 ]]; then
     archive_args+=(CODE_SIGNING_ALLOWED=NO)

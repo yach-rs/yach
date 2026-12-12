@@ -940,12 +940,6 @@ impl From<TicketError> for ProjectError {
     }
 }
 
-impl rspc::Error for ProjectError {
-    fn into_procedure_error(self) -> rspc::ProcedureError {
-        rspc::ProcedureError::Resolver(rspc::ResolverError::new(self.to_string(), Some(self)))
-    }
-}
-
 impl ProjectError {
     /// Stable client-facing error code for Project bus failures.
     pub(crate) fn rpc_code(&self) -> &'static str {

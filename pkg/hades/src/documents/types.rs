@@ -315,12 +315,6 @@ pub enum DocumentsError {
     ChannelReceive,
 }
 
-impl rspc::Error for DocumentsError {
-    fn into_procedure_error(self) -> rspc::ProcedureError {
-        rspc::ProcedureError::Resolver(rspc::ResolverError::new(self.to_string(), Some(self)))
-    }
-}
-
 impl From<TursoError> for DocumentsError {
     fn from(error: TursoError) -> Self {
         Self::Storage(DatabaseError::from(error))

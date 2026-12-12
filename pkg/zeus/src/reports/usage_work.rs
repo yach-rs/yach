@@ -37,6 +37,7 @@ pub(super) struct UsageWorkState {
     sort: SortState,
     filter: FilterState,
     filter_open: bool,
+    filter_section_open: Option<usize>,
     reads: BTreeMap<String, Reading>,
     retained: BTreeMap<String, PollReading<TokenUsageReply>>,
     subscriptions: Vec<Subscription>,
@@ -55,6 +56,7 @@ impl UsageWorkState {
             sort: SortState::default(),
             filter: FilterState::default(),
             filter_open: false,
+            filter_section_open: Some(0),
             reads: BTreeMap::new(),
             retained: BTreeMap::new(),
             subscriptions: Vec::new(),
@@ -221,7 +223,7 @@ impl UsageWorkState {
         if provider.is_some() || model.is_some() {
             wanted.push((UsageGroupBy::Session, provider.clone(), model.clone()));
         }
-        if self.has_open_session() {
+        if self.has_open_work_group() {
             let models = self
                 .latest(UsageGroupBy::Model, None, None)
                 .and_then(|r| r.value);
@@ -255,18 +257,15 @@ impl UsageWorkState {
         }
     }
 
-    fn has_open_session(&self) -> bool {
+    fn has_open_work_group(&self) -> bool {
         self.expanded.iter().any(|key| {
-            let Some((parent, _)) = key.0.rsplit_once("/7:session/") else {
-                return false;
-            };
-            let project = parent
-                .find("/6:ticket/")
-                .or_else(|| parent.find("/7:outside"));
-            project.is_some_and(|end| {
-                self.expanded.contains(&NodeKey(parent.to_owned()))
-                    && self.expanded.contains(&NodeKey(parent[..end].to_owned()))
-            })
+            let project = key.0.strip_suffix("/7:outside").or_else(|| {
+                key.0
+                    .split_once("/6:ticket/")
+                    .filter(|(_, ticket)| !ticket.contains('/'))
+                    .map(|(project, _)| project)
+            });
+            project.is_some_and(|project| self.expanded.contains(&NodeKey(project.to_owned())))
         })
     }
 
@@ -309,6 +308,7 @@ impl UsageWorkState {
                 }
             }
             TableEvent::FilterOpen(open) => self.filter_open = open,
+            TableEvent::FilterSectionOpen(section) => self.filter_section_open = section,
         }
         cx.notify();
     }
@@ -411,7 +411,7 @@ impl UsageWorkState {
             .map(|v| v.report.rows.as_slice())
             .unwrap_or(&[]);
         let mut model_sets = Vec::new();
-        if self.has_open_session() {
+        if self.has_open_work_group() {
             for row in model_rows {
                 if let Some(id) = &row.key.model_id
                     && self
@@ -523,6 +523,7 @@ impl UsageWorkState {
                 sort: self.sort,
                 filter: &self.filter,
                 filter_open: self.filter_open,
+                filter_section_open: self.filter_section_open,
                 filter_entries: &entries,
                 swatches: &swatches,
             },

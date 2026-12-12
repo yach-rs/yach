@@ -68,7 +68,6 @@ parquet = { workspace = true }
 reqwest = { workspace = true }
 roxmltree = { workspace = true }
 rhai = { workspace = true }
-rspc = { workspace = true }
 schemars = { workspace = true }
 sha2 = { workspace = true }
 specta = { workspace = true }

@@ -37,6 +37,7 @@ pub(super) struct UsageProviderState {
     sort: SortState,
     filter: FilterState,
     filter_open: bool,
+    filter_section_open: Option<usize>,
     reads: BTreeMap<String, Reading>,
     retained: BTreeMap<String, PollReading<TokenUsageReply>>,
     subscriptions: Vec<Subscription>,
@@ -55,6 +56,7 @@ impl UsageProviderState {
             sort: SortState::default(),
             filter: FilterState::default(),
             filter_open: false,
+            filter_section_open: Some(0),
             reads: BTreeMap::new(),
             retained: BTreeMap::new(),
             subscriptions: Vec::new(),
@@ -334,6 +336,7 @@ impl UsageProviderState {
                 }
             }
             TableEvent::FilterOpen(open) => self.filter_open = open,
+            TableEvent::FilterSectionOpen(section) => self.filter_section_open = section,
         }
         cx.notify();
     }
@@ -551,6 +554,7 @@ impl UsageProviderState {
                 sort: self.sort,
                 filter: &self.filter,
                 filter_open: self.filter_open,
+                filter_section_open: self.filter_section_open,
                 filter_entries: &entries,
                 swatches: &swatches,
             },

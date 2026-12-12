@@ -336,12 +336,6 @@ pub enum EnclaveError {
     UnexpectedResponse { expected: String, actual: String },
 }
 
-impl rspc::Error for EnclaveError {
-    fn into_procedure_error(self) -> rspc::ProcedureError {
-        rspc::ProcedureError::Resolver(rspc::ResolverError::new(self.to_string(), Some(self)))
-    }
-}
-
 impl EnclaveError {
     /// Stable client-facing error code for root custody failures.
     pub(crate) fn rpc_code(&self) -> &'static str {

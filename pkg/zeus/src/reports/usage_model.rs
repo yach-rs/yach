@@ -562,13 +562,7 @@ fn work_sessions(
                 .into_iter()
                 .map(|(model, rows)| node(&key(&path, model), model.to_owned(), &rows, vec![], false))
                 .collect();
-            node(
-                &path,
-                title,
-                &rows,
-                children,
-                sessions.iter().any(|sid| !models.contains_key(*sid)),
-            )
+            node(&path, title, &rows, children, false)
         })
         .collect()
 }
@@ -738,16 +732,11 @@ pub(super) enum FilterChange {
 pub(super) struct FilterEntry {
     pub value: Option<String>,
     pub label: String,
-    pub tokens: Option<u64>,
 }
-fn entries(groups: BTreeMap<String, (String, Vec<UsageRow>)>) -> Vec<FilterEntry> {
+fn entries(groups: BTreeMap<String, String>) -> Vec<FilterEntry> {
     groups
         .into_iter()
-        .map(|(id, (label, rows))| FilterEntry {
-            value: Some(id),
-            label,
-            tokens: figures(&rows).tokens,
-        })
+        .map(|(id, label)| FilterEntry { value: Some(id), label })
         .collect()
 }
 pub(super) fn project_entries(facts: &HashMap<String, SessionFacts>, rows: &[UsageRow]) -> Vec<FilterEntry> {
@@ -756,9 +745,7 @@ pub(super) fn project_entries(facts: &HashMap<String, SessionFacts>, rows: &[Usa
         if let Some((id, name)) = session(r).and_then(|s| facts.get(s)).and_then(project) {
             groups
                 .entry(id.to_owned())
-                .or_insert_with(|| (name.to_owned(), Vec::new()))
-                .1
-                .push(r.clone());
+                .or_insert_with(|| name.to_owned());
         }
     }
     entries(groups)
@@ -773,11 +760,7 @@ fn dimension_entries(rows: &[UsageRow], key: fn(&UsageRow) -> Option<&str>) -> V
     let mut groups = BTreeMap::new();
     for r in rows {
         if let Some(id) = key(r) {
-            groups
-                .entry(id.to_owned())
-                .or_insert_with(|| (id.to_owned(), Vec::new()))
-                .1
-                .push(r.clone());
+            groups.entry(id.to_owned()).or_insert_with(|| id.to_owned());
         }
     }
     entries(groups)
@@ -1044,7 +1027,7 @@ mod tests {
         let entries = project_entries(&facts, &rows);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].value.as_deref(), Some("p"));
-        assert_eq!(entries[0].tokens, Some(7));
+        assert_eq!(entries[0].label, "Project");
         assert_eq!(project_day_share(&facts, "p", &[(DAY, rows)]), [(DAY, 7)]);
     }
 
@@ -1058,7 +1041,7 @@ mod tests {
         let models = model_entries(&[a, absent]);
         assert_eq!(providers.len(), 1);
         assert_eq!(providers[0].value.as_deref(), Some("provider"));
-        assert_eq!(providers[0].tokens, Some(4));
+        assert_eq!(providers[0].label, "provider");
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].value.as_deref(), Some("model"));
     }
@@ -1232,7 +1215,7 @@ mod tests {
         assert_eq!(tree[0].children[0].tokens, Some(9));
         sort_tree(&mut tree, SortState::default().toggled(SortColumn::Tokens));
         assert_eq!(tree[0].children[0].tokens, Some(2));
-        assert_eq!(visible_children(&tree[0].children, 1).1, 1);
+        assert_eq!(tree[0].children[1].tokens, Some(9));
     }
 
     #[test]

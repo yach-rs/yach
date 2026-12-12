@@ -12,8 +12,10 @@ use gpui::{
     AnyElement, Context, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, div, px, relative,
 };
+use gpui_kit::base::Selectable as _;
 use gpui_kit::component::{
     ActiveTheme as _, IconName,
+    accordion::Accordion,
     button::{Button, ButtonVariants as _},
     popover::Popover,
     tooltip::Tooltip,
@@ -32,6 +34,7 @@ pub(super) enum TableEvent {
     Sort(SortColumn),
     Filter(FilterChange),
     FilterOpen(bool),
+    FilterSectionOpen(Option<usize>),
 }
 
 #[expect(
@@ -45,6 +48,7 @@ pub(super) struct TableModel<'a> {
     pub sort: SortState,
     pub filter: &'a FilterState,
     pub filter_open: bool,
+    pub filter_section_open: Option<usize>,
     pub filter_entries: &'a [(FilterSection, Vec<FilterEntry>)],
     pub swatches: &'a [Option<Hsla>],
 }
@@ -147,16 +151,12 @@ fn filter_menu(model: &TableModel<'_>, on_event: Handler, cx: &mut Context<Repor
                     .map_or_else(|| value.clone(), |entry| entry.label.clone())
             });
         }
-        let total = entries
-            .iter()
-            .filter_map(|entry| entry.tokens)
-            .reduce(u64::saturating_add);
-        let mut choices = vec![(None, section_text(section).1.to_owned(), total)];
+        let mut choices = vec![(None, section_text(section).1.to_owned())];
         choices.extend(
             entries
                 .iter()
                 .filter(|entry| entry.value.is_some())
-                .map(|entry| (entry.value.clone(), entry.label.clone(), entry.tokens)),
+                .map(|entry| (entry.value.clone(), entry.label.clone())),
         );
         sections.push((section, selected, choices));
     }
@@ -164,6 +164,7 @@ fn filter_menu(model: &TableModel<'_>, on_event: Handler, cx: &mut Context<Repor
     let open_owner = owner.clone();
     let open_handler = on_event.clone();
     let open = model.filter_open;
+    let open_section = model.filter_section_open;
     let popover = Popover::new("usage-filter")
         .open(open)
         .on_open_change(move |open, _, cx| {
@@ -171,32 +172,32 @@ fn filter_menu(model: &TableModel<'_>, on_event: Handler, cx: &mut Context<Repor
         })
         .trigger(
             Button::new("usage-filter-trigger")
-                .outline()
+                .text()
                 .label(labels::filter_heading(open)),
         )
         .overlay_closable(true)
-        .content(move |_, _, cx| {
-            let mut menu = div()
+        .content(move |_, _, _| {
+            let menu = div()
                 .id("usage-filter-options")
                 .flex()
                 .flex_col()
                 .w(px(300.))
                 .max_h(px(360.))
                 .overflow_y_scroll();
+            let section_owner = owner.clone();
+            let section_handler = on_event.clone();
+            let mut accordion = Accordion::new("usage-filter-sections")
+                .bordered(false)
+                .multiple(false)
+                .on_toggle_click(move |indices, _, cx| {
+                    let _ = section_owner.update(cx, |page, cx| {
+                        section_handler(TableEvent::FilterSectionOpen(indices.first().copied()), page, cx);
+                    });
+                });
             for (section_index, (section, selected, choices)) in sections.iter().enumerate() {
-                menu = menu.child(
-                    div()
-                        .flex_shrink_0()
-                        .border_t_1()
-                        .border_color(cx.theme().border)
-                        .px_2()
-                        .py_1()
-                        .text_xs()
-                        .font_semibold()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(section_text(*section).0.to_uppercase()),
-                );
-                for (index, (value, label, total)) in choices.iter().enumerate() {
+                let section_open = open_section == Some(section_index);
+                let mut rows = div().flex().flex_col();
+                for (index, (value, label)) in choices.iter().enumerate().filter(|_| section_open) {
                     let handler = on_event.clone();
                     let owner = owner.clone();
                     let value = value.clone();
@@ -205,29 +206,34 @@ fn filter_menu(model: &TableModel<'_>, on_event: Handler, cx: &mut Context<Repor
                         .as_deref()
                         .filter(|_| section == FilterSection::Provider);
                     let label = provider.map_or_else(|| label.clone(), crate::labels::providers::registry_name);
-                    let choice = labels::filter_choice(&label, *total);
-                    let mut button = Button::new(("usage-filter-entry", section_index * 100000 + index))
+                    let mut content = div().w_full().min_w_0().text_left();
+                    content = if let Some(provider) = provider {
+                        content.child(ProviderMark::from_registry(provider))
+                    } else {
+                        content.child(div().truncate().child(label.clone()))
+                    };
+                    let button = Button::new(("usage-filter-entry", index))
                         .ghost()
                         .w_full()
                         .flex_shrink_0()
-                        .justify_start()
-                        .selected(value == *selected);
-                    button = if let Some(provider) = provider {
-                        button
-                            .accessibility_label(choice.clone())
-                            .child(ProviderMark::new(hades::utils::acp_registry::icon(provider), choice))
-                    } else {
-                        button.label(choice)
-                    };
-                    menu = menu.child(button.on_click(move |_, _, cx| {
+                        .selected(value == *selected)
+                        .accessibility_label(label)
+                        .child(content);
+                    rows = rows.child(button.on_click(move |_, _, cx| {
                         let _ = owner.update(cx, |page, cx| {
                             handler(TableEvent::FilterOpen(false), page, cx);
                             handler(TableEvent::Filter(FilterChange::Set(section, value.clone())), page, cx);
                         });
                     }));
                 }
+                accordion = accordion.item(|item| {
+                    item.title(section_text(*section).0)
+                        .open(section_open)
+                        .child(rows)
+                });
             }
-            menu.into_any_element()
+            menu.child(div().flex_shrink_0().child(accordion))
+                .into_any_element()
         });
     let mut heading = div().flex().items_center().gap_1().child(popover);
     for value in active {
@@ -252,10 +258,11 @@ fn render_node(
         .gap_1()
         .min_w_0()
         .pl(px(depth as f32 * 20.));
+    let mut caret = div().w(px(24.)).flex_shrink_0().flex().justify_start();
     if can_expand {
         let key = node.key.clone();
         let handler = on_event.clone();
-        name = name.child(
+        caret = caret.child(
             Button::new(ElementId::Name(["usage-toggle-", &key.0].concat().into()))
                 .text()
                 .icon(if expanded {
@@ -270,9 +277,8 @@ fn render_node(
                 })
                 .on_click(cx.listener(move |page, _, _, cx| handler(TableEvent::Toggle(key.clone()), page, cx))),
         );
-    } else {
-        name = name.child(div().w(px(24.)));
     }
+    name = name.child(caret);
     if depth == 0
         && let Some(color) = node
             .series
@@ -280,7 +286,14 @@ fn render_node(
             .copied()
             .flatten()
     {
-        name = name.child(div().size(px(10.)).rounded_sm().bg(color));
+        name = name.child(
+            div()
+                .size(px(10.))
+                .flex_shrink_0()
+                .mr_1()
+                .rounded_sm()
+                .bg(color),
+        );
     }
     name = if provider {
         name.child(ProviderMark::from_registry(&node.label))

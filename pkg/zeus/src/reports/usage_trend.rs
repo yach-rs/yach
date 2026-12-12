@@ -4,14 +4,13 @@ use chrono::NaiveDate;
 #[expect(clippy::disallowed_types, reason = "Chart series colours come from the active theme")]
 use gpui::Hsla;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, relative,
+    AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, relative,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Selectable as _,
     button::{Button, ButtonGroup},
     date_picker::{DatePicker, DatePickerEvent, DatePickerState},
-    tooltip::Tooltip,
 };
 
 use super::{
@@ -139,6 +138,44 @@ pub(super) fn series_colour(index: usize, cx: &App) -> Hsla {
     [theme.blue, theme.magenta, theme.green, theme.yellow, theme.cyan][index % 5]
 }
 
+fn series_swatch(index: usize, cx: &App) -> Div {
+    div()
+        .size(px(10.0))
+        .flex_none()
+        .bg(series_colour(index, cx))
+}
+
+struct DayTooltip {
+    total: String,
+    rows: Vec<(usize, String)>,
+}
+
+impl Render for DayTooltip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .rounded_md()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().secondary)
+            .text_color(cx.theme().secondary_foreground)
+            .text_sm()
+            .px_2()
+            .py_1()
+            .child(self.total.clone())
+            .children(self.rows.iter().map(|(index, text)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(series_swatch(*index, cx))
+                    .child(text.clone())
+            }))
+    }
+}
+
 pub(super) fn render_trend(
     columns: &[DayColumn],
     series: &[TrendSeries],
@@ -178,7 +215,8 @@ pub(super) fn render_trend(
             total
         };
         let detail = reports_usage::day_detail(&labels::usage_tooltip_date(day.day_ms), &labels::tooltip_value(shown));
-        let mut tip = detail.clone();
+        let total_label = detail.clone();
+        let mut rows = Vec::new();
         for &(series_index, all, lit) in &day.stacks {
             let amount = if filtered && day.lit_total.is_none() { lit } else { all };
             if amount > 0
@@ -189,8 +227,10 @@ pub(super) fn render_trend(
                 } else {
                     item.label.clone()
                 };
-                tip.push('\n');
-                tip.push_str(&reports_usage::day_detail(&name, &labels::tooltip_value(amount)));
+                rows.push((
+                    series_index,
+                    reports_usage::day_detail(&name, &labels::tooltip_value(amount)),
+                ));
             }
         }
         let focused_text = cx.theme().foreground;
@@ -199,7 +239,13 @@ pub(super) fn render_trend(
             .focusable()
             .tab_stop(true)
             .aria_label(detail.clone())
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(move |_, cx| {
+                cx.new(|_| DayTooltip {
+                    total: total_label.clone(),
+                    rows: rows.clone(),
+                })
+                .into()
+            })
             .text_color(focused_text.opacity(0.0))
             .focus_visible(move |style| style.text_color(focused_text))
             .relative()
@@ -269,8 +315,8 @@ pub(super) fn render_trend(
             let mark = div()
                 .flex()
                 .items_center()
-                .gap_2()
-                .child(div().size(px(10.0)).bg(series_colour(index, cx)));
+                .gap_3()
+                .child(series_swatch(index, cx));
             if provider_series {
                 mark.child(ProviderMark::from_registry(&item.label))
             } else {

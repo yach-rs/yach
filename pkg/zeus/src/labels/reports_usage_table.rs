@@ -38,13 +38,6 @@ pub(crate) fn compact_count(value: u64) -> String {
     count
 }
 
-pub(crate) fn filter_choice(label: &str, tokens: Option<u64>) -> String {
-    match tokens {
-        Some(tokens) => format!("{label}  ·  {}", compact_count(tokens)),
-        None => label.to_owned(),
-    }
-}
-
 pub(crate) fn mix(input: u64, output: u64, thought: u64, write: u64) -> String {
     format!(
         "Input: {} · Output: {} · Thought: {} · Cached write: {}",

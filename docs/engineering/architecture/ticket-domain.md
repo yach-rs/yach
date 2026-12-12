@@ -2,7 +2,7 @@
 title: Ticket Domain
 description: Bus domain owning the durable ordered ticket sequence, its per-run child Flow identity, stage launch, gate review dispatch, and the settle/landing chain that hands finished work to Project.
 type: architecture
-updated: 2026-12-09
+updated: 2026-12-12
 references:
   - pkg/hades/src/ticket/domain.rs
   - pkg/hades/src/ticket/tags.rs
@@ -228,7 +228,7 @@ Durable state lives in the shared Yach database and per-ticket Parquet shape fil
 
 ## Failure boundary
 
-`TicketError` is the typed, RPC-code-bearing shared boundary. `TicketStorageError` is the narrower typed session persistence error, wrapped as `TicketError::Session`. `TicketShapeError` covers Parquet/IO/Arrow failures during shape writes. All other typed causes (`GateError`, `ProjectError`, `FlowError`, `DiscussError`, `DatabaseError`, `AvesAuthError`) convert into `TicketError` variants at the boundary. `TicketError` implements `rspc::Error`, so the typed variant and its `rpc_code()` are exposed to clients via `ProcedureError`.
+`TicketError` is the typed, RPC-code-bearing shared boundary. `TicketStorageError` is the narrower typed session persistence error, wrapped as `TicketError::Session`. `TicketShapeError` covers Parquet/IO/Arrow failures during shape writes. All other typed causes (`GateError`, `ProjectError`, `FlowError`, `DiscussError`, `DatabaseError`, `AvesAuthError`) convert into `TicketError` variants at the boundary. `YachError` uses `TicketError::rpc_code()` for the ticket error code.
 
 ## Related
 

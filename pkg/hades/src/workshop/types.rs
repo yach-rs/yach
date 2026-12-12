@@ -218,12 +218,6 @@ pub enum WorkshopError {
     Machine(#[from] aves::machine::MachineError),
 }
 
-impl rspc::Error for WorkshopError {
-    fn into_procedure_error(self) -> rspc::ProcedureError {
-        rspc::ProcedureError::Resolver(rspc::ResolverError::new(self.to_string(), Some(self)))
-    }
-}
-
 impl WorkshopError {
     /// Returns the stable RPC classification for this error.
     pub(crate) fn rpc_code(&self) -> &'static str {

@@ -39,7 +39,7 @@ export struct ChatDecision {
     can-answer: bool,
     can-back: bool,
     can-next: bool,
-    final-step: bool,
+    has-other: bool,
     can-decline: bool,
 }
 
@@ -66,10 +66,15 @@ export component RequestCard inherits DecisionCard {
     callback question-toggle(string, string, bool);
     callback back(string);
     callback decline(string);
-    private property <bool> ready: root.request.can-answer && root.request.can-next && (root.request.field-kind == ChatFieldKind.boolean || (root.request.field-kind == ChatFieldKind.multi-choice ? root.checked-count > 0 : root.request.field-kind == ChatFieldKind.number ? root.number-valid : root.request.field-kind == ChatFieldKind.text ? root.other != "" : root.other-selected ? root.other != "" : root.selected != ""));
+    private property <bool> ready: root.request.can-answer && (root.other-selected ? root.other != ""
+        : root.request.field-kind == ChatFieldKind.boolean ? true
+        : root.request.field-kind == ChatFieldKind.multi-choice ? root.checked-count > 0
+        : root.request.field-kind == ChatFieldKind.number ? root.number-valid
+        : root.request.field-kind == ChatFieldKind.text ? root.other != "" : root.selected != "");
     function continue-question() {
-        root.question-answer(root.request.id, root.request.field-kind, root.request.field-kind == ChatFieldKind.boolean ? (root.boolean-value ? "true" : "false") : root.request.field-kind == ChatFieldKind.multi-choice ? "" : root.request.field-kind == ChatFieldKind.single-choice && !root.other-selected ? root.selected : root.other);
-        root.clear-draft();
+        root.question-answer(root.request.id, root.other-selected ? ChatFieldKind.text : root.request.field-kind,
+            root.other-selected ? root.other : root.request.field-kind == ChatFieldKind.boolean ? (root.boolean-value ? "true" : "false")
+            : root.request.field-kind == ChatFieldKind.multi-choice ? "" : root.request.field-kind == ChatFieldKind.single-choice ? root.selected : root.other);
     }
     title: root.request.title;
 
@@ -88,7 +93,7 @@ export component RequestCard inherits DecisionCard {
             min-height: MobileTheme.touch-target;
             text: option.label;
             enabled: root.request.can-answer && option.enabled;
-            clicked => { self.checked = !self.checked; root.checked-count += self.checked ? 1 : -1; root.question-toggle(root.request.id, option.id, self.checked); }
+            clicked => { root.other-selected = false; self.checked = !self.checked; root.checked-count += self.checked ? 1 : -1; root.question-toggle(root.request.id, option.id, self.checked); }
         }
         if root.request.permission: UButton {
             min-height: MobileTheme.touch-target;
@@ -155,11 +160,11 @@ export component RequestCard inherits DecisionCard {
             }
         }
     }
-    if !root.request.permission && (root.request.field-kind == ChatFieldKind.text || root.request.field-kind == ChatFieldKind.single-choice || root.request.field-kind == ChatFieldKind.number): UInput {
+    if !root.request.permission && (root.request.field-kind == ChatFieldKind.text || root.request.has-other || root.request.field-kind == ChatFieldKind.number): UInput {
         min-height: MobileTheme.touch-target;
         text <=> root.other;
-        placeholder: root.request.field-kind == ChatFieldKind.single-choice ? MobileLabels.chat-something-else : "";
-        edited => { root.other-selected = true; }
+        placeholder: root.request.has-other ? MobileLabels.chat-something-else : "";
+        edited => { root.other-selected = root.request.has-other && root.other != ""; }
     }
     if !root.request.permission && root.request.field-kind == ChatFieldKind.number && root.other != "" && !root.number-valid: UText {
         text: MobileLabels.chat-number-invalid + (root.request.has-minimum ? " ≥ " + root.request.minimum : "") + (root.request.has-maximum ? " ≤ " + root.request.maximum : "");
@@ -182,25 +187,25 @@ export component RequestCard inherits DecisionCard {
             clicked => { root.decline(root.request.id); }
         }
 
-        QuestionIconButton {
+        if root.request.step-index > 0: QuestionIconButton {
             label: MobileLabels.chat-back;
             icon: MobileIcons.back;
             enabled: root.request.can-back;
             clicked => { root.clear-draft(); root.back(root.request.id); }
         }
 
-        QuestionIconButton {
+        if root.request.can-next: QuestionIconButton {
             label: MobileLabels.chat-next;
             icon: MobileIcons.command;
-            enabled: root.ready && !root.request.final-step;
+            enabled: root.ready;
             clicked => { root.continue-question(); }
         }
 
-        QuestionIconButton {
+        if !root.request.can-next: QuestionIconButton {
             label: MobileLabels.chat-submit-answer;
             icon: MobileIcons.send;
             primary: true;
-            enabled: root.ready && root.request.final-step;
+            enabled: root.ready;
             clicked => { root.continue-question(); }
         }
     }

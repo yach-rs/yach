@@ -7,7 +7,6 @@ use gpui::{
     Pixels, Point, Render, Subscription, Task, WeakFocusHandle, Window, div, prelude::Styled as _,
 };
 
-use super::super::shell::WorkspaceChoice;
 use super::super::shell::services::DomainServices;
 use super::super::shell::services::{SettingsSurfaceClose, UserInterfaceSurfaces};
 use super::coordinator::{Overlay, OverlayCoordinator, TransitionPhase, transition_element};
@@ -65,7 +64,6 @@ pub(crate) struct OverlayManager {
     shortcuts: KeyboardShortcutsOverlay,
     palette: Option<Entity<CommandPaletteOverlay>>,
     menu: Option<Entity<MenubarOverlay>>,
-    selector_choice: WorkspaceChoice,
     workshop_visible: bool,
     ticket_flyover: Option<Entity<TicketFlyover>>,
     project_flyover: Option<Entity<ProjectFlyover>>,
@@ -120,7 +118,6 @@ impl OverlayManager {
             shortcuts: KeyboardShortcutsOverlay::default(),
             palette: None,
             menu: None,
-            selector_choice: WorkspaceChoice::Machine,
             workshop_visible: false,
             ticket_flyover: None,
             project_flyover: None,
@@ -318,16 +315,6 @@ impl OverlayManager {
         {
             self.open_unfocused(Overlay::MyDay);
         }
-    }
-
-    pub(crate) fn set_selector_choice(&mut self, choice: WorkspaceChoice, cx: &mut Context<Self>) {
-        self.selector_choice = choice;
-        cx.notify();
-    }
-
-    /// The workspace the app row's switcher marks as current.
-    pub(crate) fn selector_choice(&self) -> WorkspaceChoice {
-        self.selector_choice
     }
 
     pub(crate) fn set_workshop_visible(&mut self, visible: bool, cx: &mut Context<Self>) {

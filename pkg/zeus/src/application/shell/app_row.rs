@@ -1,12 +1,12 @@
 //! The slim app row: application menu, workspace switcher, command palette and the user's avatar.
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window, div, img, px,
 };
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, button::ButtonVariants as _};
 
 use super::view::YachUserInterface;
+use super::workspace::Workspace;
 use crate::application::overlays::coordinator::Overlay;
 use crate::components::Button;
 use crate::components::layout::PAGE_PADDING;
@@ -30,7 +30,7 @@ const SETTINGS_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox
 
 /// The workspaces a user can switch between; Myself is a sheet opened from the avatar.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum WorkspaceChoice {
+enum WorkspaceChoice {
     Machine,
     Chat,
     Terminal,
@@ -40,6 +40,15 @@ pub(crate) enum WorkspaceChoice {
 impl WorkspaceChoice {
     /// The switcher's buttons, in order.
     const SWITCHER: [Self; 4] = [Self::Machine, Self::Chat, Self::Terminal, Self::Workshop];
+
+    fn current(workspace: Workspace) -> Self {
+        match workspace {
+            Workspace::Welcome | Workspace::Dashboard | Workspace::Project | Workspace::Ticket => Self::Machine,
+            Workspace::Chat => Self::Chat,
+            Workspace::Terminal => Self::Terminal,
+            Workspace::Workshop => Self::Workshop,
+        }
+    }
 
     fn id(self) -> &'static str {
         match self {
@@ -85,9 +94,9 @@ impl WorkspaceChoice {
 
 impl YachUserInterface {
     /// Switches to a workspace from the app row.
-    pub(crate) fn select_workspace_choice(&mut self, choice: WorkspaceChoice, cx: &mut Context<Self>) {
+    fn select_workspace_choice(&mut self, choice: WorkspaceChoice, cx: &mut Context<Self>) {
         match choice {
-            WorkspaceChoice::Machine => self.select_project_collection(choice, cx),
+            WorkspaceChoice::Machine => self.select_project_collection(cx),
             WorkspaceChoice::Chat => self.select_chat(cx),
             WorkspaceChoice::Terminal => self.select_terminal(cx),
             WorkspaceChoice::Workshop => self.select_workshop(cx),
@@ -98,13 +107,10 @@ impl YachUserInterface {
     /// Hamburger (or the open menubar) and switcher on the left; ⌘ and the avatar on the right.
     pub(crate) fn app_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let menu = self.overlays.update(cx, |host, cx| host.menu(window, cx));
-        let (selected, workshop_visible, myself_open) = {
+        let selected = WorkspaceChoice::current(self.workspace);
+        let (workshop_visible, myself_open) = {
             let host = self.overlays.read(cx);
-            (
-                host.selector_choice(),
-                host.workshop_visible(),
-                host.current() == Some(Overlay::Myself),
-            )
+            (host.workshop_visible(), host.current() == Some(Overlay::Myself))
         };
         let letter = self
             .user_state
@@ -113,28 +119,28 @@ impl YachUserInterface {
             .unwrap_or_else(|| profile_labels::AVATAR_UNAVAILABLE.to_owned())
             .to_uppercase();
         let theme = cx.theme();
-        let (inset, border, accent, foreground, current) = (
+        let (inset, border, accent, foreground, face, active, inactive) = (
             theme.sidebar,
             theme.border,
             theme.primary,
             theme.primary_foreground,
-            theme.primary.opacity(0.26),
+            theme.background,
+            theme.cyan,
+            theme.muted_foreground,
         );
         let switcher = WorkspaceChoice::SWITCHER.into_iter().map(|choice| {
+            let color = if selected == choice { active } else { inactive };
             let button = Button::new(choice.id())
                 .ghost()
+                .icon(choice.icon().text_color(color))
                 .accessibility_label(choice.accessibility_label())
                 .tooltip(choice.name())
                 .disabled(!choice.available(workshop_visible))
-                .w(px(28.0))
+                .w(px(24.0))
                 .h(px(24.0))
-                .rounded(px(2.0))
+                .rounded(px(4.0))
                 .on_click(cx.listener(move |shell, _, _, cx| shell.select_workspace_choice(choice, cx)));
-            let button = button.icon(choice.icon());
-            div()
-                .rounded(px(2.0))
-                .when(selected == choice, |cell| cell.bg(current))
-                .child(button)
+            div().rounded(px(4.0)).bg(face).child(button)
         });
         let commands = Button::new("app-row-commands")
             .debug_selector(|| "app-row-commands".to_owned())

@@ -10,7 +10,6 @@ use super::super::overlays::{
     manager::{HostEvent, OverlayManager},
 };
 use super::super::theme::init as theme_init;
-use super::app_row::WorkspaceChoice;
 use super::last_view::UserInterfaceStatePersistence;
 use super::services::{LiveSettingsSurfaceFactory, UserInterfaceInputs, UserInterfaceRuntime, UserInterfaceSurfaces};
 use super::status_bar::StatusBar;
@@ -462,9 +461,6 @@ impl YachUserInterface {
                 workspace_focus_handle.downgrade(),
             )
         });
-        if workspace == Workspace::Chat {
-            host.update(cx, |host, cx| host.set_selector_choice(WorkspaceChoice::Chat, cx));
-        }
         let host_events = cx.subscribe(&host, |this, _, event, cx| match event {
             HostEvent::SettingsPresented => {}
             HostEvent::Dismissed

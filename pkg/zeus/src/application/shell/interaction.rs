@@ -1,7 +1,6 @@
 use gpui::{Context, Div, Window};
 use linkme::distributed_slice;
 
-use super::app_row::WorkspaceChoice;
 use super::workspace::Workspace as ShellWorkspace;
 use crate::app::queue_desktop_action;
 use crate::application::shell::YachUserInterface;
@@ -163,7 +162,7 @@ impl Command for ShowMachine {
         _: &mut Window,
         cx: &mut Context<YachUserInterface>,
     ) {
-        shell.select_project_collection(WorkspaceChoice::Machine, cx);
+        shell.select_project_collection(cx);
     }
     fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
         install_handler::<Self>(root, cx)

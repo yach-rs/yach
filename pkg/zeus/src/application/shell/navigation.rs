@@ -1,6 +1,5 @@
 use gpui::{AppContext as _, Context, Entity, Window};
 
-use super::app_row::WorkspaceChoice;
 use super::services::DomainServices;
 use super::view::{FirstTouchScreen, YachUserInterface};
 use super::workspace::Workspace;
@@ -251,8 +250,6 @@ impl YachUserInterface {
         }
         self.workspace_generation = self.workspace_generation.wrapping_add(1);
         let changed = self.workspace != workspace;
-        let restore_collection = (changed && self.workspace == Workspace::Terminal && workspace != Workspace::Terminal)
-            .then_some(WorkspaceChoice::Machine);
         if changed {
             if self.workspace == Workspace::Workshop
                 && let Some(page) = &self.workshop
@@ -295,12 +292,6 @@ impl YachUserInterface {
         self.overlays.update(cx, |host, cx| {
             host.set_workspace(binding_workspace);
             host.set_command_context(command_context, cx);
-            if let Some(choice) = restore_collection {
-                host.set_selector_choice(choice, cx);
-            }
-            if workspace == Workspace::Chat {
-                host.set_selector_choice(WorkspaceChoice::Chat, cx);
-            }
         });
         let chat_session = self
             .chat
@@ -312,16 +303,11 @@ impl YachUserInterface {
         cx.notify();
     }
 
-    pub(crate) fn select_project_collection(&mut self, choice: WorkspaceChoice, cx: &mut Context<Self>) {
+    pub(crate) fn select_project_collection(&mut self, cx: &mut Context<Self>) {
         if self.first_touch != FirstTouchScreen::Finished {
             return;
         }
-        if choice != WorkspaceChoice::Machine {
-            return;
-        }
         self.record_machine_page();
-        self.overlays
-            .update(cx, |host, cx| host.set_selector_choice(choice, cx));
         let (workspace, mut context) = self.machine_place.clone();
         if let CommandContext::Ticket { gate_controls, .. } = &mut context {
             *gate_controls = None;
@@ -439,8 +425,6 @@ impl YachUserInterface {
         }
         let Some(page) = self.terminal.clone() else { return };
         page.update(cx, |page, cx| page.show(cx));
-        self.overlays
-            .update(cx, |host, cx| host.set_selector_choice(WorkspaceChoice::Terminal, cx));
         self.select_workspace(Workspace::Terminal, cx);
     }
 
@@ -476,7 +460,7 @@ impl YachUserInterface {
                 page
             });
             let events = cx.subscribe(&page, |shell, _, event, cx| match event {
-                WorkshopPageEvent::OpenDashboard => shell.select_project_collection(WorkspaceChoice::Machine, cx),
+                WorkshopPageEvent::OpenDashboard => shell.select_project_collection(cx),
                 WorkshopPageEvent::OpenWorkshop { destination } => shell.open_workshop(*destination, cx),
                 WorkshopPageEvent::SendResearcherMessage { room, text } => {
                     shell.workshop_researcher(*room, Some(text.clone()), cx)
@@ -499,8 +483,6 @@ impl YachUserInterface {
                 page.set_state(destination, visible, unlocked, cx);
             });
         }
-        self.overlays
-            .update(cx, |host, cx| host.set_selector_choice(WorkspaceChoice::Workshop, cx));
         self.select_workspace(Workspace::Workshop, cx);
     }
 

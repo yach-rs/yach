@@ -28,7 +28,7 @@ thread_local! {
 /// One card's answers so far, and the boxes ticked on its current multi-choice step.
 struct Answers {
     schema: DiscussRestrictedFormSchema,
-    answers: Vec<Option<Value>>,
+    answers: Vec<Option<(String, Value)>>,
     selection_step: usize,
     selection: BTreeSet<String>,
 }
@@ -68,7 +68,31 @@ impl<'a> Card<'a> {
     }
 }
 
-/// Whether every field is one the card can faithfully collect: no patterns, companions or duplicates.
+struct Question<'a> {
+    field: &'a DiscussRestrictedFormField,
+    other: Option<&'a DiscussRestrictedFormField>,
+}
+
+/// A provider's `<choice>_custom` text field is an alternative answer, not another question.
+fn questions(schema: &DiscussRestrictedFormSchema) -> Vec<Question<'_>> {
+    let fields = &schema.fields;
+    let paired = |choice: &DiscussRestrictedFormField, text: &DiscussRestrictedFormField| {
+        !choice.options.is_empty()
+            && text.field_type == FieldType::String
+            && text.options.is_empty()
+            && text.name.strip_suffix("_custom") == Some(choice.name.as_str())
+    };
+    fields
+        .iter()
+        .filter(|field| !fields.iter().any(|choice| paired(choice, field)))
+        .map(|field| Question {
+            field,
+            other: fields.iter().find(|text| paired(field, text)),
+        })
+        .collect()
+}
+
+/// Whether every field is one the card can faithfully collect: no patterns or duplicates.
 fn supported(schema: &DiscussRestrictedFormSchema) -> bool {
     let named = |name: &str| schema.fields.iter().find(|field| field.name == name);
     schema.required.iter().all(|name| named(name).is_some())
@@ -78,11 +102,6 @@ fn supported(schema: &DiscussRestrictedFormSchema) -> bool {
                 && !schema.fields[..index]
                     .iter()
                     .any(|earlier| earlier.name == field.name)
-                && !field
-                    .name
-                    .strip_suffix("_custom")
-                    .and_then(named)
-                    .is_some_and(|choice| !choice.options.is_empty())
                 && !field.options.iter().enumerate().any(|(i, value)| {
                     field.options[..i]
                         .iter()
@@ -137,7 +156,13 @@ pub(crate) fn answer(card: &mut Card<'_>, kind: Kind, value: &str) -> Option<Ans
         return None;
     }
     let step = card.step();
-    let field = schema.fields.get(step)?;
+    let questions = questions(schema);
+    let question = questions.get(step)?;
+    let field = if kind == Kind::Text {
+        question.other.unwrap_or(question.field)
+    } else {
+        question.field
+    };
     let elicitation_request_id = card.id.parse().map(ElicitationRequestId).ok()?;
     let steps = &mut *card.steps;
     let content = with_answers(card.session, card.id, step, schema, |entry| {
@@ -152,21 +177,16 @@ pub(crate) fn answer(card: &mut Card<'_>, kind: Kind, value: &str) -> Option<Ans
         } else {
             value.to_owned()
         };
-        entry.answers[step] = Some(field_value(field, kind, &selected)?);
-        if step + 1 < schema.fields.len() {
+        entry.answers[step] = Some((field.name.clone(), field_value(field, kind, &selected)?));
+        if step + 1 < questions.len() {
             entry.selection.clear();
             steps.insert(card.id.to_owned(), step + 1);
             return None;
         }
-        let mut content = Map::new();
-        for (field, answer) in schema.fields.iter().zip(&entry.answers) {
-            if let Some(answer) = answer {
-                content.insert(field.name.clone(), answer.clone());
-            } else if field.required || schema.required.contains(&field.name) {
-                return None;
-            }
-        }
-        Some(content)
+        entry.answers[..questions.len()]
+            .iter()
+            .cloned()
+            .collect::<Option<Map<_, _>>>()
     })?;
     Some(AnswerElicitationInput {
         discuss_session_id: card.session,
@@ -180,7 +200,8 @@ pub(crate) fn answer(card: &mut Card<'_>, kind: Kind, value: &str) -> Option<Ans
 /// Ticks or clears one offered option on the current multi-choice step.
 pub(crate) fn toggle(card: &Card<'_>, option: &str, checked: bool) {
     let step = card.step();
-    let Some(field) = card.schema.fields.get(step) else {
+    let questions = questions(card.schema);
+    let Some(Question { field, .. }) = questions.get(step) else {
         return;
     };
     if field.field_type != FieldType::Array
@@ -287,6 +308,15 @@ impl Interaction {
         let pending = bridge
             .read_session(session, |held| held.pending.clone())
             .ok()??;
+        ANSWERS.with(|answers| {
+            let owner = session.to_string();
+            answers.borrow_mut().retain(|(session, request), _| {
+                *session == owner
+                    && pending
+                        .iter()
+                        .any(|event| request_id(event).as_ref() == Some(request))
+            });
+        });
         with_chat(app, |open| {
             let mut card = self::Card::find(session, &pending, id, &mut open.steps)?;
             Some(edit(&mut card))
@@ -410,8 +440,13 @@ pub(crate) fn decision(
         DiscussStreamEvent::ElicitationRequested { payload, .. } => {
             view.can_decline = connected;
             view.title = payload.message.clone().into();
-            match form(event).map(|schema| (schema, schema.fields.get(step))) {
-                Some((schema, Some(field))) => {
+            let questions = form(event)
+                .filter(|schema| schema.fields.len() <= MAX_FIELDS && supported(schema))
+                .map(questions)
+                .unwrap_or_default();
+            match questions.get(step) {
+                Some(Question { field, other }) => {
+                    view.has_other = other.is_some();
                     if let (Some(title), Some(description)) = (&field.title, &field.description)
                         && !title.is_empty()
                         && title != description
@@ -424,7 +459,7 @@ pub(crate) fn decision(
                         .or_else(|| field.title.clone())
                         .unwrap_or_else(|| field.name.clone())
                         .into();
-                    (question_field(&mut view, field), schema.fields.len())
+                    (question_field(&mut view, field), questions.len())
                 }
                 _ => {
                     view.text = payload.message.clone().into();
@@ -436,8 +471,7 @@ pub(crate) fn decision(
         _ => return None,
     };
     view.can_back = view.can_answer && step > 0;
-    view.can_next = view.can_answer && step < steps;
-    view.final_step = step + 1 == steps;
+    view.can_next = step + 1 < steps;
     view.options = cached(options, &id, choices);
     Some(view)
 }
@@ -483,4 +517,56 @@ fn question_field(view: &mut crate::ChatDecision, field: &DiscussRestrictedFormF
             ..Default::default()
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use corv::{DiscussElicitationAnswer, DiscussRestrictedFormSchema, DiscussSessionId};
+    use serde_json::json;
+    use uuid::Uuid;
+
+    use super::{Card, Kind, answer, back, questions};
+
+    #[test]
+    fn choice_and_custom_answer_share_one_step_and_submit_only_the_selected_field() {
+        let mut schema: DiscussRestrictedFormSchema = serde_json::from_value(json!({
+            "fields": [
+                {"name":"docs", "type":"string", "options":[{"value":"mirror"}], "required":false},
+                {"name":"docs_custom", "type":"string", "options":[], "required":false},
+                {"name":"confirm", "type":"boolean", "options":[], "required":true}
+            ],
+            "required": ["confirm"]
+        }))
+        .unwrap();
+        let mut steps = HashMap::new();
+        let id = Uuid::new_v4().to_string();
+        let mut card = Card {
+            session: DiscussSessionId::new(),
+            id: &id,
+            schema: &schema,
+            steps: &mut steps,
+        };
+        assert_eq!(questions(&schema).len(), 2);
+        assert!(answer(&mut card, Kind::SingleChoice, "mirror").is_none());
+        assert_eq!(card.step(), 1);
+        back(&mut card);
+        assert!(answer(&mut card, Kind::Text, "attach").is_none());
+        let input = answer(&mut card, Kind::Boolean, "true").unwrap();
+        assert!(matches!(input.answer, DiscussElicitationAnswer::Accept { content }
+            if content == json!({"docs_custom":"attach", "confirm":true})));
+
+        schema.fields.pop();
+        schema.required.clear();
+        let mut single = Card {
+            session: DiscussSessionId::new(),
+            id: &id,
+            schema: &schema,
+            steps: &mut HashMap::new(),
+        };
+        let input = answer(&mut single, Kind::SingleChoice, "mirror").unwrap();
+        assert!(matches!(input.answer, DiscussElicitationAnswer::Accept { content }
+            if content == json!({"docs":"mirror"})));
+    }
 }

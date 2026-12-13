@@ -11,8 +11,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use corv::DiscussSessionId;
 use hades::gate::{GateEvaluation, GatePolicySelection};
 use hades::ticket::{
-    ChildSource, CurrentFactText, EntryStatus, InteractiveSessionState, MergeBackState, SequenceDefinition, TicketId,
-    TicketState,
+    ChildSource, CloseReason, CurrentFactText, EntryStatus, InteractiveSessionState, MergeBackState,
+    SequenceDefinition, TicketId, TicketState,
 };
 use hades::utils::ticket_link::YachLink;
 use hermes::{Call, CallSuccess, PipeClient, Scope};
@@ -481,7 +481,9 @@ impl Interaction {
             }
             return;
         }
-        if matches!(ticket.state, TicketState::Closed { .. }) {
+        if let TicketState::Closed { reason } = ticket.state {
+            app.set_approval_ticket_closed(true);
+            app.set_celebrate_ticket(matches!(reason, CloseReason::Completed | CloseReason::Published));
             app.set_chat_approval_result(labels.get_notification_ticket_closed());
             return;
         }

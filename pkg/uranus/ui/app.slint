@@ -8,7 +8,7 @@ export { UOptionData } from "../vendor/sleek-ui/widgets/common/structs.slint";
 import { PairingView, PairingScreen } from "views/pairing.slint";
 import { ViewStack, MobileView } from "shell.slint";
 import { DashboardView, DashboardGroup } from "views/dashboard.slint";
-import { ChatPageRow, LoadStatus, PageDetail } from "components/types.slint";
+import { ButtonStyle, ChatPageRow, LoadStatus, PageDetail } from "components/types.slint";
 import {
     ProjectView,
     ProjectViewModel,
@@ -86,6 +86,8 @@ export component MobileApp inherits Window {
     in-out property <bool> chat-approval-waiting;
     in-out property <bool> chat-approval-lowered;
     in-out property <string> chat-approval-result;
+    in-out property <bool> approval-ticket-closed;
+    in-out property <bool> celebrate-ticket;
     changed current-view => {
         if root.current-view != MobileView.chat { root.dismiss-chat-approval(); }
     }
@@ -225,6 +227,8 @@ export component MobileApp inherits Window {
     }
     function dismiss-chat-approval() {
         root.chat-approval-dismiss();
+        root.approval-ticket-closed = false;
+        root.celebrate-ticket = false;
         root.chat-approval-result = "";
         root.chat-approval-lowered = false;
         root.chat-approval-waiting = false;
@@ -238,6 +242,11 @@ export component MobileApp inherits Window {
         });
     }
     public function go-back() {
+        if root.approval-ticket-closed {
+            root.dismiss-chat-approval();
+            stack.enter();
+            return;
+        }
         if root.chat-file-link != "" {
             root.chat-file-link = "";
             return;
@@ -325,17 +334,44 @@ export component MobileApp inherits Window {
                 if root.chat-approval-result == "": YakMark {
                     indeterminate: true;
                 }
-                Text {
+                if root.celebrate-ticket: Rectangle {
+                    horizontal-stretch: 1;
+                    height: min(self.width, min(360px, root.content-height * 0.45));
+                    Image {
+                        x: (parent.width - self.width) / 2;
+                        width: parent.height;
+                        height: parent.height;
+                        source: @image-url("../../content/logos/bill/bill-friday.png");
+                        image-fit: contain;
+                    }
+                }
+                if root.celebrate-ticket: Text {
+                    font-family: MobileTheme.default-heading;
+                    font-size: 24px;
+                    horizontal-alignment: center;
+                    color: MobileTheme.foreground;
+                    text: root.chat-approval-result;
+                }
+                if !root.celebrate-ticket: Text {
                     font-family: MobileTheme.default-interface;
                     horizontal-alignment: center;
                     wrap: word-wrap;
                     color: MobileTheme.foreground;
                     text: root.chat-approval-result == "" ? MobileLabels.chat-approval-wait : root.chat-approval-result;
                 }
-                if root.chat-approval-result != "": MobileButton {
+                if root.chat-approval-result != "" && !root.approval-ticket-closed: MobileButton {
                     label: MobileLabels.common-close;
                     clicked => { root.dismiss-chat-approval(); }
                 }
+            }
+            if stack.current-view == MobileView.chat && root.approval-ticket-closed: MobileButton {
+                x: 32px;
+                y: root.content-height - self.height - 32px;
+                width: root.content-width - 64px;
+                height: MobileTheme.touch-target;
+                style: ButtonStyle.filled;
+                label: MobileLabels.common-close;
+                clicked => { root.go-back(); }
             }
             if stack.current-view == MobileView.chat: chat-view := ChatView {
                 tasks-by-title: root.tasks-by-title;

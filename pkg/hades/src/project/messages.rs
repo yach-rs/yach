@@ -488,6 +488,9 @@ pub enum ProjectRequestPayload {
     #[privileged(reason = "Only the user may remove a machine-local project binding")]
     #[serde(skip)]
     UnbindProject { project_id: String },
+    #[privileged(reason = "Only the user may archive or restore a project on this machine")]
+    #[serde(skip)]
+    SetProjectArchived { project_id: String, archived: bool },
     #[privileged(reason = "Only the user may switch the branch checked out in the project folder")]
     #[serde(skip)]
     CheckOutBranch { project_id: String, branch: String },
@@ -501,6 +504,9 @@ pub enum ProjectRequestPayload {
     #[privileged(reason = "Only the user may delete a branch in the project folder")]
     #[serde(skip)]
     DeleteBranch { project_id: String, branch: String },
+    #[privileged(reason = "Only the user may change the project's comparison base")]
+    #[serde(skip)]
+    SetComparisonBase { project_id: String, branch: Option<String> },
     #[operation(
         name = "renameProject",
         kind = "mutation",

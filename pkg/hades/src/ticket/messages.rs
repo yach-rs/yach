@@ -255,7 +255,11 @@ pub enum TicketRequestPayload {
     },
     #[privileged(reason = "Only the user may run a build without a phase grant")]
     #[serde(skip)]
-    RunBuildAsUser { ticket_id: TicketId, build_id: Uuid },
+    RunBuildAsUser {
+        ticket_id: TicketId,
+        build_id: Uuid,
+        answers: BuildAnswers,
+    },
     #[privileged(reason = "Project authorizes the assigned executor's current stage build")]
     #[serde(skip)]
     AuthorizeRemoteBuild {
@@ -265,16 +269,19 @@ pub enum TicketRequestPayload {
         build_name: Option<String>,
     },
     /// Run an approved build in the caller's current phase. Supply exactly one of buildId or exact buildName.
+    /// Supply answers keyed by the exact question labels listed by myWork.
     #[operation(name = "runBuild", kind = "mutation", response = BuildStartedOutput, response_variant = "BuildStarted")]
     RunBuild {
         build_id: Option<Uuid>,
         build_name: Option<String>,
+        answers: Option<BuildAnswers>,
     },
     /// An internal request bound to a verified caller.
     #[serde(skip)]
     AttributedRunBuild {
         build_id: Option<Uuid>,
         build_name: Option<String>,
+        answers: BuildAnswers,
         attribution: BuildAttribution,
     },
     /// Execute an authorized build in the verified local executor workspace.
@@ -284,6 +291,7 @@ pub enum TicketRequestPayload {
         build_id: Uuid,
         build_name: String,
         steps: Vec<BuildStep>,
+        answers: BuildAnswers,
         workspace: PathBuf,
         log_dir: Option<String>,
     },
@@ -399,6 +407,8 @@ pub enum TicketRequestPayload {
     #[serde(skip)]
     GetRecordedSessionRoot { session_id: DiscussSessionId },
 }
+
+type BuildAnswers = BTreeMap<String, String>;
 
 #[expect(
     clippy::disallowed_macros,

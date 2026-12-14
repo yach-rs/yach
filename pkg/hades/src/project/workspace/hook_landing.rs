@@ -1180,7 +1180,7 @@ mod capture_landing_tests {
                     .insert(gix::index::entry::Flags::EXTENDED | gix::index::entry::Flags::SKIP_WORKTREE);
             }
         }
-        index.write(Default::default()).unwrap();
+        index.write(Default::default(), Default::default()).unwrap();
         let branch = repo
             .head_name()
             .unwrap()

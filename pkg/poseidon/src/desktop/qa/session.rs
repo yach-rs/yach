@@ -86,7 +86,8 @@ fn serve_requests(runtime: &YachApplication, paths: &SessionPaths, window_size: 
     let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(Assets), current_headless_renderer);
     cx.allow_parking();
     let bounds = Bounds::new(point(px(0.0), px(0.0)), window_size);
-    let window = cx.update(|cx| open_ui_window(runtime.ui_inputs(), bounds, cx))?;
+    let opening = cx.update(|cx| open_ui_window(runtime.ui_inputs(), bounds, cx))?;
+    let window = cx.foreground_executor().block_on(opening)?;
     cx.update_window(window, |_, window, _| window.activate_window())?;
     let mut session = Session { cx, window };
     session.settle(INPUT_SETTLE)?;

@@ -96,6 +96,8 @@ pub use messages::{
 };
 pub use trials::trial_supports_acceptance;
 pub(crate) use types::StageNodeKinds;
+pub(crate) use types::build_placeholders;
+pub use types::build_questions;
 pub use types::{
     AppliedTarget, ApplyFailureReason, BuildPayload, BuildStep, ComparisonOutcome, LinkMode, LinkRow, LinkedStageSet,
     MissingInput, ProjectBuild, ProjectPatch, ProjectPatchRow, ProjectPatchStatus, PublicationStep,

@@ -12,7 +12,32 @@ use aves::utils::database::connect_database;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+const SET_PROJECT_ARCHIVED: &str = include_str!("queries/set_project_archived.sql");
+
 impl Actor {
+    pub(super) async fn set_project_archived(
+        &self,
+        project_id: String,
+        archived: bool,
+    ) -> Result<ProjectResponse, ProjectError> {
+        let db = open_local_db(&self.config_dir).await?;
+        let changed = connect_database(&db)
+            .await?
+            .execute(SET_PROJECT_ARCHIVED, (project_id.as_str(), i64::from(archived)))
+            .await?;
+        let project = self
+            .load_project(&project_id)
+            .await?
+            .ok_or(ProjectError::NotFound)?;
+        if changed == 0 {
+            return Err(ProjectError::ArchiveUnavailable);
+        }
+        let _ = self
+            .broadcasts
+            .send(ProjectBroadcast::ProjectChanged { project_id })
+            .await;
+        Ok(ProjectResponse::ProjectBindingChanged { project })
+    }
     pub(super) async fn read_current_scripts(&self, project_id: String) -> Result<ProjectResponse, ProjectError> {
         if self.load_project(&project_id).await?.is_none() {
             return Err(ProjectError::NotFound);
@@ -38,6 +63,7 @@ impl Actor {
             created_at: created_at()?,
             machine_kind: ProjectMachineKind::UserRepository,
             build_log_dir: None,
+            archived: false,
         };
         let branch = checked_out_branch(project.local_root()?.to_path_buf()).await?;
         let root_for_head = project.local_root()?.to_path_buf();
@@ -164,6 +190,7 @@ impl Actor {
                 created_at: row.get(3)?,
                 machine_kind: ProjectMachineKind::from_db(&row.get::<String>(4)?)?,
                 build_log_dir: row.get(7)?,
+                archived: row.get::<i64>(8)? != 0,
             });
         }
         Ok(ProjectResponse::ProjectsListed { projects })
@@ -207,6 +234,7 @@ impl Actor {
             created_at: row.get(3)?,
             machine_kind: ProjectMachineKind::from_db(&row.get::<String>(4)?)?,
             build_log_dir: row.get(7)?,
+            archived: row.get::<i64>(8)? != 0,
         }))
     }
 }

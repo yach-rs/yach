@@ -15,7 +15,8 @@ use gpui_kit::component::{
     popover::Popover,
 };
 use hades::project::{
-    CheckOutBranchInput, CreateBranchInput, DeleteBranchInput, ProjectDirtyCount, ProjectError, ProjectHistoryCommit,
+    CheckOutBranchInput, CreateBranchInput, DeleteBranchInput, ProjectDirtyCount, ProjectError, ProjectGitHistory,
+    ProjectHistoryCommit, SetComparisonBaseInput,
 };
 use tokio::task::JoinHandle;
 
@@ -64,16 +65,7 @@ impl ProjectView {
                 .child(layout::loading_line(labels::LOADING_CHANGE_MAP, cx));
         };
         let history = &context.history;
-        let following = history
-            .branch_ref
-            .as_deref()
-            .map(|branch| branch.trim_start_matches("refs/heads/"))
-            .map(|branch| {
-                div()
-                    .text_size(px(12.0))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(labels::change_map_following(branch, history.branches.len()))
-            });
+        let following = self.comparison_base_picker(history, cx);
         let move_here = self
             .project
             .as_ref()
@@ -97,12 +89,17 @@ impl ProjectView {
                     }))
             });
         section = section
-            .child(layout::section_header_with(labels::CHANGE_MAP, following, cx))
-            .children(move_here);
+            .child(layout::section_header_with(labels::CHANGE_MAP, Some(following), cx))
+            .children(move_here)
+            .child(self.branches_list(cx));
         if !history.available {
-            return section.child(rail_empty(labels::CHANGE_MAP_UNAVAILABLE, cx));
+            let message = if history.branch_ref.is_none() && !history.branches.is_empty() {
+                labels::CHANGE_MAP_NO_BASE
+            } else {
+                labels::CHANGE_MAP_UNAVAILABLE
+            };
+            return section.child(rail_empty(message, cx));
         }
-        section = section.child(self.branches_list(cx));
         // Newest first across the base branch and the others, so a branch sits above where it forks.
         let mut commits = history.graph_commits.iter().collect::<Vec<_>>();
         commits.sort_by_key(|commit| std::cmp::Reverse(commit.time.unwrap_or(i64::MIN)));
@@ -253,6 +250,69 @@ impl ProjectView {
                         .child(self.commit_card(&graph[selected], commits[selected], cx)),
                 ),
         )
+    }
+
+    fn comparison_base_picker(&self, history: &ProjectGitHistory, cx: &Context<Self>) -> impl IntoElement {
+        let branch = history.branch_ref.as_deref().map(|branch| {
+            branch
+                .trim_start_matches("refs/heads/")
+                .trim_start_matches("refs/remotes/")
+        });
+        let caption = labels::change_map_following(branch, history.branches.len());
+        let page = cx.weak_entity();
+        let choices = history
+            .branches
+            .iter()
+            .map(|branch| branch.name.clone())
+            .collect::<Vec<_>>();
+        Popover::new("comparison-base")
+            .anchor(Anchor::TopRight)
+            .trigger(
+                Button::new("comparison-base-trigger")
+                    .ghost()
+                    .small()
+                    .label(caption),
+            )
+            .overlay_closable(true)
+            .content(move |_, _, cx| {
+                let popover = cx.entity().downgrade();
+                let mut menu = div()
+                    .id("comparison-base-menu")
+                    .flex()
+                    .flex_col()
+                    .min_w(px(200.0))
+                    .max_h(px(320.0))
+                    .overflow_y_scroll();
+                for (index, branch) in std::iter::once(None)
+                    .chain(choices.iter().cloned().map(Some))
+                    .enumerate()
+                {
+                    let caption = branch
+                        .clone()
+                        .unwrap_or_else(|| labels::CHANGE_MAP_DEFAULT_BASE.to_owned());
+                    let (page, popover) = (page.clone(), popover.clone());
+                    menu = menu.child(layout::menu_item(("comparison-base-item", index), caption).on_click(
+                        move |_, window, cx| {
+                            let _ = popover.update(cx, |state, cx| state.dismiss(window, cx));
+                            let _ = page.update(cx, |view, cx| view.set_comparison_base(branch.clone(), cx));
+                        },
+                    ));
+                }
+                menu
+            })
+    }
+
+    fn set_comparison_base(&mut self, branch: Option<String>, cx: &mut Context<Self>) {
+        let input = SetComparisonBaseInput {
+            project_id: self.project_id.0.clone(),
+            branch,
+        };
+        let service = self.domains.project.clone();
+        let task = self
+            .domains
+            .runtime
+            .spawn(async move { service.set_comparison_base(input).await.map(|_| ()) });
+        self.run_branch_task(task, cx);
     }
 
     /// The commits reachable from the selected branch's tip among those shown; empty with no branch selected.

@@ -251,7 +251,7 @@ pub(super) fn phase_scope(stage: Option<&(u32, Option<String>)>, cx: &App) -> Op
     )
 }
 
-/// Another phase's flow on the track, as the trigger of its Tasks | Reviews menu.
+/// A phase pill that opens its menu on the chat track.
 #[derive(IntoElement)]
 pub(super) struct FlowTrigger {
     pub(super) pill: AnyElement,

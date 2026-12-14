@@ -1239,7 +1239,7 @@ impl RequestsView {
         };
         let mut left = div().flex().items_center().gap(px(12.0));
         let mut right = div().flex().items_center().gap(px(8.0));
-        match state.card.event().as_ref() {
+        let footer = match state.card.event().as_ref() {
             DiscussStreamEvent::PermissionRequested { payload, .. } => {
                 let question = labels::request_tool_details(
                     payload.tool_call.fields.title.as_deref(),
@@ -1260,7 +1260,7 @@ impl RequestsView {
                             .child(labels::REQUEST_NO_PERMISSION_OPTIONS),
                     );
                 }
-                left = left.child(
+                right = right.flex_wrap().child(
                     button("cancel")
                         .text()
                         .label(labels::REQUEST_CANCEL)
@@ -1285,6 +1285,7 @@ impl RequestsView {
                         choice.outline()
                     });
                 }
+                right
             }
             DiscussStreamEvent::ElicitationRequested { payload, .. } => {
                 match state.current().filter(|_| state.supported()) {
@@ -1368,9 +1369,16 @@ impl RequestsView {
                                 .on_click(listener(Self::advance)),
                         );
                 }
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(left)
+                    .child(right)
             }
             _ => return div().into_any_element(),
-        }
+        };
         let status = match &state.status {
             RequestStatus::Ready => None,
             RequestStatus::Submitting => Some((labels::REQUEST_SUBMITTING.to_owned(), muted)),
@@ -1380,15 +1388,7 @@ impl RequestsView {
             RequestStatus::Failed(RequestFailure::Task) => Some((labels::REQUEST_ACTION_FAILED.to_owned(), danger)),
         };
         card.children(status.map(|(text, color)| div().text_size(px(12.0)).text_color(color).child(text)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .child(left)
-                    .child(right),
-            )
+            .child(footer)
             .into_any_element()
     }
 }

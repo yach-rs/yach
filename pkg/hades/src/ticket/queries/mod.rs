@@ -28,6 +28,20 @@ const RESOLVE_SESSION: &str = include_str!("merge_back_resolve_session.sql");
 const SESSION: &str = include_str!("merge_back_session.sql");
 const SESSION_FAILED: &str = include_str!("merge_back_session_failed.sql");
 const UNRESOLVED: &str = include_str!("merge_back_unresolved.sql");
+const PROJECT_ARCHIVED: &str = include_str!("project_archived.sql");
+
+pub(super) async fn require_open_project(conn: &Connection, project: &str) -> Result<(), TicketError> {
+    if conn
+        .query(PROJECT_ARCHIVED, (project,))
+        .await?
+        .next()
+        .await?
+        .is_some()
+    {
+        return Err(TicketError::ProjectArchived);
+    }
+    Ok(())
+}
 
 /// Whether any return on the ticket still requires handling or cleanup.
 pub(super) async fn has_unresolved_merge_back(conn: &Connection, ticket: &TicketId) -> Result<bool, TicketError> {

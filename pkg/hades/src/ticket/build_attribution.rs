@@ -234,7 +234,11 @@ pub(super) async fn forward(
     while let Some((request, projection)) = requests.recv().await {
         let TicketRequest { payload, reply_to } = request;
         match payload {
-            TicketRequestPayload::RunBuild { build_id, build_name } => {
+            TicketRequestPayload::RunBuild {
+                build_id,
+                build_name,
+                answers,
+            } => {
                 let identity = identity.clone();
                 let project = project.clone();
                 let actor = actor.clone();
@@ -301,6 +305,7 @@ pub(super) async fn forward(
                                 build_id: authorization.build_id,
                                 build_name: authorization.build_name,
                                 steps: authorization.steps,
+                                answers: answers.unwrap_or_default(),
                                 workspace: authorization.workspace,
                                 log_dir: authorization.log_dir,
                             });
@@ -308,6 +313,7 @@ pub(super) async fn forward(
                         Ok::<_, TicketError>(TicketRequestPayload::AttributedRunBuild {
                             build_id,
                             build_name,
+                            answers: answers.unwrap_or_default(),
                             attribution: BuildAttribution {
                                 discuss_session_id: resolved.discuss_session_id,
                                 node_execution_id: resolved.node_execution_id,
@@ -416,6 +422,7 @@ impl Actor {
         let TicketRequestPayload::AttributedRunBuild {
             build_id,
             build_name,
+            answers,
             attribution,
         } = request.payload
         else {
@@ -509,6 +516,7 @@ impl Actor {
                     ticket_id,
                     build_id,
                     run_id: Uuid::new_v4(),
+                    answers,
                     admission: BuildAdmission::Agent {
                         session_id: attribution.discuss_session_id,
                         stage_number,

@@ -366,10 +366,7 @@ fn commit_closure(
 
 /// Opens the project's existing repository in isolated mode; never creates one.
 fn open_existing(root: &Path) -> Result<gix::Repository, TransferError> {
-    Ok(gix::open::Options::isolated()
-        .open(root)
-        .map_err(git_error)?
-        .to_thread_local())
+    gix::open::Options::isolated().open(root).map_err(git_error)
 }
 
 /// Interrupt flag for pack generation; the serve path never cancels mid-pack.

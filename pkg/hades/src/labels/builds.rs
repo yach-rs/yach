@@ -16,6 +16,13 @@ pub(crate) const NO_RUN_CONTEXT: &str = "This ticket has no running phase for a 
 pub(crate) const WORKSPACE_UNREACHABLE: &str = "The phase workspace cannot be reached.";
 pub(crate) const PHASE_CHANGED: &str = "The phase changed before the build could start.";
 pub(crate) const CLAIM_UNAVAILABLE: &str = "The build claim could not be resolved.";
+pub(crate) const INVALID_BUILD_ANSWERS: &str =
+    "The answers do not match the build's current questions or contain invalid text.";
+pub(crate) const UNSUPPORTED_BUILD_PARAMETERS: &str = "Build placeholders require a Bourne-compatible shell.";
+
+pub(crate) fn missing_build_answers(questions: &[String]) -> String {
+    format!("Supply answers for: {}", questions.join("; "))
+}
 pub(crate) const ATTRIBUTION_DENIED: &str = "The caller could not be verified as working in the current phase.";
 pub(crate) const INVALID_TAG: &str = "A tag must contain 1–64 characters and no control characters.";
 pub(crate) const TOO_MANY_TAGS: &str = "A ticket cannot have more than 32 tags.";

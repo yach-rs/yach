@@ -41,6 +41,7 @@ pub(super) use agent_repository::ensure_agent_repository;
 #[cfg(test)]
 pub(crate) use commit_back::WorkspaceService;
 pub(crate) use commit_back::commit_back;
+pub(in crate::project) use git_reads::resolve_comparison_base;
 pub use git_reads::{
     ProjectBranch, ProjectDirtyCount, ProjectGitHistory, ProjectHistoryCommit, ProjectHistoryEvidence,
     ProjectRefComparison,
@@ -105,6 +106,9 @@ pub enum WorkspaceError {
     /// This machine is not the recorded owner of the project task.
     #[error("This project task is not owned by this machine")]
     TaskNotOwned,
+    /// A routine cannot start for an archived project.
+    #[error("{}", labels::PROJECT_ARCHIVED)]
+    ProjectArchived,
     /// A workspace filesystem operation failed.
     #[error("A workspace filesystem operation failed")]
     WorkspaceIo {
@@ -382,6 +386,7 @@ impl WorkspaceError {
             Self::JobRecordNonterminal => "job_record_nonterminal",
             Self::JobRecordWorker(_) => "job_record_worker",
             Self::JobRecordPathInvalid => "job_record_path_invalid",
+            Self::ProjectArchived => "project_archived",
             Self::BaseTracksJjMetadata => "base_tracks_jj_metadata",
             Self::JobRecordDescriptorInvalid => "job_record_descriptor_invalid",
             Self::JobRecordDescriptorMismatch => "job_record_descriptor_mismatch",

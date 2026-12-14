@@ -42,6 +42,10 @@ impl Pickers {
         output.options.iter().find(|option| match kind {
             ChatPickerKind::Agent => output.agent_config_option_id.as_ref() == Some(&option.id),
             ChatPickerKind::Model => option.category == "model" || option.id == "model",
+            ChatPickerKind::Mode => {
+                output.agent_config_option_id.as_ref() != Some(&option.id)
+                    && (option.category == "mode" || option.id == "mode")
+            }
             _ => false,
         })
     }
@@ -62,6 +66,53 @@ impl Pickers {
                 self.configs()
                     .find(|option| option.category == key || option.id == key)
             })
+    }
+
+    fn custom_team_leaders(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.teams
+            .iter()
+            .flat_map(|catalog| &catalog.entries)
+            .filter(|team| team.definition_kind == "custom")
+            .map(|team| (&team.leader_id, team.name.as_ref().unwrap_or(&team.leader_id)))
+    }
+
+    fn config_selection(&self, kind: ChatPickerKind, value: &str) -> Option<&str> {
+        let option = self.option(kind)?;
+        let advertised = option.options.iter().any(|offered| offered.value == value);
+        let team = kind == ChatPickerKind::Agent && self.custom_team_leaders().any(|(id, _)| id == value);
+        (advertised || team).then_some(option.id.as_str())
+    }
+
+    pub(crate) fn mode_label(&self) -> Option<&str> {
+        if let Some(option) = self.option(ChatPickerKind::Mode) {
+            return Some(
+                option
+                    .options
+                    .iter()
+                    .find(|choice| choice.value == option.value)
+                    .map_or(option.value.as_str(), |choice| choice.label.as_str()),
+            );
+        }
+        let modes = self.modes.as_ref()?.modes.as_ref()?;
+        Some(
+            modes
+                .available
+                .iter()
+                .find(|mode| mode.id == modes.current_mode_id)
+                .map_or(modes.current_mode_id.as_str(), |mode| mode.name.as_str()),
+        )
+    }
+
+    pub(crate) fn has_mode_choices(&self) -> bool {
+        self.option(ChatPickerKind::Mode).map_or_else(
+            || {
+                self.modes
+                    .as_ref()
+                    .and_then(|output| output.modes.as_ref())
+                    .is_some_and(|modes| !modes.available.is_empty())
+            },
+            |option| !option.options.is_empty(),
+        )
     }
 
     /// One picker's choices: ID, label and detail.
@@ -86,16 +137,10 @@ impl Pickers {
                         .agents_for()
                         .any(|agent| agent.id.as_ref() == id.as_str())
                 });
-                if choices.is_empty() {
+                if self.option(kind).is_none() {
                     return choices;
                 }
-                let teams = self
-                    .teams
-                    .iter()
-                    .flat_map(|catalog| &catalog.entries)
-                    .filter(|team| team.definition_kind == "custom")
-                    .map(|team| (&team.leader_id, team.name.as_ref().unwrap_or(&team.leader_id)));
-                for (id, name) in teams {
+                for (id, name) in self.custom_team_leaders() {
                     if !choices.iter().any(|(held, ..)| held == id) {
                         choices.push((id.clone(), name.clone(), String::new()));
                     }
@@ -107,6 +152,7 @@ impl Pickers {
                 .iter()
                 .map(|(name, description)| (name.clone(), name.clone(), description.clone().unwrap_or_default()))
                 .collect(),
+            ChatPickerKind::Mode if self.option(kind).is_some() => values(self.option(kind)),
             ChatPickerKind::Mode => self
                 .modes
                 .iter()
@@ -214,7 +260,9 @@ impl Interaction {
                 return;
             };
             let value = id.to_string();
-            if kind == ChatPickerKind::Mode {
+            if let Some(option_id) = pickers.config_selection(kind, &value) {
+                this.set_config_option(&weak, option_id.to_owned(), value);
+            } else if kind == ChatPickerKind::Mode && pickers.option(kind).is_none() {
                 let offered = pickers
                     .modes
                     .iter()
@@ -229,11 +277,6 @@ impl Interaction {
                         }
                     });
                 }
-            } else if let Some(option) = pickers
-                .option(kind)
-                .filter(|option| option.options.iter().any(|offered| offered.value == value))
-            {
-                this.set_config_option(&weak, option.id.clone(), value);
             }
         });
         let (this, weak) = (self.clone(), app.as_weak());
@@ -297,6 +340,37 @@ fn file_lane<E>(result: Result<hermes::ChatWorkspaceFiles, E>) -> hermes::ChatWo
 mod tests {
     use super::*;
     use crate::chat::{Chat, OpenChat};
+
+    #[test]
+    fn custom_leader_visible_in_picker_can_be_selected() {
+        let pickers = Pickers {
+            options: Some(Arc::new(corv::ConfigOptionsOutput {
+                agent_config_option_id: Some("agent".into()),
+                options: vec![corv::DiscussConfigOption {
+                    id: "agent".into(),
+                    name: "Agent".into(),
+                    category: "mode".into(),
+                    value: "build".into(),
+                    options: Vec::new(),
+                }],
+            })),
+            modes: None,
+            teams: Some(Arc::new(store::TeamCatalog {
+                entries: vec![store::CatalogTeam {
+                    leader_id: "reviewer".into(),
+                    name: Some("Reviewer".into()),
+                    definition_kind: "custom".into(),
+                }],
+            })),
+        };
+        assert_eq!(pickers.choices(ChatPickerKind::Agent, &[])[0].0, "reviewer");
+        assert_eq!(
+            pickers.config_selection(ChatPickerKind::Agent, "reviewer"),
+            Some("agent")
+        );
+        assert_eq!(pickers.config_selection(ChatPickerKind::Agent, "unknown"), None);
+        assert!(!pickers.has_mode_choices());
+    }
 
     #[test]
     fn reply_is_fenced_by_open_instance_and_kind() {

@@ -236,7 +236,7 @@ impl ChatPage {
     }
 
     /// Toggles the selected conversation's rail; historical phase panels give way to its own phase.
-    /// The track around this conversation's phase, with menu actions for neighboring phases.
+    /// The track around this conversation's phase, with a menu on each phase.
     fn render_track(&self, view: &TicketReadView, here: usize, cx: &mut Context<Self>) -> Div {
         let weak = cx.weak_entity();
         let open = self.track_menu;
@@ -292,7 +292,7 @@ impl ChatPage {
                         .flex()
                         .flex_col()
                         .min_w(px(140.0))
-                        .children(phase_chat.map(|id| {
+                        .children(phase_chat.filter(|id| *id != session).map(|id| {
                             let chat = menu.clone();
                             row("chat-track-menu-chat", labels::PANEL_CHAT).on_click(move |_, window, cx| {
                                 let _ = chat.update(cx, |page, cx| {

@@ -20,7 +20,7 @@ use jj_lib::matchers::{EverythingMatcher, NothingMatcher};
 use jj_lib::merge::SameChange;
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::ref_name::WorkspaceName;
-use jj_lib::repo::{ReadonlyRepo, Repo as _, StoreFactories};
+use jj_lib::repo::{ReadonlyRepo, Repo as _};
 use jj_lib::repo_path::{RepoPath, RepoPathBuf};
 use jj_lib::settings::UserSettings;
 use jj_lib::working_copy::SnapshotOptions;
@@ -126,6 +126,7 @@ pub(super) async fn checkpoint(
     let commit = tx
         .repo_mut()
         .rewrite_commit(&wc_commit)
+        .await
         .set_tree(tree.clone())
         .set_description(message.unwrap_or_default())
         .write()
@@ -193,7 +194,7 @@ pub(super) async fn load_workspace_for_landing(
     let loader = DefaultWorkspaceLoaderFactory
         .create(execution_root)
         .map_err(jj_error)?;
-    let store_factories: StoreFactories = default_backend_factories();
+    let store_factories = default_backend_factories();
     let working_copy_factories: WorkingCopyFactories = default_working_copy_factories();
     let workspace = loader
         .load(settings, &store_factories, &working_copy_factories)
@@ -819,7 +820,7 @@ mod tests {
             .unwrap();
         repo.index_from_tree(&tree_id)
             .unwrap()
-            .write(Default::default())
+            .write(Default::default(), Default::default())
             .unwrap();
         commit.detach().to_string()
     }

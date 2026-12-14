@@ -297,10 +297,7 @@ fn read_blob(root: &Path, commit: &str, path: &Path) -> Option<String> {
     {
         return None;
     }
-    let repo = gix::open::Options::isolated()
-        .open(root)
-        .ok()?
-        .to_thread_local();
+    let repo = gix::open::Options::isolated().open(root).ok()?;
     let id = gix::ObjectId::from_hex(commit.as_bytes()).ok()?;
     let tree = repo.find_commit(id).ok()?.tree().ok()?;
     let entry = tree.lookup_entry_by_path(path).ok()??;

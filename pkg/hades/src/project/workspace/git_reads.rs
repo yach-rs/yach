@@ -25,8 +25,7 @@ pub(crate) async fn checked_out_branch(root: PathBuf) -> Result<Option<String>, 
         }
         let repo = gix::open::Options::isolated()
             .open(root)
-            .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
-            .to_thread_local();
+            .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
         let head = repo
             .head()
             .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
@@ -65,10 +64,7 @@ pub(crate) async fn read_dirty_count(root: PathBuf) -> Result<ProjectDirtyCount,
             if !supported_root(&root) {
                 return None;
             }
-            let repo = gix::open::Options::isolated()
-                .open(root)
-                .ok()?
-                .to_thread_local();
+            let repo = gix::open::Options::isolated().open(root).ok()?;
             if repo
                 .config_snapshot()
                 .plumbing()
@@ -158,8 +154,7 @@ pub(crate) async fn compare_ref(
         }
         let repo = gix::open::Options::isolated()
             .open(root)
-            .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
-            .to_thread_local();
+            .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
         let Some(base_ref) = repo
             .try_find_reference(base.as_str())
             .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
@@ -231,9 +226,9 @@ pub(crate) async fn compare_ref(
 /// A bounded ancestry view of the project's comparison branch.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, JsonSchema)]
 pub struct ProjectGitHistory {
-    /// The branch captured for this project's comparisons.
+    /// The effective ref for this project's comparisons.
     pub branch_ref: Option<String>,
-    /// Whether the branch was captured at creation or adopted for an existing project.
+    /// Whether the ref came from a user selection or the repository default.
     pub provenance: String,
     /// HEAD at the time of the read; absent for an unborn repository.
     pub head: Option<String>,
@@ -244,7 +239,7 @@ pub struct ProjectGitHistory {
     pub graph_commits: Vec<ProjectHistoryCommit>,
     /// Whether more ancestors exist beyond this window.
     pub truncated: bool,
-    /// False when the recorded branch is absent or cannot be resolved.
+    /// False when no comparison ref can be resolved.
     pub available: bool,
     /// Stage refs pointing directly at a commit in this history window.
     pub landings: Vec<ProjectHistoryLanding>,
@@ -443,7 +438,62 @@ fn reachable(repo: &gix::Repository, tip: gix::ObjectId) -> Result<Option<HashSe
     Ok(Some(ids))
 }
 
-/// Reads the same HEAD used by project-sourced workspace takeoff, without changing it.
+/// Resolves a local override, or follows the configured fetch remote's locally recorded default.
+pub(in crate::project) async fn resolve_comparison_base(
+    root: PathBuf,
+    selected: Option<String>,
+) -> Result<(Option<String>, String), WorkspaceError> {
+    tokio::task::spawn_blocking(move || {
+        if !supported_root(&root) {
+            return Err(WorkspaceError::CommitBackProjectInvalid);
+        }
+        let repo = gix::open::Options::isolated()
+            .open(root)
+            .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
+        let exists = |name: &str| {
+            repo.try_find_reference(name)
+                .map(|reference| reference.is_some_and(|reference| reference.try_id().is_some()))
+                .map_err(|error| WorkspaceError::Jj(Box::new(error)))
+        };
+        if let Some(selected) = selected
+            && exists(&selected)?
+        {
+            return Ok((Some(selected), "selected".to_owned()));
+        }
+        let base = if let Some(remote) = repo.remote_default_name(gix::remote::Direction::Fetch) {
+            let prefix = ["refs/remotes/", &remote.to_string(), "/"].concat();
+            let head = [prefix.as_str(), "HEAD"].concat();
+            let reference = repo
+                .try_find_reference(head.as_str())
+                .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
+            match reference.as_ref().map(gix::Reference::target) {
+                Some(gix::refs::TargetRef::Symbolic(target)) => {
+                    let target = target.as_bstr().to_string();
+                    if let Some(branch) = target.strip_prefix(&prefix) {
+                        let local = ["refs/heads/", branch].concat();
+                        if exists(&local)? {
+                            Some(local)
+                        } else if exists(&target)? {
+                            Some(target)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        Ok((base, "repository_default".to_owned()))
+    })
+    .await
+    .map_err(WorkspaceError::JobRecordWorker)?
+}
+
+/// Reads the comparison branch and the other local branches without changing the repository.
 pub(crate) async fn read_history(
     root: PathBuf,
     base: Option<String>,
@@ -455,8 +505,7 @@ pub(crate) async fn read_history(
         }
         let repo = gix::open::Options::isolated()
             .open(root)
-            .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
-            .to_thread_local();
+            .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
         let checked_out = repo
             .head_name()
             .ok()

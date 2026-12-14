@@ -761,6 +761,7 @@ async fn archive_purge_is_idempotent_and_preserves_other_and_fenced_rows() {
                         created_at: 0,
                         machine_kind: ProjectMachineKind::UserRepository,
                         build_log_dir: Some("logs-b".into()),
+                        archived: false,
                     },
                 }))
                 .unwrap();
@@ -1062,6 +1063,7 @@ fn workbook_message_expands_context_and_preserves_nonblank_text() {
         created_at: 0,
         machine_kind: ProjectMachineKind::UserRepository,
         build_log_dir: None,
+        archived: false,
     };
     assert_eq!(
         super::Actor::render_workbook_message(" {{ticket.name}} / {{project.name}} / {{unknown}} ", &ticket, &project),

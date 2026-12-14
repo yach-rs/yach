@@ -409,6 +409,36 @@ fn default_build_interpreter() -> String {
     "sh".to_owned()
 }
 
+/// Build input labels in first-use order, deduplicated across steps.
+pub fn build_questions(steps: &[BuildStep]) -> Vec<String> {
+    let mut questions = Vec::new();
+    for step in steps {
+        for (_, _, question) in build_placeholders(&step.command) {
+            if !questions.iter().any(|existing| existing == question) {
+                questions.push(question.to_owned());
+            }
+        }
+    }
+    questions
+}
+
+/// Byte ranges and trimmed labels for complete, nonempty placeholders.
+pub(crate) fn build_placeholders(command: &str) -> impl Iterator<Item = (usize, usize, &str)> {
+    let mut offset = 0;
+    std::iter::from_fn(move || {
+        loop {
+            let start = offset + command[offset..].find("{{")?;
+            let body = start + 2;
+            let end = body + command[body..].find("}}")?;
+            offset = end + 2;
+            let question = command[body..end].trim();
+            if !question.is_empty() {
+                return Some((start, offset, question));
+            }
+        }
+    })
+}
+
 /// Node kind names captured from Flow's registry at startup.
 pub(crate) type StageNodeKinds = std::sync::Arc<std::sync::OnceLock<Vec<String>>>;
 

@@ -173,8 +173,7 @@ pub(in crate::project) fn compute_and_apply_direct_merge(
     }
     let repo = gix::open::Options::isolated()
         .open(location)
-        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
-        .to_thread_local();
+        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
     let destination_name = ["refs/heads/", destination].concat();
     if repo.state().is_some() {
         return Err(WorkspaceError::FallbackStateUnknown.into());
@@ -238,8 +237,7 @@ pub(in crate::project) fn compute_and_apply_direct_merge(
     // Reopen after Git changes the index, so the postcondition uses fresh state.
     let repo = gix::open::Options::isolated()
         .open(location)
-        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
-        .to_thread_local();
+        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
     if repo.state().is_some()
         || repo
             .is_dirty()
@@ -318,8 +316,7 @@ pub(in crate::project) fn write_result(
     let worktree = recovery_root(project_root, &input.managed_parent, input.worktree_id)?;
     let repo = gix::open::Options::isolated()
         .open(&worktree)
-        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
-        .to_thread_local();
+        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
     write_result_file(repo.git_dir(), &input.attempt_id.to_string(), &input.commit)?;
     Ok(ProjectResponse::MergeBackResultWritten)
 }
@@ -335,8 +332,7 @@ pub(in crate::project) fn verify_result(
         }
         let repo = gix::open::Options::isolated()
             .open(project_root)
-            .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
-            .to_thread_local();
+            .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
         let destination = if destination.is_empty() {
             let head = repo
                 .head_name()
@@ -367,8 +363,7 @@ pub(in crate::project) fn verify_result(
     let worktree = recovery_root(project_root, &input.managed_parent, input.worktree_id)?;
     let linked = gix::open::Options::isolated()
         .open(&worktree)
-        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
-        .to_thread_local();
+        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
     let commit = verify_result_file(project_root, linked.git_dir(), &input.attempt_id.to_string())?;
     Ok(ProjectResponse::MergeBackResultVerified {
         commit,
@@ -408,8 +403,7 @@ fn verify_result_file(project_root: &Path, git_dir: &Path, attempt_id: &str) -> 
         gix::ObjectId::from_hex(result.commit.as_bytes()).map_err(|_| WorkspaceError::MergeBackResultInvalid)?;
     let repo = gix::open::Options::isolated()
         .open(project_root)
-        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
-        .to_thread_local();
+        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
     repo.find_commit(commit)
         .map_err(|_| WorkspaceError::MergeBackObjectMissing)?;
     let name = ["refs/heads/", context.destination_branch.as_str()].concat();
@@ -467,8 +461,7 @@ pub(in crate::project) fn resolve_direct_inputs(
     }
     let repo = gix::open::Options::isolated()
         .open(root)
-        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
-        .to_thread_local();
+        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
     let phase = phase_ref(ticket_id, stage_number).ok_or(WorkspaceError::CommitBackRefInvalid)?;
     let phase_oid = merge_back_branch_tip(&repo, &phase)?.ok_or(WorkspaceError::CommitBackRefInvalid)?;
     let path = repo.git_dir().join(CONTEXT_FILE);
@@ -530,8 +523,7 @@ pub(in crate::project) fn reuse_merge_location(
     }
     let repo = gix::open::Options::isolated()
         .open(&path)
-        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
-        .to_thread_local();
+        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
     let branch = ["refs/heads/", destination].concat();
     if repo
         .head_name()
@@ -707,8 +699,7 @@ pub(in crate::project) fn resolve_merge_location(
     }
     let repo = gix::open::Options::isolated()
         .open(project_root)
-        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
-        .to_thread_local();
+        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
     let tip = merge_back_branch_tip(&repo, destination)?.ok_or(WorkspaceError::MergeBackDestinationMissing)?;
     let name = ["refs/heads/", destination].concat();
     if repo
@@ -758,8 +749,7 @@ pub(in crate::project) fn resolve_merge_location(
         added_by_us = true;
         let linked = gix::open::Options::isolated()
             .open(&creation.worktree_path)
-            .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
-            .to_thread_local();
+            .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
         if merge_back_branch_tip(&linked, destination)? != Some(tip) {
             return Err(WorkspaceError::MergeBackDestinationMoved.into());
         }
@@ -1066,8 +1056,7 @@ pub(in crate::project) fn prepare(
     }
     let repo = gix::open::Options::isolated()
         .open(root)
-        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
-        .to_thread_local();
+        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
     let phase = phase_ref(&input.ticket_id, input.stage_number).ok_or(WorkspaceError::CommitBackRefInvalid)?;
     let phase_oid = merge_back_branch_tip(&repo, &phase)?.ok_or(WorkspaceError::CommitBackRefInvalid)?;
     let git_dir = repo.git_dir();

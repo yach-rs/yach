@@ -3,6 +3,7 @@
 //! sends. Both with their bounded encoding.
 
 use std::{
+    collections::BTreeMap,
     io::{Error, Write},
     path::{Component, Path},
 };
@@ -164,6 +165,8 @@ pub enum Call {
     RunBuildAsUser {
         ticket_id: TicketId,
         build_id: Uuid,
+        #[serde(default)]
+        answers: BTreeMap<String, String>,
     },
     ListBuildRuns {
         ticket_id: TicketId,

@@ -154,7 +154,7 @@ impl RootStore {
             .as_millis()
             .try_into()
             .map_err(root_record_error)?;
-        connection
+        let saved = connection
             .execute(
                 ROOT_RECORD_SAVE_SQL,
                 (
@@ -162,10 +162,14 @@ impl RootStore {
                     record.execution_id.to_string(),
                     json.as_str(),
                     created,
+                    record.flow_id.to_string(),
                 ),
             )
             .await
             .map_err(root_record_error)?;
+        if saved == 0 {
+            return Err(WorkspaceError::ProjectArchived);
+        }
         Ok(())
     }
 

@@ -55,7 +55,8 @@ use super::messages::{
 };
 use super::messages::{
     BranchChangedOutput, CheckOutBranchInput, CreateBranchInput, DeleteBranchInput, ProjectPrivilegedCheckOutBranch,
-    ProjectPrivilegedCreateBranch, ProjectPrivilegedDeleteBranch,
+    ProjectPrivilegedCreateBranch, ProjectPrivilegedDeleteBranch, ProjectPrivilegedSetComparisonBase,
+    SetComparisonBaseInput,
 };
 use super::messages::{
     BuildAuthorizationGrantedOutput, ExecutorDelegationsListedOutput, ListExecutorDelegationsInput,
@@ -104,6 +105,7 @@ use super::messages::{
     ProjectPrivilegedReadPublicationContext, ProjectPrivilegedReadPublicationRecords, PublicationContextReadOutput,
     PublicationRecordsReadOutput, ReadPublicationContextInput, ReadPublicationRecordsInput,
 };
+use super::messages::{ProjectPrivilegedSetProjectArchived, SetProjectArchivedInput};
 use super::messages::{ProjectPrivilegedSetProjectVaultRoot, ProjectVaultRootSetOutput, SetProjectVaultRootInput};
 use super::messages::{ProjectPrivilegedStartRuntime, RuntimeStartedOutput, StartRuntimeInput};
 use super::types::ProjectError;
@@ -158,9 +160,11 @@ aves::domain! {
         SetProjectVaultRoot => ProjectVaultRootSet,
         PromoteVaultNote => VaultNotePromoted,
         UnbindProject => ProjectBindingChanged,
+        SetProjectArchived => ProjectBindingChanged,
         CheckOutBranch => BranchChanged,
         CreateBranch => BranchChanged,
         DeleteBranch => BranchChanged,
+        SetComparisonBase => BranchChanged,
         ApproveWorkspaceSetupCommand => WorkspaceSetupApproved,
         SetCommitInstructions => CommitInstructionsSet,
         ValidateProjectRoot => ProjectRootValidated,

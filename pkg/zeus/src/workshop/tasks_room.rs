@@ -943,7 +943,7 @@ fn schema_project_choices(page: &WorkshopPage, data: &WorkshopData, form: &Schem
         .unwrap_or_default();
     data.projects
         .iter()
-        .filter(|project| project.machine_kind == ProjectMachineKind::UserRepository)
+        .filter(|project| !project.archived && project.machine_kind == ProjectMachineKind::UserRepository)
         .map(|project| {
             let on = form.attachments.contains(&ProjectId(project.id.clone()));
             let detail = match (on, used_by.is_empty()) {

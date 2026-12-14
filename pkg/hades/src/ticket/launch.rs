@@ -867,6 +867,8 @@ pub(super) async fn launch_current(
     if ticket.state != TicketState::Active {
         return Err(TicketError::StageNumberInvalid);
     }
+    let db = open_local_db(config_dir).await?;
+    super::queries::require_open_project(&connect_database(&db).await?, &ticket.project_id.0).await?;
     if ticket
         .entries
         .iter()
@@ -1322,6 +1324,7 @@ mod tests {
             created_at: 123,
             machine_kind: ProjectMachineKind::UserRepository,
             build_log_dir: None,
+            archived: false,
         }
     }
 
@@ -1349,6 +1352,7 @@ mod tests {
             created_at: 1,
             machine_kind: ProjectMachineKind::UserRepository,
             build_log_dir: None,
+            archived: false,
         };
         let mut ticket = Ticket {
             creation_key: None,

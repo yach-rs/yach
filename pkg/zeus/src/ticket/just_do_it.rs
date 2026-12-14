@@ -66,7 +66,7 @@ pub(crate) fn begin(
         Some(Ok(projects)) => {
             state.projects = projects
                 .into_iter()
-                .filter(|project| project.machine_kind == ProjectMachineKind::UserRepository)
+                .filter(|project| !project.archived && project.machine_kind == ProjectMachineKind::UserRepository)
                 .map(|project| (project.id, project.name))
                 .collect();
         }

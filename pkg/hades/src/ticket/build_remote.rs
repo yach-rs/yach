@@ -13,7 +13,7 @@ use crate::utils::database::open_local_db;
 
 use super::actor::{Actor, OperationCompletion};
 use super::build_grants::resolve_build;
-use super::build_runs::{BuildExecution, PreparedBuild, available};
+use super::build_runs::{BuildExecution, PreparedBuild, available, resolve_build_steps};
 use super::build_store;
 use super::messages::{TicketBroadcast, TicketRequest, TicketRequestPayload, TicketResponse};
 use super::shape;
@@ -126,12 +126,14 @@ impl Actor {
             build_id,
             build_name,
             steps,
+            answers,
             workspace,
             log_dir,
         } = payload
         else {
             unreachable!()
         };
+        let steps = resolve_build_steps(steps, &answers)?;
         let workspace = tokio::fs::canonicalize(workspace)
             .await
             .map_err(|_| TicketError::BuildWorkspaceUnreachable)?;

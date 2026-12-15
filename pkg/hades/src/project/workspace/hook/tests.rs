@@ -272,7 +272,7 @@ fn project(root: &Path) -> String {
         .to_string();
     repo.index_from_tree(&tree_id)
         .unwrap()
-        .write(Default::default())
+        .write(Default::default(), Default::default())
         .unwrap();
     id
 }

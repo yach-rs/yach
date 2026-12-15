@@ -495,9 +495,17 @@ impl PipeHost {
                 self.project.approve_workspace_setup_command(input).await?;
                 CallSuccess::SetupCommandApproved
             }
-            Call::RunBuildAsUser { ticket_id, build_id } => CallSuccess::BuildStarted {
+            Call::RunBuildAsUser {
+                ticket_id,
+                build_id,
+                answers,
+            } => CallSuccess::BuildStarted {
                 run: ticket
-                    .run_build_as_user(RunBuildAsUserInput { ticket_id, build_id })
+                    .run_build_as_user(RunBuildAsUserInput {
+                        ticket_id,
+                        build_id,
+                        answers,
+                    })
                     .await?
                     .run,
             },

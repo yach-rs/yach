@@ -78,8 +78,7 @@ fn checkout_into(store: &Path, destination: &Path, stage_ref: &str, base: Option
     }
     let source = gix::open::Options::isolated()
         .open(store)
-        .map_err(git_error)?
-        .to_thread_local();
+        .map_err(git_error)?;
     let full_ref = ["refs/heads/", stage_ref].concat();
     let reference = source
         .try_find_reference(full_ref.as_str())
@@ -149,7 +148,9 @@ fn checkout_into(store: &Path, destination: &Path, stage_ref: &str, base: Option
         options,
     )
     .map_err(git_error)?;
-    index.write(Default::default()).map_err(git_error)?;
+    index
+        .write(Default::default(), Default::default())
+        .map_err(git_error)?;
     {
         let mut config = repo.config_snapshot_mut();
         config

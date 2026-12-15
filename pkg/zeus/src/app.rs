@@ -13,7 +13,8 @@ use corv::{
     dispatch_get_server_status, dispatch_start_server, dispatch_stop_server,
 };
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, Pixels, WindowBounds, WindowOptions, px, size,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Entity, Global, Pixels, Task, WindowBounds, WindowOptions,
+    px, size,
 };
 use gpui_kit::assets::Assets;
 
@@ -68,18 +69,7 @@ pub fn run_yach_window(options: WindowRunOptions) -> Result<bool, YachError> {
             cx.set_global(DesktopActions(actions.clone()));
             #[cfg(feature = "profiler")]
             lag::start(cx);
-            let root = if headless {
-                None
-            } else {
-                match open_launch_window(cx) {
-                    Ok(root) => Some(root),
-                    Err(error) => {
-                        *failure.borrow_mut() = Some(error);
-                        cx.quit();
-                        return;
-                    }
-                }
-            };
+            let launch = (!headless).then(|| open_launch_window(cx));
 
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
@@ -89,6 +79,17 @@ pub fn run_yach_window(options: WindowRunOptions) -> Result<bool, YachError> {
             .detach();
 
             cx.spawn(async move |cx| {
+            let root = match launch {
+                Some(launch) => match launch.await {
+                    Ok(root) => Some(root),
+                    Err(error) => {
+                        *failure.borrow_mut() = Some(error);
+                        cx.update(|cx| cx.quit());
+                        return;
+                    }
+                },
+                None => None,
+            };
             // Until the backend is ready the splash shows; only Quit, Restart and Open are served.
             let mut startup_failed = false;
             let services = loop {
@@ -262,7 +263,7 @@ pub fn run_yach_window(options: WindowRunOptions) -> Result<bool, YachError> {
                     }
 
                     request = requests.recv() => match request {
-                        Some(DesktopAction::Open) => match cx.update(|cx| show_window(ui_inputs.clone(), cx)) {
+                        Some(DesktopAction::Open) => match show_window(ui_inputs.clone(), cx).await {
                             Ok(()) => {}
                             Err(error) => {
                                 *failure.borrow_mut() = Some(error);
@@ -270,12 +271,8 @@ pub fn run_yach_window(options: WindowRunOptions) -> Result<bool, YachError> {
                             }
                         },
 
-                        Some(DesktopAction::OpenTarget(target)) => match cx.update(|cx| {
-                            show_window(ui_inputs.clone(), cx)?;
-                            open_target(target, cx);
-                            Ok::<(), YachError>(())
-                        }) {
-                            Ok(()) => {}
+                        Some(DesktopAction::OpenTarget(target)) => match show_window(ui_inputs.clone(), cx).await {
+                            Ok(()) => cx.update(|cx| open_target(target, cx)),
                             Err(error) => {
                                 *failure.borrow_mut() = Some(error);
                                 break;
@@ -283,10 +280,15 @@ pub fn run_yach_window(options: WindowRunOptions) -> Result<bool, YachError> {
                         },
 
                         Some(DesktopAction::NewWindow) => {
-                            if let Err(error) = cx.update(|cx| {
+                            let opened = cx.update(|cx| {
                                 let bounds = Bounds::centered(None, size(px(800.0), px(600.0)), cx);
                                 open_shell_window(ui_inputs.clone(), bounds, false, cx)
-                            }) {
+                            });
+                            let result = match opened {
+                                Ok(task) => task.await,
+                                Err(error) => Err(error),
+                            };
+                            if let Err(error) = result {
                                 tracing::error!(%error, "New window could not be opened");
                             }
                         }
@@ -361,33 +363,38 @@ pub(crate) fn queue_desktop_action(action: DesktopAction, cx: &App) {
     }
 }
 
-fn show_window(inputs: UserInterfaceInputs, cx: &mut App) -> Result<(), YachError> {
-    if let Some(window) = cx.windows().first().copied() {
-        window.update(cx, |_, window, _| window.activate_window())?;
-    } else {
-        let bounds = Bounds::centered(None, size(px(800.0), px(600.0)), cx);
-        open_ui_window(inputs, bounds, cx)?;
+async fn show_window(inputs: UserInterfaceInputs, cx: &mut AsyncApp) -> Result<(), YachError> {
+    let opened = cx.update(|cx| {
+        if let Some(window) = cx.windows().first().copied() {
+            window.update(cx, |_, window, _| window.activate_window())?;
+            Ok::<_, YachError>(None)
+        } else {
+            let bounds = Bounds::centered(None, size(px(800.0), px(600.0)), cx);
+            open_ui_window(inputs, bounds, cx).map(Some)
+        }
+    })?;
+    if let Some(opened) = opened {
+        opened.await?;
     }
 
     Ok(())
 }
 
 /// Opens the first window straight away with the launch splash as its Kit root.
-fn open_launch_window(cx: &mut App) -> Result<Entity<LaunchRoot>, YachError> {
+fn open_launch_window(cx: &mut App) -> Task<Result<Entity<LaunchRoot>, YachError>> {
     crate::application::theme::boot(cx);
     let bounds = Bounds::centered(None, size(px(800.0), px(600.0)), cx);
     let root = cx.new(|_| LaunchRoot::new());
-    let view = root.clone();
-    gpui_kit::open_window(
+    let opening = gpui_kit::open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             app_id: Some(String::from(APP_ID)),
             ..Default::default()
         },
         cx,
-        move |_, _| view,
-    )?;
-    Ok(root)
+        move |_, _| root,
+    );
+    cx.spawn(async move |_| Ok(opening.await?.1))
 }
 
 /// Window class the desktop matches to Yach's launcher entry; development builds get their own.
@@ -402,7 +409,7 @@ pub fn open_ui_window(
     inputs: UserInterfaceInputs,
     bounds: Bounds<Pixels>,
     cx: &mut App,
-) -> Result<AnyWindowHandle, YachError> {
+) -> Result<Task<Result<AnyWindowHandle, YachError>>, YachError> {
     open_shell_window(inputs, bounds, true, cx)
 }
 
@@ -411,9 +418,9 @@ fn open_shell_window(
     bounds: Bounds<Pixels>,
     restore_last_view: bool,
     cx: &mut App,
-) -> Result<AnyWindowHandle, YachError> {
+) -> Result<Task<Result<AnyWindowHandle, YachError>>, YachError> {
     let view = YachUserInterface::new(inputs, restore_last_view, cx)?;
-    let (window, _) = gpui_kit::open_window(
+    let opening = gpui_kit::open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             app_id: Some(String::from(APP_ID)),
@@ -421,8 +428,8 @@ fn open_shell_window(
         },
         cx,
         move |_, _| view,
-    )?;
-    Ok(window)
+    );
+    Ok(cx.spawn(async move |_| Ok(opening.await?.0)))
 }
 
 fn save_notifications(app: &Arc<YachBackend>, requested: bool, saves: &mut JoinSet<Result<(), YachError>>) {

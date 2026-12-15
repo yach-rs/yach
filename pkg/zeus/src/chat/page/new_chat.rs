@@ -157,7 +157,8 @@ impl NewChat {
             .unwrap_or_default()
             .into_iter()
             .filter(|p| {
-                p.machine_kind == ProjectMachineKind::UserRepository
+                !p.archived
+                    && p.machine_kind == ProjectMachineKind::UserRepository
                     && p.local_binding
                         .as_ref()
                         .is_some_and(|binding| binding.root.is_some())

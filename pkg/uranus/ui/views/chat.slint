@@ -82,6 +82,7 @@ export struct ChatViewModel {
     sending: bool,
     agent: string,
     model: string,
+    mode: string,
     picker-items: [ChatChoice],
     picker-status: LoadStatus,
     picker-files-truncated: bool,
@@ -91,6 +92,7 @@ export struct ChatViewModel {
     attach-enabled: bool,
     agent-enabled: bool,
     model-enabled: bool,
+    mode-enabled: bool,
     command-enabled: bool,
     effort: string,
     effort-enabled: bool,
@@ -756,7 +758,7 @@ export component ChatView inherits Rectangle {
                             if !root.model.reconnect-visible: ComposerIconButton {
                                 label: MobileLabels.chat-agent-settings;
                                 icon: MobileIcons.agent;
-                                enabled: root.model.agent-enabled || root.model.effort-enabled || root.model.model-enabled;
+                                enabled: root.model.agent-enabled || root.model.effort-enabled || root.model.model-enabled || root.model.mode-enabled;
                                 clicked => { root.open-picker(ChatPickerKind.none); }
                             }
                             if root.model.reconnect-visible || root.model.submission-waiting: UText {
@@ -851,6 +853,10 @@ export component ChatView inherits Rectangle {
                     label: root.model.model == "" ? MobileLabels.chat-model : MobileLabels.chat-model + " · " + root.model.model;
                     clicked => { root.select-picker(ChatPickerKind.model); }
                 }
+                if root.picker == ChatPickerKind.none && root.model.mode-enabled: MobileButton {
+                    label: root.model.mode == "" ? MobileLabels.chat-mode : MobileLabels.chat-mode + " · " + root.model.mode;
+                    clicked => { root.select-picker(ChatPickerKind.mode); }
+                }
                 if root.picker == ChatPickerKind.none && root.model.effort-enabled: MobileButton {
                     label: root.model.effort == "" ? MobileLabels.chat-effort : MobileLabels.chat-effort + " · " + root.model.effort;
                     clicked => { root.select-picker(ChatPickerKind.effort); }
@@ -913,11 +919,11 @@ export component ChatView inherits Rectangle {
                         if root.picker == ChatPickerKind.mention {
                             root.apply-mention(item.draft);
                         }
-                        root.composer-menu-open = false;
-                        root.slash-open = false;
                         if root.picker == ChatPickerKind.command { root.draft = item.draft; }
                         else if root.picker == ChatPickerKind.effort { root.config-selected(item.option-id, item.id); }
                         else if root.picker != ChatPickerKind.mention { root.picker-selected(root.picker, item.id); }
+                        root.composer-menu-open = false;
+                        root.slash-open = false;
                         root.select-picker(ChatPickerKind.none);
                     }
 

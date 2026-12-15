@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use corv::DiscussSessionId;
 use gpui::prelude::FluentBuilder as _;
@@ -17,7 +17,9 @@ use super::ticket_rows::TicketRow;
 use crate::components::frame::cycled;
 use crate::components::marks::{MarkState, ticket_mark_state};
 use crate::components::masthead::Masthead;
+use crate::labels::project_view as project_labels;
 use crate::labels::reports as reports_labels;
+use crate::project::commands::open_project_archive_dialog;
 use crate::reports::{Report, ReportsPage};
 use crate::settings::store::{read_workshop_order, save_workshop_order};
 use crate::ticket::{ContinueIn, WorkLocation};
@@ -335,9 +337,31 @@ impl Dashboard {
         if self.domains.is_some() {
             row = row
                 .child(div().flex_1())
+                .child(
+                    Button::new("dashboard-archived-projects")
+                        .ghost()
+                        .label(project_labels::ARCHIVED_PROJECTS)
+                        .on_click(cx.listener(|view, _, window, cx| view.open_archived_projects(window, cx))),
+                )
                 .child(div().flex_none().child(self.reports_menu(cx)));
         }
         row
+    }
+
+    fn open_archived_projects(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(domains) = self.domains.clone() else {
+            return;
+        };
+        let page = cx.weak_entity();
+        open_project_archive_dialog(
+            None,
+            domains,
+            Some(Rc::new(move |project, _, cx| {
+                let _ = page.update(cx, |_, cx| cx.emit(DashboardEvent::OpenProject(project)));
+            })),
+            window,
+            cx,
+        );
     }
 
     fn reports_menu(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -481,7 +505,7 @@ impl Dashboard {
         };
         let mut shown: Vec<_> = projects
             .iter()
-            .filter(|project| project.machine_kind == ProjectMachineKind::UserRepository)
+            .filter(|project| !project.archived && project.machine_kind == ProjectMachineKind::UserRepository)
             .collect();
         shown.sort_by_key(|project| {
             self.project_order
@@ -611,7 +635,9 @@ impl Dashboard {
             .as_ref()
             .ok()?
             .iter()
-            .find(|project| project.id == id.0 && project.machine_kind == ProjectMachineKind::UserRepository)
+            .find(|project| {
+                project.id == id.0 && !project.archived && project.machine_kind == ProjectMachineKind::UserRepository
+            })
             .cloned()
     }
 

@@ -136,8 +136,7 @@ pub(super) async fn run_merge_back(
                     }
                     let repo = gix::open::Options::isolated()
                         .open(&location.worktree_path)
-                        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
-                        .to_thread_local();
+                        .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
                     let tip = |branch: &str| -> Result<String, ProjectError> {
                         let name = ["refs/heads/", branch].concat();
                         Ok(repo
@@ -185,8 +184,7 @@ pub(super) async fn run_merge_back(
                         merge_back::DirectMergeApplied::UpToDate => {
                             let repo = gix::open::Options::isolated()
                                 .open(&location.worktree_path)
-                                .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
-                                .to_thread_local();
+                                .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
                             let name = ["refs/heads/", &destination].concat();
                             let tip = repo
                                 .try_find_reference(name.as_str())

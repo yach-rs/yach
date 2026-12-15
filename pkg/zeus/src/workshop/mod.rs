@@ -378,7 +378,7 @@ impl WorkshopPage {
         };
         let vaults = projects
             .iter()
-            .filter(|project| project.machine_kind == ProjectMachineKind::UserRepository)
+            .filter(|project| !project.archived && project.machine_kind == ProjectMachineKind::UserRepository)
             .map(|project| (project.id.clone(), project.name.clone()))
             .collect();
         self.terrain_projects = vaults;
@@ -626,7 +626,7 @@ fn link_choices(
 ) -> Vec<ProjectChoice> {
     data.projects
         .iter()
-        .filter(|project| project.machine_kind == ProjectMachineKind::UserRepository)
+        .filter(|project| !project.archived && project.machine_kind == ProjectMachineKind::UserRepository)
         .filter_map(|project| {
             let link = active_link(data, item, &project.id);
             if link.is_none() && !eligible(project) {

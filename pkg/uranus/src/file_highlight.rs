@@ -254,7 +254,7 @@ pub(crate) fn highlight(name: &str, source: &str) -> Result<Vec<HighlightLine>, 
     config.configure(CAPTURES);
     let mut highlighter = Highlighter::new();
     let events = highlighter
-        .highlight(&config, source.as_bytes(), None, |_| None)
+        .highlight(&config, source.as_bytes(), None, None, |_| None)
         .map_err(HighlightError::Highlight)?;
     let mut active = Vec::new();
     for event in events {

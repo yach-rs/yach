@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -18,7 +18,9 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::project::{GetProjectInput, ProjectSudoService, ReadWorkLocationInput, dispatch_get_project};
-use crate::workshop::{BuildStep, ListProjectBuildsInput, ProjectBuild, dispatch_list_project_builds};
+use crate::workshop::{
+    BuildStep, ListProjectBuildsInput, ProjectBuild, build_placeholders, build_questions, dispatch_list_project_builds,
+};
 
 use super::actor::{Actor, OperationCompletion};
 use super::build_grants::{BuildGrantDeny, grant_for};
@@ -53,6 +55,7 @@ pub(super) struct BuildRunRequest {
     pub(super) ticket_id: TicketId,
     pub(super) build_id: Uuid,
     pub(super) run_id: Uuid,
+    pub(super) answers: BTreeMap<String, String>,
     pub(super) admission: BuildAdmission,
 }
 
@@ -73,7 +76,12 @@ pub(super) struct PreparedBuild {
 
 impl Actor {
     pub(super) fn start_build_run(&self, request: TicketRequest, operations: &mut JoinSet<OperationCompletion>) {
-        let TicketRequestPayload::RunBuildAsUser { ticket_id, build_id } = request.payload else {
+        let TicketRequestPayload::RunBuildAsUser {
+            ticket_id,
+            build_id,
+            answers,
+        } = request.payload
+        else {
             unreachable!()
         };
         let Some(project) = self.project.get() else {
@@ -86,6 +94,7 @@ impl Actor {
             ticket_id,
             build_id,
             run_id: Uuid::new_v4(),
+            answers,
             admission: BuildAdmission::User,
         };
         let config = self.config_dir.clone();
@@ -180,6 +189,57 @@ pub(super) async fn available(context: &BusRpcContext, ticket: &Ticket, id: Uuid
         .into_iter()
         .find(|build| build.work_item_id == id.to_string())
         .ok_or_else(|| BuildGrantDeny::BuildUnavailable.into())
+}
+
+/// Resolve input before claiming a run; pass answers as shell data, not command source.
+pub(super) fn resolve_build_steps(
+    mut steps: Vec<BuildStep>,
+    answers: &BTreeMap<String, String>,
+) -> Result<Vec<BuildStep>, TicketError> {
+    let questions = build_questions(&steps);
+    let missing = questions
+        .iter()
+        .filter(|question| !answers.contains_key(*question))
+        .cloned()
+        .collect::<Vec<_>>();
+    if !missing.is_empty() {
+        return Err(TicketError::BuildAnswersMissing(missing));
+    }
+    if answers.len() != questions.len()
+        || answers
+            .values()
+            .any(|value| value.len() > 4096 || value.contains('\0'))
+    {
+        return Err(TicketError::BuildAnswersInvalid);
+    }
+    for step in &mut steps {
+        let mut placeholders = build_placeholders(&step.command).peekable();
+        if placeholders.peek().is_none() {
+            continue;
+        }
+        if !matches!(step.interpreter.as_str(), "sh" | "bash" | "dash" | "zsh" | "ksh") {
+            return Err(TicketError::BuildParametersUnsupported);
+        }
+        let mut prelude = String::new();
+        let mut script = String::new();
+        let mut offset = 0;
+        for (index, (start, end, question)) in placeholders.enumerate() {
+            let variable = ["__yach_build_input_", &index.to_string()].concat();
+            prelude.push_str(&variable);
+            prelude.push_str("='");
+            prelude.push_str(&answers[question].replace('\'', "'\\''"));
+            prelude.push_str("'\n");
+            script.push_str(&step.command[offset..start]);
+            script.push_str("\"${");
+            script.push_str(&variable);
+            script.push_str("}\"");
+            offset = end;
+        }
+        script.push_str(&step.command[offset..]);
+        prelude.push_str(&script);
+        step.command = prelude;
+    }
+    Ok(steps)
 }
 
 impl Actor {
@@ -344,6 +404,7 @@ impl Actor {
         .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
         .project;
         let build = available(&context, &before, request.build_id).await?;
+        let steps = resolve_build_steps(build.steps.clone(), &request.answers)?;
         let status = dispatch_read_machine_status(&context, ReadMachineStatusInput {})
             .await
             .map_err(|_| TicketError::PlacementMachineUnavailable)?
@@ -417,11 +478,14 @@ impl Actor {
                 return Err(TicketError::BuildPhaseChanged);
             }
             Self::authorize(&config, &context, &after, request.build_id, &request.admission).await?;
-            available(&context, &after, request.build_id).await
+            if available(&context, &after, request.build_id).await?.steps != build.steps {
+                return Err(TicketError::BuildPhaseChanged);
+            }
+            Ok(())
         }
         .await;
         match checked {
-            Ok(build) => Ok(PreparedBuild {
+            Ok(()) => Ok(PreparedBuild {
                 run: run.clone(),
                 execution: Some(BuildExecution {
                     config_dir: config,
@@ -434,7 +498,7 @@ impl Actor {
                         ShellOutputFiles { stdout, stderr }
                     },
                     workspace,
-                    steps: build.steps,
+                    steps,
                 }),
             }),
             Err(error) => {
@@ -534,6 +598,65 @@ mod step_directory_tests {
             child
         );
         assert!(build_step_directory(workspace.path(), Path::new("..")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod build_input_tests {
+    use std::collections::BTreeMap;
+    use std::process::Command;
+
+    use super::{BuildStep, TicketError, build_questions, resolve_build_steps};
+
+    fn step(command: &str) -> BuildStep {
+        BuildStep {
+            interpreter: "sh".into(),
+            command: command.into(),
+            cwd: None,
+            timeout_secs: None,
+        }
+    }
+
+    #[test]
+    fn missing_questions_are_deduplicated_in_step_order() {
+        let steps = vec![
+            step("echo {{ Version? }} {{ Target? }}"),
+            step("echo {{Version?}} {{ Name? }}"),
+        ];
+        assert_eq!(build_questions(&steps), ["Version?", "Target?", "Name?"]);
+        let answers = BTreeMap::from([("Target?".into(), "desktop".into())]);
+        assert!(
+            matches!(resolve_build_steps(steps, &answers), Err(TicketError::BuildAnswersMissing(questions)) if questions == ["Version?", "Name?"])
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_receives_answers_literally_in_assignments_and_arguments() {
+        let answer = "0.44.0 with spaces ' \" $(printf unexpected);\n*";
+        let answers = BTreeMap::from([("Version?".into(), answer.into())]);
+        let steps = resolve_build_steps(
+            vec![step(
+                "VERSION={{ Version? }} sh -c 'printf \"%s\\n\" \"$VERSION\"'; printf '%s' {{ Version? }}",
+            )],
+            &answers,
+        )
+        .unwrap();
+        let output = Command::new("sh")
+            .args(["-c", &steps[0].command])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            [answer, "\n", answer].concat()
+        );
+    }
+
+    #[test]
+    fn ordinary_commands_are_unchanged() {
+        let steps = vec![step("echo ok"), step("echo '{{ }}'")];
+        assert_eq!(resolve_build_steps(steps.clone(), &BTreeMap::new()).unwrap(), steps);
     }
 }
 

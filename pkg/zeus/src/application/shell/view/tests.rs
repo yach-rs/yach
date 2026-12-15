@@ -417,6 +417,7 @@ async fn dashboard_ticket_event_uses_retained_overlay_and_returns_to_delivery(ap
                             created_at: 0,
                             machine_kind: hades::project::ProjectMachineKind::UserRepository,
                             build_log_dir: None,
+                            archived: false,
                         }],
                     },
                     ProjectRequestPayload::ListProjectTicketOrder { project_id } => {
@@ -765,6 +766,7 @@ fn restore_domains(project_exists: bool) -> (tokio::runtime::Runtime, super::sup
                                 created_at: 0,
                                 machine_kind: hades::project::ProjectMachineKind::UserRepository,
                                 build_log_dir: None,
+                                archived: false,
                             },
                         })
                     }

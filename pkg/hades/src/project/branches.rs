@@ -7,13 +7,19 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+use aves::utils::database::connect_database;
 use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
 use gix::refs::{FullName, Target};
 
 use super::actor::Actor;
 use super::messages::{ProjectBroadcast, ProjectResponse};
 use super::types::ProjectError;
-use super::workspace::{ProjectDirtyCount, WorkspaceError, checked_out_branch, read_dirty_count, supported_root};
+use super::workspace::{
+    ProjectDirtyCount, WorkspaceError, checked_out_branch, read_dirty_count, resolve_comparison_base, supported_root,
+};
+use crate::utils::database::open_local_db;
+
+const SET_COMPARISON_BASE_SQL: &str = include_str!("queries/set_comparison_base.sql");
 
 fn git_error(error: impl std::error::Error + Send + Sync + 'static) -> ProjectError {
     ProjectError::BranchGit(Box::new(error))
@@ -106,6 +112,39 @@ impl Actor {
         self.branch_changed(project_id).await
     }
 
+    /// Saves a local comparison preference without changing Git.
+    pub(super) async fn set_comparison_base(
+        &self,
+        project_id: String,
+        branch: Option<String>,
+    ) -> Result<ProjectResponse, ProjectError> {
+        let project = self
+            .load_project(&project_id)
+            .await?
+            .ok_or(ProjectError::NotFound)?;
+        let root = project.local_root()?;
+        let branch = branch
+            .as_deref()
+            .map(branch_ref)
+            .transpose()?
+            .map(|name| name.as_bstr().to_string());
+        if let Some(branch) = &branch
+            && resolve_comparison_base(root.to_path_buf(), Some(branch.clone()))
+                .await?
+                .0
+                .as_ref()
+                != Some(branch)
+        {
+            return Err(ProjectError::BranchNotFound);
+        }
+        let database = open_local_db(&self.config_dir).await?;
+        connect_database(&database)
+            .await?
+            .execute(SET_COMPARISON_BASE_SQL, (project_id.as_str(), branch.as_deref()))
+            .await?;
+        self.branch_changed(project_id).await
+    }
+
     async fn branch_changed(&self, project_id: String) -> Result<ProjectResponse, ProjectError> {
         let _ = self
             .broadcasts
@@ -121,8 +160,7 @@ fn open(root: &Path) -> Result<gix::Repository, ProjectError> {
     }
     let mut repo = gix::open::Options::isolated()
         .open(root)
-        .map_err(git_error)?
-        .to_thread_local();
+        .map_err(git_error)?;
     // The reflog needs a committer; this snapshot is in memory only and never written to .git/config.
     let mut config = repo.config_snapshot_mut();
     config
@@ -182,7 +220,9 @@ pub(super) fn check_out(root: &Path, name: FullName, branch: &str) -> Result<(),
     for path in old_paths.iter().filter(|path| !new_paths.contains(*path)) {
         remove_tracked(root, path)?;
     }
-    index.write(Default::default()).map_err(git_error)?;
+    index
+        .write(Default::default(), Default::default())
+        .map_err(git_error)?;
     repo.edit_reference(RefEdit {
         change: Change::Update {
             log: LogChange {

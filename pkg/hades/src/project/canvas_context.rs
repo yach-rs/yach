@@ -32,11 +32,10 @@ use super::workspace::codeowners::{Owner, OwnershipRead, read_areas};
 use super::workspace::{
     COMMIT_BACK_JOB_GET_SQL, HandedOverProjectRoot as WorkspaceHandedOverProjectRoot, JobRecordStore,
     ProjectGitHistory, ProjectHistoryEvidence, RootStore, WorkspaceError, checked_out_branch, compare_ref, git_head,
-    read_dirty_count, read_history, supported_root,
+    read_dirty_count, read_history, resolve_comparison_base, supported_root,
 };
 
 const GET_COMPARISON_BASE_SQL: &str = include_str!("queries/get_comparison_base.sql");
-const INSERT_COMPARISON_BASE_SQL: &str = include_str!("queries/insert_comparison_base.sql");
 
 impl Actor {
     /// Loads the project on the mailbox, then checks the commit in the off-actor read set, so ticket reads never
@@ -97,26 +96,19 @@ impl Actor {
     }
 
     pub(super) async fn comparison_base(&self, project: &Project) -> Result<(Option<String>, String), ProjectError> {
+        let Ok(root) = project.local_root() else {
+            return Ok((None, "repository_default".to_owned()));
+        };
         let database = open_local_db(&self.config_dir).await?;
         let connection = connect_database(&database).await?;
         let mut rows = connection
             .query(GET_COMPARISON_BASE_SQL, (project.id.as_str(),))
             .await?;
-        if let Some(row) = rows.next().await? {
-            return Ok((row.get(0)?, row.get(1)?));
-        }
-        let branch = checked_out_branch(project.local_root()?.to_path_buf()).await?;
-        connection
-            .execute(
-                INSERT_COMPARISON_BASE_SQL,
-                (project.id.as_str(), branch.as_deref(), "adopted_on_read"),
-            )
-            .await?;
-        let mut rows = connection
-            .query(GET_COMPARISON_BASE_SQL, (project.id.as_str(),))
-            .await?;
-        let row = rows.next().await?.ok_or(ProjectError::NotFound)?;
-        Ok((row.get(0)?, row.get(1)?))
+        let selected = match rows.next().await? {
+            Some(row) if row.get::<String>(1)? == "selected" => row.get(0)?,
+            _ => None,
+        };
+        Ok(resolve_comparison_base(root.to_path_buf(), selected).await?)
     }
 
     /// Associate execution-specific gate evidence with matching Project landing records.
@@ -262,8 +254,7 @@ impl Actor {
                                     .open(root)
                                     .ok()
                                     .and_then(|repo| {
-                                        repo.to_thread_local()
-                                            .try_find_reference(base.as_str())
+                                        repo.try_find_reference(base.as_str())
                                             .ok()
                                             .flatten()
                                             .and_then(|reference| reference.try_id().map(|id| id.detach()))

@@ -1035,6 +1035,7 @@ impl Chat {
                 })
                 .unwrap_or_default()
                 .into(),
+            mode: pickers.mode_label().unwrap_or_default().into(),
             effort: pickers
                 .effort()
                 .map(|option| {
@@ -1047,6 +1048,9 @@ impl Chat {
                 .unwrap_or_default()
                 .into(),
             picker_status: match &pickers.options {
+                _ if self.picker_kind == ChatPickerKind::Mode && pickers.modes.is_some() => {
+                    crate::LoadStatus::Populated
+                }
                 Some(_) => crate::LoadStatus::Populated,
                 None if store.is_some_and(|store| store::config_options(session).failed(store)) => {
                     crate::LoadStatus::ErrorWithRetry
@@ -1074,8 +1078,9 @@ impl Chat {
                     .collect(),
             ),
             attach_enabled: enabled && !open.sending,
-            agent_enabled: enabled,
+            agent_enabled: enabled && pickers.option(ChatPickerKind::Agent).is_some(),
             model_enabled: enabled && pickers.option(ChatPickerKind::Model).is_some(),
+            mode_enabled: enabled && pickers.has_mode_choices(),
             command_enabled: enabled,
             effort_enabled: enabled
                 && pickers

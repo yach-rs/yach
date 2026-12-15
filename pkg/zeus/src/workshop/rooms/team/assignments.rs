@@ -502,7 +502,7 @@ impl TeamAssignments {
             .map(|projects| {
                 projects
                     .iter()
-                    .filter(|project| project.machine_kind == ProjectMachineKind::UserRepository)
+                    .filter(|project| !project.archived && project.machine_kind == ProjectMachineKind::UserRepository)
                     .map(|project| (project.id.clone(), project.name.clone()))
                     .collect()
             })

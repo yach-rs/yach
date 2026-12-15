@@ -433,6 +433,9 @@ impl YachWorkspaceHook {
         let Some(row) = rows.next().await.map_err(evidence_error)? else {
             return Ok(());
         };
+        if row.get::<i64>(2).map_err(evidence_error)? != 0 {
+            return Err(WorkspaceError::ProjectArchived);
+        }
         let owner: Option<String> = row.get(0).map_err(evidence_error)?;
         let trigger_id: String = row.get(1).map_err(evidence_error)?;
         let (bus, sender) = self

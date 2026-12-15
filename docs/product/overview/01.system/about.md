@@ -49,7 +49,7 @@ Coding with agents is a constant struggle against complexity creep. The biggest 
 
 ## What Yach is
 
-**Bring your own harness:** Goose, OpenCode, Codex, Claude Code, Pi and the rest. **Build your processes and workflows once.** Yach manages the interface between your loops and the harness, and makes your skills, agents, commands and tools work the same across harnesses.
+**Bring your own harness.** Yach runs any harness that speaks the Agent Client Protocol (ACP), including Claude Code, Codex, OpenCode, Goose and Pi. **Build your processes and workflows once.** Yach connects your loops to your harness so you can reuse your skills, agents, commands and tools across harnesses.
 
 A ticket brings together the work, its workspace and how it runs. People can keep work interactive, delegate a build and watch it, add a decision, or compose richer flows.
 
@@ -132,6 +132,6 @@ Distribution means handing work to the user's existing review, forge and publica
 
 ## Proof points, not claims
 
-- Continuing a Yach session in the familiar harness with Yach's tools available is to be proved; OpenCode first, other harnesses need their own verification.
+- Continuing a Yach session in the familiar harness with Yach's tools available needs separate verification for each harness.
 - Cross-machine moves, skipping remote CI and provenance are proof points, not promises.
 - The workspace is not a sandbox: what an agent *can* reach still depends on the harness and the user's isolation.

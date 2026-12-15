@@ -1,7 +1,7 @@
 ---
 title: Build Management
 type: architecture
-updated: 2026-11-27
+updated: 2027-01-06
 references:
   - pkg/hades/src/workshop/types.rs
   - pkg/hades/src/workshop/builds.rs
@@ -43,8 +43,8 @@ A build has no scope: it is linked to any number of projects like other Workshop
 
 | Path | Entry | Gate |
 |---|---|---|
-| Manual, Chat build rail | `RunBuildAsUser { ticket_id, build_id }` (`#[privileged]`) | User only. No grant. |
-| Agent, in a phase | `runBuild { build_id }` (public mutation) | Stored grant for the caller's exact phase and build, checked live. |
+| Manual, desktop or mobile Builds | `RunBuildAsUser` (`#[privileged]`) | User only. No grant. |
+| Agent, in a phase | `runBuild { buildId, answers? }` (public mutation) | Stored grant for the caller's exact phase and build, checked live. |
 | Executor agent, delegated stage | `AuthorizeRemoteBuild` (`#[privileged]`, internal) | Grant check on the delegated stage's current child. |
 
 The agent path takes no ticket or workspace. The ticket is resolved from the caller's verified identity.
@@ -127,27 +127,21 @@ The grant and phase checks in the run path run after attribution.
 
 ## Usage
 
-```text
-1. Workshop → Builds: save "check", one step:
-     command: direnv exec . make check
-     cwd: .
-     (timeout unset → 600 s)
-2. Link "check" to the project (privileged linkWork). Later step edits apply to new runs.
-3. Project → Machines: turn on the "check" opt-in for the phase (privileged SetBuildGrant).
-4. Start a ticket. In its running pinned phase, Chat build rail → Run (RunBuildAsUser; no grant).
-5. An agent in that phase calling runBuild { build_id } succeeds only after step 3.
+Save a build in Workshop → Builds and link it to the project. Run it from a running phase. To give that phase's agents access, grant the build in Project → Manage → Build access.
+
+Use an unquoted placeholder in a Bourne-shell command where a value belongs:
+
+```sh
+VERSION={{ What version to prep for release? }} make prep_release
 ```
+
+Run asks once for each distinct question, in command order. Agents read `myWork.builds[].questions` and pass an `answers` map keyed by those exact labels. Missing answers reject the run. Yach passes answers to the shell as values; the called command controls how it interprets them.
 
 ## Limits and known gaps
 
 - A run uses only the current running phase's workspace. No fallback, no other phase, no gate effect.
 - Relative working directories are confined; an explicit absolute working directory can be outside the workspace. Child processes are not sandboxed and inherit the host environment.
-- Interrupted runs are not resumed or rerun. No retry, and no step streaming into the database.
-- No GitHub Actions parity, no runtime YAML parsing, and no new Flow node, gate, phase or Bill.
-- Accepted, not fixed: output written in the gap before the watcher starts appears on the next write or at finish; watcher construction failure is not throttled; cross-ticket live display is not promised.
+- Interrupted runs are not resumed, retried or rerun. No step streaming into the database, GitHub Actions parity, runtime YAML parsing, or new Flow node, gate, phase or Bill.
+- Output written before the watcher starts appears on the next write or at finish. Watcher construction failure is not throttled; cross-ticket live display is not promised.
 
-## Related
-
-- [Ticket domain](ticket-domain.md)
-- [Workshop domain](workshop-domain.md)
-- [Ticket–Flow integration](ticket-flow-integration.md)
+Related: [Ticket domain](ticket-domain.md), [Workshop domain](workshop-domain.md), [Ticket–Flow integration](ticket-flow-integration.md).

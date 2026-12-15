@@ -502,7 +502,7 @@ fn seed_qa_project(data_dir: &Path) -> Result<PathBuf, YachError> {
     }
     repo.index_from_tree(&tree_id)
         .map_err(|error| std::io::Error::other(error.to_string()))?
-        .write(Default::default())
+        .write(Default::default(), Default::default())
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     Ok(root)
 }

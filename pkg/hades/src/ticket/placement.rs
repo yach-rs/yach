@@ -114,8 +114,7 @@ pub(super) async fn local_branch_commit(root: std::path::PathBuf, branch: String
         }
         let repo = gix::open::Options::isolated()
             .open(root)
-            .map_err(|error| crate::project::workspace::WorkspaceError::Jj(Box::new(error)))?
-            .to_thread_local();
+            .map_err(|error| crate::project::workspace::WorkspaceError::Jj(Box::new(error)))?;
         let reference = repo
             .try_find_reference(name.as_ref())
             .map_err(|error| crate::project::workspace::WorkspaceError::Jj(Box::new(error)))?;

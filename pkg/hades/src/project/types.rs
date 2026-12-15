@@ -297,6 +297,9 @@ pub struct Project {
     pub machine_kind: ProjectMachineKind,
     /// Where build logs go; `None` uses `.tmp/build` inside the phase's workspace.
     pub build_log_dir: Option<String>,
+    /// Whether this machine has archived the project; not replicated to peers.
+    #[serde(default)]
+    pub archived: bool,
 }
 
 /// Project-specific guidance for preparing commit messages; no text means unconfigured.
@@ -873,6 +876,9 @@ pub enum ProjectError {
     /// A project identifier does not resolve to a stored project.
     #[error("Project not found")]
     NotFound,
+    /// The project is not an idle user project.
+    #[error("{}", crate::labels::project::ARCHIVE_UNAVAILABLE)]
+    ArchiveUnavailable,
     /// The system clock could not provide a Unix timestamp.
     #[error("The system clock is unavailable")]
     Clock,
@@ -1044,6 +1050,7 @@ impl ProjectError {
             Self::TaskActive => "task_active",
             Self::SystemTaskHandoffUnavailable => "system_task_handoff_unavailable",
             Self::NotFound => "project_not_found",
+            Self::ArchiveUnavailable => "project_archive_unavailable",
             Self::Clock => "clock_unavailable",
             Self::InvalidSchema(_) => "invalid_slot_schema",
             Self::InvalidSlotValue(_) => "invalid_slot_value",

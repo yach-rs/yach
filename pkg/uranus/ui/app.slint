@@ -1,5 +1,6 @@
 import { MobileTheme, MeTypography } from "theme.slint";
 import { MobileButton } from "components/buttons.slint";
+import { BuildPromptSheet } from "components/sheets.slint";
 import { YakMark } from "components/yak.slint";
 export { MobileTheme }
 import { MobileLabels } from "labels.slint";
@@ -8,7 +9,12 @@ export { UOptionData } from "../vendor/sleek-ui/widgets/common/structs.slint";
 import { PairingView, PairingScreen } from "views/pairing.slint";
 import { ViewStack, MobileView } from "shell.slint";
 import { DashboardView, DashboardGroup } from "views/dashboard.slint";
-import { ButtonStyle, ChatPageRow, LoadStatus, PageDetail } from "components/types.slint";
+import {
+    ButtonStyle,
+    ChatPageRow,
+    LoadStatus,
+    PageDetail,
+} from "components/types.slint";
 import {
     ProjectView,
     ProjectViewModel,
@@ -58,10 +64,10 @@ export component MobileApp inherits Window {
     callback back-availability-changed(bool);
     private property <bool> ticket-detail-open: stack.current-view == MobileView.chat
         && (stack.current.chat-tab < 0 ? root.ticket-model.detail.id != ""
-            : stack.current.chat-tab == 2 ? root.page-task-detail.id != ""
-            : stack.current.chat-tab == 3 ? root.page-review-detail.id != ""
-            : stack.current.chat-tab == 4 && root.page-run-detail.id != "");
-    private property <bool> can-go-back: stack.can-go-back || root.chat-file-link != "" || root.ticket-detail-open;
+        : stack.current.chat-tab == 2 ? root.page-task-detail.id != ""
+        : stack.current.chat-tab == 3 ? root.page-review-detail.id != ""
+        : stack.current.chat-tab == 4 && root.page-run-detail.id != "");
+    private property <bool> can-go-back: stack.can-go-back || root.chat-file-link != "" || root.ticket-detail-open || root.build-prompt-questions.length > 0;
     changed can-go-back => { root.back-availability-changed(root.can-go-back); }
     out property <MobileView> current-view: stack.current-view;
     out property <int> stack-entry-id: stack.entry-id;
@@ -71,6 +77,7 @@ export component MobileApp inherits Window {
     changed current-chat-id => { root.chat-file-link = ""; }
     changed stack-entry-id => {
         if root.chat-approval-waiting { root.dismiss-chat-approval(); }
+        root.dismiss-build-prompt();
     }
     out property <string> current-file-id: stack.current.file-id;
     out property <int> current-chat-tab: stack.current.chat-tab;
@@ -102,7 +109,12 @@ export component MobileApp inherits Window {
     in property <FileViewerModel> chat-file-model;
     callback chat-open-link(string);
     in property <MeModel> me-model;
-    in property <[LoadStatus]> page-statuses: [LoadStatus.loading, LoadStatus.loading, LoadStatus.loading, LoadStatus.loading];
+    in property <[LoadStatus]> page-statuses: [
+        LoadStatus.loading,
+        LoadStatus.loading,
+        LoadStatus.loading,
+        LoadStatus.loading
+    ];
     in property <string> page-error;
     in property <[WorkbookSlot]> page-slots;
     in property <[WorkbookGroup]> page-loaded-workbooks;
@@ -184,6 +196,11 @@ export component MobileApp inherits Window {
     callback page-decide-finding(string, string, string);
     callback page-finalize-review();
     callback page-run-build(string);
+    in-out property <string> build-prompt-title;
+    in-out property <[string]> build-prompt-questions;
+    callback build-prompt-edit(string, string);
+    callback build-prompt-submit();
+    callback build-prompt-cancel();
     callback page-select-run(string);
     callback page-cancel-run(string);
     callback page-retry(int);
@@ -241,7 +258,17 @@ export component MobileApp inherits Window {
             file-id: file
         });
     }
+    function dismiss-build-prompt() {
+        if root.build-prompt-questions.length > 0 {
+            root.build-prompt-questions = [];
+            root.build-prompt-cancel();
+        }
+    }
     public function go-back() {
+        if root.build-prompt-questions.length > 0 {
+            root.dismiss-build-prompt();
+            return;
+        }
         if root.approval-ticket-closed {
             root.dismiss-chat-approval();
             stack.enter();
@@ -337,6 +364,7 @@ export component MobileApp inherits Window {
                 if root.celebrate-ticket: Rectangle {
                     horizontal-stretch: 1;
                     height: min(self.width, min(360px, root.content-height * 0.45));
+
                     Image {
                         x: (parent.width - self.width) / 2;
                         width: parent.height;
@@ -378,7 +406,10 @@ export component MobileApp inherits Window {
                 task-sort-changed(value) => { root.tasks-by-title = value; root.save-viewing-preferences(); }
                 y: root.chat-approval-waiting ? root.content-height : 0px;
                 height: root.content-height;
-                animate y { duration: 180ms; easing: ease-out; }
+                animate y {
+                    duration: 180ms;
+                    easing: ease-out;
+                }
                 draft <=> root.chat-draft;
                 model: root.chat-model;
                 current-tab: stack.current.chat-tab;
@@ -442,11 +473,11 @@ export component MobileApp inherits Window {
                     action(kind, stage) => { root.ticket-action(kind, stage); }
                     rename(value) => { root.ticket-rename(value); }
                     open-task(stage, id) => { root.ticket-open-task(stage, id); }
-                     open-review(stage, id) => {
-                         root.page-open-review(id);
-                         stack.current.chat-tab = 3;
-                         root.chat-tab-changed(3);
-                     }
+                    open-review(stage, id) => {
+                        root.page-open-review(id);
+                        stack.current.chat-tab = 3;
+                        root.chat-tab-changed(3);
+                    }
                     open-workbook(stage, id) => { root.ticket-open-workbook(stage, id); }
                     open-link(link) => { root.chat-open-link(link); }
                     open-build(id) => { chat-view.open-builds(); root.page-select-run(id); }
@@ -475,7 +506,7 @@ export component MobileApp inherits Window {
                     builds: root.page-builds;
                     builds-other-phase: root.page-builds-other-phase;
                     runs: root.page-runs;
-                    detail: page == 2 ? root.page-task-detail : page == 3 ? root.page-review-detail : page == 4 ? root.page-run-detail : {};
+                    detail: page == 2 ? root.page-task-detail : page == 3 ? root.page-review-detail : page == 4 ? root.page-run-detail : { };
                     can-cancel-run: root.page-can-cancel-run;
                     cancel-run-reason: root.page-cancel-run-reason;
                     stdout-lines: root.page-stdout-lines;
@@ -533,6 +564,25 @@ export component MobileApp inherits Window {
                 line-height-changed(value) => { root.me-line-height-changed(value); }
                 notifications-changed(value) => { root.me-notifications-changed(value); }
                 notification-changed(id, value) => { root.me-notification-changed(id, value); }
+            }
+            if root.build-prompt-questions.length > 0: Rectangle {
+                width: parent.width;
+                height: parent.height;
+                background: MobileTheme.canvas.with-alpha(0.8);
+
+                TouchArea { }
+
+                BuildPromptSheet {
+                    width: max(0px, min(parent.width - 24px, 480px));
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    available-height: parent.height;
+                    title: root.build-prompt-title;
+                    questions: root.build-prompt-questions;
+                    edit(question, answer) => { root.build-prompt-edit(question, answer); }
+                    cancel => { root.dismiss-build-prompt(); }
+                    submit => { root.build-prompt-questions = []; root.build-prompt-submit(); }
+                }
             }
         }
     }

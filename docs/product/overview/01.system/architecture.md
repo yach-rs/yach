@@ -14,7 +14,7 @@ What we build technically, and who owns it. Each build PRD carries its release r
 +----------------------------------------------------+
             |                           |                 Corv Discuss over ACP
             |                           |
-+------------------------+  +------------------------+    HARNESS: yours (OpenCode first)
++------------------------+  +------------------------+    HARNESS: yours (any ACP harness)
 |        HARNESS         |  |        HARNESS         |    one session -> many calls
 |                        |  |                        |
 | code, environment,     |  | code, environment,     |

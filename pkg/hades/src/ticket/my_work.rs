@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::documents::UnresolvedSessionClass;
 use crate::utils::session_attribution::{SessionBindingError, StageResolver, resolve_session_binding};
-use crate::workshop::{ListProjectBuildsInput, dispatch_list_project_builds};
+use crate::workshop::{ListProjectBuildsInput, build_questions, dispatch_list_project_builds};
 
 use super::actor::{Actor, OperationCompletion};
 use super::archive;
@@ -104,6 +104,7 @@ impl Actor {
                         match grant_for(config_dir, context, &ticket.project_id, &stage.child, build_id).await {
                             Ok(()) => builds.push(ApprovedBuild {
                                 build_id,
+                                questions: build_questions(&build.steps),
                                 name: build.name,
                             }),
                             Err(TicketError::BuildGrant(_)) => {}

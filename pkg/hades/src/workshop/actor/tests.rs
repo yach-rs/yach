@@ -1542,6 +1542,7 @@ mod permission_evidence {
                         created_at: 1,
                         machine_kind: ProjectMachineKind::UserRepository,
                         build_log_dir: None,
+                        archived: false,
                     },
                 }))
                 .unwrap();

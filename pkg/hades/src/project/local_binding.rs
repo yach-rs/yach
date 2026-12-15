@@ -77,8 +77,7 @@ impl Actor {
             }
             let repo = gix::open::Options::isolated()
                 .open(root.path())
-                .map_err(|error| WorkspaceError::Jj(Box::new(error)))?
-                .to_thread_local();
+                .map_err(|error| WorkspaceError::Jj(Box::new(error)))?;
             if repo
                 .config_snapshot()
                 .plumbing()

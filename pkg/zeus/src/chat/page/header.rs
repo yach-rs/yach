@@ -35,12 +35,30 @@ pub(in crate::chat) struct SessionLink {
     view: TicketReadView,
     /// The ticket entry this session runs, or `None` for the ticket's own Sonya conversation.
     entry: Option<usize>,
-    phase_read_only: bool,
+    /// Whether this is the phase's own session rather than a merge-back recovery session.
+    phase_session: bool,
 }
 
 impl SessionLink {
-    pub(super) fn phase_read_only(&self) -> bool {
-        self.phase_read_only
+    pub(super) fn phase_read_only(&self, session: DiscussSessionId, ticket: Option<&StoredTicket>) -> bool {
+        if !self.phase_session {
+            return false;
+        }
+        let Some(ticket) = ticket else { return true };
+        if ticket.view.ticket.current_interactive_session() != Some(session) {
+            return true;
+        }
+        let stage_number = ticket.view.ticket.current_stage;
+        ticket
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.stages.as_ref())
+            .and_then(|stages| {
+                stages
+                    .iter()
+                    .find(|facts| facts.stage_number == stage_number)
+            })
+            .is_some_and(|facts| matches!(&facts.landing, Some(StageLandingState::Landed { .. })))
     }
 
     pub(in crate::chat) fn ticket(&self) -> &Ticket {
@@ -87,7 +105,6 @@ pub(super) fn session_links(tickets: Vec<StoredTicket>) -> HashMap<DiscussSessio
     for ticket in tickets {
         let view = ticket.view;
         let label = labels::session_link(&view.project_name, &view.ticket.title);
-        let current_session = view.ticket.current_interactive_session();
         for (index, entry) in view.ticket.entries.iter().enumerate() {
             let recovery = ticket
                 .detail
@@ -113,11 +130,7 @@ pub(super) fn session_links(tickets: Vec<StoredTicket>) -> HashMap<DiscussSessio
                         project_name: view.project_name.clone(),
                         view: view.clone(),
                         entry: Some(index),
-                        phase_read_only: entry.session_id == Some(session)
-                            && (current_session != Some(session)
-                                || recovery.is_some_and(|facts| {
-                                    matches!(&facts.landing, Some(StageLandingState::Landed { .. }))
-                                })),
+                        phase_session: entry.session_id == Some(session),
                     },
                 );
             }

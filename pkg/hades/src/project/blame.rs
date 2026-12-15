@@ -67,8 +67,7 @@ pub fn blame(root: &Path, path: &Path, cache: &Path) -> Result<BlameResult, Proj
     }
     let repo = Options::isolated()
         .open(root)
-        .map_err(|_| ProjectError::ContextUnavailable)?
-        .to_thread_local();
+        .map_err(|_| ProjectError::ContextUnavailable)?;
     let head = match repo.head_commit() {
         Ok(head) => head,
         Err(_) => return Ok(unavailable(BlameUnavailableReason::Untracked)),

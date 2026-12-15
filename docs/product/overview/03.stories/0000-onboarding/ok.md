@@ -44,4 +44,4 @@ Sonya nudges rather than routes: she suggests the journey most likely to help th
 
 - Real work belongs to the 15-minute stories; OK only proves Yach is set up and answers.
 - Useful local work never needs a collaborator or a second machine.
-- Continuing in the familiar harness with Yach's tools is a proof point, OpenCode first; not an established capability.
+- Connecting any ACP harness is distinct from continuing a Yach session inside that harness with Yach's tools. The latter needs separate verification for each harness.

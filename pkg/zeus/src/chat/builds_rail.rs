@@ -1,18 +1,22 @@
 //! The chat's Builds rail: the project's builds, each with its own Run, then this ticket's runs newest first.
 //! A run opens as its own view with a status line and its logs.
 
+use std::collections::BTreeMap;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, div, px,
+    AnyElement, AppContext as _, Context, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
-use gpui_kit::component::Disableable as _;
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::{Disableable as _, WindowExt as _};
 use hades::ticket::{
     BuildFailure, BuildRun, BuildRunState, CancelBuildRunInput, ListBuildRunsInput, ReadBuildRunInput,
     RunBuildAsUserInput, TicketId,
 };
-use hades::workshop::ProjectBuild;
+use hades::workshop::{ProjectBuild, build_questions};
 use hermes::{BuildLogs, BuildRunFeed, Scope, shared};
 use uuid::Uuid;
 
@@ -232,8 +236,74 @@ impl BuildsRail {
         }
     }
 
+    fn prompt_run(&mut self, build_id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(build) = self
+            .builds
+            .iter()
+            .flatten()
+            .find(|build| build.work_item_id == build_id.to_string())
+        else {
+            return;
+        };
+        let questions = build_questions(&build.steps);
+        if questions.is_empty() {
+            self.run(build_id, BTreeMap::new(), cx);
+            return;
+        }
+        if self.busy || window.has_active_dialog(cx) {
+            return;
+        }
+        let name = build.name.clone();
+        let fields = questions
+            .into_iter()
+            .map(|label| (label, cx.new(|cx| InputState::new(window, cx))))
+            .collect::<Vec<_>>();
+        let rail = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let form = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .children(fields.iter().map(|(label, input)| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(label.clone())
+                        .child(Input::new(input))
+                }));
+            let fields = fields.clone();
+            let rail = rail.clone();
+            dialog.title(name.clone()).centered().child(form).child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("build-input-cancel")
+                            .label(labels::CANCEL)
+                            .outline()
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("build-input-submit")
+                            .label(labels::REQUEST_SUBMIT)
+                            .primary()
+                            .on_click(move |_, window, cx| {
+                                let answers = fields
+                                    .iter()
+                                    .map(|(label, input)| (label.clone(), input.read(cx).value().to_string()))
+                                    .collect();
+                                window.close_dialog(cx);
+                                let _ = rail.update(cx, |rail, cx| rail.run(build_id, answers, cx));
+                            }),
+                    ),
+            )
+        });
+    }
+
     /// Starts one build and opens its run.
-    fn run(&mut self, build_id: Uuid, cx: &mut Context<Self>) {
+    fn run(&mut self, build_id: Uuid, answers: BTreeMap<String, String>, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -244,7 +314,11 @@ impl BuildsRail {
         let service = self.domains.ticket.clone();
         let task = self.domains.runtime.spawn(async move {
             service
-                .run_build_as_user(RunBuildAsUserInput { ticket_id, build_id })
+                .run_build_as_user(RunBuildAsUserInput {
+                    ticket_id,
+                    build_id,
+                    answers,
+                })
                 .await
         });
         cx.spawn(async move |weak, cx| {
@@ -342,7 +416,7 @@ impl BuildsRail {
                         .outline()
                         .label(labels::BUILD_RUN)
                         .disabled(self.busy)
-                        .on_click(cx.listener(move |rail, _, _, cx| rail.run(id, cx)));
+                        .on_click(cx.listener(move |rail, _, window, cx| rail.prompt_run(id, window, cx)));
                     list = list.child(
                         RailRow::new(["chat-build-", &build.work_item_id].concat(), build.name.clone())
                             .meta(meta)

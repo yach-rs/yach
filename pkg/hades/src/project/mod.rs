@@ -145,6 +145,7 @@ pub use messages::ReadDelegationForFlowInput;
 pub(crate) use messages::ReadDelegationReviewInput;
 pub use messages::ReplaceMissingResearcherSessionInput;
 pub(crate) use messages::ResolveTicketCommitInput;
+pub use messages::SetProjectArchivedInput;
 pub use messages::StagePairingAdoptionInput;
 pub(crate) use messages::{AcknowledgeDelegatedTrialInput, ReadDelegatedTrialInput};
 pub(crate) use messages::{
@@ -161,7 +162,8 @@ pub use messages::{
     ReadWorkLocationInput, SaveWorkspaceIntentInput, SetWorkspaceCancelModeInput,
 };
 pub use messages::{
-    CheckOutBranchInput, CreateBranchInput, DeleteBranchInput, SetBuildLogDirInput, SetProjectLogoInput,
+    CheckOutBranchInput, CreateBranchInput, DeleteBranchInput, SetBuildLogDirInput, SetComparisonBaseInput,
+    SetProjectLogoInput,
 };
 pub(crate) use messages::{
     CleanupMergeBackInput, PrepareMergeBackWorktreeInput, VerifyMergeBackResultInput, WriteMergeBackResultInput,

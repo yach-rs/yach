@@ -77,3 +77,5 @@ mod tests {
     }
 }
 pub const INVALID_TASK_TRIGGER: &str = "Choose exactly one valid routine trigger.";
+pub(crate) const ARCHIVE_UNAVAILABLE: &str = "Only projects with no work in flight can be archived.";
+pub(crate) const PROJECT_ARCHIVED: &str = "This project is archived on this machine.";

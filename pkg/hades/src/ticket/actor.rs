@@ -876,6 +876,7 @@ impl Actor {
             )
             .await?;
         if inserted == 0 {
+            super::queries::require_open_project(&transaction, &ticket.project_id.0).await?;
             let mut rows = transaction
                 .query(TICKET_BY_CREATION_KEY, (ticket.project_id.0.as_str(), creation_key))
                 .await?;

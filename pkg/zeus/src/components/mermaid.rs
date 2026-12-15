@@ -21,7 +21,7 @@ use merman::{
 use resvg::{
     render as render_svg,
     tiny_skia::{Pixmap, Transform},
-    usvg::{ImageHrefResolver, Options, Tree, fontdb::Database},
+    usvg::{FontdbResolver, ImageHrefResolver, Options, Resolvers, Tree, fontdb::Database},
 };
 use roxmltree::{Document, Node, ParsingOptions};
 use serde_json::Value;
@@ -442,14 +442,18 @@ fn rasterize_mermaid(
 
     let options = Options {
         resources_dir: None,
-        fontdb: Arc::clone(fonts),
-        image_href_resolver: ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
-        },
         ..Default::default()
     };
-    let tree = Tree::from_str(&svg, &options).map_err(|_| MermaidFailure::Rasterization)?;
+    let fonts = Arc::clone(fonts);
+    let font = FontdbResolver::new(move || fonts);
+    let resolvers = Resolvers {
+        font: &font,
+        image_href: ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
+        },
+    };
+    let tree = Tree::from_str(&svg, &options, &resolvers).map_err(|_| MermaidFailure::Rasterization)?;
     let size = tree.size();
     let (width, height, scale) = raster_size(size.width(), size.height(), target_width)?;
     let mut pixmap = Pixmap::new(width, height).ok_or(MermaidFailure::Rasterization)?;

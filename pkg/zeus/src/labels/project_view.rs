@@ -39,6 +39,9 @@ pub(crate) const LOADING_TICKETS: &str = "Loading tickets…";
 pub(crate) const LOADING_ROUTINES: &str = "Loading routines…";
 pub(crate) const LOADING_CHANGE_MAP: &str = "Loading the change map…";
 pub(crate) const CHANGE_MAP_UNAVAILABLE: &str = "The project's history can't be read.";
+pub(crate) const CHANGE_MAP_CHOOSE_BASE: &str = "Choose a base branch";
+pub(crate) const CHANGE_MAP_DEFAULT_BASE: &str = "Repository default";
+pub(crate) const CHANGE_MAP_NO_BASE: &str = "No comparison base. Choose a branch.";
 pub(crate) const CHANGE_MAP_EMPTY: &str = "No commits yet.";
 pub(crate) const CHECKED_OUT: &str = "checked out";
 pub(crate) const COMMIT_AUTHOR: &str = "Author";
@@ -66,10 +69,11 @@ pub(crate) const BRANCH_ACTION_FAILED: &str = "The branch action couldn't be com
 
 /// The base the change map counts ahead and behind against, and how many branches the workspace holds,
 /// e.g. "Base: main · 2 branches".
-pub(crate) fn change_map_following(branch: &str, branches: usize) -> String {
+pub(crate) fn change_map_following(branch: Option<&str>, branches: usize) -> String {
+    let base = branch.map_or_else(|| CHANGE_MAP_CHOOSE_BASE.to_owned(), |branch| format!("Base: {branch}"));
     match branches {
-        1 => format!("Base: {branch} · 1 branch"),
-        count => format!("Base: {branch} · {count} branches"),
+        1 => format!("{base} · 1 branch"),
+        count => format!("{base} · {count} branches"),
     }
 }
 
@@ -415,3 +419,10 @@ pub(crate) mod ticket_share {
     pub const PRIOR_WORK_MISSING: &str = "The publication needs earlier ticket work.";
     pub const PRIOR_WORK_NOT_LANDED: &str = "Earlier ticket work must land before publication.";
 }
+pub(crate) const ARCHIVE_PROJECT: &str = "Archive project";
+pub(crate) const ARCHIVED_PROJECTS: &str = "Archived projects";
+pub(crate) const ARCHIVE_PROJECT_CONFIRM: &str =
+    "Hide this project and pause its routines on this machine? Your files and history stay intact.";
+pub(crate) const RESTORE_PROJECT: &str = "Restore";
+pub(crate) const NO_ARCHIVED_PROJECTS: &str = "No archived projects.";
+pub(crate) const ARCHIVED_PROJECTS_FAILED: &str = "Could not load archived projects.";

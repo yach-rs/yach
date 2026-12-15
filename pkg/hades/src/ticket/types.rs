@@ -1080,6 +1080,8 @@ pub struct AssignedWork {
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovedBuild {
+    #[serde(default)]
+    pub questions: Vec<String>,
     pub build_id: Uuid,
     pub name: String,
 }
@@ -1312,6 +1314,15 @@ pub enum TicketError {
     /// More than one granted build has the requested name.
     #[error("{}", crate::labels::builds::BUILD_NAME_AMBIGUOUS)]
     BuildNameAmbiguous(Vec<BuildNameMatch>),
+    /// One or more required build answers were not supplied.
+    #[error("{}", labels::missing_build_answers(.0))]
+    BuildAnswersMissing(Vec<String>),
+    /// Build answers did not match the current questions or contained invalid text.
+    #[error("{}", labels::INVALID_BUILD_ANSWERS)]
+    BuildAnswersInvalid,
+    /// This interpreter does not support build parameters.
+    #[error("{}", labels::UNSUPPORTED_BUILD_PARAMETERS)]
+    BuildParametersUnsupported,
     /// No current running phase can receive a build.
     #[error("{}", labels::NO_RUN_CONTEXT)]
     BuildNoRunContext,
@@ -1462,6 +1473,9 @@ pub enum TicketError {
     /// A stage launch is already in flight for this ticket.
     #[error("The ticket phase is already launching.")]
     LaunchBusy,
+    /// This machine has archived the owning project.
+    #[error("{}", crate::labels::project::PROJECT_ARCHIVED)]
+    ProjectArchived,
     /// The previous stage does not have a usable landed workspace.
     #[error("The previous phase has no available landed work.")]
     LandingRequired,
@@ -1561,6 +1575,9 @@ impl TicketError {
             Self::BuildAttributionDenied => "build_attribution_denied",
             Self::BuildSelectorInvalid => "build_selector_invalid",
             Self::BuildNameAmbiguous(_) => "build_name_ambiguous",
+            Self::BuildAnswersMissing(_) => "build_answers_missing",
+            Self::BuildAnswersInvalid => "build_answers_invalid",
+            Self::BuildParametersUnsupported => "build_parameters_unsupported",
             Self::BuildNoRunContext => "build_no_run_context",
             Self::BuildWorkspaceUnreachable => "build_workspace_unreachable",
             Self::BuildPhaseRemote => "build_phase_remote",
@@ -1608,6 +1625,7 @@ impl TicketError {
             Self::ReopenInteractiveRequired => "reopen_interactive_required",
             Self::LaunchAmbiguous => "launch_ambiguous",
             Self::LaunchBusy => "launch_busy",
+            Self::ProjectArchived => "project_archived",
             Self::LandingRequired => "landing_required",
             Self::NextPhaseFencedByMergeBack => "next_phase_fenced_by_merge_back",
             Self::TakeoffBranchMissing => "takeoff_branch_missing",

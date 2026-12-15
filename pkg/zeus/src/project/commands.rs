@@ -2,10 +2,11 @@ use aves::auth::MachineIssuerId;
 use aves::flow::FlowId;
 use gpui::{
     Context, Div, Entity, IntoElement, ParentElement as _, PathPromptOptions, Render, Styled as _, Window, div,
-    prelude::*,
+    prelude::*, px,
 };
-use gpui_kit::component::Disableable as _;
+use gpui_kit::component::{Disableable as _, button::ButtonVariants as _};
 use linkme::distributed_slice;
+use std::rc::Rc;
 
 use crate::application::shell::{YachUserInterface, services::DomainServices};
 use crate::commands::{COMMANDS, Command, CommandContext, CommandScope, MenuPlacement, install_handler};
@@ -14,9 +15,10 @@ use crate::labels::machines as machine_labels;
 use crate::labels::project_view as labels;
 use crate::settings::store::Workspace;
 use hades::project::{
-    BindProjectRootInput, HandOffProjectTaskInput, ListProjectTasksInput, ProjectError, ProjectTaskView,
-    dispatch_list_project_routines,
+    BindProjectRootInput, HandOffProjectTaskInput, ListProjectTasksInput, Project, ProjectError, ProjectTaskView,
+    SetProjectArchivedInput, dispatch_list_project_routines,
 };
+use hades::ticket::ProjectId;
 use hermes::Scope;
 use {
     crate::components::Button, crate::components::Input, crate::components::InputState,
@@ -509,6 +511,153 @@ impl Render for MoveHereDialog {
                 .disabled(self.busy || self.saved)
                 .on_click(cx.listener(|view, _, _, cx| view.submit(cx))),
         )
+    }
+}
+
+pub(crate) type OpenArchivedProject = Rc<dyn Fn(ProjectId, &mut Window, &mut gpui::App)>;
+
+/// Opens confirmation for one active project, or the local archive list.
+pub(crate) fn open_project_archive_dialog<T: 'static>(
+    project: Option<Project>,
+    domains: DomainServices,
+    open: Option<OpenArchivedProject>,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
+    let title = if project.is_some() {
+        labels::ARCHIVE_PROJECT
+    } else {
+        labels::ARCHIVED_PROJECTS
+    };
+    let dialog = cx.new(|_| ProjectArchiveDialog {
+        project,
+        domains,
+        open,
+        busy: false,
+        error: None,
+    });
+    window.open_dialog(cx, move |panel, _, _| {
+        panel.title(title).centered().child(dialog.clone())
+    });
+}
+
+struct ProjectArchiveDialog {
+    project: Option<Project>,
+    domains: DomainServices,
+    open: Option<OpenArchivedProject>,
+    busy: bool,
+    error: Option<ProjectError>,
+}
+
+impl ProjectArchiveDialog {
+    fn submit(&mut self, project_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let archived = self.project.is_some();
+        let service = self.domains.project.clone();
+        self.busy = true;
+        self.error = None;
+        let task = self.domains.runtime.spawn(async move {
+            service
+                .set_project_archived(SetProjectArchivedInput { project_id, archived })
+                .await
+        });
+        cx.spawn_in(window, async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update_in(cx, |view, window, cx| {
+                view.busy = false;
+                match result {
+                    Ok(Ok(_)) => window.close_dialog(cx),
+                    Ok(Err(error)) => view.error = Some(error),
+                    Err(_) => view.error = Some(ProjectError::ChannelReceive),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+impl Render for ProjectArchiveDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut body = div().flex().flex_col().gap_2();
+        if let Some(project) = &self.project {
+            let id = project.id.clone();
+            body = body.child(labels::ARCHIVE_PROJECT_CONFIRM).child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("archive-project-cancel")
+                            .label(labels::NEW_TICKET_CANCEL)
+                            .disabled(self.busy)
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("archive-project-confirm")
+                            .label(labels::ARCHIVE_PROJECT)
+                            .primary()
+                            .disabled(self.busy)
+                            .on_click(cx.listener(move |view, _, window, cx| view.submit(id.clone(), window, cx))),
+                    ),
+            );
+        } else if let Some(Ok(projects)) = self.domains.store.projects() {
+            let mut projects = projects
+                .into_iter()
+                .filter(|project| project.archived)
+                .peekable();
+            if projects.peek().is_none() {
+                body = body.child(labels::NO_ARCHIVED_PROJECTS);
+            }
+            let mut rows = div()
+                .id("archived-project-rows")
+                .max_h(px(360.))
+                .overflow_y_scroll();
+            for (index, project) in projects.enumerate() {
+                let restore_id = project.id.clone();
+                let open_id = ProjectId(project.id);
+                let open = self.open.clone();
+                rows = rows.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            Button::new(("archived-project-open", index))
+                                .ghost()
+                                .label(project.name)
+                                .on_click(move |_, window, cx| {
+                                    if let Some(open) = &open {
+                                        window.close_dialog(cx);
+                                        open(open_id.clone(), window, cx);
+                                    }
+                                }),
+                        )
+                        .child(
+                            Button::new(("archived-project-restore", index))
+                                .label(labels::RESTORE_PROJECT)
+                                .disabled(self.busy)
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    view.submit(restore_id.clone(), window, cx);
+                                })),
+                        ),
+                );
+            }
+            body = body.child(rows);
+        } else {
+            body = body.child(labels::ARCHIVED_PROJECTS_FAILED);
+        }
+        if let Some(error) = &self.error {
+            body = body.child(error.to_string());
+        }
+        body
     }
 }
 

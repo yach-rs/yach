@@ -1,3 +1,4 @@
+import { ScrollView } from "std-widgets.slint";
 import { UCard, UInput, UText } from "../../vendor/sleek-ui/widgets.slint";
 import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
@@ -66,6 +67,59 @@ export component PromptSheet inherits UCard {
                 reason: root.disabled-reason;
                 clicked => { root.submit(root.value); }
             }
+        }
+    }
+}
+
+export component BuildPromptSheet inherits Sheet {
+    in property <[string]> questions;
+    in property <length> available-height;
+    callback edit(string, string);
+    callback submit();
+    callback cancel();
+
+    ScrollView {
+        height: min(fields.preferred-height, max(48px, root.available-height - 140px));
+        vertical-stretch: 0;
+        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+        vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+        content-width: self.visible-width;
+        content-height: fields.preferred-height;
+
+        fields := VerticalLayout {
+            width: parent.visible-width;
+            height: self.preferred-height;
+            spacing: 12px;
+            for question in root.questions: VerticalLayout {
+                spacing: 4px;
+
+                UText {
+                    text: question;
+                    color: MobileTheme.foreground;
+                    wrap: word-wrap;
+                }
+
+                UInput {
+                    min-height: MobileTheme.touch-target;
+                    edited => { root.edit(question, self.text); }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: end;
+
+        MobileButton {
+            label: MobileLabels.common-cancel;
+            clicked => { root.cancel(); }
+        }
+
+        MobileButton {
+            label: MobileLabels.common-submit;
+            style: ButtonStyle.filled;
+            clicked => { root.submit(); }
         }
     }
 }

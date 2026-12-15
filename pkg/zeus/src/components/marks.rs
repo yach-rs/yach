@@ -429,7 +429,7 @@ pub(crate) fn compact_track(view: &TicketReadView, cx: &App) -> Div {
 
 /// The track around the entry at `here`: one flow before it with its gate, the entry's own flow and gate, and
 /// one flow after, as far as the ticket has them. Gates never count as the flow before or after. No tooltips;
-/// `wrap` receives every other entry's flow so the caller can make it act, with that entry's index.
+/// `wrap` receives each visible flow and its entry index, including `here`.
 pub(crate) fn compact_track_window(
     view: &TicketReadView,
     here: usize,
@@ -444,7 +444,7 @@ pub(crate) fn compact_track_window(
         // The flow after ends the window; its own gate is not shown.
         .filter(|node| !(node.entry == last && node.gate))
         .map(|node| {
-            if node.gate || node.entry == here {
+            if node.gate {
                 node.element
             } else {
                 wrap(node.entry, node.element)

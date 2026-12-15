@@ -927,6 +927,10 @@ impl ProjectView {
             )
         });
         let tabs = self.tabs(cx);
+        let archived = stored
+            .as_ref()
+            .or(self.project.as_ref())
+            .is_some_and(|project| project.archived);
         // The same bar as the ticket page: navigation | identity on the left; tabs | actions on the right.
         let actions = div()
             .flex()
@@ -937,6 +941,7 @@ impl ProjectView {
                     .label(labels::NEW_TICKET)
                     .outline()
                     .small()
+                    .disabled(archived)
                     .on_click(cx.listener(|view, _, window, cx| view.open_new_ticket(window, cx))),
             )
             .child(
@@ -945,6 +950,7 @@ impl ProjectView {
                     .label(labels::JUST_DO_IT)
                     .primary()
                     .small()
+                    .disabled(archived)
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(ProjectViewEvent::ExecuteCommand(
                             crate::ticket::just_do_it_commands::ID,
@@ -1709,6 +1715,7 @@ impl ProjectView {
             Archives,
             Vault,
             Folder,
+            ArchiveProject,
         }
         [
             ("manage-workspace-setup", labels::SETUP_COMMAND, Action::Setup),
@@ -1721,9 +1728,19 @@ impl ProjectView {
                 Action::Vault,
             ),
             ("manage-project-folder", labels::CHANGE_FOLDER, Action::Folder),
+            (
+                "manage-archive-project",
+                labels::ARCHIVE_PROJECT,
+                Action::ArchiveProject,
+            ),
         ]
         .into_iter()
         .filter(|(_, _, action)| {
+            if matches!(action, Action::ArchiveProject) {
+                return self.project.as_ref().is_some_and(|project| {
+                    !project.archived && project.machine_kind == ProjectMachineKind::UserRepository
+                });
+            }
             !matches!(action, Action::Vault)
                 || self.project.as_ref().is_some_and(|project| {
                     project.machine_kind == ProjectMachineKind::UserRepository
@@ -1751,6 +1768,13 @@ impl ProjectView {
                             view.open_manage_dialog(labels::PROJECT_SHARING, view.sharing.clone(), window, cx);
                         }
                         Action::Archives => view.open_archives_dialog(window, cx),
+                        Action::ArchiveProject => crate::project::commands::open_project_archive_dialog(
+                            view.project.clone(),
+                            view.domains.clone(),
+                            None,
+                            window,
+                            cx,
+                        ),
                         Action::Folder => crate::project::commands::open_folder_dialog(
                             view.project_id.0.clone(),
                             view.domains.clone(),

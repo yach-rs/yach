@@ -1966,6 +1966,7 @@ mod tests {
             created_at: 0,
             machine_kind: ProjectMachineKind::YachAgent,
             build_log_dir: None,
+            archived: false,
         };
         let session = DiscussSessionId::new();
         let associations = vec![SonyaScopeSession {

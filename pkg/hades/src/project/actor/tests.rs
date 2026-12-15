@@ -5289,6 +5289,7 @@ fn shared_project_serialization_omits_machine_local_binding() {
         created_at: 1,
         machine_kind: crate::project::ProjectMachineKind::UserRepository,
         build_log_dir: None,
+        archived: false,
     };
     let value = serde_json::to_value(&project).unwrap();
     assert!(value.get("localBinding").is_none());
@@ -5299,6 +5300,53 @@ fn shared_project_serialization_omits_machine_local_binding() {
         decoded.local_root(),
         Err(crate::project::ProjectError::LocalRootMissing)
     ));
+}
+
+#[tokio::test]
+async fn archive_refuses_an_in_flight_ticket_and_restore_keeps_history() {
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let database = open_local_db(temp.path()).await.unwrap();
+    let connection = connect_database(&database).await.unwrap();
+    connection
+        .execute(
+            "INSERT INTO projects (id, name, created_at) VALUES ('p', 'Project', 1)",
+            (),
+        )
+        .await
+        .unwrap();
+    connection.execute(
+        "INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES ('t', 'p', 'Ticket', ?1, 1, 'shape')",
+        ("\"active\"",),
+    ).await.unwrap();
+    connection.execute(
+        "INSERT INTO ticket_stages (ticket_id, stage_number, definition, status, child_flow_id) VALUES ('t', 1, '{}', ?1, 'flow')",
+        ("\"running\"",),
+    ).await.unwrap();
+    let actor = pairing_actor(&temp);
+    assert!(matches!(
+        actor.set_project_archived("p".into(), true).await,
+        Err(ProjectError::ArchiveUnavailable)
+    ));
+    assert!(!actor.load_project("p").await.unwrap().unwrap().archived);
+    connection
+        .execute("UPDATE tickets SET state = ?1 WHERE id = 't'", ("{\"closed\":{}}",))
+        .await
+        .unwrap();
+    actor.set_project_archived("p".into(), true).await.unwrap();
+    assert!(actor.load_project("p").await.unwrap().unwrap().archived);
+    actor.set_project_archived("p".into(), false).await.unwrap();
+    assert!(!actor.load_project("p").await.unwrap().unwrap().archived);
+    assert!(
+        connection
+            .query("SELECT id FROM tickets WHERE id = 't'", ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[tokio::test]

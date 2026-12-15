@@ -21,7 +21,7 @@ fn groups(store: &Store) -> Option<Result<TicketGroups, ()>> {
     };
     let groups = projects
         .into_iter()
-        .filter(|project| matches!(project.machine_kind, ProjectMachineKind::UserRepository))
+        .filter(|project| !project.archived && matches!(project.machine_kind, ProjectMachineKind::UserRepository))
         .map(|project| {
             let mut rows = tickets
                 .iter()

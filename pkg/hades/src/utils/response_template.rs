@@ -123,6 +123,7 @@ mod tests {
             created_at: 123,
             machine_kind: ProjectMachineKind::UserRepository,
             build_log_dir: Some("logs".into()),
+            archived: false,
         }
     }
 

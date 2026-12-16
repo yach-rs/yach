@@ -80,6 +80,10 @@ impl CanvasView {
         self.read_only = read_only;
     }
 
+    pub(crate) fn native_is_empty(&self) -> bool {
+        self.native.as_ref().is_none_or(Vec::is_empty)
+    }
+
     /// Shows a Yach-built block tree in place of any script, keeping selection state.
     pub(crate) fn set_native(
         &mut self,

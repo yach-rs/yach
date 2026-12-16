@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use aves::flow::{FlowExecutionSnapshot, ListTerminalExecutionsInput, dispatch_list_terminal_executions};
 use aves::machine::MachineStatus;
@@ -39,7 +40,6 @@ use tokio::sync::broadcast::error::RecvError;
 
 use super::WorkshopPage;
 
-#[derive(Clone)]
 pub(super) struct WorkshopData {
     pub(super) trials: Vec<TrialRow>,
     pub(super) work: Vec<WorkItemRow>,
@@ -276,7 +276,7 @@ async fn session_agents(store: &Store, providers: Option<Vec<ProviderRuntimeStat
 
 pub(super) struct WorkshopState {
     pub(super) domains: Option<DomainServices>,
-    pub(super) data: Option<Result<WorkshopData, ()>>,
+    pub(super) data: Option<Result<Arc<WorkshopData>, ()>>,
     pub(super) readiness: HashMap<String, Result<hades::workshop::ReadinessReport, ()>>,
     pub(super) patch_confirmation: Option<uuid::Uuid>,
     pub(super) patch_errors: HashMap<uuid::Uuid, String>,
@@ -582,7 +582,7 @@ impl WorkshopPage {
             })
         });
         cx.spawn(async move |weak, cx| {
-            let result = spawned.await.unwrap_or(Err(()));
+            let result = spawned.await.unwrap_or(Err(())).map(Arc::new);
             let _ = weak.update(cx, |page, cx| {
                 if page.data.generation == generation {
                     page.data.loading = false;

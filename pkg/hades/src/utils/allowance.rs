@@ -4,6 +4,95 @@
 use chrono::{DateTime, FixedOffset};
 use corv::{DiscussAllowanceProjection, DiscussAllowanceWindow, DiscussAllowanceWindows};
 
+/// Resolve the user's display allowance, not credential identity or agent authorization.
+/// Direct harnesses own their quota even when they offer another vendor's models.
+fn session_provider<'a>(
+    entries: &'a [DiscussAllowanceProjection],
+    harness: &'a str,
+    model: Option<&'a str>,
+) -> Option<&'a str> {
+    if !matches!(harness, "opencode" | "goose")
+        && entries
+            .iter()
+            .any(|entry| entry.display_provider == harness)
+    {
+        return Some(harness);
+    }
+    let (provider, _) = model?.split_once(['/', ':'])?;
+    let provider = match provider {
+        "claude-agent" => "claude",
+        "" => return None,
+        other => other,
+    };
+    if let Some(entry) = entries.iter().find(|entry| entry.provider == provider) {
+        return Some(&entry.display_provider);
+    }
+    let mut matches = entries
+        .iter()
+        .filter(|entry| entry.api_provider.as_deref() == Some(provider));
+    let first = matches.next()?.display_provider.as_str();
+    matches
+        .all(|entry| entry.display_provider == first)
+        .then_some(first)
+}
+
+fn applies_to_model(provider: &str, model: Option<&str>, key: WindowKey<'_>) -> bool {
+    let WindowKey::ExtraId(id) = key else { return true };
+    let model = model
+        .unwrap_or_default()
+        .rsplit(['/', ':'])
+        .next()
+        .unwrap_or_default();
+    match provider {
+        "antigravity" if id.starts_with("gemini-") => model.starts_with("gemini"),
+        "antigravity" if id.starts_with("3p-") => model.starts_with("claude") || model.starts_with("gpt"),
+        "claude" if id.eq_ignore_ascii_case("fable") => model.contains("fable"),
+        _ => true,
+    }
+}
+
+/// Only show fresh, unambiguous single-account readings for the selected model.
+pub fn session_windows<'a>(
+    entries: &'a [DiscussAllowanceProjection],
+    harness: &str,
+    model: Option<&str>,
+    now_ms: i64,
+) -> Vec<RenderableWindow<'a>> {
+    let Some(provider) = session_provider(entries, harness, model) else {
+        return Vec::new();
+    };
+    let mut latest: Option<(i64, &DiscussAllowanceProjection)> = None;
+    for entry in entries {
+        if entry.display_provider != provider || unavailable(entry) {
+            continue;
+        }
+        let Some(at) = entry
+            .fetched_at
+            .as_deref()
+            .and_then(parse_time)
+            .map(|at| at.timestamp_millis())
+        else {
+            continue;
+        };
+        if now_ms.saturating_sub(at) > 86_400_000 {
+            continue;
+        }
+        if let Some((previous, current)) = latest {
+            if current.account != entry.account {
+                return Vec::new();
+            }
+            if previous >= at {
+                continue;
+            }
+        }
+        latest = Some((at, entry));
+    }
+    let Some((_, entry)) = latest else { return Vec::new() };
+    let mut windows = renderable_windows(entry, now_ms);
+    windows.retain(|window| applies_to_model(&entry.provider, model, window.entry.key));
+    windows
+}
+
 /// Stable identity for matching a window across observations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowKey<'a> {
@@ -229,7 +318,10 @@ pub fn response_windows(entry: &DiscussAllowanceProjection) -> Vec<WindowEntry<'
 
 #[cfg(test)]
 mod tests {
-    use super::{Pace, PaceTone, WindowKey, renderable_windows, response_windows};
+    use super::{
+        Pace, PaceTone, WindowKey, applies_to_model, renderable_windows, response_windows, session_provider,
+        session_windows,
+    };
     use corv::{DiscussAllowanceProjection, DiscussAllowanceWindow, DiscussAllowanceWindows};
 
     fn window(used: f64, minutes: Option<i64>, reset: Option<&str>) -> DiscussAllowanceWindow {
@@ -259,6 +351,76 @@ mod tests {
             pools: None,
             saved_resets: None,
         }
+    }
+
+    #[test]
+    fn antigravity_only_shows_the_selected_model_pool() {
+        let gemini = WindowKey::ExtraId("gemini-5h");
+        let third_party = WindowKey::ExtraId("3p-weekly");
+        assert!(applies_to_model("antigravity", Some("gemini-4-neon"), gemini));
+        assert!(!applies_to_model("antigravity", Some("gemini-4-neon"), third_party));
+        assert!(applies_to_model("antigravity", Some("claude-opus"), third_party));
+        assert!(!applies_to_model("antigravity", Some("claude-opus"), gemini));
+    }
+
+    fn weekly_reading(source: &str, display: &str, api: &str) -> DiscussAllowanceProjection {
+        let mut entry = projection(DiscussAllowanceWindows {
+            primary: Some(window(1.0, Some(10080), Some("2026-12-21T22:30:57Z"))),
+            secondary: None,
+            tertiary: None,
+            extra_rate_windows: None,
+        });
+        entry.provider = source.into();
+        entry.display_provider = display.into();
+        entry.api_provider = Some(api.into());
+        entry.fetched_at = Some("2026-12-15T11:11:02Z".into());
+        entry
+    }
+
+    #[test]
+    fn grok_uses_the_shared_fallback_when_its_direct_read_fails() {
+        let mut grok = weekly_reading("grok", "grok-build", "xai");
+        grok.error_class = Some("credential_unusable".into());
+        grok.windows = None;
+        let entries = [grok, weekly_reading("cursor", "grok-build", "xai")];
+        let now = super::parse_time("2026-12-15T11:12:00Z")
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(session_windows(&entries, "grok-build", Some("grok-4.7"), now).len(), 1);
+        assert_eq!(
+            session_windows(&entries, "opencode", Some("xai/grok-4.7"), now).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn direct_harness_takes_precedence_over_model_vendor() {
+        let entries = [
+            weekly_reading("antigravity", "antigravity-acp", "google"),
+            weekly_reading("codex", "codex-acp", "openai"),
+        ];
+        assert_eq!(
+            session_provider(&entries, "antigravity-acp", Some("openai/gpt-5")),
+            Some("antigravity-acp")
+        );
+    }
+
+    #[test]
+    fn routed_sessions_follow_model_changes_without_guessing_accounts() {
+        let entry = weekly_reading("codex", "codex-acp", "openai");
+        let now = super::parse_time("2026-12-15T11:12:00Z")
+            .unwrap()
+            .timestamp_millis();
+        let mut entries = vec![entry];
+        let model = Some("openai/gpt-6.3-astra");
+        assert_eq!(session_windows(&entries, "opencode", model, now).len(), 1);
+        assert_eq!(session_windows(&entries, "goose", model, now).len(), 1);
+        assert!(session_windows(&entries, "opencode", Some("claude-agent/opus"), now).is_empty());
+        assert!(session_windows(&entries, "opencode", model, now + 86_400_000).is_empty());
+        let mut other = entries[0].clone();
+        other.account = Some("other".into());
+        entries.push(other);
+        assert!(session_windows(&entries, "opencode", model, now).is_empty());
     }
 
     #[test]

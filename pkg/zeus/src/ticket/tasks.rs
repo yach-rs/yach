@@ -1,6 +1,6 @@
-use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -34,18 +34,29 @@ pub(crate) type OnBack = Rc<dyn Fn(&mut Window, &mut App)>;
 pub(crate) type OnSetPayload = Rc<dyn Fn(TaskId, BTreeMap<String, Value>, &mut Window, &mut App)>;
 
 pub(crate) struct TaskGraph {
-    tasks: Option<StageTasks>,
+    tasks: Option<Arc<StageTasks>>,
     selected: Option<TaskId>,
     workbooks: TaskWorkbookChoices,
     /// The sidebar shows the selected task's detail in place of its list.
     opened: bool,
-    /// The last layout, kept while the tasks and their dependencies are unchanged: laying out is far too slow to
-    /// repeat on every render.
-    placed: RefCell<Option<(PlacementKey, Rc<Placement>)>>,
+    /// Identifies both pending and completed layouts across progress-only refreshes.
+    layout: Option<Arc<PlacementKey>>,
+    placed: Option<Placement>,
 }
 
 /// What a layout depends on: the tasks in order and the dependencies between them.
-type PlacementKey = (Vec<TaskId>, Vec<(TaskId, TaskId)>);
+pub(super) type PlacementKey = (Vec<TaskId>, Vec<(TaskId, TaskId)>);
+
+pub(super) struct LayoutRequest {
+    pub(super) key: Arc<PlacementKey>,
+    stage: Arc<StageTasks>,
+}
+
+impl LayoutRequest {
+    pub(super) fn compute(self) -> Placement {
+        place(&self.stage, &connected(&self.stage), false)
+    }
+}
 
 impl TaskGraph {
     pub(crate) fn new() -> Self {
@@ -54,11 +65,16 @@ impl TaskGraph {
             selected: None,
             workbooks: TaskWorkbookChoices::default(),
             opened: false,
-            placed: RefCell::new(None),
+            layout: None,
+            placed: None,
         }
     }
 
-    fn placement(&self, stage: &StageTasks) -> Rc<Placement> {
+    pub(super) fn request_layout(&mut self) -> Option<LayoutRequest> {
+        let stage = self
+            .tasks
+            .as_ref()
+            .filter(|stage| !stage.tasks.is_empty())?;
         let key: PlacementKey = (
             stage.tasks.iter().map(|task| task.id).collect(),
             stage
@@ -67,15 +83,31 @@ impl TaskGraph {
                 .map(|edge| (edge.depends_on, edge.task_id))
                 .collect(),
         );
-        let mut placed = self.placed.borrow_mut();
-        if let Some((cached, placement)) = placed.as_ref()
-            && *cached == key
-        {
-            return placement.clone();
+        if self.layout.as_deref() == Some(&key) {
+            return None;
         }
-        let placement = Rc::new(place(stage, &connected(stage), false));
-        *placed = Some((key, placement.clone()));
-        placement
+        let key = Arc::new(key);
+        self.layout = Some(key.clone());
+        self.placed = None;
+        Some(LayoutRequest {
+            key,
+            stage: Arc::clone(stage),
+        })
+    }
+
+    pub(super) fn finish_layout(&mut self, key: &Arc<PlacementKey>, placement: Option<Placement>) -> bool {
+        if !self
+            .layout
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, key))
+        {
+            return false;
+        }
+        if placement.is_none() {
+            self.layout = None;
+        }
+        self.placed = placement;
+        true
     }
 
     /// The project's workbooks, for task labels and the sidebar's workbook choice.
@@ -92,7 +124,11 @@ impl TaskGraph {
         if tasks.is_none() {
             self.opened = false;
         }
-        self.tasks = tasks;
+        if tasks.as_ref().is_none_or(|stage| stage.tasks.is_empty()) {
+            self.layout = None;
+            self.placed = None;
+        }
+        self.tasks = tasks.map(Arc::new);
     }
 
     pub(crate) fn select(&mut self, id: TaskId) {
@@ -158,15 +194,17 @@ impl TaskGraph {
             };
             return Some(section.into_any_element());
         }
-        let placement = self.placement(stage);
-        let graph = graph(stage, &placement, self.selected, false, &self.workbooks, on_select, cx);
+        let graph = self
+            .placed
+            .as_ref()
+            .map(|placement| graph(stage, placement, self.selected, false, &self.workbooks, on_select, cx));
         Some(
             div()
                 .flex()
                 .flex_col()
                 .gap_3()
                 .child(section_header_meta(labels::TASKS, summary, cx))
-                .child(graph)
+                .children(graph)
                 .children(selected.map(|task| {
                     detail(stage, task, &self.workbooks, on_payload, cx)
                         .border_1()
@@ -240,7 +278,6 @@ fn graph(
     on_select: OnSelectTask,
     cx: &App,
 ) -> AnyElement {
-    let connected = connected(stage);
     // The drawing always reaches past its furthest card, so a scrolling graph never clips a card's edge.
     let (width, height) = placement
         .cards
@@ -281,7 +318,7 @@ fn graph(
         .tasks
         .iter()
         .enumerate()
-        .filter(|(index, _)| !connected[*index])
+        .filter(|(index, _)| placement.cards[*index].is_none())
         .map(|(_, task)| task)
         .collect();
     let mut graph = div().flex().flex_col().gap_3().child(drawing);
@@ -809,6 +846,26 @@ mod tests {
             .push(serde_json::from_value(serde_json::json!({"taskId": id(1), "dependsOn": id(3)})).unwrap());
         let placement = place(&input, &connected(&input), true);
         assert!(placement.cards[..3].iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn refresh_reuses_pending_and_finished_layouts_and_discards_stale_results() {
+        let mut graph = TaskGraph::new();
+        graph.set(Some(stage()));
+        let first = graph.request_layout().unwrap();
+        let old_key = first.key.clone();
+        graph.set(Some(stage()));
+        assert!(graph.request_layout().is_none());
+        let mut changed = stage();
+        changed.dependencies.pop();
+        graph.set(Some(changed.clone()));
+        let next = graph.request_layout().unwrap();
+        let key = next.key.clone();
+        assert!(graph.finish_layout(&key, Some(next.compute())));
+        assert!(!graph.finish_layout(&old_key, Some(first.compute())));
+        graph.set(Some(changed));
+        assert!(graph.request_layout().is_none());
+        assert_eq!(graph.placed.unwrap().edges.len(), 1);
     }
 
     #[test]

@@ -1490,14 +1490,17 @@ struct MyWorkIdentity {
 impl corv::DiscussIdentityService for MyWorkIdentity {
     async fn resolve_session_identity(
         &self,
-        _: corv::ResolveSessionIdentityInput,
+        input: corv::ResolveSessionIdentityInput,
     ) -> Result<corv::SessionIdentityResolvedOutput, DiscussError> {
         let session = self.session.ok_or(DiscussError::SessionIdentityUnknown)?;
+        if !input.allow_provider_label {
+            return Err(DiscussError::SessionIdentityUnassigned);
+        }
         Ok(corv::SessionIdentityResolvedOutput {
             active_agent: None,
             discuss_session_id: session,
             agent_provider: "provider".into(),
-            agent_name: "agent".into(),
+            agent_name: "provider".into(),
             node_execution_id: None,
         })
     }

@@ -799,7 +799,7 @@ impl InteractiveServices {
             {
                 return Err(TicketError::LaunchAmbiguous);
             }
-            let (session_id, root, _) =
+            let (session_id, root, newly_reserved) =
                 reserve_delegated_session(&self.config_dir, delegation_id, flow_id, execution_id, &execution_root)
                     .await?;
             let jwt = self.bus_context.jwt()?;
@@ -818,11 +818,12 @@ impl InteractiveServices {
             )
             .await
             .map_err(shape_error)?;
-            if let Err(error) = self
-                .apply_interactive_provider_preferences(&config.provider, session_id)
-                .await
+            if newly_reserved
+                && let Err(error) = self
+                    .apply_interactive_provider_preferences(&config.provider, session_id)
+                    .await
             {
-                tracing::warn!(%session_id, ?error, "Could not restore phase session provider preferences");
+                tracing::warn!(%session_id, ?error, "Could not apply new phase session provider defaults");
             }
             if let Some(prompt) = prompt.as_deref() {
                 self.deliver_delegated_instruction(delegation_id, session_id, prompt)
@@ -851,11 +852,14 @@ impl InteractiveServices {
         }
         let mut launch_config = session_tooling(&config.tooling).unwrap_or_default();
         launch_config.project_id = Some(ticket.project_id.0.clone());
-        let session_id = if entry.session_id.is_some() {
-            self.interactive_session(flow_id, execution_id).await?.2
+        let (session_id, newly_reserved) = if entry.session_id.is_some() {
+            (self.interactive_session(flow_id, execution_id).await?.2, false)
         } else {
-            self.insert_interactive_session(&stage, execution_id, &execution_root)
-                .await?
+            (
+                self.insert_interactive_session(&stage, execution_id, &execution_root)
+                    .await?,
+                true,
+            )
         };
         let execution_root = self
             .interactive_session_root(session_id)
@@ -902,12 +906,13 @@ impl InteractiveServices {
         )
         .await
         .map_err(shape_error)?;
-        if config.new_chat.is_none()
+        if newly_reserved
+            && config.new_chat.is_none()
             && let Err(error) = self
                 .apply_interactive_provider_preferences(&config.provider, session_id)
                 .await
         {
-            tracing::warn!(%session_id, ?error, "Could not restore phase session provider preferences");
+            tracing::warn!(%session_id, ?error, "Could not apply new phase session provider defaults");
         }
         let session_ms = began.elapsed().as_millis() as u64;
         if let Some(instruction) = &first_turn {
@@ -1522,11 +1527,11 @@ async fn reserve_delegated_session(
     flow: FlowId,
     execution: FlowExecutionId,
     root: &Path,
-) -> Result<(DiscussSessionId, PathBuf, Option<DiscussError>), TicketError> {
+) -> Result<(DiscussSessionId, PathBuf, bool), TicketError> {
     let database = open_local_db(config_dir).await?;
     let connection = connect_database(&database).await?;
     let root = root.to_str().ok_or(TicketError::StageNumberInvalid)?;
-    connection
+    let inserted = connection
         .execute(
             DELEGATED_SESSION_INSERT,
             (
@@ -1542,7 +1547,7 @@ async fn reserve_delegated_session(
     if result.1 != *root {
         return Err(TicketError::LaunchAmbiguous);
     }
-    Ok(result)
+    Ok((result.0, result.1, inserted != 0))
 }
 
 async fn read_delegated_session(
@@ -1808,6 +1813,8 @@ mod tests {
             .unwrap();
         assert_eq!(first.0, retry.0);
         assert_eq!(retry.1, dir.path());
+        assert!(first.2);
+        assert!(!retry.2);
         assert!(
             read_delegated_session(dir.path(), id, flow, FlowExecutionId(Uuid::new_v4()))
                 .await

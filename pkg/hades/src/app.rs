@@ -384,23 +384,23 @@ fn domains() -> Vec<DomainDescriptor<EventBus<YachBroadcast>>> {
 
 fn agent_publications() -> Vec<DomainPublication<BusRpcContext, YachError>> {
     [
-        ("yach config", "config", CONFIG_OPERATIONS.as_slice()),
-        ("yach discuss", "discuss", DISCUSS_OPERATIONS.as_slice()),
-        ("yach flow", "flow", FLOW_OPERATIONS.as_slice()),
-        ("yach knowledge", "knowledge", KNOWLEDGE_OPERATIONS.as_slice()),
-        ("yach machine", "machine", MACHINE_OPERATIONS.as_slice()),
-        ("yach messaging", "messaging", MESSAGING_OPERATIONS.as_slice()),
-        ("yach subscription", "subscription", SUBSCRIPTION_OPERATIONS.as_slice()),
-        ("yach project", "project", PROJECT_OPERATIONS.as_slice()),
-        ("yach ticket", "ticket", TICKET_OPERATIONS.as_slice()),
-        ("yach gate", "gate", GATE_OPERATIONS.as_slice()),
-        ("yach publishing", "publishing", PUBLISHING_OPERATIONS.as_slice()),
-        ("yach workshop", "workshop", WORKSHOP_OPERATIONS.as_slice()),
-        ("yach tasks", "ticket_tasks", TASK_OPERATIONS.as_slice()),
-        ("yach documents", "documents", DOCUMENTS_OPERATIONS.as_slice()),
-        ("yach reviews", "ticket_reviews", REVIEW_OPERATIONS.as_slice()),
-        ("yach user", "user", USER_OPERATIONS.as_slice()),
-        ("yach scripts", "scripts", &[]),
+        ("yach_config", "config", CONFIG_OPERATIONS.as_slice()),
+        ("yach_discuss", "discuss", DISCUSS_OPERATIONS.as_slice()),
+        ("yach_flow", "flow", FLOW_OPERATIONS.as_slice()),
+        ("yach_knowledge", "knowledge", KNOWLEDGE_OPERATIONS.as_slice()),
+        ("yach_machine", "machine", MACHINE_OPERATIONS.as_slice()),
+        ("yach_messaging", "messaging", MESSAGING_OPERATIONS.as_slice()),
+        ("yach_subscription", "subscription", SUBSCRIPTION_OPERATIONS.as_slice()),
+        ("yach_project", "project", PROJECT_OPERATIONS.as_slice()),
+        ("yach_ticket", "ticket", TICKET_OPERATIONS.as_slice()),
+        ("yach_gate", "gate", GATE_OPERATIONS.as_slice()),
+        ("yach_publishing", "publishing", PUBLISHING_OPERATIONS.as_slice()),
+        ("yach_workshop", "workshop", WORKSHOP_OPERATIONS.as_slice()),
+        ("yach_tasks", "ticket_tasks", TASK_OPERATIONS.as_slice()),
+        ("yach_documents", "documents", DOCUMENTS_OPERATIONS.as_slice()),
+        ("yach_reviews", "ticket_reviews", REVIEW_OPERATIONS.as_slice()),
+        ("yach_user", "user", USER_OPERATIONS.as_slice()),
+        ("yach_scripts", "scripts", &[]),
     ]
     .into_iter()
     .map(|(server_name, route_slug, operations)| DomainPublication {
@@ -876,7 +876,7 @@ mod tests {
             .position(|domain| domain.route_slug == "ticket_reviews")
             .unwrap();
         let reviews = &publications[index];
-        assert_eq!(reviews.server_name, "yach reviews");
+        assert_eq!(reviews.server_name, "yach_reviews");
         assert!(!reviews.operations.is_empty());
         let remote = remote_operations();
         let mut names: Vec<_> = remote[index]

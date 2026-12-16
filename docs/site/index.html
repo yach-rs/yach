@@ -25,7 +25,7 @@
   <h2>Agents write the code. You still run the process.</h2>
   <div class="problem-body">
     <p>Coding agents are fast, but nothing manages the work around them. Every session starts from zero, so you re-explain your standards, paste failures from one session into another, and review big diffs to find out whether the agent built the right thing.</p>
-    <p>The process lives in your head: what to work on, which agent does it, in what order, and what "done" means. <strong>You became the project manager for the robots.</strong></p>
+    <p>The process lives in your head: which session is waiting on you, which agent does what next, and whether "done" actually holds up. <strong>You became the glue between terminals.</strong></p>
   </div>
 </section>
 
@@ -57,8 +57,8 @@
   <article class="feature">
     <div class="feature-copy">
       <h2>Stop being the glue.</h2>
-      <p>Copy the error from terminal A. Paste it into B. Wait. Check the build. Repeat until you question your life choices. Yach chains the steps, runs the builds the way you defined them, and routes failures back to the right agent.</p>
-      <p class="kicker-line">No more spinners you can't read, no more stray files in <code>/tmp</code>.</p>
+      <p>Copy the error from terminal A. Paste it into B. Tab across panes wondering which session stalled, or write a scratch file when you hit a rate limit. Yach shows which ticket needs you, runs builds the way you defined them, keeps ticket state across compaction and harness switches, and lets agents talk directly to each other—even across completely different harnesses.</p>
+      <p class="kicker-line">Agents coordinate directly across harnesses. No more spinners you can't read, no more stray files in <code>/tmp</code>.</p>
     </div>
     <figure class="shot"><img loading="lazy" src="/marketing/builds.png" width="2000" height="931" alt="A conversation beside a live build run, its output streaming in the side panel"></figure>
   </article>
@@ -82,14 +82,14 @@
 
   <article class="feature">
     <div class="feature-copy">
-      <h2>Your process gets better on its own.</h2>
-      <p>The Workshop is your lab for skills, agents and phases. Its research agents read your finished tickets and come back with evidence:</p>
+      <h2>A lab for how you work.</h2>
+      <p>The Workshop is your personal lab for skills, agents, builds and phases. Work with its room researchers to refine how tickets run and test changes in disposable trial runs before touching your live setup:</p>
       <ul class="quotes">
-        <li>"Every build re-downloads the same dependencies. Cache them and save four minutes a ticket."</li>
-        <li>"You've never accepted a docs review finding. Drop the step."</li>
-        <li>"Your most expensive model is renaming files. Route that to a cheaper one."</li>
+        <li>Draft or tune a phase set, review schema or build definition with a researcher.</li>
+        <li>Test a change in a disposable trial run before applying it to your projects.</li>
+        <li>Keep every revision versioned—approve, adjust or dismiss before anything lands.</li>
       </ul>
-      <p>Approve it, change it or dismiss it. Nothing changes without you.</p>
+      <p>Nothing about your process changes without you.</p>
     </div>
     <figure class="shot"><img loading="lazy" src="/marketing/research.png" width="950" height="1100" alt="The Workshop with a research agent conversation open"></figure>
   </article>
@@ -139,8 +139,9 @@
       <tr><td>Scheduled routines</td><td></td><td></td><td></td></tr>
     </tbody>
     <tbody>
-      <tr><th rowspan="2" scope="rowgroup">Agents and chat</th><td>Teams and agents</td><td>Skills and commands</td><td>Reusable permission sets</td><td>Sonya, chief of staff</td></tr>
-      <tr><td>Message queue with Send now</td><td>Subagent inspector</td><td>Per-ticket chat history</td><td>Continue in your editor</td></tr>
+      <tr><th rowspan="3" scope="rowgroup">Agents and chat</th><td>Teams and agents</td><td>Skills and commands</td><td>Reusable permission sets</td><td>Cross-harness agent cross-talk</td></tr>
+      <tr><td>Sonya, chief of staff</td><td>Message queue with Send now</td><td>Subagent inspector</td><td>Per-ticket chat history</td></tr>
+      <tr><td>Per-stage provider and model</td><td>Continue in your editor</td><td></td><td></td></tr>
     </tbody>
     <tbody>
       <tr><th rowspan="2" scope="rowgroup">Documents</th><td>Ticket workbooks</td><td>Global workbooks</td><td>Filed plans and decisions</td><td>Document version history</td></tr>

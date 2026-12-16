@@ -44,7 +44,7 @@ You've got four panes open in tmux.
 - The third agent has spent 40 minutes waiting for you to say yes.
 - The fourth says “done.” The build is green. Where did the failing test go?
 
-You didn't sign up to be a project manager for robots. You signed up to build cool shit.
+You didn't sign up to be the glue between terminals. You signed up to build cool shit.
 
 ## What is Yach?
 
@@ -77,7 +77,7 @@ flowchart TB
 
 **Keep the diff reviewable.** Break a big change into ordered tasks, each with its own commit. Review the plan before coding starts, or the changes before they ship.
 
-**Stop being the glue.** Yach runs your builds and routes failures back to the right agent. See which tickets need you and which are still running. You're a developer, not a message queue.
+**Stop being the glue.** Yach runs your builds, routes failures back to the right agent, and lets agents message each other directly—even across completely different harnesses. See which tickets need you, and keep ticket state across compaction and harness switches without scratch-file handoffs. You're an engineer, not a message queue.
 
 **Keep the receipts.** “Why did we build it like that?” Open the ticket. Read the original plan, inspect the review findings, and follow the conversation back to the decision.
 
@@ -119,21 +119,15 @@ Use the ticket workbook to pass plans, instructions, and decisions between sessi
 
 ### Chat with your agents
 
-Switch conversations with `Ctrl+Tab`. Close a tab without losing the conversation. Removing a conversation requires separate confirmation. See the [chat guide](docs/engineering/guides/chat-conversations.md).
+Switch conversations with `Ctrl+Tab`, or `@`-mention another ticket session so agents coordinate directly—even across different harnesses. Close a tab without losing the conversation. Removing a conversation requires separate confirmation. See the [chat guide](docs/engineering/guides/chat-conversations.md).
 
-### The Workshop: learn from finished tickets
+### The Workshop: a lab for how you work
 
-Use the Workshop to refine the skills, agents, and stages your tickets use.
+Use the Workshop to refine the skills, agents, builds, and stages your tickets use.
 
 Start with personal defaults, adapt them for a project, then narrow them for a ticket. See [skills and agents](docs/product/overview/03.stories/0001-setup/skills-and-agents.md).
 
-Research agents read your finished tickets and suggest changes like these:
-
-- "Every build downloads the same dependencies. Add a cache mapping."
-- "The planner writes the same three tasks on every ticket. Fold them into the template."
-- "You're using your most expensive model to rename files. Route that step to a cheaper one."
-
-Every suggestion links to the tickets it came from. You approve it, change it, or dismiss it. Nothing about your process changes without you.
+Work with the Workshop's room researchers to draft phase sets, tune review or task schemas, refine project context, and test changes in disposable trial runs before applying them to live projects. Every revision is versioned—you approve, change, or dismiss it. Nothing about your process changes without you.
 
 ### Docs your agents can find
 

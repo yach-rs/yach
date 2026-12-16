@@ -272,6 +272,7 @@ where
 }
 
 /// Reads whether the key verifies the user itself, needs a PIN, or can do neither. No touch is requested.
+/// A key whose built-in verification has run out of attempts needs its PIN.
 pub(super) async fn probe() -> Result<super::types::SecurityKeyStatus, FidoError> {
     use super::types::SecurityKeyStatus;
     run_blocking(|| {
@@ -282,8 +283,12 @@ pub(super) async fn probe() -> Result<super::types::SecurityKeyStatus, FidoError
                 .enable_info_option(&option)
                 .map_err(|_| FidoError::CapabilityCheck)
         };
-        Ok(match (option(InfoOption::Uv)?, option(InfoOption::ClientPin)?) {
-            (Some(true), _) => SecurityKeyStatus::Ready,
+        let pin_set = option(InfoOption::ClientPin)?;
+        // With no built-in attempts left the key refuses its own verification until the PIN is given.
+        // A key that cannot report the count is treated as usable.
+        let uv_blocked = pin_set == Some(true) && device.get_uv_retries().is_ok_and(|left| left <= 0);
+        Ok(match (option(InfoOption::Uv)?, pin_set) {
+            (Some(true), _) if !uv_blocked => SecurityKeyStatus::Ready,
             (_, Some(true)) => SecurityKeyStatus::PinRequired,
             _ => SecurityKeyStatus::PinNotSet,
         })

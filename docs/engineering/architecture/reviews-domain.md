@@ -59,7 +59,7 @@ Attribution is the verified session, not a caller-supplied name. Sessions that d
 
 ## Local-only transport
 
-`pkg/hades/src/app.rs` publishes `yach reviews` as an agent-facing server. `remote_operations()` returns an empty slice for `ticket_reviews`, so no peer receives review operations. `reviews_sudo_service()` exposes only `DecideFindingAsUser` and `FinalizeReviewAsUser` to user-only callers. The test `reviews_are_published_locally_but_not_remotely` in `app.rs` asserts the local-only publication.
+`pkg/hades/src/app.rs` publishes `yach_reviews` as an agent-facing server. `remote_operations()` returns an empty slice for `ticket_reviews`, so no peer receives review operations. `reviews_sudo_service()` exposes only `DecideFindingAsUser` and `FinalizeReviewAsUser` to user-only callers. The test `reviews_are_published_locally_but_not_remotely` in `app.rs` asserts the local-only publication.
 
 Publication registration is unconditional. Session availability is a separate per-session flag, `application_mcp_enabled`. An explicit value overrides the default. When it is unset, Corv falls back to the agent spec's `application_mcp_enabled()` (Corv `discuss/session_launch.rs`, lines 283–285, in `../aves`). Flow agents pass `sluice_mcp_enabled` from their agent config (`pkg/hades/src/ticket/compose.rs`). Interactive sessions in `pkg/hades/src/ticket/interactive_node.rs` pass `None`, so they use the agent spec default.
 

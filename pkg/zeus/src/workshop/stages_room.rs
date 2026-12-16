@@ -791,20 +791,20 @@ impl WorkshopPage {
                 (item.current_revision, vec![*payload])
             }
         };
-        let shapes: Vec<_> = payloads
-            .iter()
-            .map(|payload| edit_stages(payload))
-            .collect();
-        let publications: Vec<_> = payloads
-            .iter()
-            .map(|payload| payload.publication.clone())
-            .collect();
         let keep = self
             .stages
             .edit
             .as_ref()
             .is_some_and(|edit| edit.source == examined && (edit.dirty || edit.stamp == stamp));
         if !keep {
+            let shapes: Vec<_> = payloads
+                .iter()
+                .map(|payload| edit_stages(payload))
+                .collect();
+            let publications = payloads
+                .iter()
+                .map(|payload| payload.publication.clone())
+                .collect();
             self.stages.merge_back_inputs = None;
             let shape = self
                 .stages

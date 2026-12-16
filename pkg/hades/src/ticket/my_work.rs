@@ -9,7 +9,7 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::documents::UnresolvedSessionClass;
-use crate::utils::session_attribution::{SessionBindingError, StageResolver, resolve_session_binding};
+use crate::utils::session_attribution::{SessionBindingError, StageOutcome, StageResolver, resolve_verified_session};
 use crate::workshop::{ListProjectBuildsInput, build_questions, dispatch_list_project_builds};
 
 use super::actor::{Actor, OperationCompletion};
@@ -45,12 +45,18 @@ pub(super) async fn attribute(
     identity: &ServiceReader<dyn DiscussIdentityService>,
     config_dir: PathBuf,
 ) -> Result<MyWorkCaller, TicketError> {
-    match resolve_session_binding(projection, identity, &SessionStore { config_dir }).await {
-        Ok(binding) => Ok(MyWorkCaller::Phase {
-            ticket_id: binding.ticket_id,
-            stage_number: binding.stage_number,
-            session_id: binding.session_id,
-        }),
+    match resolve_verified_session(projection, identity, &SessionStore { config_dir }).await {
+        Ok(session) => match session.stage {
+            StageOutcome::Stage {
+                ticket_id,
+                stage_number,
+            } => Ok(MyWorkCaller::Phase {
+                ticket_id,
+                stage_number,
+                session_id: session.session_id,
+            }),
+            StageOutcome::Absent(class) => Ok(MyWorkCaller::Unassigned(class)),
+        },
         Err(SessionBindingError::Unresolved(class)) => Ok(MyWorkCaller::Unassigned(class)),
         Err(SessionBindingError::IdentityUnavailable | SessionBindingError::IdentityResolution(_)) => {
             Err(TicketError::CallerUnverified)

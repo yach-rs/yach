@@ -1246,8 +1246,12 @@ impl RequestsView {
                     payload.tool_call.fields.name.as_deref(),
                 )
                 .unwrap_or_else(|| labels::PERMISSION_REQUEST.to_owned());
+                // A long command scrolls inside the card so its answer buttons stay reachable.
                 card = card.child(
                     div()
+                        .id(key.control_id("details", None, None))
+                        .max_h(px(240.0))
+                        .overflow_y_scroll()
                         .text_size(px(16.0))
                         .font_weight(FontWeight::MEDIUM)
                         .child(question),

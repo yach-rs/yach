@@ -17,6 +17,7 @@ use hades::ticket::{
     TicketStageDetail, TicketState,
 };
 use hades::user::BillScene;
+use hermes::StoredTicket;
 
 use super::ChatPage;
 use {
@@ -58,6 +59,8 @@ pub(super) struct ApproveMoment {
     scene: BillScene,
     celebration: Option<Celebration>,
     failure: Option<String>,
+    progress: Option<Progress>,
+    returning: bool,
     /// The next phase's chat, once its session is known.
     next_session: Option<DiscussSessionId>,
     /// The conversations list was asked for again so the next phase's chat can be shown.
@@ -85,6 +88,7 @@ fn has_interactive_node(node: &GraphNode) -> bool {
 }
 
 /// How far the next phase has come, read from the store and the bridge.
+#[derive(Clone, PartialEq, Eq)]
 struct Progress {
     name: String,
     chat: bool,
@@ -95,12 +99,6 @@ struct Progress {
 }
 
 impl ChatPage {
-    /// The ticket as the store holds it now.
-    fn moment_ticket(&self, id: &TicketId) -> Option<TicketReadView> {
-        let domains = self.workshop_domains.as_ref()?;
-        domains.store.ticket(id).map(|ticket| ticket.view)
-    }
-
     /// Starts the moment once Approve returned: a finished ticket celebrates at once; otherwise the yak
     /// fills while the next phase starts.
     pub(in crate::chat) fn begin_moment(
@@ -132,6 +130,8 @@ impl ChatPage {
             scene: BILL_SCENES[nanos % BILL_SCENES.len()],
             celebration: None,
             failure: None,
+            progress: None,
+            returning: true,
             next_session: None,
             sessions_requested: false,
             setup_due: false,
@@ -163,11 +163,23 @@ impl ChatPage {
         if moment.layer != Layer::Wait || moment.failure.is_some() {
             return;
         }
-        let ticket = moment.ticket.clone();
-        let Some(view) = self.moment_ticket(&ticket) else {
+        let Some(stored) = self
+            .workshop_domains
+            .as_ref()
+            .and_then(|domains| domains.store.ticket(&moment.ticket))
+        else {
             return;
         };
-        if let Some(facts) = self.moment_merge_back(moment) {
+        let view = &stored.view;
+        let merge_back = Self::moment_merge_back(&stored, moment.next);
+        let progress = self.moment_progress(view);
+        let returning = merge_back.is_some() || progress.is_none();
+        let wait_changed = moment.returning != returning || moment.progress != progress;
+        if let Some(moment) = self.approve_moment.as_mut() {
+            moment.returning = returning;
+            moment.progress = progress;
+        }
+        if let Some(facts) = merge_back {
             if facts.merge_back_state == Some(MergeBackState::FailedPreserved) {
                 let why = facts
                     .merge_back_refusal_reason
@@ -194,20 +206,29 @@ impl ChatPage {
                 {
                     self.load_sessions(cx);
                 }
+                if wait_changed {
+                    cx.notify();
+                }
                 return;
             }
         }
+        let Some(moment) = self.approve_moment.as_ref() else {
+            return;
+        };
         if moment.next >= view.ticket.entries.len() && matches!(view.ticket.state, TicketState::Closed { .. }) {
             if let Some(moment) = self.approve_moment.as_mut() {
                 moment.celebration = Some(Celebration::Done {
-                    ticket: view.ticket.title,
+                    ticket: view.ticket.title.clone(),
                     phases: view.ticket.entries.len(),
                 });
             }
             self.slide_to(Layer::Celebrate, cx);
             return;
         }
-        let Some(progress) = self.moment_progress(&view) else {
+        let Some(progress) = moment.progress.clone() else {
+            if wait_changed {
+                cx.notify();
+            }
             return;
         };
         let failure = progress.failed.then(|| {
@@ -222,7 +243,9 @@ impl ChatPage {
             }
         }
         if progress.failed || !progress.started {
-            cx.notify();
+            if wait_changed {
+                cx.notify();
+            }
             return;
         }
         if !progress.chat {
@@ -251,21 +274,18 @@ impl ChatPage {
             if ask {
                 self.load_sessions(cx);
             }
-            cx.notify();
+            if wait_changed {
+                cx.notify();
+            }
         }
     }
 
-    fn moment_merge_back(&self, moment: &ApproveMoment) -> Option<TicketStageDetail> {
-        let stored = self
-            .workshop_domains
-            .as_ref()?
-            .store
-            .ticket(&moment.ticket)?;
+    fn moment_merge_back(stored: &StoredTicket, next: usize) -> Option<&TicketStageDetail> {
         let approved = stored
             .view
             .ticket
             .entries
-            .get(moment.next.checked_sub(1)?)?;
+            .get(next.checked_sub(1)?)?;
         stored
             .detail
             .as_ref()?
@@ -273,7 +293,6 @@ impl ChatPage {
             .as_ref()?
             .iter()
             .find(|facts| facts.stage_number == approved.stage_number && facts.merge_back_fenced)
-            .cloned()
     }
 
     fn moment_progress(&self, view: &TicketReadView) -> Option<Progress> {
@@ -314,10 +333,13 @@ impl ChatPage {
         };
         moment.setup_opened = true;
         let ticket = moment.ticket.clone();
-        let (Some(domains), Some(view)) = (self.workshop_domains.clone(), self.moment_ticket(&ticket)) else {
+        let Some(domains) = self.workshop_domains.clone() else {
             return;
         };
-        crate::project::workspace_setup::open(window, cx, domains, view.ticket.project_id, Some(ticket));
+        let Some(stored) = domains.store.ticket(&ticket) else {
+            return;
+        };
+        crate::project::workspace_setup::open(window, cx, domains, stored.view.ticket.project_id, Some(ticket));
     }
 
     /// Slides the shown layer up and `target` down from above; a chat layer ends the moment once it lands.
@@ -456,21 +478,15 @@ impl ChatPage {
         };
         let failure = moment.failure.clone();
         let setup_due = moment.setup_due;
-        let progress = self
-            .moment_ticket(&moment.ticket)
-            .and_then(|view| self.moment_progress(&view));
-        let name = progress
-            .as_ref()
-            .map_or_else(String::new, |progress| progress.name.clone());
-        let chat = progress.as_ref().is_some_and(|progress| progress.chat);
+        let progress = moment.progress.as_ref();
+        let name = progress.map_or("", |progress| progress.name.as_str());
+        let chat = progress.is_some_and(|progress| progress.chat);
         let reached = [
             true,
-            progress.as_ref().is_some_and(|progress| progress.started),
-            progress
-                .as_ref()
-                .is_some_and(|progress| progress.ready.is_some()),
+            progress.is_some_and(|progress| progress.started),
+            progress.is_some_and(|progress| progress.ready.is_some()),
         ];
-        let returning = self.moment_merge_back(moment).is_some() || progress.is_none();
+        let returning = moment.returning;
         let labels_in_order = [
             labels::MOMENT_STEP_GATE,
             if returning {
@@ -541,7 +557,7 @@ impl ChatPage {
             if returning {
                 labels::MOMENT_STEP_RETURN.into()
             } else {
-                labels::moment_getting_ready(&name).into()
+                labels::moment_getting_ready(name).into()
             },
             line,
             failure.or(setup),

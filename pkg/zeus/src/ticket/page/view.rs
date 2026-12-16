@@ -725,9 +725,13 @@ impl TicketPage {
     /// The measuring strip that tells the canvas how wide it may draw.
     fn measure(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let weak = cx.weak_entity();
+        let measured = self.width;
         gpui::canvas(
             move |bounds, _, cx| {
                 let width = f64::from(f32::from(bounds.size.width));
+                if width == measured || width <= 0.0 {
+                    return;
+                }
                 cx.defer(move |cx| {
                     let _ = weak.update(cx, |page, cx| {
                         if page.width != width && width > 0.0 {

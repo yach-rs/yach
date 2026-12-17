@@ -129,10 +129,9 @@ impl SessionSurface {
     ) -> Entity<RequestsView> {
         let pending = self
             .bridge
-            .session_snapshot(id)
+            .read_session(id, |session| session.pending.clone())
             .ok()
             .flatten()
-            .map(|session| session.pending)
             .unwrap_or_default();
         let changed = self
             .requests_snapshot

@@ -84,6 +84,7 @@ export component ChatPages inherits Rectangle {
     callback open-link(string);
     callback open-task(string);
     callback open-review(string);
+    callback open-finding(string);
     callback toggle-review(string);
     callback decide-finding(string, string, string);
     callback finalize-review();
@@ -145,7 +146,6 @@ export component ChatPages inherits Rectangle {
                     retry => { root.retry(root.page); }
                 }
                 if root.detail.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
-                if root.page == 3 && root.review-status == LoadStatus.loading: LoadingLine { }
                 if root.page == 3 && root.review-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
                 if root.page == 3 && (root.review-status == LoadStatus.error-with-retry || root.review-status == LoadStatus.unavailable): UText {
                     text: MobileLabels.reviews-action-failed;
@@ -166,10 +166,12 @@ export component ChatPages inherits Rectangle {
                     }
                     if root.page != 4: DetailFields {
                         rows: root.detail.rows;
+                        review: root.page == 3;
                         review-editable: root.detail.review-editable;
                         review-busy: root.review-status == LoadStatus.loading || root.review-status == LoadStatus.outcome-unknown;
                         decide-finding(id, decision, reason) => { root.decide-finding(id, decision, reason); }
                         open-link(link) => { root.open-link(link); }
+                        open-finding(id) => { root.open-finding(id); }
                     }
                     for item in root.page == 4 ? root.detail.rows : []: PageRow {
                         data: item;

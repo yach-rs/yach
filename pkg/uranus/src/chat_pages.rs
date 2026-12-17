@@ -288,7 +288,8 @@ impl ChatPages {
             .filter(
                 |detail| matches!(detail, Detail::Review(id) if phase_reviews.iter().any(|review| review.id.0 == *id)),
             );
-        let mut review = page_detail(app, &self.nested, selected, store, ticket);
+        let finding = overview.and_then(|open| open.review_finding);
+        let mut review = page_detail_with_finding(app, &self.nested, selected, store, ticket, finding);
         review.review_editable &= connected;
         if !connected {
             review.review_finalize_label = Default::default();
@@ -534,6 +535,17 @@ pub(crate) fn page_detail(
     store: &Store,
     ticket: &TicketId,
 ) -> crate::PageDetail {
+    page_detail_with_finding(app, nested, detail, store, ticket, None)
+}
+
+fn page_detail_with_finding(
+    app: &MobileApp,
+    nested: &Nested<ChatPageRow>,
+    detail: Option<&Detail>,
+    store: &Store,
+    ticket: &TicketId,
+    finding: Option<FindingId>,
+) -> crate::PageDetail {
     let (kind, id, shown) = match detail {
         Some(Detail::Task(id)) => {
             let question = store::stage_task(ticket, TaskId(*id));
@@ -603,7 +615,7 @@ pub(crate) fn page_detail(
                 let labels = app.global::<crate::MobileLabels>();
                 (
                     labels.get_ticket_reviews().to_string(),
-                    review_rows(&labels, &output.detail),
+                    review_rows(&labels, &output.detail, finding),
                 )
             });
             ("detail-review", id, shown.ok_or_else(|| question.failed(store)))
@@ -617,7 +629,9 @@ pub(crate) fn page_detail(
         }
         None => return crate::PageDetail::default(),
     };
-    let id = id.to_string();
+    let id = finding
+        .filter(|_| kind == "detail-review")
+        .map_or_else(|| id.to_string(), |id| id.0.to_string());
     let review = match detail {
         Some(Detail::Review(id)) => store::review(ticket, ReviewId(*id)).held(store),
         _ => None,
@@ -635,7 +649,7 @@ pub(crate) fn page_detail(
     let labels = app.global::<crate::MobileLabels>();
     let review_finalize_label = review
         .as_ref()
-        .filter(|review| pending && !review.detail.awaiting_children)
+        .filter(|review| finding.is_none() && pending && !review.detail.awaiting_children)
         .and_then(|review| {
             if review.detail.child_of.is_some() {
                 Some(labels.get_reviews_defer())
@@ -766,10 +780,18 @@ fn detail_value(value: &serde_json::Value) -> String {
     }
 }
 
-fn review_rows(labels: &crate::MobileLabels<'_>, review: &ReviewDetail) -> Vec<ChatPageRow> {
+fn review_rows(
+    labels: &crate::MobileLabels<'_>,
+    review: &ReviewDetail,
+    selected: Option<FindingId>,
+) -> Vec<ChatPageRow> {
     let mut verdict = row("", &field_label(&wire(serde_json::to_value(review.result))), "");
     verdict.mark = review_mark(review.result);
-    let mut rows = vec![verdict, row("", &labels.get_reviews_request(), &review.request)];
+    let mut rows = if selected.is_none() {
+        vec![verdict, row("", &labels.get_reviews_request(), &review.request)]
+    } else {
+        Vec::new()
+    };
     if review.findings.is_empty() {
         rows.push(row("", &labels.get_reviews_no_findings(), ""));
     }
@@ -778,10 +800,24 @@ fn review_rows(labels: &crate::MobileLabels<'_>, review: &ReviewDetail) -> Vec<C
         let number = item.finding_number.unwrap_or(index + 1);
         let prefix = if number < 10 { "0" } else { "" };
         let title = [labels.get_reviews_finding().as_str(), " ", prefix, &number.to_string()].concat();
+        let decision = field_label(&wire(serde_json::to_value(finding.effective)));
+        if selected.is_none() {
+            let mut words = finding.title.split_whitespace();
+            let preview = words.by_ref().take(3).collect::<Vec<_>>().join(" ");
+            let suffix = if words.next().is_some() { "…" } else { "" };
+            rows.push(row(
+                &finding.id.0.to_string(),
+                &[title.as_str(), ": ", &preview, suffix].concat(),
+                &decision,
+            ));
+            continue;
+        }
+        if selected != Some(finding.id) {
+            continue;
+        }
         let mut heading = row(&finding.id.0.to_string(), &title, "");
         heading.detail_heading = true;
         rows.push(heading);
-        let decision = field_label(&wire(serde_json::to_value(finding.effective)));
         rows.push(row("", "", &decision));
         rows.push(row("", &labels.get_reviews_finding(), &finding.title));
         let standard_fields = [
@@ -845,7 +881,12 @@ fn review_in_selected_phase(id: ReviewId) -> bool {
 }
 
 impl Interaction {
-    fn mutate_review(&self, app: &MobileApp, action: impl FnOnce(TicketId, ReviewId) -> Call) {
+    fn mutate_review(
+        &self,
+        app: &MobileApp,
+        decided: Option<FindingId>,
+        action: impl FnOnce(TicketId, ReviewId) -> Call,
+    ) {
         let Some((ticket, review)) = open_ticket(|open| match &open.review_detail {
             Some(Detail::Review(id)) => Some((open.ticket.clone(), ReviewId(*id))),
             _ => None,
@@ -857,6 +898,15 @@ impl Interaction {
             return;
         }
         let Some(client) = self.client() else { return };
+        let next = decided.and_then(|id| {
+            let store = host_store()?;
+            let detail = store::review(&ticket, review).held(&store)?;
+            let findings = &detail.detail.findings;
+            let start = findings.iter().position(|item| item.finding.id == id)?;
+            findings.iter().cycle().skip(start + 1).take(findings.len() - 1)
+                .find(|item| matches!(item.finding.effective, EffectiveState::Undecided | EffectiveState::Outstanding))
+                .map(|item| item.finding.id)
+        });
         let busy = SCREENS.with(|screens| {
             let mut screens = screens.borrow_mut();
             let status = &mut screens.chat_pages.review_mutation;
@@ -873,13 +923,26 @@ impl Interaction {
         let call = action(ticket.clone(), review);
         let (weak, this) = (app.as_weak(), self.clone());
         self.runtime.spawn(async move {
-            let status = call_status(client.request(call).await.map(|_| ()));
+            let result = client.request(call).await;
+            let saved = result.is_ok();
+            let status = call_status(result.map(|_| ()));
             if let Some(store) = client.store() {
                 store.invalidate(hermes::Scope::Ticket, &ticket.0);
             }
             let _ = weak.upgrade_in_event_loop(move |app| {
                 SCREENS.with(|screens| screens.borrow_mut().chat_pages.review_mutation = Some((review, status)));
-                reshow(&app);
+                if let Some(id) = decided.filter(|_| saved) {
+                    with_ticket(&app, |open| {
+                        if open.ticket == ticket
+                            && matches!(open.review_detail, Some(Detail::Review(current)) if current == review.0)
+                            && open.review_finding == Some(id)
+                        {
+                            open.review_finding = next;
+                        }
+                    });
+                } else {
+                    reshow(&app);
+                }
                 this.refresh_chat(3);
             });
         });
@@ -1016,7 +1079,10 @@ impl Interaction {
             }
             with_ticket(&app, |open| match tab {
                 2 => open.task_detail = detail,
-                3 => open.review_detail = detail,
+                3 => {
+                    open.review_detail = detail;
+                    open.review_finding = None;
+                }
                 _ => {}
             });
             self.refresh_chat(tab);
@@ -1060,8 +1126,12 @@ impl Interaction {
                 _ => return,
             };
             let reason = (decision == DecisionKind::Modify).then(|| reason.trim().to_owned());
-            this.mutate_review(&app, |_, _| Call::DecideFindingAsUser {
-                finding_id: FindingId(id),
+            let id = FindingId(id);
+            if open_ticket(|open| open.review_finding) != Some(Some(id)) {
+                return;
+            }
+            this.mutate_review(&app, Some(id), |_, _| Call::DecideFindingAsUser {
+                finding_id: id,
                 decision,
                 reason,
             });
@@ -1069,7 +1139,7 @@ impl Interaction {
         let (this, weak) = (self.clone(), app.as_weak());
         app.on_page_finalize_review(move || {
             if let Some(app) = weak.upgrade() {
-                this.mutate_review(&app, |ticket_id, review_id| Call::FinalizeReviewAsUser {
+                this.mutate_review(&app, None, |ticket_id, review_id| Call::FinalizeReviewAsUser {
                     ticket_id,
                     review_id,
                 });
@@ -1098,6 +1168,12 @@ impl Interaction {
                 this.open_detail(&weak, 3, Some(Detail::Review(id)));
             }
         });
+        let weak = app.as_weak();
+        app.on_page_open_finding(move |id| {
+            if let (Ok(id), Some(app)) = (id.parse(), weak.upgrade()) {
+                with_ticket(&app, |open| open.review_finding = Some(FindingId(id)));
+            }
+        });
         let (this, weak) = (self.clone(), app.as_weak());
         app.on_page_select_run(move |id| {
             let Ok(run) = id.parse() else { return };
@@ -1122,6 +1198,10 @@ impl Interaction {
                     screens.chat_pages.selected_run = None;
                     screens.reshow(&app);
                 });
+            } else if app.get_current_chat_tab() == 3
+                && open_ticket(|open| open.review_finding.is_some()) == Some(true)
+            {
+                with_ticket(&app, |open| open.review_finding = None);
             } else {
                 this.open_detail(&weak, app.get_current_chat_tab(), None);
             }

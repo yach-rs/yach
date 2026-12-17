@@ -191,6 +191,7 @@ export component MobileApp inherits Window {
     callback chat-question-decline(string);
     callback page-open-task(string);
     callback page-open-review(string);
+    callback page-open-finding(string);
     callback page-new-review(string);
     callback page-toggle-review(string);
     callback page-decide-finding(string, string, string);
@@ -518,6 +519,7 @@ export component MobileApp inherits Window {
                     open-link(link) => { root.chat-open-link(link); }
                     open-task(id) => { root.page-open-task(id); }
                     open-review(id) => { root.page-open-review(id); }
+                    open-finding(id) => { root.page-open-finding(id); }
                     toggle-review(id) => { root.page-toggle-review(id); }
                     decide-finding(id, decision, reason) => { root.page-decide-finding(id, decision, reason); }
                     finalize-review => { root.page-finalize-review(); }

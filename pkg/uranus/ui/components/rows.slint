@@ -375,9 +375,11 @@ export component DetailMarkdown inherits VerticalLayout {
 
 export component DetailFields inherits VerticalLayout {
     in property <[ChatPageRow]> rows;
+    in property <bool> review;
     in property <bool> review-editable;
     in property <bool> review-busy;
     callback open-link(string);
+    callback open-finding(string);
     callback decide-finding(string, string, string);
     spacing: 12px;
 
@@ -422,7 +424,11 @@ export component DetailFields inherits VerticalLayout {
             show-outcome-icons: true;
             ring-failure: true;
         }
-        if !field.detail-heading && field.mark == StateMark.none: VerticalLayout {
+        if root.review && field.id != "" && !field.detail-heading: SharedRow {
+            item: { title: field.title, detail: field.detail, mark: field.mark, opens: true };
+            opened => { root.open-finding(field.id); }
+        }
+        if !field.detail-heading && field.mark == StateMark.none && !(root.review && field.id != ""): VerticalLayout {
             spacing: 3px;
             if field.title != "": UText {
                 text: field.title;

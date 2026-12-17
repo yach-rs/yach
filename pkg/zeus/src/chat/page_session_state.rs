@@ -4,6 +4,7 @@ use corv::{DiscussSessionId, SetSessionModeInput, dispatch_set_session_mode};
 use gpui::{AnyView, Context, Entity, Window, prelude::*};
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 use hades::ticket::{ProjectId, TicketId};
+use hermes::plugins::SessionPlugins;
 
 use crate::chat::{
     composer::{Composer, ComposerEvent},
@@ -135,6 +136,7 @@ impl ChatPage {
         if let Some(entry) = self.composers.get(&id) {
             return entry.view.clone();
         }
+        let mut plugin_changes = self.bridge.plugins().map(|plugins| plugins.subscribe());
         let commands = self.advertised_commands(id);
         let bridge = self.bridge.clone();
         let runtime = self.runtime.clone();
@@ -172,6 +174,12 @@ impl ChatPage {
             composer
         });
         let subscription = cx.subscribe(&view, move |this, _, event: &ComposerEvent, cx| match event {
+            ComposerEvent::OpenPluginLayers(session, outcome) => {
+                cx.emit(crate::chat::page::ChatPageEvent::OpenPluginLayers {
+                    session: *session,
+                    outcome: outcome.clone(),
+                })
+            }
             ComposerEvent::LoadTicketLink(ticket) => {
                 let handler = Self::transcript_handler(cx.weak_entity(), id);
                 let ticket = ticket.clone();
@@ -233,11 +241,36 @@ impl ChatPage {
                 _events: subscription,
             },
         );
+        if let Some(mut changes) = plugin_changes.take() {
+            let composer = view.downgrade();
+            cx.spawn(async move |page, cx| {
+                while changes.changed().await.is_ok() {
+                    if composer.upgrade().is_none()
+                        || !page
+                            .update(cx, |page, cx| {
+                                let commands = page.advertised_commands(id);
+                                let Some(entry) = page.composers.get(&id) else {
+                                    return false;
+                                };
+                                entry
+                                    .view
+                                    .update(cx, |composer, cx| composer.update_advertised_commands(id, commands, cx));
+                                true
+                            })
+                            .unwrap_or(false)
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         view
     }
 
     pub(super) fn advertised_commands(&self, id: DiscussSessionId) -> Vec<AdvertisedCommand> {
-        self.transcripts
+        let commands = self
+            .transcripts
             .get(&id)
             .and_then(|transcript| {
                 transcript.items().iter().rev().find_map(|item| match item {
@@ -245,7 +278,19 @@ impl ChatPage {
                     _ => None,
                 })
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if self
+            .bridge
+            .session_snapshot(id)
+            .ok()
+            .flatten()
+            .is_some_and(|session| session.is_inspector)
+        {
+            return commands;
+        }
+        self.bridge.plugins().map_or(commands.clone(), |plugins| {
+            merge_plugin_commands(commands, &plugins.session(id))
+        })
     }
 
     /// Keep the provider mode select aligned with the latest stream update.
@@ -446,4 +491,92 @@ impl ChatPage {
             self.select_session(session, cx);
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hermes::plugins::{ClaimWinner, CommandDescriptor, PluginCommand};
+
+    fn command(plugin: &str, id: &str, slash: &str) -> PluginCommand {
+        PluginCommand {
+            plugin_id: plugin.into(),
+            command: CommandDescriptor {
+                id: id.into(),
+                label: id.into(),
+                slash: slash.into(),
+                choice: None,
+            },
+        }
+    }
+
+    #[test]
+    fn merges_winners_by_identity_and_keeps_independent_commands() {
+        let original = AdvertisedCommand {
+            name: "change".into(),
+            description: Some("original".into()),
+            input_hint: None,
+        };
+        let plugins = SessionPlugins {
+            commands: vec![
+                command("loser", "lose", "/change"),
+                command("winner", "win", "/other"),
+                command("extra", "own", "/own"),
+            ],
+            winners: vec![ClaimWinner {
+                harness_command: "change".into(),
+                plugin_id: "winner".into(),
+                command_id: "win".into(),
+            }],
+            ..Default::default()
+        };
+        let merged = merge_plugin_commands(vec![original], &plugins);
+        assert_eq!(
+            merged
+                .iter()
+                .filter(|command| command.name == "change")
+                .count(),
+            1
+        );
+        assert_eq!(merged[0].description.as_deref(), Some("win"));
+        assert!(merged.iter().any(|command| command.name == "other"));
+        assert!(merged.iter().any(|command| command.name == "own"));
+        assert_eq!(merge_plugin_commands(Vec::new(), &plugins).len(), 3);
+    }
+}
+
+fn merge_plugin_commands(mut commands: Vec<AdvertisedCommand>, plugins: &SessionPlugins) -> Vec<AdvertisedCommand> {
+    for winner in &plugins.winners {
+        let Some(command) = plugins
+            .commands
+            .iter()
+            .find(|command| command.plugin_id == winner.plugin_id && command.command.id == winner.command_id)
+        else {
+            continue;
+        };
+        commands.retain(|existing| existing.name != winner.harness_command);
+        commands.push(AdvertisedCommand {
+            name: winner.harness_command.clone(),
+            description: Some(command.command.label.clone()),
+            input_hint: None,
+        });
+    }
+    for command in &plugins.commands {
+        let Some(name) = command.command.slash.strip_prefix('/') else {
+            continue;
+        };
+        if plugins
+            .winners
+            .iter()
+            .any(|winner| winner.harness_command == name)
+        {
+            continue;
+        }
+        commands.push(AdvertisedCommand {
+            name: name.to_owned(),
+            description: Some(command.command.label.clone()),
+            input_hint: None,
+        });
+    }
+    commands
 }

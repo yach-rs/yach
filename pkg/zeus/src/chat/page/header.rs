@@ -8,7 +8,7 @@ use gpui::{
     Anchor, AnyElement, App, Context, Div, IntoElement, ParentElement as _, Stateful, WeakEntity, Window, div,
     prelude::*, px,
 };
-use std::{cmp::Reverse, collections::HashMap};
+use std::{cmp::Reverse, collections::HashMap, sync::Arc};
 
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, button::ButtonVariants as _, input::Input,
@@ -32,7 +32,7 @@ use {
 pub(in crate::chat) struct SessionLink {
     label: String,
     project_name: String,
-    view: TicketReadView,
+    view: Arc<TicketReadView>,
     /// The ticket entry this session runs, or `None` for the ticket's own Sonya conversation.
     entry: Option<usize>,
     /// Whether this is the phase's own session rather than a merge-back recovery session.
@@ -103,7 +103,7 @@ impl SessionLink {
 pub(super) fn session_links(tickets: Vec<StoredTicket>) -> HashMap<DiscussSessionId, SessionLink> {
     let mut links = HashMap::new();
     for ticket in tickets {
-        let view = ticket.view;
+        let view = Arc::new(ticket.view);
         let label = labels::session_link(&view.project_name, &view.ticket.title);
         for (index, entry) in view.ticket.entries.iter().enumerate() {
             let recovery = ticket
@@ -599,7 +599,15 @@ impl ChatPage {
             return None;
         }
         let parts = self.session_parts(id, window, cx);
-        Some(self.session_controls(id, parts, cx))
+        let links = self.render_link_buttons(id, cx);
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .children(links.details)
+                .child(self.session_controls(id, parts, cx)),
+        )
     }
 
     pub(crate) fn hosted_reading_toggle(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

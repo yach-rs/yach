@@ -55,7 +55,7 @@ The `task` bus domain owns four things: the reusable **catalog** (schemas and li
 - Bus identity is `ticket_tasks` (`TaskDomain`). Outbound `TaskBroadcast::TasksChanged { ticket_id }` (wrapped as `YachBroadcast::Task`) is emitted after each runtime write.
 - Public operations are the generated `dispatch_*` calls. The UI reaches them through `DomainServices.requests`, and agents reach them through local MCP.
 - Privileged calls are the user-only `SetTaskSchemaCaptureField` and `ListTaskSchemaCaptureFields`. They are `#[privileged]` and reached only through `TaskSudoService`, never by an agent.
-- Local MCP is exposed as `yach tasks` (route slug `ticket_tasks`) via `agent_publications`. `remote_operations` maps `task` to an empty slice, so it is never a remote peer API.
+- Local MCP is exposed as `yach_tasks` (route slug `ticket_tasks`) via `agent_publications`. `remote_operations` maps `task` to an empty slice, so it is never a remote peer API.
 
 ## Tables (migrations 0094 and 0128)
 

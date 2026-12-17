@@ -34,6 +34,7 @@ pub(crate) struct OpenTicket {
     pub(crate) detail: Option<Detail>,
     pub(crate) task_detail: Option<Detail>,
     pub(crate) review_detail: Option<Detail>,
+    pub(crate) review_finding: Option<hades::reviews::FindingId>,
     /// The host could not return the ticket.
     pub(crate) failed: bool,
     /// The setup approval sheet is open.
@@ -50,6 +51,7 @@ impl OpenTicket {
             detail: None,
             task_detail: None,
             review_detail: None,
+            review_finding: None,
             failed: false,
             setup: false,
         }
@@ -475,6 +477,7 @@ impl Interaction {
                 open.detail = None;
                 open.task_detail = None;
                 open.review_detail = None;
+                open.review_finding = None;
             });
             if let Some((id, session)) = host_store().and_then(|store| {
                 let id = open_ticket(|open| open.ticket.clone())?;

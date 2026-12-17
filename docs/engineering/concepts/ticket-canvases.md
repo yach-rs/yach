@@ -2,13 +2,14 @@
 title: Ticket canvases
 description: Rhai canvases that render project Now and flyover bodies from themed blocks, built-in ticket facts, and project-defined slot values.
 type: concept
-updated: 2026-11-27
+updated: 2026-12-15
 references:
   - pkg/zeus/src/project/canvas/mod.rs
   - pkg/zeus/src/project/canvas/render.rs
   - pkg/zeus/src/project/canvas/blocks.rs
   - pkg/zeus/src/project/canvas/session_block.rs
   - pkg/zeus/src/project/canvas/markdown.rs
+  - pkg/zeus/src/components/mermaid.rs
   - pkg/zeus/src/project/canvas/diagram.rs
   - pkg/zeus/src/components/diagram_layout.rs
   - pkg/zeus/src/ticket/tasks.rs
@@ -71,8 +72,8 @@ After placement, `diagram.rs::coverage` checks one placement per authored node (
 
 ### Mermaid pipeline
 
-- Scope: `flowchart`/`graph` only, at most 256 nodes and 512 edges. Other types, `%%{…}%%` directives, YAML frontmatter, and `classDef`, `style`, `linkStyle`, `click`, links, tooltips, callbacks or images each produce a named diagnostic in place.
-- Stages after the in-view config screen (`markdown.rs`): parse with the host site config (strict, `htmlLabels` false), vet (type, constructs, bounds), `layout_parsed` with vendored metrics, `render_layouted_svg`, then the SVG screen, then resvg rasterization. Parse, vet and layout run on the background executor; Rhai evaluation remains synchronous on render.
+- Scope: any diagram type the renderer supports, subject to the same SVG and raster safeguards. Yach does not impose per-type node or edge limits. Author `%%{…}%%` directives and YAML frontmatter are still refused; failures show the diagram source.
+- Pipeline (`components/mermaid.rs`): screen for author configuration, parse with the host site config (strict, `htmlLabels` false), render SVG, screen the SVG, then rasterize with resvg. Diagram rendering runs off the UI thread; Rhai evaluation remains synchronous on render.
 - SVG screen (load-bearing): roxmltree with DTD disabled and a node limit. It rejects `image`, `feImage`, `foreignObject`, and any `href` that is not a same-document fragment. Both usvg resolvers are denied (`resolve_data` and `resolve_string` return `None`) and `resources_dir` is `None`. Remove any of these and a filesystem read path opens.
 - Fonts: rasterization uses an in-memory font database from the bundled font bytes. Measurement uses the renderer's vendored metrics. No system fonts are loaded.
 - Cache (`render.rs`): per view, at most 32 entries (`MERMAID_MAX_ENTRIES`, counting queued, ready and failed entries) and 32 MiB of raster bytes (`MERMAID_MAX_BYTES`). One job runs at a time. A lookup while the slot is busy returns pending; a later lookup starts the next job, so completion order is not guaranteed. Eviction is least-recently-used over entries the current evaluation did not use, and never removes queued entries. If no entry is evictable, the block reports a budget failure rather than evicting visible content.

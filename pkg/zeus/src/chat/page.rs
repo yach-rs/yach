@@ -214,6 +214,7 @@ pub(crate) struct ChatPage {
     pub(super) options: ConfigOptionsLoad,
     pub(super) retained_options: HashMap<DiscussSessionId, RetainedOptions>,
     pub(super) surface: SessionSurface,
+    pub(super) plugin_rail: super::plugin_rail::PluginRail,
     pub(super) workshop_domains: Option<crate::application::shell::services::DomainServices>,
     response_save: Option<response_save::PendingResponseSave>,
     pub(super) response_form: Option<(TurnIdentity, Entity<response_save::ResponseSaveForm>)>,
@@ -276,6 +277,10 @@ pub(crate) struct ShownSession {
 
 #[derive(Clone)]
 pub(crate) enum ChatPageEvent {
+    OpenPluginLayers {
+        session: DiscussSessionId,
+        outcome: hermes::plugins::CaptureOutcome,
+    },
     /// Navigate to the dashboard workspace.
     OpenDashboard,
     /// Navigate to the associated project workspace.
@@ -514,7 +519,7 @@ impl ChatPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<AnyElement>) {
-        // A session seen before any bridge change is projected once here; later chunks arrive through `bridge_changed`.
+        // Catch up an already-live session after this frame, not inside its paint path.
         let unseen = self
             .bridge
             .session_revision(id)
@@ -522,7 +527,20 @@ impl ChatPage {
             .flatten()
             .is_some_and(|revision| self.session_revisions.get(&id) != Some(&revision));
         if unseen {
-            self.bridge_changed(cx);
+            let page = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = page.update(cx, |page, cx| {
+                    let unseen = page
+                        .bridge
+                        .session_revision(id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|revision| page.session_revisions.get(&id) != Some(&revision));
+                    if unseen {
+                        page.bridge_changed(cx);
+                    }
+                });
+            });
         }
         self.prepare_response_form(window, cx);
         let read_only = self.read_only(id);
@@ -690,7 +708,7 @@ impl Render for ChatPage {
             let mut bar = None;
             if self.session_id == Some(id) {
                 // A focused chat (Manage) wears Chat's own info bar across the page.
-                if !self.embedded_read_only && !self.hosted_info_bar {
+                if !self.hosted_info_bar {
                     bar = Some(info_bar(self.render_info_bar(id, window, cx), cx));
                 }
                 let (session, detached) = self.render_session(id, window, cx);

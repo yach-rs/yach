@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use corv::DiscussStreamEvent;
+use corv::{DiscussSessionId, DiscussStreamEvent};
 use hades::ticket::{ReadBuildRunInput, TicketError, TicketId};
 use hades::utils::events::YachBroadcast;
 use tokio::sync::broadcast::error::RecvError;
@@ -42,11 +42,43 @@ impl PipeHost {
             match &selection {
                 FeedSelection::BuildOutput { ticket, run } => host.build_output(ticket, *run, sender).await,
                 FeedSelection::Broadcasts => host.broadcasts(sender).await,
+                FeedSelection::Plugins { session } => host.plugins(*session, sender).await,
                 FeedSelection::Signals { sessions } if sessions.is_empty() => host.notifications(sender).await,
                 _ => host.feed(selection, sender).await,
             }
         });
         Ok(receiver)
+    }
+
+    async fn plugins(&self, session: DiscussSessionId, sender: mpsc::Sender<FeedUpdate>) {
+        let Some(service) = self.bridge.plugins() else {
+            let _ = sender
+                .send(FeedUpdate::Plugins {
+                    session,
+                    state: Default::default(),
+                })
+                .await;
+            return;
+        };
+        let mut changes = service.subscribe();
+        let mut revision = None;
+        loop {
+            let state = service.session(session);
+            if revision != Some(state.revision) {
+                revision = Some(state.revision);
+                if sender
+                    .send(FeedUpdate::Plugins { session, state })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            tokio::select! {
+                _ = sender.closed() => return,
+                changed = changes.changed() => if changed.is_err() { return; },
+            }
+        }
     }
 
     /// Reconciles pending identities without copying payloads or background transcripts.
@@ -394,7 +426,7 @@ impl PipeHost {
                         }
                     }
                 }
-                FeedSelection::BuildOutput { .. } | FeedSelection::Broadcasts => return,
+                FeedSelection::BuildOutput { .. } | FeedSelection::Broadcasts | FeedSelection::Plugins { .. } => return,
             }
             tokio::select! {
                 _ = sender.closed() => return,

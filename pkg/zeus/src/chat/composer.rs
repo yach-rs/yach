@@ -48,6 +48,7 @@ use queue::QueuePresentation;
 
 #[derive(Clone, Debug)]
 pub(super) enum ComposerEvent {
+    OpenPluginLayers(DiscussSessionId, hermes::plugins::CaptureOutcome),
     /// Routes child transcript expansion through the page's retained fullscreen owner.
     Expand(TranscriptExpansion),
     /// Removes a parent session after inspector disposal succeeds.
@@ -92,6 +93,8 @@ pub(super) struct Composer {
     queue_editor: Option<(u64, Entity<TextareaState>)>,
     restored_failed_text: Option<String>,
     restored_failed_ids: Option<Vec<u64>>,
+    capture_pending: bool,
+    capture_error: Option<String>,
     recall_reader: Option<RecallReader>,
     recall: Option<(usize, String)>,
     timing: Option<ActiveTiming>,
@@ -237,6 +240,8 @@ impl Composer {
             queue_editor: None,
             restored_failed_text: None,
             restored_failed_ids: None,
+            capture_pending: false,
+            capture_error: None,
             recall_reader: None,
             recall: None,
             timing: None,
@@ -351,6 +356,10 @@ impl Composer {
             InputEvent::PressEnter { shift: true, .. } => {}
             InputEvent::PressEnter { .. } => {
                 if self.read_only {
+                    return;
+                }
+                if !self.commands_open && state.read(cx).value().starts_with(char::is_whitespace) {
+                    self.submit_draft(window, cx);
                     return;
                 }
                 if self.commands_open || self.slash_query.is_some() {
@@ -771,6 +780,9 @@ impl Render for Composer {
         if self.inspector_error || self.queue.cancel_failed {
             actions = actions.child(status(labels::SESSION_ACTION_FAILED));
         }
+        if let Some(error) = &self.capture_error {
+            actions = actions.child(div().text_color(cx.theme().danger).child(error.clone()));
+        }
         if footer_actions.show_retry {
             actions = actions.child(status(labels::QUEUED_SEND_FAILED)).child(
                 Button::new("chat-retry-queued-send")
@@ -786,6 +798,7 @@ impl Render for Composer {
                     .label(labels::SEND)
                     .disabled(
                         !footer_actions.send_enabled
+                            || self.capture_pending
                             || self.disconnected
                             || (self.queue.failed && self.restored_failed_ids.is_none()),
                     )

@@ -62,6 +62,8 @@ pub(crate) struct PassphraseScreen {
     _submit: Subscription,
     busy: bool,
     error: Option<String>,
+    /// A rejected PIN is wiped from the field on the next render, which holds the window.
+    clear_pin: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -99,6 +101,7 @@ impl PassphraseScreen {
             _submit: submit,
             busy: false,
             error: None,
+            clear_pin: false,
         };
         if let PassphraseMode::Unlock(mechanisms) = &screen.mode
             && let [only] = mechanisms.as_slice()
@@ -109,10 +112,12 @@ impl PassphraseScreen {
     }
 
     /// Ends a failed attempt and keeps the screen open for another try.
+    /// A key that refused the touch may be waiting for its PIN, so the PIN field is offered next.
     pub(crate) fn fail(&mut self, message: String, cx: &mut Context<Self>) {
         self.busy = false;
         if self.key == KeyStep::Touch {
-            self.key = KeyStep::Retry;
+            self.key = KeyStep::Pin;
+            self.clear_pin = true;
         }
         self.error = Some(message);
         cx.notify();
@@ -301,6 +306,17 @@ impl PassphraseScreen {
                                 .label(labels::PASSPHRASE_UNLOCK)
                                 .on_click(cx.listener(|this, _, _, cx| this.submit_unlock(cx))),
                         );
+                    if self.key == KeyStep::Pin && self.error.is_some() {
+                        body = body.child(
+                            Button::new("unlock-recheck")
+                                .outline()
+                                .label(labels::KEY_RETRY)
+                                .on_click(cx.listener(|screen, _, _, cx| {
+                                    screen.clear_pin = true;
+                                    screen.check_key(cx);
+                                })),
+                        );
+                    }
                 }
             },
         }
@@ -368,7 +384,11 @@ impl PassphraseScreen {
 }
 
 impl Render for PassphraseScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.clear_pin) {
+            self.passphrase
+                .update(cx, |input, cx| input.set_value(String::new(), window, cx));
+        }
         if let PassphraseMode::Unlock(mechanisms) = &self.mode {
             return div()
                 .size_full()

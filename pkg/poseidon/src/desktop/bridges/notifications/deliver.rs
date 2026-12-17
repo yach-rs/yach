@@ -26,7 +26,7 @@ pub(super) const OPEN: &str = "open";
 
 /// One notification, already worded.
 pub(super) struct Shown {
-    pub(super) title: &'static str,
+    pub(super) title: String,
     pub(super) body: String,
     pub(super) urgent: bool,
     /// Buttons beyond Open, as (key, label).
@@ -40,7 +40,7 @@ pub(super) async fn show(shown: Shown) -> Option<String> {
     let mut notification = Notification::new();
     notification
         .appname(labels::APP_NAME)
-        .summary(shown.title)
+        .summary(&shown.title)
         .body(&shown.body);
     #[cfg(target_os = "linux")]
     {

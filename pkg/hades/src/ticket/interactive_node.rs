@@ -1,3 +1,4 @@
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,7 +10,7 @@ use aves::flow::{
     SideEffectDisposition, WorkspacePreparation,
 };
 use aves::runtime::ServiceReader;
-use aves::utils::database::connect_database;
+use aves::utils::database::{DatabaseError, connect_database};
 use corv::{
     CancelSessionInput, DiscussError, DiscussSessionId, DiscussSessionSetup, DiscussStreamingService,
     GetConfigOptionsInput, GetSessionModesInput, LoadSessionInput, NewSessionInput, SendUserTurnInput,
@@ -21,7 +22,7 @@ use uuid::Uuid;
 
 use crate::app::ProfileRoots;
 use crate::gate::{
-    DecisionKind, DecisionSigner, GateEvaluation, GateSudoService, ListDecisionsInput, ReadGateProgressInput,
+    DecisionKind, DecisionSigner, GateError, GateEvaluation, GateSudoService, ListDecisionsInput, ReadGateProgressInput,
     dispatch_read_gate_progress,
 };
 use crate::project::delegation::{DelegationManifest, DelegationRecord};
@@ -205,13 +206,21 @@ pub(super) fn registration(
         },
         |context: NodeLifecycleContext, _config| async move {
             let service = owner_service(&context)?;
-            let output = service
+            let output = match service
                 .tick_interactive_session(TickInteractiveSessionInput {
                     flow_id: context.correlation.flow_id,
                     execution_id: context.correlation.flow_execution_id,
                 })
                 .await
-                .map_err(|error| NodeLifecycleDispatchError::Owner(Box::new(error)))?;
+            {
+                Ok(output) => output,
+                Err(error) if temporarily_unavailable(&error) => {
+                    tracing::debug!(execution_id = %context.correlation.flow_execution_id, ?error,
+                        "Interactive phase state check deferred until the next tick");
+                    return Ok(NodeLifecycleResult::Running);
+                }
+                Err(error) => return Err(NodeLifecycleDispatchError::Owner(Box::new(error))),
+            };
             match output.decision {
                 None | Some(DecisionKind::Decline) => Ok(NodeLifecycleResult::Running),
                 Some(DecisionKind::Approval | DecisionKind::Override) => Ok(NodeLifecycleResult::Succeeded {
@@ -239,6 +248,30 @@ pub(super) fn registration(
             project,
         })),
         WorkspacePreparation::new(),
+    )
+}
+
+/// Storage pressure is not terminal evidence about an interactive session.
+fn temporarily_unavailable(error: &TicketError) -> bool {
+    let query = match error {
+        TicketError::Query(error) | TicketError::Gate(GateError::Query(error)) => error,
+        TicketError::Database(error) | TicketError::Gate(GateError::Database(error)) => match error {
+            DatabaseError::Database(error) | DatabaseError::OpenDatabase { source: error, .. } => error,
+            DatabaseError::CreateDirectory { source, .. } => return source.kind() == ErrorKind::StorageFull,
+            _ => return false,
+        },
+        TicketError::Session(error) => match error.as_ref() {
+            TicketStorageError::Query(error) => error,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    matches!(
+        query,
+        turso::Error::IoError(ErrorKind::StorageFull, _)
+            | turso::Error::DatabaseFull(_)
+            | turso::Error::Busy(_)
+            | turso::Error::BusySnapshot(_)
     )
 }
 
@@ -612,7 +645,6 @@ pub(super) struct InteractiveServices {
     pub(super) gate: ServiceReader<dyn GateSudoService>,
     pub(super) discuss: ServiceReader<dyn DiscussStreamingService>,
     pub(super) broadcasts: tokio::sync::mpsc::Sender<TicketBroadcast>,
-    pub(super) interactive_failure_recording_failed: bool,
     pub(super) instruction_delivery: Arc<tokio::sync::Mutex<()>>,
     pub(super) interactive_start: Arc<tokio::sync::Mutex<()>>,
 }
@@ -658,7 +690,6 @@ impl Actor {
             gate: self.gate.clone(),
             discuss: self.discuss.clone(),
             broadcasts: self.broadcasts.clone(),
-            interactive_failure_recording_failed: self.interactive_failure_recording_failed,
             instruction_delivery: self.instruction_delivery.clone(),
             interactive_start: self.interactive_start.clone(),
         }
@@ -799,7 +830,7 @@ impl InteractiveServices {
             {
                 return Err(TicketError::LaunchAmbiguous);
             }
-            let (session_id, root, _) =
+            let (session_id, root, newly_reserved) =
                 reserve_delegated_session(&self.config_dir, delegation_id, flow_id, execution_id, &execution_root)
                     .await?;
             let jwt = self.bus_context.jwt()?;
@@ -818,11 +849,12 @@ impl InteractiveServices {
             )
             .await
             .map_err(shape_error)?;
-            if let Err(error) = self
-                .apply_interactive_provider_preferences(&config.provider, session_id)
-                .await
+            if newly_reserved
+                && let Err(error) = self
+                    .apply_interactive_provider_preferences(&config.provider, session_id)
+                    .await
             {
-                tracing::warn!(%session_id, ?error, "Could not restore phase session provider preferences");
+                tracing::warn!(%session_id, ?error, "Could not apply new phase session provider defaults");
             }
             if let Some(prompt) = prompt.as_deref() {
                 self.deliver_delegated_instruction(delegation_id, session_id, prompt)
@@ -851,11 +883,14 @@ impl InteractiveServices {
         }
         let mut launch_config = session_tooling(&config.tooling).unwrap_or_default();
         launch_config.project_id = Some(ticket.project_id.0.clone());
-        let session_id = if entry.session_id.is_some() {
-            self.interactive_session(flow_id, execution_id).await?.2
+        let (session_id, newly_reserved) = if entry.session_id.is_some() {
+            (self.interactive_session(flow_id, execution_id).await?.2, false)
         } else {
-            self.insert_interactive_session(&stage, execution_id, &execution_root)
-                .await?
+            (
+                self.insert_interactive_session(&stage, execution_id, &execution_root)
+                    .await?,
+                true,
+            )
         };
         let execution_root = self
             .interactive_session_root(session_id)
@@ -902,12 +937,13 @@ impl InteractiveServices {
         )
         .await
         .map_err(shape_error)?;
-        if config.new_chat.is_none()
+        if newly_reserved
+            && config.new_chat.is_none()
             && let Err(error) = self
                 .apply_interactive_provider_preferences(&config.provider, session_id)
                 .await
         {
-            tracing::warn!(%session_id, ?error, "Could not restore phase session provider preferences");
+            tracing::warn!(%session_id, ?error, "Could not apply new phase session provider defaults");
         }
         let session_ms = began.elapsed().as_millis() as u64;
         if let Some(instruction) = &first_turn {
@@ -1285,9 +1321,6 @@ impl InteractiveServices {
         flow_id: FlowId,
         execution_id: FlowExecutionId,
     ) -> Result<Option<DecisionKind>, TicketError> {
-        if self.interactive_failure_recording_failed {
-            return Err(TicketError::InteractiveFailureRecordingUnavailable);
-        }
         let database = open_local_db(&self.config_dir).await?;
         let connection = connect_database(&database).await?;
         let mut rows = connection
@@ -1522,11 +1555,11 @@ async fn reserve_delegated_session(
     flow: FlowId,
     execution: FlowExecutionId,
     root: &Path,
-) -> Result<(DiscussSessionId, PathBuf, Option<DiscussError>), TicketError> {
+) -> Result<(DiscussSessionId, PathBuf, bool), TicketError> {
     let database = open_local_db(config_dir).await?;
     let connection = connect_database(&database).await?;
     let root = root.to_str().ok_or(TicketError::StageNumberInvalid)?;
-    connection
+    let inserted = connection
         .execute(
             DELEGATED_SESSION_INSERT,
             (
@@ -1542,7 +1575,7 @@ async fn reserve_delegated_session(
     if result.1 != *root {
         return Err(TicketError::LaunchAmbiguous);
     }
-    Ok(result)
+    Ok((result.0, result.1, inserted != 0))
 }
 
 async fn read_delegated_session(
@@ -1808,6 +1841,8 @@ mod tests {
             .unwrap();
         assert_eq!(first.0, retry.0);
         assert_eq!(retry.1, dir.path());
+        assert!(first.2);
+        assert!(!retry.2);
         assert!(
             read_delegated_session(dir.path(), id, flow, FlowExecutionId(Uuid::new_v4()))
                 .await

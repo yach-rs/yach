@@ -1,7 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use aves::bus::BusRpcContext;
@@ -10,14 +10,14 @@ use tokio::sync::{Mutex as AsyncMutex, broadcast, broadcast::error::RecvError, m
 use tokio::time::timeout;
 
 use corv::{
-    AcpAgentMessagePayload, AnswerElicitationInput, AnswerPermissionInput, CancelElicitationInput, CancelSessionInput,
-    CancelTurnInput, ConfigOptionsOutput, DiscussBroadcast, DiscussConfigOption, DiscussElicitationAnswer,
-    DiscussError, DiscussImageAttachment, DiscussResourceLink, DiscussSessionId, DiscussSessionInfo,
-    DiscussSessionModes, DiscussSettings, DiscussStreamEvent, DiscussStreamingService, DisposeInspectorInput,
-    GetConfigOptionsInput, GetSessionModesInput, InspectorBinding, InstallTeamInput, ListProvidersInput,
-    NewSessionInput, ProviderRuntimeState, ReserveInspectorInput, SendUserTurnInput, SessionLaunchConfig,
-    StartInspectorInput, dispatch_get_config_options, dispatch_get_session_modes, dispatch_install_team,
-    dispatch_list_providers, send_new_session,
+    AcpAgentMessagePayload, AcpDispatchPayload, AnswerElicitationInput, AnswerPermissionInput, CancelElicitationInput,
+    CancelSessionInput, CancelTurnInput, ConfigOptionsOutput, DiscussBroadcast, DiscussConfigOption,
+    DiscussElicitationAnswer, DiscussError, DiscussImageAttachment, DiscussResourceLink, DiscussSessionId,
+    DiscussSessionInfo, DiscussSessionModes, DiscussSettings, DiscussStreamEvent, DiscussStreamingService,
+    DisposeInspectorInput, GetConfigOptionsInput, GetSessionModesInput, InspectorBinding, InstallTeamInput,
+    ListProvidersInput, ListSessionsInput, NewSessionInput, ProviderRuntimeState, ReserveInspectorInput, SendUserTurnInput,
+    SessionLaunchConfig, StartInspectorInput, dispatch_get_config_options, dispatch_get_session_modes,
+    dispatch_install_team, dispatch_list_providers, dispatch_list_sessions, send_new_session,
 };
 
 use hades::project::{
@@ -34,10 +34,13 @@ use hades::utils::session_enqueue::{EnqueueOutcome, EnqueueRefusal, SessionEligi
 
 use super::super::BridgeError;
 use super::queue::{PendingTurnQueue, QueueEvent, Work};
+use crate::plugins::{CaptureResult, PluginService};
 
 /// Discuss's configuration section, also the default name of its shared agents workspace under the config dir.
 const DISCUSS_SECTION: &str = "discuss";
 use super::state::{SessionIssue, SessionRevision, SessionSnapshot, Snapshot, SnapshotRef, State, session_id};
+
+type CaptureQueue = Arc<AsyncMutex<VecDeque<(DiscussSessionId, uuid::Uuid, Arc<AsyncMutex<Option<CaptureResult>>>)>>>;
 
 #[derive(Clone)]
 pub struct DiscussBridge {
@@ -50,6 +53,8 @@ pub struct DiscussBridge {
     bus_requests: Option<BusRpcContext>,
     ticket_service: Option<Arc<dyn TicketSudoService>>,
     project_service: Option<Arc<dyn ProjectSudoService>>,
+    plugins: Arc<OnceLock<PluginService>>,
+    captures: CaptureQueue,
     pub(super) changed: watch::Sender<u64>,
     recipient_eligibility_changed: watch::Sender<u64>,
     /// Requests and failures a person may need to hear about, for desktop notifications.
@@ -237,6 +242,8 @@ impl DiscussBridge {
             bus_requests,
             ticket_service: None,
             project_service: None,
+            plugins: Arc::new(OnceLock::new()),
+            captures: Arc::new(AsyncMutex::new(VecDeque::new())),
         }
     }
 
@@ -254,6 +261,110 @@ impl DiscussBridge {
     pub fn with_project_service(mut self, service: Arc<dyn ProjectSudoService>) -> Self {
         self.project_service = Some(service);
         self
+    }
+
+    /// Bind the shared desktop plugin service once, including for existing bridge clones.
+    pub fn bind_plugins(&self, service: PluginService) {
+        let _ = self.plugins.set(service);
+    }
+
+    /// The plugin service, if desktop startup has bound one.
+    pub fn plugins(&self) -> Option<PluginService> {
+        self.plugins.get().cloned()
+    }
+
+    /// Consult plugins before admitting a fresh interactive submission to the queue.
+    pub async fn capture_submission(
+        &self,
+        session: DiscussSessionId,
+        submission: Option<uuid::Uuid>,
+        raw_text: &str,
+        has_attachments: bool,
+        fresh: bool,
+    ) -> CaptureResult {
+        if !fresh {
+            return CaptureResult::NoMatch;
+        }
+        let Some(plugins) = self.plugins() else {
+            return CaptureResult::NoMatch;
+        };
+        if let Some(submission) = submission {
+            // Only identical submissions share a lock; unrelated chats never wait for a plugin.
+            let entry = {
+                let mut captures = self.captures.lock().await;
+                if let Some((_, _, entry)) = captures
+                    .iter()
+                    .find(|(id, key, _)| *id == session && *key == submission)
+                {
+                    entry.clone()
+                } else {
+                    if captures.len() >= 256
+                        && let Some(index) = captures
+                            .iter()
+                            .position(|(_, _, entry)| Arc::strong_count(entry) == 1)
+                    {
+                        captures.remove(index);
+                    }
+                    let entry = Arc::new(AsyncMutex::new(None));
+                    captures.push_back((session, submission, entry.clone()));
+                    entry
+                }
+            };
+            let mut cached = entry.lock().await;
+            if let Some(result) = cached.as_ref() {
+                return result.clone();
+            }
+            let result = plugins.capture(session, raw_text, has_attachments).await;
+            if !matches!(result, CaptureResult::NoMatch) {
+                *cached = Some(result.clone());
+            } else {
+                self.captures
+                    .lock()
+                    .await
+                    .retain(|(_, _, value)| !Arc::ptr_eq(value, &entry));
+            }
+            result
+        } else {
+            plugins.capture(session, raw_text, has_attachments).await
+        }
+    }
+
+    fn advertise_event(&self, event: &DiscussStreamEvent) {
+        let Some(plugins) = self.plugins() else { return };
+        let DiscussStreamEvent::AgentMessage {
+            discuss_session_id,
+            payload: AcpAgentMessagePayload::Dispatch { dispatch, .. },
+            ..
+        } = event
+        else {
+            return;
+        };
+        let (AcpDispatchPayload::Request { method, params } | AcpDispatchPayload::Notification { method, params }) =
+            dispatch
+        else {
+            return;
+        };
+        if method != "session/update" {
+            return;
+        }
+        let Some(update) = params.get("update") else { return };
+        if update.get("sessionUpdate").and_then(|value| value.as_str()) != Some("available_commands_update") {
+            return;
+        }
+        let Some(commands) = update
+            .get("availableCommands")
+            .and_then(|value| value.as_array())
+        else {
+            return;
+        };
+        let Some(names) = commands
+            .iter()
+            .map(|command| command.get("name")?.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return;
+        };
+        plugins.advertise(*discuss_session_id, names);
     }
 
     pub(crate) async fn ticket_session_root(
@@ -282,6 +393,11 @@ impl DiscussBridge {
         else {
             return Ok(false);
         };
+        let previous_generation = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|state| state.connection_generation(id));
         let generation = if let Some(active_turn) = opening_activity {
             let mut prepared = Ok(None);
             self.update(|state| prepared = state.prepare_sonya_reconnect(id, active_turn))?;
@@ -289,6 +405,12 @@ impl DiscussBridge {
         } else {
             None
         };
+        if generation.is_some()
+            && generation != previous_generation
+            && let Some(plugins) = self.plugins()
+        {
+            plugins.connection_changed(Some(id));
+        }
         let provider = dispatch_list_sonya_scope_sessions(bus, ListSonyaScopeSessionsInput {})
             .await?
             .sessions
@@ -352,6 +474,7 @@ impl DiscussBridge {
                 },
                 event = stream.recv(), if stream_open => match event {
                     Some(event) => {
+                        self.advertise_event(&event);
                         let failure = match &event {
                             DiscussStreamEvent::SessionFailed { discuss_session_id, error, .. } => Some(RecordInteractiveFailureInput { session_id: *discuss_session_id, error: error.clone() }),
                             _ => None,
@@ -402,6 +525,7 @@ impl DiscussBridge {
         queue_jobs.shutdown().await;
         stream.close();
         while let Some(event) = stream.recv().await {
+            self.advertise_event(&event);
             let failure = match &event {
                 DiscussStreamEvent::SessionFailed {
                     discuss_session_id,
@@ -460,15 +584,16 @@ impl DiscussBridge {
         {
             tracing::warn!(%error, session_id = %input.session_id, "Could not reserve replacement researcher conversation");
         }
+        let session_id = input.session_id;
         let result = match &self.ticket_service {
             Some(service) => service.record_interactive_failure(input).await.map(|_| ()),
             None => {
                 return;
             }
         };
-        if result.is_err() {
-            tracing::warn!("Interactive session failure could not be delivered to Ticket");
-            let _ = self.update(|state| state.interrupted(SessionIssue::FailureRelayUnavailable));
+        if let Err(error) = result {
+            tracing::warn!(%session_id, ?error, "Interactive session failure could not be delivered to Ticket");
+            let _ = self.update(|state| state.failure_relay_unavailable(session_id));
         }
     }
 
@@ -515,6 +640,11 @@ impl DiscussBridge {
     pub fn prepare_reconnect(&self, id: DiscussSessionId) -> Result<bool, BridgeError> {
         let mut reconnect = Ok(false);
         self.update(|state| reconnect = state.prepare_reconnect(id))?;
+        if matches!(reconnect, Ok(true))
+            && let Some(plugins) = self.plugins()
+        {
+            plugins.connection_changed(Some(id));
+        }
         reconnect
     }
 
@@ -938,6 +1068,12 @@ impl DiscussBridge {
         start: (u64, u64),
         events: Vec<DiscussStreamEvent>,
     ) -> Result<(), BridgeError> {
+        if replace && let Some(plugins) = self.plugins() {
+            plugins.connection_changed(Some(id));
+        }
+        for event in &events {
+            self.advertise_event(event);
+        }
         self.update(|state| state.follow_events(id, replace, start, events))
     }
 
@@ -976,9 +1112,51 @@ impl DiscussBridge {
             self.require_active_ticket_session(bus, id).await?;
         }
         let request = input.permission_request_id;
-        self.call(id, |service| async move { service.answer_permission(input).await })
+        let expired = self
+            .call(id, |service| async move {
+                match service.answer_permission(input).await {
+                    Ok(_) => Ok(false),
+                    Err(DiscussError::PermissionNotFound {
+                        discuss_session_id,
+                        permission_request_id,
+                    }) if discuss_session_id == id && permission_request_id == request.to_string() => Ok(true),
+                    Err(error) => Err(error),
+                }
+            })
             .await?;
-        self.update(|state| state.permission_answered(id, request))
+        self.update(|state| state.permission_answered(id, request))?;
+        if expired {
+            self.reconnect_after_expired_permission(id).await;
+        }
+        Ok(())
+    }
+
+    /// Use the conversation-menu recovery: drop this worker and reattach the same saved session.
+    async fn reconnect_after_expired_permission(&self, id: DiscussSessionId) {
+        let Some(bus) = &self.bus_requests else {
+            return;
+        };
+        if self.is_harness_driven(id).await {
+            return;
+        }
+        let Ok(sessions) = dispatch_list_sessions(bus, ListSessionsInput {}).await else {
+            tracing::warn!(%id, "Could not look up the conversation for permission recovery");
+            return;
+        };
+        let Some(saved) = sessions
+            .sessions
+            .iter()
+            .find(|session| session.discuss_session_id == id)
+        else {
+            return;
+        };
+        if let Err(error) = self.reset_session(id).await {
+            tracing::warn!(%id, %error, "Could not cancel the conversation worker; reconnecting anyway");
+        }
+        let (_, error) = self.reconnect_saved_session(bus, id, saved).await;
+        if let Some(error) = error {
+            let _ = self.record_command_failure(id, &error);
+        }
     }
 
     pub async fn answer_elicitation(&self, input: AnswerElicitationInput) -> Result<(), BridgeError> {

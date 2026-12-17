@@ -5,12 +5,16 @@ mod discuss;
 pub(super) use discuss::view as build_provider_preferences;
 mod discuss_provider;
 mod flow;
+mod harness_rows;
 mod knowledge;
 mod notifications;
 mod overlay;
+mod plugin_panel;
+mod plugins;
 mod terminal;
 mod types;
 
+pub(crate) use discuss_provider::view_with_services as build_provider_editor_with_services;
 pub(crate) use discuss_provider::{ProviderEditEvent, ProviderEditor, view as build_provider_editor};
 pub(crate) use discuss_provider::{ProviderFailure, configured_providers, persist_discovered_providers};
 pub(super) use flow::view as build_ticket_preferences;

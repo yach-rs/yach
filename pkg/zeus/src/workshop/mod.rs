@@ -1021,8 +1021,9 @@ impl WorkshopPage {
             WorkshopDestination::Providers => {
                 if self.providers.is_none()
                     && let Some(domains) = &self.data.domains
+                    && let Some(inputs) = self.manage.chat_inputs()
                 {
-                    self.providers = Some(crate::settings::provider_preferences(cx, domains));
+                    self.providers = Some(crate::settings::provider_preferences(cx, domains, &inputs.bridge));
                 }
                 div().w_full().children(self.providers.clone())
             }

@@ -4,6 +4,7 @@
 use std::{ops::Range, sync::Arc};
 
 use corv::DiscussSessionId;
+use hermes::plugins::SessionPlugins;
 use hermes::{Store, UserUnit};
 use slint::{ComponentHandle, Weak};
 
@@ -120,6 +121,7 @@ impl Pickers {
         &self,
         kind: ChatPickerKind,
         commands: &[(String, Option<String>)],
+        plugins: Option<&SessionPlugins>,
     ) -> Vec<(String, String, String)> {
         let values = |option: Option<&corv::DiscussConfigOption>| {
             option
@@ -148,10 +150,7 @@ impl Pickers {
                 choices
             }
             ChatPickerKind::Model => values(self.option(kind)),
-            ChatPickerKind::Command => commands
-                .iter()
-                .map(|(name, description)| (name.clone(), name.clone(), description.clone().unwrap_or_default()))
-                .collect(),
+            ChatPickerKind::Command => command_choices(commands, plugins),
             ChatPickerKind::Mode if self.option(kind).is_some() => values(self.option(kind)),
             ChatPickerKind::Mode => self
                 .modes
@@ -169,6 +168,47 @@ impl Pickers {
             _ => Vec::new(),
         }
     }
+}
+
+fn command_choices(
+    commands: &[(String, Option<String>)],
+    plugins: Option<&SessionPlugins>,
+) -> Vec<(String, String, String)> {
+    let mut rows: Vec<_> = commands
+        .iter()
+        .filter(|(name, _)| !plugins.is_some_and(|p| p.winners.iter().any(|w| w.harness_command == *name)))
+        .map(|(name, description)| (name.clone(), name.clone(), description.clone().unwrap_or_default()))
+        .collect();
+    if let Some(plugins) = plugins {
+        for winner in &plugins.winners {
+            if let Some(entry) = plugins
+                .commands
+                .iter()
+                .find(|entry| entry.plugin_id == winner.plugin_id && entry.command.id == winner.command_id)
+            {
+                rows.push((
+                    winner.harness_command.clone(),
+                    winner.harness_command.clone(),
+                    entry.command.label.clone(),
+                ));
+            }
+        }
+        for entry in &plugins.commands {
+            let name = entry
+                .command
+                .slash
+                .strip_prefix('/')
+                .unwrap_or(&entry.command.slash);
+            if !plugins
+                .winners
+                .iter()
+                .any(|winner| winner.harness_command == name)
+            {
+                rows.push((name.to_owned(), name.to_owned(), entry.command.label.clone()));
+            }
+        }
+    }
+    rows
 }
 
 impl Interaction {
@@ -340,6 +380,42 @@ fn file_lane<E>(result: Result<hermes::ChatWorkspaceFiles, E>) -> hermes::ChatWo
 mod tests {
     use super::*;
     use crate::chat::{Chat, OpenChat};
+    use hermes::plugins::{ClaimWinner, CommandDescriptor, PluginCommand};
+
+    #[test]
+    fn commands_use_typed_winner_and_keep_unclaimed_entries() {
+        let command = |plugin: &str, id: &str, slash: &str, label: &str| PluginCommand {
+            plugin_id: plugin.into(),
+            command: CommandDescriptor {
+                id: id.into(),
+                slash: slash.into(),
+                label: label.into(),
+                choice: None,
+            },
+        };
+        let plugins = SessionPlugins {
+            commands: vec![
+                command("loser", "a", "/captured", "Loser"),
+                command("winner", "b", "/own", "Winner"),
+            ],
+            winners: vec![ClaimWinner {
+                harness_command: "captured".into(),
+                plugin_id: "winner".into(),
+                command_id: "b".into(),
+            }],
+            ..Default::default()
+        };
+        let harness = vec![("captured".into(), Some("Original".into())), ("other".into(), None)];
+        assert_eq!(
+            command_choices(&harness, Some(&plugins)),
+            vec![
+                ("other".into(), "other".into(), String::new()),
+                ("captured".into(), "captured".into(), "Winner".into()),
+                ("own".into(), "own".into(), "Winner".into()),
+            ]
+        );
+        assert_eq!(command_choices(&harness, None).len(), 2);
+    }
 
     #[test]
     fn custom_leader_visible_in_picker_can_be_selected() {
@@ -363,7 +439,7 @@ mod tests {
                 }],
             })),
         };
-        assert_eq!(pickers.choices(ChatPickerKind::Agent, &[])[0].0, "reviewer");
+        assert_eq!(pickers.choices(ChatPickerKind::Agent, &[], None)[0].0, "reviewer");
         assert_eq!(
             pickers.config_selection(ChatPickerKind::Agent, "reviewer"),
             Some("agent")

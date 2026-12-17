@@ -80,6 +80,17 @@ pub struct GateReadView {
     pub approvable_now: bool,
 }
 
+impl GateReadView {
+    /// A failed run remains in history but stops blocking the phase once its gate opens.
+    pub fn unresolved_flow_failure(&self) -> bool {
+        self.flow_failed
+            && self.state != Some(GateEvaluation::Open)
+            && !self.history.iter().any(|decision| {
+                matches!(decision.kind, DecisionKind::Decline | DecisionKind::Override)
+            })
+    }
+}
+
 /// Additional reachability facts for a rule in the gate progress evidence.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -606,15 +617,7 @@ impl TicketDetail {
     fn canvas_stage_status(entry: &TicketEntry, gate: Option<&GateReadView>) -> CanvasStageStatus {
         match entry.status {
             EntryStatus::Upcoming => CanvasStageStatus::Upcoming,
-            EntryStatus::Running
-                if gate.is_some_and(|gate| {
-                    gate.flow_failed
-                        && !gate
-                            .history
-                            .iter()
-                            .any(|decision| matches!(decision.kind, DecisionKind::Decline | DecisionKind::Override))
-                }) =>
-            {
+            EntryStatus::Running if gate.is_some_and(GateReadView::unresolved_flow_failure) => {
                 CanvasStageStatus::Failed
             }
             EntryStatus::Running if gate.is_some_and(|gate| gate.flow_completed) => CanvasStageStatus::Waiting,
@@ -1544,13 +1547,7 @@ fn fact(ticket: &Ticket, gates: &[Option<GateReadView>]) -> CurrentFact {
             gates
                 .iter()
                 .flatten()
-                .any(|gate| {
-                    gate.flow_failed
-                        && !gate
-                            .history
-                            .iter()
-                            .any(|decision| matches!(decision.kind, DecisionKind::Decline | DecisionKind::Override))
-                })
+                .any(GateReadView::unresolved_flow_failure)
                 .then_some(CurrentFactText::WorkFailed)
         });
     let current = ticket
@@ -1630,12 +1627,33 @@ mod tests {
     use uuid::Uuid;
 
     use super::super::types::LandingNote;
-    use super::{archived_detail, blocked_reason, decode_recorded_scripts, has_failure};
-    use crate::gate::GateEvaluation;
+    use super::{GateReadView, archived_detail, blocked_reason, decode_recorded_scripts, has_failure};
+    use crate::gate::{GateEvaluation, GatePolicySelection};
     use crate::project::{CapturedCanvasScripts, RecordColumnError, RecordColumns};
     use crate::ticket::types::{
         ChildSource, EntryStatus, SequenceDefinition, SequenceState, StageLandingState, TicketEntry,
     };
+
+    #[test]
+    fn opening_the_gate_resolves_the_phase_failure_without_rewriting_the_run() {
+        let mut gate = GateReadView {
+            rule: GatePolicySelection::UserOpen,
+            historical_rule: None,
+            state: Some(GateEvaluation::WaitingForApproval),
+            history: Vec::new(),
+            progress: None,
+            rule_progress: Vec::new(),
+            reviews: Vec::new(),
+            reconciliation: None,
+            flow_completed: true,
+            flow_failed: true,
+            approvable_now: true,
+        };
+        assert!(gate.unresolved_flow_failure());
+        gate.state = Some(GateEvaluation::Open);
+        assert!(!gate.unresolved_flow_failure());
+        assert!(gate.flow_failed);
+    }
 
     #[test]
     fn receipt_projection_distinguishes_empty_unavailable_and_matching_execution() {

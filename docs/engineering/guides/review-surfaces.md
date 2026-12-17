@@ -38,7 +38,7 @@ The ticket page has three tabs: **Flows · Context · Reviews**. The Reviews tab
 
 ## Agent path
 
-Agents use the `yach reviews` server through the normal bus tools. Typical sequence:
+Agents use the `yach_reviews` server through the normal bus tools. Typical sequence:
 
 ```text
 createReview   { ticketId, request, tasks?, workbooks?, parentOf? }

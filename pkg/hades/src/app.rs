@@ -21,8 +21,9 @@ use aves::runtime::{ConstructionInputs, DomainDescriptor, Runtime, RuntimeOption
 use aves::tasks::{TasksDomain as ScriptsDomain, generated_guest_rpc_factory};
 use aves_utils::{SubscriptionDomain, SubscriptionSudoService, subscription_operation_descriptors_with_root_error};
 use corv::{
-    DiscussBootOptions, DiscussDomain, DiscussStreamEvent, DiscussStreamingService, McpResourceDesignation,
-    discuss_mcp_domains_with_resources, discuss_operation_descriptors_with_root_error, run_mcp_with_resources,
+    DiscussBootOptions, DiscussDomain, DiscussProviderConfigSudoService, DiscussStreamEvent, DiscussStreamingService,
+    McpResourceDesignation, discuss_mcp_domains_with_resources, discuss_operation_descriptors_with_root_error,
+    run_mcp_with_resources,
 };
 use jj_lib::config::{ConfigLayer, ConfigSource, StackedConfig};
 use jj_lib::settings::UserSettings;
@@ -384,23 +385,23 @@ fn domains() -> Vec<DomainDescriptor<EventBus<YachBroadcast>>> {
 
 fn agent_publications() -> Vec<DomainPublication<BusRpcContext, YachError>> {
     [
-        ("yach config", "config", CONFIG_OPERATIONS.as_slice()),
-        ("yach discuss", "discuss", DISCUSS_OPERATIONS.as_slice()),
-        ("yach flow", "flow", FLOW_OPERATIONS.as_slice()),
-        ("yach knowledge", "knowledge", KNOWLEDGE_OPERATIONS.as_slice()),
-        ("yach machine", "machine", MACHINE_OPERATIONS.as_slice()),
-        ("yach messaging", "messaging", MESSAGING_OPERATIONS.as_slice()),
-        ("yach subscription", "subscription", SUBSCRIPTION_OPERATIONS.as_slice()),
-        ("yach project", "project", PROJECT_OPERATIONS.as_slice()),
-        ("yach ticket", "ticket", TICKET_OPERATIONS.as_slice()),
-        ("yach gate", "gate", GATE_OPERATIONS.as_slice()),
-        ("yach publishing", "publishing", PUBLISHING_OPERATIONS.as_slice()),
-        ("yach workshop", "workshop", WORKSHOP_OPERATIONS.as_slice()),
-        ("yach tasks", "ticket_tasks", TASK_OPERATIONS.as_slice()),
-        ("yach documents", "documents", DOCUMENTS_OPERATIONS.as_slice()),
-        ("yach reviews", "ticket_reviews", REVIEW_OPERATIONS.as_slice()),
-        ("yach user", "user", USER_OPERATIONS.as_slice()),
-        ("yach scripts", "scripts", &[]),
+        ("yach_config", "config", CONFIG_OPERATIONS.as_slice()),
+        ("yach_discuss", "discuss", DISCUSS_OPERATIONS.as_slice()),
+        ("yach_flow", "flow", FLOW_OPERATIONS.as_slice()),
+        ("yach_knowledge", "knowledge", KNOWLEDGE_OPERATIONS.as_slice()),
+        ("yach_machine", "machine", MACHINE_OPERATIONS.as_slice()),
+        ("yach_messaging", "messaging", MESSAGING_OPERATIONS.as_slice()),
+        ("yach_subscription", "subscription", SUBSCRIPTION_OPERATIONS.as_slice()),
+        ("yach_project", "project", PROJECT_OPERATIONS.as_slice()),
+        ("yach_ticket", "ticket", TICKET_OPERATIONS.as_slice()),
+        ("yach_gate", "gate", GATE_OPERATIONS.as_slice()),
+        ("yach_publishing", "publishing", PUBLISHING_OPERATIONS.as_slice()),
+        ("yach_workshop", "workshop", WORKSHOP_OPERATIONS.as_slice()),
+        ("yach_tasks", "ticket_tasks", TASK_OPERATIONS.as_slice()),
+        ("yach_documents", "documents", DOCUMENTS_OPERATIONS.as_slice()),
+        ("yach_reviews", "ticket_reviews", REVIEW_OPERATIONS.as_slice()),
+        ("yach_user", "user", USER_OPERATIONS.as_slice()),
+        ("yach_scripts", "scripts", &[]),
     ]
     .into_iter()
     .map(|(server_name, route_slug, operations)| DomainPublication {
@@ -713,6 +714,14 @@ impl YachBackend {
             .expect("Config registration service must be published")
     }
 
+    /// Returns the narrow Discuss provider configuration authority for native owners.
+    pub fn discuss_provider_config_service(&self) -> Arc<dyn DiscussProviderConfigSudoService> {
+        self.runtime
+            .service_reader::<dyn DiscussProviderConfigSudoService>()
+            .get()
+            .expect("Discuss provider configuration service must be published")
+    }
+
     /// Returns Tyto's privileged in-memory messaging credential service.
     pub fn messaging_runtime_service(&self) -> Arc<dyn MessagingRuntimeService> {
         self.runtime
@@ -876,7 +885,7 @@ mod tests {
             .position(|domain| domain.route_slug == "ticket_reviews")
             .unwrap();
         let reviews = &publications[index];
-        assert_eq!(reviews.server_name, "yach reviews");
+        assert_eq!(reviews.server_name, "yach_reviews");
         assert!(!reviews.operations.is_empty());
         let remote = remote_operations();
         let mut names: Vec<_> = remote[index]

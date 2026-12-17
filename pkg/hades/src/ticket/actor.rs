@@ -151,7 +151,6 @@ pub(super) struct Actor {
     pub(super) project: ServiceReader<dyn ProjectSudoService>,
     documents: Option<ServiceReader<dyn crate::documents::DocumentsSudoService>>,
     service: Arc<dyn TicketSudoService>,
-    pub(super) interactive_failure_recording_failed: bool,
     sequence_sender: mpsc::Sender<SequenceEvent>,
     sequence_events: mpsc::Receiver<SequenceEvent>,
     ready_sessions: HashSet<DiscussSessionId>,
@@ -183,7 +182,6 @@ impl Actor {
             project: readers.project,
             documents: readers.documents,
             service,
-            interactive_failure_recording_failed: false,
             sequence_sender,
             sequence_events,
             ready_sessions: HashSet::new(),
@@ -689,7 +687,7 @@ impl Actor {
                         .record_interactive_failure(session_id, error)
                         .await
                     {
-                        self.interactive_failure_recording_failed = true;
+                        tracing::warn!(%session_id, ?error, "Could not persist interactive session failure");
                         return Err(error);
                     }
                     let _ = self

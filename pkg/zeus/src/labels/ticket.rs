@@ -90,7 +90,7 @@ pub(crate) const CANCEL_CONFIRM_TITLE: &str = "Cancel this ticket?";
 pub(crate) const CANCEL_CONFIRM_BODY: &str = "Stop any work still running and close the ticket. Phases that have not started never will. You can archive it afterwards.";
 pub(crate) const CANCEL_KEEP: &str = "Keep ticket";
 pub(crate) const CANCEL_FAILED: &str = "The ticket could not be cancelled. Try again.";
-pub(crate) const CONTEXT_PLAIN_SESSION_LIMITATION: &str = "Context not delivered to plain provider sessions";
+pub(crate) const CONTEXT_PLAIN_SESSION_LIMITATION: &str = "Context not delivered to plain harness sessions";
 pub(crate) const MERGE_BACK: &str = "Return to branch";
 pub(crate) const MERGE_BACK_FENCED: &str = "Return to branch must finish before the ticket can continue.";
 pub(crate) fn merge_back_attempt(attempt: &str) -> String {

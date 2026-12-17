@@ -1,0 +1,17 @@
+//! Host-side plugin protocol and projections.
+
+mod contributions;
+mod ingress;
+mod projection;
+mod registry;
+mod service;
+mod sessions;
+mod supervisor;
+mod wire;
+
+pub use projection::{
+    CaptureFailure, CaptureOutcome, CaptureResult, ClaimStatus, ClaimWinner, PluginCommand, PluginCommandStatus,
+    PluginError, PluginSpace, PluginState, PluginStatus, SessionPlugins,
+};
+pub use service::PluginService;
+pub use wire::{ChoiceLayer, ChoiceOption, CommandDescriptor, Origin, SpaceNode, Tone};

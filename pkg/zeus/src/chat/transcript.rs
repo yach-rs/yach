@@ -326,21 +326,21 @@ impl TranscriptControls {
     }
 
     pub(crate) fn retain_projection(&mut self, items: &VecDeque<TranscriptItem>) {
+        if self.shown_subagents.is_empty()
+            && self.expanded_tools.is_empty()
+            && self.expanded_groups.is_empty()
+            && self.selected_tool.is_none()
+        {
+            return;
+        }
         let mut turns = HashSet::new();
         let mut tools = HashSet::new();
-        let mut groups = HashSet::new();
         for item in items {
             let TranscriptItem::Turn(turn) = item else {
                 continue;
             };
             turns.insert(turn.identity.clone());
             for (part_index, part) in turn.parts.iter().enumerate() {
-                if is_activity(part) {
-                    groups.insert(ToolIdentity {
-                        turn: turn.identity.clone(),
-                        part_index,
-                    });
-                }
                 if is_activity(part) {
                     tools.insert(ToolIdentity {
                         turn: turn.identity.clone(),
@@ -354,7 +354,7 @@ impl TranscriptControls {
         self.expanded_tools
             .retain(|identity| tools.contains(identity));
         self.expanded_groups
-            .retain(|identity, _| groups.contains(identity));
+            .retain(|identity, _| tools.contains(identity));
         if self
             .selected_tool
             .as_ref()

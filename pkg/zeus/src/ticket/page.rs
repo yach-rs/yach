@@ -75,7 +75,7 @@ pub(crate) struct TicketPage {
     ticket_id: TicketId,
     domains: DomainServices,
     bridge: DiscussBridge,
-    detail: Option<TicketDetail>,
+    detail: Option<Arc<TicketDetail>>,
     linked_context: Option<bool>,
     machine: Option<MachineStatus>,
     certification: machine_row::CertificationFacts,
@@ -121,8 +121,6 @@ pub(crate) struct TicketPage {
     _session_observer: Subscription,
     tasks: TaskGraph,
     task_generation: u64,
-    /// The stored detail last shown, so the same detail is not applied twice.
-    store_detail: Option<Arc<TicketDetail>>,
     _ticket_unit: Option<Subscription>,
     tag_input: Option<(Entity<InputState>, Subscription)>,
     tag_error: bool,
@@ -210,8 +208,11 @@ impl TicketPage {
         // unit covers the ticket itself and its tasks; a ticket the store let go of is read once more, which
         // notices that it is gone.
         let ticket_unit = ProjectStore::watch_ticket(&ticket_id, cx, |page: &mut Self, cx| {
+            let generation = page.task_generation;
             page.refresh(cx);
-            page.refresh_tasks(cx);
+            if generation == page.task_generation {
+                page.refresh_tasks(cx);
+            }
         });
         let mut page = Self {
             ticket_id,
@@ -259,7 +260,6 @@ impl TicketPage {
             _session_observer: session_observer,
             tasks: TaskGraph::new(),
             task_generation: 0,
-            store_detail: None,
             _ticket_unit: ticket_unit,
             tag_input: None,
             tag_error: false,
@@ -676,7 +676,6 @@ impl TicketPage {
                         page.machine = None;
                         page.certification = machine_row::CertificationFacts::default();
                         page.detail = None;
-                        page.store_detail = None;
                         page.refresh_tasks(cx);
                         page.failed = true;
                         page.session_host.set_shown(false, cx);
@@ -706,17 +705,16 @@ impl TicketPage {
     /// Shows a stored detail; one already shown is not applied again.
     fn show_detail(&mut self, stored: Arc<TicketDetail>, cx: &mut Context<Self>) {
         if !self
-            .store_detail
+            .detail
             .as_ref()
             .is_some_and(|shown| Arc::ptr_eq(shown, &stored))
         {
-            self.apply_detail((*stored).clone(), cx);
-            self.store_detail = Some(stored);
+            self.apply_detail(stored, cx);
             cx.notify();
         }
     }
 
-    fn apply_detail(&mut self, detail: TicketDetail, cx: &mut Context<Self>) {
+    fn apply_detail(&mut self, detail: Arc<TicketDetail>, cx: &mut Context<Self>) {
         let page = self;
         let current = detail.view.ticket.current_stage as usize;
         if page.detail.is_none()
@@ -788,7 +786,7 @@ impl TicketPage {
         page.refresh_tasks(cx);
         page.failed = false;
         if let Some(panel) = &page.share_panel {
-            panel.update(cx, |panel, cx| panel.set_detail(panel_detail, cx));
+            panel.update(cx, |panel, cx| panel.set_detail((*panel_detail).clone(), cx));
         }
         page.sync_canvas(cx);
         if page.interactive() && page.sonya_generation == 0 {
@@ -827,7 +825,10 @@ impl TicketPage {
         };
         let store = self.domains.store.clone();
         let ticket_id = self.ticket_id.clone();
-        let project_id = self.ticket().map(|ticket| ticket.project_id.0);
+        let project_id = self
+            .detail
+            .as_ref()
+            .map(|detail| detail.view.ticket.project_id.0.clone());
         let spawned = self.domains.runtime.spawn(async move {
             let tasks = shared::stage_tasks(&ticket_id, stage_number)
                 .ask(&store)
@@ -846,6 +847,32 @@ impl TicketPage {
                 if page.task_generation == generation {
                     page.tasks.set(result);
                     page.tasks.set_workbooks(workbooks);
+                    if page.surface == CanvasSurface::Page {
+                        page.layout_tasks(cx);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn layout_tasks(&mut self, cx: &mut Context<Self>) {
+        let Some(request) = self.tasks.request_layout() else {
+            return;
+        };
+        let key = request.key.clone();
+        let job = self
+            .domains
+            .runtime
+            .spawn_blocking(move || request.compute());
+        cx.spawn(async move |weak, cx| {
+            let placement = job
+                .await
+                .inspect_err(|error| tracing::warn!(%error, "Task graph layout failed"))
+                .ok();
+            let _ = weak.update(cx, |page, cx| {
+                if page.tasks.finish_layout(&key, placement) {
                     cx.notify();
                 }
             });
@@ -1042,7 +1069,7 @@ impl TicketPage {
         let Some(detail) = self.detail.clone() else {
             return;
         };
-        let panel = cx.new(|cx| ticket_share::View::new(detail, self.domains.clone(), cx));
+        let panel = cx.new(|cx| ticket_share::View::new((*detail).clone(), self.domains.clone(), cx));
         let events = cx.subscribe(&panel, |page: &mut Self, _, event, cx| match event {
             ticket_share::Event::Close => {
                 page.share_panel = None;
@@ -1077,7 +1104,7 @@ impl TicketPage {
             context,
             cx,
         );
-        self.canvas_empty = canvas_host::work_body_empty(detail, self.selected.clone(), (self.surface, self.width));
+        self.canvas_empty = self.canvas.read(cx).native_is_empty();
         self.reconcile_session_visibility(cx);
         cx.notify();
     }

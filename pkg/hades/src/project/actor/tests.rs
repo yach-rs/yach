@@ -1373,6 +1373,7 @@ impl corv::DiscussIdentityService for MessageIdentity {
         use std::sync::atomic::Ordering;
         assert_eq!(input.issuer, self.issuer);
         assert_eq!(input.subject, "message-sender");
+        assert!(input.allow_provider_label);
         self.calls.fetch_add(1, Ordering::SeqCst);
         if self.unbound {
             return Err(corv::DiscussError::SessionIdentityUnknown);

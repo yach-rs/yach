@@ -15,8 +15,7 @@ use gpui_kit::component::text::{MarkdownNode, markdown_ast};
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, button::ButtonVariants as _};
 use image::{Frame, RgbaImage};
 use merman::{
-    MermaidEngine, OperationControl, ParseOptions, ParsedDiagramRender, RenderRequest, Renderer,
-    SourcePresentationConfig, SvgRequest, model::presentation::RenderSemanticModel,
+    MermaidEngine, OperationControl, ParseOptions, RenderRequest, Renderer, SourcePresentationConfig, SvgRequest,
 };
 use resvg::{
     render as render_svg,
@@ -24,7 +23,6 @@ use resvg::{
     usvg::{FontdbResolver, ImageHrefResolver, Options, Resolvers, Tree, fontdb::Database},
 };
 use roxmltree::{Document, Node, ParsingOptions};
-use serde_json::Value;
 use smallvec::smallvec;
 
 use crate::application::TYPOGRAPHY_PAIRINGS;
@@ -361,9 +359,6 @@ struct MermaidTheme {
 enum MermaidFailure {
     Configuration,
     Parse,
-    DiagramType,
-    Construct,
-    Bound,
     Svg,
     Rasterization,
     Oversize,
@@ -377,9 +372,6 @@ impl MermaidFailure {
         match self {
             Self::Configuration => labels::MERMAID_CONFIGURATION_REJECTED,
             Self::Parse => labels::MERMAID_PARSE_ERROR,
-            Self::DiagramType => labels::MERMAID_DIAGRAM_TYPE_REJECTED,
-            Self::Construct => labels::MERMAID_CONSTRUCT_REJECTED,
-            Self::Bound => labels::MERMAID_BOUND_EXCEEDED,
             Self::Svg => labels::MERMAID_SVG_REJECTED,
             Self::Rasterization => labels::MERMAID_RASTERIZATION_FAILED,
             Self::Oversize => labels::MERMAID_RASTER_OVERSIZE,
@@ -424,11 +416,10 @@ fn rasterize_mermaid(
         }
     }));
     let engine = MermaidEngine::new().with_site_config(config);
-    let parsed = engine
+    engine
         .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
         .map_err(|_| MermaidFailure::Parse)?
         .ok_or(MermaidFailure::Parse)?;
-    vet_mermaid(&parsed)?;
 
     let svg = Renderer::new()
         .with_presentation_engine(engine)
@@ -464,108 +455,6 @@ fn rasterize_mermaid(
     }
     let image = RgbaImage::from_raw(width, height, data).ok_or(MermaidFailure::Rasterization)?;
     Ok(RenderImage::new(smallvec![Frame::new(image)]))
-}
-
-fn vet_mermaid(parsed: &ParsedDiagramRender) -> Result<(), MermaidFailure> {
-    if !matches!(
-        parsed.metadata().diagram_type.as_str(),
-        "flowchart" | "flowchart-v2" | "graph"
-    ) {
-        return Err(MermaidFailure::DiagramType);
-    }
-    let RenderSemanticModel::Flowchart(chart) = parsed.model() else {
-        return Err(MermaidFailure::DiagramType);
-    };
-    if chart.nodes.len() > 256 || chart.edges.len() > 512 {
-        return Err(MermaidFailure::Bound);
-    }
-    // Merman also records ordinary edge endpoints in vertex_calls; the list itself is not a callback flag.
-    if !chart.class_defs.is_empty()
-        || !chart.tooltips.is_empty()
-        || chart.vertex_calls.iter().any(|value| value == "clickable")
-        || chart.edge_defaults.as_ref().is_some_and(|defaults| {
-            !defaults.style.is_empty()
-                || defaults
-                    .interpolate
-                    .as_ref()
-                    .is_some_and(|value| !value.is_empty())
-        })
-        || chart.nodes.iter().any(|node| {
-            !node.styles.is_empty()
-                || node.classes.iter().any(|value| value == "clickable")
-                || node.link.as_ref().is_some_and(|value| !value.is_empty())
-                || node
-                    .link_target
-                    .as_ref()
-                    .is_some_and(|value| !value.is_empty())
-                || node.img.as_ref().is_some_and(|value| !value.is_empty())
-                || node.have_callback
-        })
-        || chart.edges.iter().any(|edge| {
-            !edge.style.is_empty()
-                || edge.classes.iter().any(|value| value == "clickable")
-                || edge
-                    .interpolate
-                    .as_ref()
-                    .is_some_and(|value| !value.is_empty())
-        })
-        || chart.subgraphs.iter().any(|subgraph| {
-            !subgraph.styles.is_empty()
-                || subgraph.classes.iter().any(|value| value == "clickable")
-                || subgraph.nodes.iter().any(|value| value == "clickable")
-                || subgraph
-                    .metadata
-                    .as_ref()
-                    .is_some_and(has_forbidden_construct)
-        })
-    {
-        return Err(MermaidFailure::Construct);
-    }
-    Ok(())
-}
-
-fn has_forbidden_construct(value: &Value) -> bool {
-    match value {
-        Value::Object(fields) => fields.iter().any(|(key, value)| {
-            let forbidden = matches!(
-                key.as_str(),
-                "classDefs"
-                    | "style"
-                    | "styles"
-                    | "linkStyle"
-                    | "link"
-                    | "linkTarget"
-                    | "click"
-                    | "callback"
-                    | "haveCallback"
-                    | "tooltip"
-                    | "tooltips"
-                    | "href"
-                    | "image"
-                    | "img"
-                    | "url"
-                    | "interpolate"
-            );
-            (forbidden && !empty_json(value)) || has_forbidden_construct(value)
-        }),
-        Value::Array(values) => {
-            values.iter().any(has_forbidden_construct)
-                || values
-                    .iter()
-                    .any(|value| value.as_str() == Some("clickable"))
-        }
-        _ => false,
-    }
-}
-
-fn empty_json(value: &Value) -> bool {
-    match value {
-        Value::Null | Value::Bool(false) => true,
-        Value::String(value) => value.is_empty(),
-        Value::Array(value) => value.is_empty(),
-        Value::Object(value) => value.is_empty(),
-        _ => false,
-    }
 }
 
 fn screen_svg(svg: &str) -> Result<(), MermaidFailure> {
@@ -749,29 +638,16 @@ mod tests {
     }
 
     #[test]
-    fn rejects_non_flowcharts_and_author_constructs() {
+    fn renders_sequence_class_and_state_diagrams() {
         let fonts = fonts();
-        for (source, expected) in [
-            ("sequenceDiagram\nA->>B: hello", MermaidFailure::DiagramType),
-            ("graph LR\nA-->B\nstyle A fill:red", MermaidFailure::Construct),
-            ("graph LR\nA-->B\nclick A callback", MermaidFailure::Construct),
+        for source in [
+            "sequenceDiagram\nA->>B: hello\nNote over B: received",
+            "classDiagram\nSender --> Receiver",
+            "stateDiagram-v2\n[*] --> Waiting\nWaiting --> Done",
         ] {
-            assert!(matches!(rasterize_mermaid(source, &theme(), 400, &fonts), Err(actual) if actual == expected));
+            let result = rasterize_mermaid(source, &theme(), 400, &fonts);
+            assert!(result.is_ok(), "{source}: {:?}", result.err());
         }
-    }
-
-    #[test]
-    fn rejects_over_bound_nodes() {
-        let mut source = String::from("graph LR\n");
-        for index in 0..257 {
-            source.push('N');
-            source.push_str(&index.to_string());
-            source.push('\n');
-        }
-        assert!(matches!(
-            rasterize_mermaid(&source, &theme(), 400, &fonts()),
-            Err(MermaidFailure::Bound)
-        ));
     }
 
     #[test]

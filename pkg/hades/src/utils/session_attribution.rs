@@ -37,7 +37,15 @@ pub(crate) struct VerifiedIdentity {
     pub(crate) session_id: DiscussSessionId,
     pub(crate) agent_provider: String,
     pub(crate) agent_name: String,
+    active_agent: Option<String>,
+}
+
+/// Session attribution only. Display labels never establish an agent assignment.
+pub(crate) struct VerifiedSession {
+    pub(crate) session_id: DiscussSessionId,
+    pub(crate) display_label: String,
     pub(crate) active_agent: Option<String>,
+    pub(crate) stage: StageOutcome,
 }
 
 /// Stage association, including a verified session without a filing stage.
@@ -88,17 +96,41 @@ fn require_identity_service(
     service.ok_or(SessionBindingError::IdentityUnavailable)
 }
 
-/// Resolve and verify the caller before attempting stage attribution.
+/// Require an assigned agent for operations that act under its identity.
 pub(crate) async fn resolve_verified_identity(
     projection: AuthProjection,
     identity: &ServiceReader<dyn DiscussIdentityService>,
+) -> Result<VerifiedIdentity, SessionBindingError> {
+    resolve_caller(projection, identity, false).await
+}
+
+/// Resolve the authenticated session even when it runs directly under a provider.
+pub(crate) async fn resolve_verified_session(
+    projection: AuthProjection,
+    identity: &ServiceReader<dyn DiscussIdentityService>,
+    stages: &impl StageResolver,
+) -> Result<VerifiedSession, SessionBindingError> {
+    let caller = resolve_caller(projection, identity, true).await?;
+    let stage = resolve_stage_outcome(&caller, stages).await?;
+    Ok(VerifiedSession {
+        session_id: caller.session_id,
+        display_label: caller.agent_name,
+        active_agent: caller.active_agent,
+        stage,
+    })
+}
+
+async fn resolve_caller(
+    projection: AuthProjection,
+    identity: &ServiceReader<dyn DiscussIdentityService>,
+    allow_provider_label: bool,
 ) -> Result<VerifiedIdentity, SessionBindingError> {
     let service = require_identity_service(identity.get())?;
     let resolved = service
         .resolve_session_identity(ResolveSessionIdentityInput {
             issuer: projection.issuer,
             subject: projection.sub,
-            allow_provider_label: false,
+            allow_provider_label,
         })
         .await
         .map_err(SessionBindingError::IdentityResolution)?;
@@ -112,7 +144,7 @@ pub(crate) async fn resolve_verified_identity(
 }
 
 /// Resolve a stage without consuming the verified identity.
-pub(crate) async fn resolve_stage_outcome(
+async fn resolve_stage_outcome(
     identity: &VerifiedIdentity,
     stages: &impl StageResolver,
 ) -> Result<StageOutcome, SessionBindingError> {
@@ -228,6 +260,55 @@ mod tests {
 
     fn identity(reject: bool) -> ServiceReader<dyn DiscussIdentityService> {
         ServiceReader::from_published_test_service(Arc::new(Identity { reject }))
+    }
+
+    #[tokio::test]
+    async fn provider_only_session_can_resolve_its_stage_but_not_act_as_a_named_agent() {
+        struct ProviderOnly;
+
+        #[async_trait::async_trait]
+        impl DiscussIdentityService for ProviderOnly {
+            async fn resolve_session_identity(
+                &self,
+                input: ResolveSessionIdentityInput,
+            ) -> Result<SessionIdentityResolvedOutput, DiscussError> {
+                if !input.allow_provider_label {
+                    return Err(DiscussError::SessionIdentityUnassigned);
+                }
+                Ok(SessionIdentityResolvedOutput {
+                    discuss_session_id: SESSION.parse().unwrap(),
+                    agent_provider: "provider".into(),
+                    agent_name: "provider".into(),
+                    active_agent: None,
+                    node_execution_id: None,
+                })
+            }
+        }
+
+        let reader =
+            ServiceReader::from_published_test_service(Arc::new(ProviderOnly) as Arc<dyn DiscussIdentityService>);
+        let stages = Stages {
+            resolution: SessionStageResolution::Resolved {
+                ticket_id: TicketId("ticket".into()),
+                stage_number: 1,
+            },
+            calls: AtomicUsize::new(0),
+        };
+        let session = super::resolve_verified_session(projection(), &reader, &stages)
+            .await
+            .unwrap();
+        assert_eq!(session.display_label, "provider");
+        assert!(matches!(
+            session.stage,
+            super::StageOutcome::Stage { stage_number: 1, .. }
+        ));
+        assert!(matches!(
+            resolve_session_binding(projection(), &reader, &stages).await,
+            Err(SessionBindingError::IdentityResolution(
+                DiscussError::SessionIdentityUnassigned
+            ))
+        ));
+        assert_eq!(stages.calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]

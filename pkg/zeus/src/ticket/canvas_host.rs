@@ -53,15 +53,6 @@ fn work_blocks(detail: &TicketDetail, builtins: &CanvasBuiltins, ticket_page: bo
     blocks
 }
 
-/// Whether the ticket page's Work body has nothing to show, so the page leaves its slot (and its gap) out.
-pub(crate) fn work_body_empty(
-    detail: &TicketDetail,
-    selected: Option<CanvasSelection>,
-    (surface, width): (CanvasSurface, f64),
-) -> bool {
-    work_blocks(detail, &detail.canvas_builtins(surface, width, selected), true).is_empty()
-}
-
 /// The full live page owns the editable heading; other surfaces keep the canvas heading.
 pub(crate) fn editable_stage_heading(
     detail: &TicketDetail,

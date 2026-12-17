@@ -12,8 +12,9 @@ pub(crate) use pages::{ApplicationSettings, SettingsInputs, build_application_se
 pub(crate) fn provider_preferences(
     cx: &mut gpui::App,
     domains: &crate::application::shell::services::DomainServices,
+    bridge: &hermes::DiscussBridge,
 ) -> gpui::AnyView {
-    pages::build_provider_preferences(cx, &domains.runtime, domains.requests.clone())
+    pages::build_provider_preferences(cx, domains, bridge)
 }
 
 pub(crate) fn ticket_preferences(
@@ -41,6 +42,7 @@ pub(crate) fn vault_preferences(
         domains.subscribe(),
     )
 }
+pub(crate) use pages::build_provider_editor_with_services;
 pub(crate) use pages::{ProviderEditEvent, ProviderEditor, build_provider_editor};
 pub(crate) use pages::{ProviderFailure, configured_providers, persist_discovered_providers};
 pub(crate) use shortcuts::KeyboardShortcuts;

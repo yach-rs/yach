@@ -6,7 +6,7 @@ use corv::DiscussSessionId;
 use gpui::{Context, Task};
 use hades::project::SonyaScopeSession;
 use hades::ticket::{ChildSource, SequenceDefinition};
-use hades::utils::allowance::{Pace, parse_time, renderable_windows, unavailable};
+use hades::utils::allowance::{Pace, session_windows};
 use hermes::{CurrentAllowanceReply, PollLease, current_allowance_key, current_allowance_read};
 
 use super::page::ChatPage;
@@ -48,26 +48,31 @@ impl ChatPage {
         }
     }
 
+    /// The harness the session actually runs on; a phase's pinned flow does not name one.
     fn allowance_provider(&self, id: DiscussSessionId) -> Option<String> {
-        if let Some(link) = self.session_links.get(&id) {
-            let entry = link.view().ticket.entries.get(link.here()?)?;
-            return match &entry.definition {
+        let running = self
+            .session_info(id)
+            .map(|info| &info.agent_name)
+            .filter(|name| {
+                self.bridge.installed_providers().is_some_and(|providers| {
+                    providers
+                        .iter()
+                        .any(|provider| provider.provider_name == **name)
+                })
+            });
+        if let Some(name) = running {
+            return Some(name.clone());
+        }
+        let configured = self.session_links.get(&id).and_then(|link| {
+            match &link.view().ticket.entries.get(link.here()?)?.definition {
                 SequenceDefinition::Stage { stage } => match &stage.child {
                     ChildSource::Interactive { config } => Some(config.provider.clone()),
                     _ => None,
                 },
                 _ => None,
-            };
-        }
-        if let Some(provider) = self.allowance.associations.get(&id) {
-            return Some(provider.clone());
-        }
-        let name = &self.session_info(id)?.agent_name;
-        self.bridge
-            .installed_providers()?
-            .iter()
-            .any(|provider| provider.provider_name == *name)
-            .then(|| name.clone())
+            }
+        });
+        configured.or_else(|| self.allowance.associations.get(&id).cloned())
     }
 
     pub(in crate::chat) fn reconcile_allowance(&mut self, cx: &mut Context<Self>) {
@@ -118,36 +123,14 @@ impl ChatPage {
         else {
             return Vec::new();
         };
-        let mut accounts = HashMap::new();
-        for entry in &reading.entries {
-            if entry.provider != provider || unavailable(entry) {
-                continue;
-            }
-            let Some(at) = entry
-                .fetched_at
-                .as_deref()
-                .and_then(parse_time)
-                .map(|at| at.timestamp_millis())
-            else {
-                continue;
-            };
-            if now_ms.saturating_sub(at) > 86_400_000 {
-                continue;
-            }
-            let current = accounts
-                .entry(entry.account.as_deref())
-                .or_insert((at, entry));
-            if at > current.0 {
-                *current = (at, entry);
-            }
-        }
-        if accounts.len() != 1 {
-            return Vec::new();
-        }
-        let Some((_, entry)) = accounts.into_values().next() else {
-            return Vec::new();
-        };
-        renderable_windows(entry, now_ms)
+        let model = self
+            .option_selects
+            .iter()
+            .find(|select| {
+                self.options_session_id == Some(id) && (select.category == "model" || select.option_id == "model")
+            })
+            .map(|select| select.current.as_str());
+        session_windows(&reading.entries, &provider, model, now_ms)
             .into_iter()
             .map(|window| IndicatorWindow {
                 name: window_display_name(&window.entry),

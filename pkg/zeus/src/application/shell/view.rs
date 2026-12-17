@@ -141,6 +141,9 @@ pub(crate) struct YachUserInterface {
     _host_events: Subscription,
     _dashboard_events: Subscription,
     _chat_events: Option<Subscription>,
+    _chat_changes: Option<Subscription>,
+    _workshop_changes: Option<Subscription>,
+    _project_changes: Option<(Entity<ProjectView>, Subscription)>,
     _discuss_events: Task<()>,
 
     pub(crate) initial_focus_scheduled: bool,
@@ -219,6 +222,51 @@ pub(crate) enum DomainStreamStatus {
 }
 
 impl YachUserInterface {
+    pub(super) fn sync_plugin_commands(&mut self, cx: &mut Context<Self>) {
+        if self._workshop_changes.is_none()
+            && let Some(workshop) = &self.workshop
+        {
+            self._workshop_changes = Some(cx.observe(workshop, |this, _, cx| this.sync_plugin_commands(cx)));
+        }
+        if self
+            ._project_changes
+            .as_ref()
+            .map(|(page, _)| page.entity_id())
+            != self.project_view.as_ref().map(|page| page.entity_id())
+        {
+            self._project_changes = self.project_view.as_ref().map(|page| {
+                let changes = cx.observe(page, |this, _, cx| this.sync_plugin_commands(cx));
+                (page.clone(), changes)
+            });
+        }
+        let Some(domains) = self.runtime_services.domains.as_ref() else {
+            return;
+        };
+        let runtime = domains.runtime.clone();
+        let service = self
+            .ticket_session_inputs
+            .as_ref()
+            .and_then(|inputs| inputs.0.plugins());
+        let chat = match self.workspace {
+            Workspace::Chat => self.chat.clone(),
+            Workspace::Workshop => self
+                .workshop
+                .as_ref()
+                .and_then(|page| page.read(cx).active_chat()),
+            Workspace::Project => self
+                .project_view
+                .as_ref()
+                .and_then(|page| page.read(cx).active_chat()),
+            _ => None,
+        };
+        let (session, commands) = chat
+            .as_ref()
+            .map(|chat| chat.read(cx).plugin_runtime_commands())
+            .unwrap_or_default();
+        self.overlays.update(cx, |host, cx| {
+            host.set_runtime_commands(session, commands, service, runtime, cx)
+        });
+    }
     /// Validates and initializes app-wide UI services before constructing the shell entity.
     pub(crate) fn new(
         inputs: UserInterfaceInputs,
@@ -532,10 +580,17 @@ impl YachUserInterface {
                     ChatPageEvent::OpenTicket(ticket) => ChatPageEvent::OpenTicket(ticket.clone()),
                     ChatPageEvent::OpenWorkshop(destination) => ChatPageEvent::OpenWorkshop(*destination),
                     ChatPageEvent::OpenSession(id) => ChatPageEvent::OpenSession(*id),
+                    ChatPageEvent::OpenPluginLayers { session, outcome } => ChatPageEvent::OpenPluginLayers {
+                        session: *session,
+                        outcome: outcome.clone(),
+                    },
                 });
                 cx.notify();
             })
         });
+        let chat_changes = chat
+            .as_ref()
+            .map(|chat| cx.observe(chat, |this, _, cx| this.sync_plugin_commands(cx)));
         Self {
             runtime_services: UserInterfaceRuntime {
                 shell_state_writer,
@@ -547,6 +602,9 @@ impl YachUserInterface {
             _terminal_settings: terminal_settings_task,
             _project_store_loaded: project_store_loaded,
             _chat_events: chat_events,
+            _chat_changes: chat_changes,
+            _workshop_changes: None,
+            _project_changes: None,
             _dashboard_events: dashboard_events,
             dashboard,
             chat,

@@ -340,7 +340,10 @@ impl Interaction {
         if changed {
             app.set_chat_draft(Default::default());
         }
-        self.run(|client| async move { client.follow_chat(session).await });
+        self.run(|client| async move {
+            client.follow_chat(session).await;
+            client.follow_plugins(session).await
+        });
         self.refresh_chat(app.get_current_chat_tab().max(0));
         reshow(app);
     }
@@ -349,7 +352,10 @@ impl Interaction {
     pub(crate) fn close_chat(&self) {
         let open = SCREENS.with(|screens| screens.borrow_mut().chat.open.take());
         if open.is_some() {
-            self.run(|client| async move { client.unfollow_chat().await });
+            self.run(|client| async move {
+                client.unfollow_chat().await;
+                client.unfollow_plugins().await
+            });
         }
     }
 
@@ -678,7 +684,10 @@ impl Interaction {
         app.on_chat_retry_action(move || {
             // A failed action is not replayed: its outcome is cleared and the user acts again.
             if let Some(app) = weak.upgrade() {
-                with_chat(&app, |open| open.outcome = HostStatus::Idle);
+                with_chat(&app, |open| {
+                    open.outcome = HostStatus::Idle;
+                    open.action_error = None;
+                });
             }
         });
         let (this, weak) = (self.clone(), app.as_weak());
@@ -814,6 +823,7 @@ impl Interaction {
             open.sending = true;
             open.submission_waiting = false;
             open.outcome = HostStatus::Idle;
+            open.action_error = None;
             (open.session, id)
         }) else {
             return;
@@ -832,6 +842,7 @@ impl Interaction {
             };
             let result = client.request(call).await;
             let _ = weak.upgrade_in_event_loop(move |app| {
+                let mut captured = None;
                 with_chat(&app, |open| {
                     if open.session != session
                         || !open
@@ -846,14 +857,31 @@ impl Interaction {
                         Ok(CallSuccess::Enqueued {
                             enqueued: true,
                             submission: receipt,
+                            capture,
                         }) if receipt.is_none() || receipt == Some(submission) => {
                             accept_submission(&app, open, submission);
+                            match capture {
+                                Some(hermes::plugins::CaptureResult::Captured(outcome)) => captured = Some(outcome),
+                                Some(hermes::plugins::CaptureResult::Failed(failure)) => {
+                                    open.action_error = Some(failure.message);
+                                    open.outcome = HostStatus::ErrorWithRetry(HostReason::HostError);
+                                }
+                                _ => {}
+                            }
                         }
                         Err(hermes::CallError::OutcomeUnknown) => open.submission_waiting = true,
                         Ok(_) => open.outcome = HostStatus::Unavailable(HostReason::HostError),
                         Err(error) => open.outcome = call_status(Err(error)),
                     }
                 });
+                if let Some(outcome) = captured {
+                    SCREENS.with(|screens| {
+                        screens
+                            .borrow_mut()
+                            .chat_plugins
+                            .open_layers(&app, session, outcome)
+                    });
+                }
             });
         });
     }

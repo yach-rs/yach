@@ -136,12 +136,13 @@ pub(crate) fn stage_line(view: &TicketReadView, selected: u32) -> Vec<crate::Sta
 fn flow_mark(status: &EntryStatus, gate: Option<&GateReadView>) -> StateMark {
     match status {
         EntryStatus::Upcoming => StateMark::Upcoming,
-        EntryStatus::Running if gate.is_some_and(|gate| gate.flow_failed) => StateMark::Failed,
+        EntryStatus::Running
+            if gate.is_some_and(|gate| gate.flow_failed && gate_mark(Some(gate)) != StateMark::Passed) =>
+        {
+            StateMark::Failed
+        }
         EntryStatus::Running if gate.is_some_and(|gate| gate.flow_completed) => StateMark::Passed,
         EntryStatus::Running => StateMark::Active,
-        EntryStatus::Finished {
-            outcome: FinishedStage::Completed,
-        } if gate.is_some_and(|gate| gate.flow_failed) => StateMark::Failed,
         EntryStatus::Finished {
             outcome: FinishedStage::Completed | FinishedStage::OverrideSettled,
         } => StateMark::Passed,

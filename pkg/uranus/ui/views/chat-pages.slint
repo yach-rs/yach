@@ -59,7 +59,7 @@ component PageRow inherits SharedRow {
 }
 
 export component ChatPages inherits Rectangle {
-    in property <int> page: 1;
+    in property <int> page: 2;
     in property <LoadStatus> status: LoadStatus.loading;
     in property <string> error;
     in property <[WorkbookSlot]> slots;
@@ -84,6 +84,7 @@ export component ChatPages inherits Rectangle {
     callback open-link(string);
     callback open-task(string);
     callback open-review(string);
+    callback open-finding(string);
     callback toggle-review(string);
     callback decide-finding(string, string, string);
     callback finalize-review();
@@ -125,10 +126,10 @@ export component ChatPages inherits Rectangle {
                 message: root.mutation-message;
             }
             if root.status == LoadStatus.loading || root.status == LoadStatus.idle: LoadingLine {
-                message: root.page == 1 ? MobileLabels.workbooks-loading : root.page == 2 ? MobileLabels.tasks-loading : root.page == 3 ? MobileLabels.reviews-loading : MobileLabels.builds-loading;
+                message: root.page == 2 ? MobileLabels.workbooks-loading : root.page == 3 ? MobileLabels.tasks-loading : root.page == 4 ? MobileLabels.reviews-loading : MobileLabels.builds-loading;
             }
             if root.status == LoadStatus.error-with-retry || root.status == LoadStatus.unavailable: ErrorLine {
-                message: root.error != "" ? root.error : root.page == 1 ? MobileLabels.workbooks-error : root.page == 2 ? MobileLabels.tasks-error : root.page == 3 ? MobileLabels.reviews-error : MobileLabels.builds-error;
+                message: root.error != "" ? root.error : root.page == 2 ? MobileLabels.workbooks-error : root.page == 3 ? MobileLabels.tasks-error : root.page == 4 ? MobileLabels.reviews-error : MobileLabels.builds-error;
                 retry => { root.retry(root.page); }
             }
             if root.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
@@ -145,16 +146,16 @@ export component ChatPages inherits Rectangle {
                     retry => { root.retry(root.page); }
                 }
                 if root.detail.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
-                if root.page == 3 && root.review-status == LoadStatus.loading: LoadingLine { }
-                if root.page == 3 && root.review-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
-                if root.page == 3 && (root.review-status == LoadStatus.error-with-retry || root.review-status == LoadStatus.unavailable): UText {
+                if root.page == 4 && root.review-status == LoadStatus.loading: LoadingLine { }
+                if root.page == 4 && root.review-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+                if root.page == 4 && (root.review-status == LoadStatus.error-with-retry || root.review-status == LoadStatus.unavailable): UText {
                     text: MobileLabels.reviews-action-failed;
                     color: MobileTheme.failed;
                     wrap: word-wrap;
                 }
                 if root.detail.status == LoadStatus.populated: VerticalLayout {
                     spacing: 8px;
-                    if root.page == 3 && root.detail.review-finalize-label != "": HorizontalLayout {
+                    if root.page == 4 && root.detail.review-finalize-label != "": HorizontalLayout {
                         alignment: end;
 
                         MobileButton {
@@ -164,19 +165,21 @@ export component ChatPages inherits Rectangle {
                             clicked => { root.finalize-review(); }
                         }
                     }
-                    if root.page != 4: DetailFields {
+                    if root.page != 5: DetailFields {
                         rows: root.detail.rows;
+                        review: root.page == 4;
                         review-editable: root.detail.review-editable;
                         review-busy: root.review-status == LoadStatus.loading || root.review-status == LoadStatus.outcome-unknown;
                         decide-finding(id, decision, reason) => { root.decide-finding(id, decision, reason); }
                         open-link(link) => { root.open-link(link); }
+                        open-finding(id) => { root.open-finding(id); }
                     }
-                    for item in root.page == 4 ? root.detail.rows : []: PageRow {
+                    for item in root.page == 5 ? root.detail.rows : []: PageRow {
                         data: item;
-                        ring-failure: root.page == 3;
+                        ring-failure: root.page == 4;
                         wrap-text: root.detail.review;
                     }
-                    if root.page == 4: VerticalLayout {
+                    if root.page == 5: VerticalLayout {
                         spacing: 8px;
                         if root.can-cancel-run: MobileButton {
                             label: MobileLabels.builds-cancel;
@@ -214,7 +217,7 @@ export component ChatPages inherits Rectangle {
                     }
                 }
             }
-            if root.status == LoadStatus.populated && root.detail.id == "" && root.page == 1: VerticalLayout {
+            if root.status == LoadStatus.populated && root.detail.id == "" && root.page == 2: VerticalLayout {
                 spacing: 8px;
 
                 if root.slots.length == 0 && root.loaded-workbooks.length == 0: BillEmptyState {
@@ -248,7 +251,7 @@ export component ChatPages inherits Rectangle {
                     }
                 }
             }
-            if root.status == LoadStatus.populated && root.detail.id == "" && root.page == 2: VerticalLayout {
+            if root.status == LoadStatus.populated && root.detail.id == "" && root.page == 3: VerticalLayout {
                 spacing: 8px;
 
                 if root.tasks-by-dependency.length == 0: BillEmptyState {
@@ -269,7 +272,7 @@ export component ChatPages inherits Rectangle {
                     }
                 }
             }
-            if root.status == LoadStatus.populated && root.detail.id == "" && root.page == 3: VerticalLayout {
+            if root.status == LoadStatus.populated && root.detail.id == "" && root.page == 4: VerticalLayout {
                 spacing: 8px;
 
                 if root.reviews.length == 0: BillEmptyState {
@@ -294,7 +297,7 @@ export component ChatPages inherits Rectangle {
                     }
                 }
             }
-            if root.detail.id == "" && root.page == 4 && (root.status == LoadStatus.populated || root.builds-other-phase): VerticalLayout {
+            if root.detail.id == "" && root.page == 5 && (root.status == LoadStatus.populated || root.builds-other-phase): VerticalLayout {
                 spacing: 8px;
 
                 if !root.builds-other-phase && root.builds.length > 0: SectionHeading {

@@ -88,6 +88,19 @@ impl Manage {
 }
 
 impl WorkshopPage {
+    /// The conversation currently visible in the Workshop workspace.
+    pub(crate) fn active_chat(&self) -> Option<Entity<ChatPage>> {
+        let lens = self.selection.lens();
+        let index = if lens == Lens::App {
+            (self.shown && self.sonya_open).then_some(APP_CHAT)
+        } else {
+            (self.shown && self.visible && self.researcher_open).then_some(researcher_index(lens.researcher()))
+        }?;
+        self.manage.chats[index]
+            .as_ref()
+            .map(|bound| bound.chat.clone())
+    }
+
     pub(crate) fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.shown = shown;
         self.reconcile_chat_visibility(cx);
@@ -268,7 +281,10 @@ impl WorkshopPage {
                     .chat
                     .update(cx, |chat, cx| chat.set_workspace_shown(false, cx));
             }
-            let _ = weak.update(cx, |page, cx| page.reconcile_chat_visibility(cx));
+            let _ = weak.update(cx, |page, cx| {
+                page.reconcile_chat_visibility(cx);
+                cx.notify();
+            });
         });
         Some(chat)
     }

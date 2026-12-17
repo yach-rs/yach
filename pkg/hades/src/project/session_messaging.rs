@@ -14,8 +14,7 @@ use crate::ticket::{
 use crate::user::Researcher;
 use crate::utils::database::open_local_db;
 use crate::utils::session_attribution::{
-    SessionBindingError, StageOutcome, StageResolver, UnresolvedSessionClass, resolve_stage_outcome,
-    resolve_verified_identity,
+    SessionBindingError, StageOutcome, StageResolver, UnresolvedSessionClass, resolve_verified_session,
 };
 use crate::utils::session_enqueue::{EnqueueOutcome, SessionEnqueue, SessionEnqueueHandle};
 use crate::workshop::{StoreDirectBriefInput, WorkshopColleague, WorkshopError, WorkshopSudoService};
@@ -167,16 +166,16 @@ impl SessionMessaging {
         enqueue: &dyn SessionEnqueue,
     ) -> SessionMessageReply {
         let local = projection.issuer.clone();
-        let identity = match resolve_verified_identity(projection, &self.identity).await {
+        let identity = match resolve_verified_session(projection, &self.identity, stages).await {
             Ok(identity) => identity,
             Err(SessionBindingError::Resolver(_)) => return refused(SessionMessageRefusal::ResolverFailed),
             Err(_) => return refused(SessionMessageRefusal::SenderUnresolved),
         };
-        let sender = match resolve_stage_outcome(&identity, stages).await {
-            Ok(StageOutcome::Stage {
+        let sender = match identity.stage {
+            StageOutcome::Stage {
                 ticket_id,
                 stage_number,
-            }) => {
+            } => {
                 let (ticket, session) = match reads.ticket(&ticket_id, &local).await {
                     Ok(Some(current)) => current,
                     Ok(None) => return refused(SessionMessageRefusal::SenderNotCurrentStage),
@@ -197,7 +196,7 @@ impl SessionMessaging {
                     colleague: None,
                 }
             }
-            Ok(StageOutcome::Absent(UnresolvedSessionClass::ProjectOrApplicationSonya)) => {
+            StageOutcome::Absent(UnresolvedSessionClass::ProjectOrApplicationSonya) => {
                 let scope = match reads.scope(identity.session_id).await {
                     Ok(scope) => scope,
                     Err(_) => return refused(SessionMessageRefusal::ResolverFailed),
@@ -221,7 +220,7 @@ impl SessionMessaging {
                     None => return refused(SessionMessageRefusal::SenderUnresolved),
                 }
             }
-            Ok(StageOutcome::Absent(UnresolvedSessionClass::WorkshopResearcher)) => {
+            StageOutcome::Absent(UnresolvedSessionClass::WorkshopResearcher) => {
                 let researcher = match reads.researcher(identity.session_id).await {
                     Ok(Some(researcher)) => researcher,
                     Ok(None) => return refused(SessionMessageRefusal::SenderUnresolved),
@@ -237,15 +236,14 @@ impl SessionMessaging {
                     colleague: Some(WorkshopColleague::Researcher(researcher)),
                 }
             }
-            Ok(StageOutcome::Absent(_)) => return refused(SessionMessageRefusal::SenderUnresolved),
-            Err(_) => return refused(SessionMessageRefusal::ResolverFailed),
+            StageOutcome::Absent(_) => return refused(SessionMessageRefusal::SenderUnresolved),
         };
         let display_agent = identity
             .active_agent
             .as_deref()
             .filter(|label| !label.contains(char::is_control) && !label.contains(" · ") && !label.contains(']'));
         let labeled =
-            labels::session_message_text(display_agent.unwrap_or(&identity.agent_name), &sender.source, &text);
+            labels::session_message_text(display_agent.unwrap_or(&identity.display_label), &sender.source, &text);
         if sender.colleague.is_some() && !matches!(&destination, SessionMessageDestination::WorkshopColleague(_)) {
             return refused(SessionMessageRefusal::WorkshopToProject);
         }

@@ -15,9 +15,9 @@ use corv::{
     DiscussElicitationAnswer, DiscussError, DiscussImageAttachment, DiscussResourceLink, DiscussSessionId,
     DiscussSessionInfo, DiscussSessionModes, DiscussSettings, DiscussStreamEvent, DiscussStreamingService,
     DisposeInspectorInput, GetConfigOptionsInput, GetSessionModesInput, InspectorBinding, InstallTeamInput,
-    ListProvidersInput, NewSessionInput, ProviderRuntimeState, ReserveInspectorInput, SendUserTurnInput,
+    ListProvidersInput, ListSessionsInput, NewSessionInput, ProviderRuntimeState, ReserveInspectorInput, SendUserTurnInput,
     SessionLaunchConfig, StartInspectorInput, dispatch_get_config_options, dispatch_get_session_modes,
-    dispatch_install_team, dispatch_list_providers, send_new_session,
+    dispatch_install_team, dispatch_list_providers, dispatch_list_sessions, send_new_session,
 };
 
 use hades::project::{
@@ -1112,9 +1112,51 @@ impl DiscussBridge {
             self.require_active_ticket_session(bus, id).await?;
         }
         let request = input.permission_request_id;
-        self.call(id, |service| async move { service.answer_permission(input).await })
+        let expired = self
+            .call(id, |service| async move {
+                match service.answer_permission(input).await {
+                    Ok(_) => Ok(false),
+                    Err(DiscussError::PermissionNotFound {
+                        discuss_session_id,
+                        permission_request_id,
+                    }) if discuss_session_id == id && permission_request_id == request.to_string() => Ok(true),
+                    Err(error) => Err(error),
+                }
+            })
             .await?;
-        self.update(|state| state.permission_answered(id, request))
+        self.update(|state| state.permission_answered(id, request))?;
+        if expired {
+            self.reconnect_after_expired_permission(id).await;
+        }
+        Ok(())
+    }
+
+    /// Use the conversation-menu recovery: drop this worker and reattach the same saved session.
+    async fn reconnect_after_expired_permission(&self, id: DiscussSessionId) {
+        let Some(bus) = &self.bus_requests else {
+            return;
+        };
+        if self.is_harness_driven(id).await {
+            return;
+        }
+        let Ok(sessions) = dispatch_list_sessions(bus, ListSessionsInput {}).await else {
+            tracing::warn!(%id, "Could not look up the conversation for permission recovery");
+            return;
+        };
+        let Some(saved) = sessions
+            .sessions
+            .iter()
+            .find(|session| session.discuss_session_id == id)
+        else {
+            return;
+        };
+        if let Err(error) = self.reset_session(id).await {
+            tracing::warn!(%id, %error, "Could not cancel the conversation worker; reconnecting anyway");
+        }
+        let (_, error) = self.reconnect_saved_session(bus, id, saved).await;
+        if let Some(error) = error {
+            let _ = self.record_command_failure(id, &error);
+        }
     }
 
     pub async fn answer_elicitation(&self, input: AnswerElicitationInput) -> Result<(), BridgeError> {

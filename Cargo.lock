@@ -1732,9 +1732,9 @@ dependencies = [
 
 [[package]]
 name = "aves"
-version = "0.44.0"
+version = "0.46.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b96fab69c1dd0fcdbd5249da81d6b3be80395ad504ae81b276d4d12e2e95191"
+checksum = "0598bb5c7634b9336625fb8e828ee2d05f24f43aaf53b15fcfb5a1885497aeed"
 dependencies = [
  "android-native-keyring-store",
  "apple-native-keyring-store",
@@ -1792,9 +1792,9 @@ dependencies = [
 
 [[package]]
 name = "aves-corv"
-version = "0.44.0"
+version = "0.46.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f361ab03e57506032d2d3dbe8c95d2225429c8250124b8941cb30f345e54828"
+checksum = "d67c255d79692685d5c5d821336487847f1239d1fa47b82c66d8ce94e1c5f1e7"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -1825,9 +1825,9 @@ dependencies = [
 
 [[package]]
 name = "aves-kea"
-version = "0.44.0"
+version = "0.46.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec0cd5e8d42d80ce453011a13efbf470383c4b6b6e8900aa02544f8ead1acdea"
+checksum = "5d4796b3d01dd02b57d5e511e98f1e1d29cc82354b13e162c5a81d477a8c25d1"
 dependencies = [
  "aves",
  "chrono",
@@ -1848,9 +1848,9 @@ dependencies = [
 
 [[package]]
 name = "aves-tyto"
-version = "0.44.0"
+version = "0.46.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37d40e79836949260e30f9f4fe6bbba278ac13d66f768d6c0ce1d2263700f63c"
+checksum = "4b8a720c875e58a58401b36e11538f9ff9e6c91ffd626533ddc313f64702091f"
 dependencies = [
  "async-imap",
  "async-trait",
@@ -1886,8 +1886,8 @@ dependencies = [
 
 [[package]]
 name = "aves-utils"
-version = "0.44.0"
-source = "git+https://github.com/aves-rs/aves?tag=v0.44.0#a3944cd3577da90a30ace4f0218b743bc9761b65"
+version = "0.46.3"
+source = "git+https://github.com/aves-rs/aves?tag=v0.46.3#f12b4b05ddee3bdcd764163b28aac49521474203"
 dependencies = [
  "aes 0.9.4",
  "async-trait",
@@ -1908,9 +1908,9 @@ dependencies = [
 
 [[package]]
 name = "aves_macros"
-version = "0.44.0"
+version = "0.46.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a19c22d8bb63214955472df3815b7138b9befaead9d92c6c563803d518c75936"
+checksum = "543173acf760f49235f886aab97a15d924eda4702b630a19caa64ff84a1719fb"
 dependencies = [
  "proc-macro2",
  "quote",

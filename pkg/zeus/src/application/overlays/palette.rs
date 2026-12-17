@@ -7,17 +7,20 @@ use gpui::{
 use gpui_kit::component::Disableable;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, button::ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, button::ButtonVariants as _};
 use linkme::distributed_slice;
 
 use super::super::shell::YachUserInterface;
 use super::coordinator::{OVERLAY_TRANSITION_DURATION, Overlay, TransitionPhase, overlay_transition_easing};
+use super::manager::PluginLayerRequest;
+use crate::commands::RuntimeCommand;
 use crate::commands::keyboard::EffectiveBindingProvider;
 use crate::commands::palette::PaletteModel;
 use crate::commands::{
     COMMANDS, Command, CommandContext, CommandScope, MenuPlacement, MenuSection, MenuSubsection, install_handler,
 };
 use crate::components;
+use crate::labels::plugin_chat as plugin_labels;
 use crate::labels::{menubar as menu_labels, palette as labels};
 use crate::settings::store::Workspace as BindingWorkspace;
 
@@ -30,6 +33,7 @@ const SEARCH_HEIGHT: f32 = 36.0;
 const FOOTER_HEIGHT: f32 = 28.0;
 const TRIGGER_ID: &str = "yach-command-palette-anchor";
 const POPOVER_ID: &str = "yach-command-palette";
+const PUZZLE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12h-2a2 2 0 1 0-4 0v2H9v-2a2 2 0 1 0-4 0H3V5a2 2 0 0 1 2-2h5a2 2 0 1 0 4 0h5a2 2 0 0 1 2 2v5a2 2 0 1 0 0 4v5a2 2 0 0 1-2 2h-5a2 2 0 1 0-4 0H5a2 2 0 0 1-2-2v-5"/></svg>"#;
 pub(crate) const OPEN_COMMAND_PALETTE_ID: &str = "yach.open-command-palette";
 
 #[distributed_slice(COMMANDS)]
@@ -86,10 +90,30 @@ pub(crate) struct Transition {
     pub(crate) reduced_motion: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum PaletteEvent {
     Dismiss,
     Execute(&'static dyn Command),
+    ExecuteRuntime(RuntimeCommand),
+}
+
+struct Layers {
+    request: PluginLayerRequest,
+    stack: Vec<hermes::ChoiceLayer>,
+    path: Vec<String>,
+    breadcrumbs: Vec<String>,
+    selected: usize,
+    busy: bool,
+    error: Option<&'static str>,
+    epoch: u64,
+    revision_guard: tokio::sync::watch::Receiver<u64>,
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 pub(crate) struct CommandPaletteOverlay {
@@ -99,6 +123,11 @@ pub(crate) struct CommandPaletteOverlay {
     workspace: BindingWorkspace,
     scroll_handle: ScrollHandle,
     transition: Transition,
+    layers: Option<Layers>,
+    layer_epoch: u64,
+    layer_watch: Option<gpui::Task<()>>,
+    selection: usize,
+    error: Option<&'static str>,
 }
 
 impl CommandPaletteOverlay {
@@ -126,6 +155,11 @@ impl CommandPaletteOverlay {
                 generation: 0,
                 reduced_motion: false,
             },
+            layers: None,
+            layer_epoch: 0,
+            layer_watch: None,
+            selection: 0,
+            error: None,
         }
     }
 
@@ -137,15 +171,219 @@ impl CommandPaletteOverlay {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.clear_layers();
+        self.error = None;
         self.model.set_workspace(workspace);
         self.model.set_context(context.clone());
         self.workspace = workspace;
         self.model.reset();
+        self.selection = self.model.selected_index();
         self.scroll_handle
             .scroll_to_top_of_item(self.model.selected_index());
         self.search
             .update(cx, |input, cx| input.set_value(String::new(), window, cx));
         self.transition = transition;
+        cx.notify();
+    }
+
+    pub(crate) fn set_runtime_commands(&mut self, commands: Vec<RuntimeCommand>, cx: &mut Context<Self>) {
+        self.model.set_runtime_commands(commands);
+        self.selection = self.model.selected_index();
+        cx.notify();
+    }
+
+    pub(crate) fn clear_layers(&mut self) {
+        self.layer_epoch = self.layer_epoch.wrapping_add(1);
+        self.layers = None;
+        self.layer_watch = None;
+    }
+
+    pub(crate) fn show_invoke_error(&mut self, cx: &mut Context<Self>) {
+        self.error = Some(plugin_labels::INVOKE_FAILED);
+        cx.notify();
+    }
+
+    pub(crate) fn prepare_layers(&mut self, request: PluginLayerRequest, cx: &mut Context<Self>) {
+        self.clear_layers();
+        let epoch = self.layer_epoch;
+        let mut revisions = request.service.subscribe();
+        let revision_guard = revisions.clone();
+        let service = request.service.clone();
+        let runtime = request.runtime.clone();
+        let session = request.session;
+        let generation = request.generation;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let watcher = runtime.spawn(async move {
+            let revision = *revisions.borrow_and_update();
+            let initial = service.session(session);
+            if initial.revision != generation && tx.send((initial, revision)).is_err() {
+                return;
+            }
+            while revisions.changed().await.is_ok() {
+                let revision = *revisions.borrow_and_update();
+                if tx.send((service.session(session), revision)).is_err() {
+                    break;
+                }
+            }
+        });
+        self.layer_watch = Some(cx.spawn(async move |weak, cx| {
+            let _watcher = AbortOnDrop(watcher);
+            while let Some((projection, revision)) = rx.recv().await {
+                if weak
+                    .update(cx, |this, cx| {
+                        if this.layer_epoch != epoch {
+                            return;
+                        }
+                        if let Some(layers) = this.layers.as_mut()
+                            && *layers.revision_guard.borrow() == revision
+                        {
+                            layers.revision_guard.borrow_and_update();
+                        }
+                        this.refresh_layers(projection, cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+        self.layers = Some(Layers {
+            stack: vec![request.layer.clone()],
+            request,
+            path: Vec::new(),
+            breadcrumbs: Vec::new(),
+            selected: 0,
+            busy: false,
+            error: None,
+            epoch,
+            revision_guard,
+        });
+        cx.notify();
+    }
+
+    fn refresh_layers(&mut self, projection: hermes::SessionPlugins, cx: &mut Context<Self>) {
+        let Some(layers) = self.layers.as_mut() else {
+            return;
+        };
+        if projection.revision == layers.request.generation {
+            return;
+        }
+        let command = projection.commands.iter().find(|command| {
+            command.plugin_id == layers.request.plugin_id && command.command.id == layers.request.command_id
+        });
+        if let Some(layer) = command.and_then(|command| command.command.choice.clone()) {
+            layers.request.generation = projection.revision;
+            layers.stack = vec![layer];
+            layers.path.clear();
+            layers.breadcrumbs.clear();
+            layers.selected = 0;
+            layers.error = Some(plugin_labels::STALE);
+        } else if layers.busy {
+            layers.request.generation = projection.revision;
+            layers.stack.clear();
+            layers.path.clear();
+            layers.breadcrumbs.clear();
+            layers.selected = 0;
+            layers.error = Some(plugin_labels::STALE);
+        } else {
+            self.clear_layers();
+            self.error = Some(plugin_labels::STALE);
+        }
+        cx.notify();
+    }
+
+    fn back(&mut self, cx: &mut Context<Self>) {
+        if let Some(layers) = self.layers.as_mut()
+            && layers.stack.len() > 1
+        {
+            layers.stack.pop();
+            layers.path.pop();
+            layers.breadcrumbs.pop();
+            layers.selected = 0;
+            cx.notify();
+            return;
+        }
+        self.clear_layers();
+        cx.emit(PaletteEvent::Dismiss);
+    }
+
+    fn choose_layer(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(layers) = self.layers.as_mut() else {
+            return;
+        };
+        if layers.busy || layers.revision_guard.has_changed().unwrap_or(true) {
+            return;
+        }
+        let Some(option) = layers
+            .stack
+            .last()
+            .and_then(|layer| layer.options.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        if let Some(next) = option.next {
+            layers.path.push(option.id);
+            layers.breadcrumbs.push(option.label);
+            layers.stack.push(next);
+            layers.selected = 0;
+            cx.notify();
+            return;
+        }
+        let request = layers.request.clone();
+        let mut path = layers.path.clone();
+        path.push(option.id);
+        let epoch = layers.epoch;
+        layers.busy = true;
+        let runtime = request.runtime.clone();
+        let task = runtime.spawn(async move {
+            let projection = request.service.session(request.session);
+            if projection.revision != request.generation {
+                return (Err(hermes::PluginError::Stale), Some(projection));
+            }
+            let result = request
+                .service
+                .choose(
+                    request.session,
+                    &request.plugin_id,
+                    &request.command_id,
+                    path,
+                    request.generation,
+                )
+                .await;
+            let projection =
+                matches!(result, Err(hermes::PluginError::Stale)).then(|| request.service.session(request.session));
+            (result, projection)
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.layer_epoch != epoch {
+                    return;
+                }
+                match result {
+                    Ok((Ok(()), _)) => {
+                        this.clear_layers();
+                        cx.emit(PaletteEvent::Dismiss);
+                    }
+                    Ok((Err(hermes::PluginError::Stale), Some(projection))) => {
+                        if let Some(layers) = this.layers.as_mut() {
+                            layers.busy = false;
+                            layers.error = Some(plugin_labels::STALE);
+                        }
+                        this.refresh_layers(projection, cx);
+                    }
+                    _ => {
+                        if let Some(layers) = this.layers.as_mut() {
+                            layers.busy = false;
+                            layers.error = Some(plugin_labels::INVOKE_FAILED);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -175,14 +413,38 @@ impl CommandPaletteOverlay {
 
     fn search_changed(&mut self, query: String) {
         self.model.set_query(query);
+        self.selection = self.model.selected_index();
         self.scroll_handle
             .scroll_to_top_of_item(self.model.selected_index());
     }
 
     fn move_selection(&mut self, direction: i8, cx: &mut Context<Self>) {
-        self.model.move_selection(direction);
-        self.scroll_handle
-            .scroll_to_item(self.model.selected_index());
+        if let Some(layers) = self.layers.as_mut() {
+            let len = layers.stack.last().map_or(0, |layer| layer.options.len());
+            if direction < 0 {
+                layers.selected = layers.selected.saturating_sub(1);
+            } else if layers.selected + 1 < len {
+                layers.selected += 1;
+            }
+            cx.notify();
+            return;
+        }
+        let len = self.model.results().len() + self.model.runtime_results().len();
+        let available = |index: usize| {
+            self.model
+                .results()
+                .get(index)
+                .is_none_or(|command| self.model.disabled_reason(*command).is_none())
+        };
+        let next = if direction < 0 {
+            (0..self.selection).rev().find(|&i| available(i))
+        } else {
+            (self.selection + 1..len).find(|&i| available(i))
+        };
+        if let Some(index) = next {
+            self.selection = index;
+        }
+        self.scroll_handle.scroll_to_item(self.selection);
         cx.notify();
     }
 }
@@ -208,10 +470,19 @@ impl Render for CommandPaletteOverlay {
                 )
             })
             .collect::<Vec<_>>();
-        let selected_index = self
-            .model
-            .selected_command()
-            .map(|_| self.model.selected_index());
+        let selected_index =
+            (self.selection < actions.len() + self.model.runtime_results().len()).then_some(self.selection);
+        let runtime_results = self.model.runtime_results().to_vec();
+        let error = self.error;
+        let layer_view = self.layers.as_ref().map(|layers| {
+            (
+                layers.stack.last().cloned(),
+                layers.breadcrumbs.clone(),
+                layers.selected,
+                layers.busy,
+                layers.error,
+            )
+        });
         let search = self.search.clone();
         let scroll_handle = self.scroll_handle.clone();
         let focus_handle = search.read(cx).focus_handle(cx).clone();
@@ -234,16 +505,31 @@ impl Render for CommandPaletteOverlay {
             "up" => this.move_selection(-1, cx),
             "down" => this.move_selection(1, cx),
             "enter" => {
-                if let Some(command) = this.model.selected_command() {
-                    cx.emit(PaletteEvent::Execute(command));
+                if let Some(layers) = &this.layers {
+                    this.choose_layer(layers.selected, cx);
+                } else if let Some(command) = this.model.results().get(this.selection).copied() {
+                    if this.model.disabled_reason(command).is_none() {
+                        cx.emit(PaletteEvent::Execute(command));
+                    }
+                } else if let Some(command) = this
+                    .model
+                    .runtime_results()
+                    .get(this.selection.saturating_sub(this.model.results().len()))
+                    .cloned()
+                {
+                    cx.emit(PaletteEvent::ExecuteRuntime(command));
                 }
             }
-            "escape" => cx.emit(PaletteEvent::Dismiss),
+            "escape" => {
+                this.back(cx);
+                cx.stop_propagation();
+            }
             _ => {}
         });
         let content_entity = entity.clone();
         let content_search = search.clone();
         let content_actions = actions.clone();
+        let content_runtime = runtime_results.clone();
         let content_scroll_handle = scroll_handle.clone();
         let popover = Popover::new(POPOVER_ID)
             .anchor(Anchor::TopCenter)
@@ -269,15 +555,33 @@ impl Render for CommandPaletteOverlay {
                 }
             })
             .content(move |_, _, popover_cx| {
-                let content = render_content(
-                    &content_entity,
-                    &content_search,
-                    &content_actions,
-                    selected_index,
-                    &content_scroll_handle,
-                    result_height,
-                    popover_cx,
-                );
+                let content = if let Some((layer, breadcrumbs, selected, busy, error)) = &layer_view {
+                    render_layers(
+                        &content_entity,
+                        layer.as_ref(),
+                        breadcrumbs,
+                        *selected,
+                        *busy,
+                        *error,
+                        popover_cx,
+                    )
+                    .into_any_element()
+                } else {
+                    render_content(
+                        PaletteContent {
+                            entity: &content_entity,
+                            search: &content_search,
+                            actions: &content_actions,
+                            runtime: &content_runtime,
+                            error,
+                            selected_index,
+                            scroll_handle: &content_scroll_handle,
+                            result_height,
+                        },
+                        popover_cx,
+                    )
+                    .into_any_element()
+                };
                 let surface = div()
                     .id("yach-command-palette-content")
                     .debug_selector(|| "yach-command-palette-content".to_owned())
@@ -328,15 +632,31 @@ impl Render for CommandPaletteOverlay {
     }
 }
 
-fn render_content(
-    entity: &Entity<CommandPaletteOverlay>,
-    search: &Entity<components::InputState>,
-    actions: &[(&'static dyn Command, Option<String>, Option<&'static str>)],
+struct PaletteContent<'a> {
+    entity: &'a Entity<CommandPaletteOverlay>,
+    search: &'a Entity<components::InputState>,
+    actions: &'a [(&'static dyn Command, Option<String>, Option<&'static str>)],
+    runtime: &'a [RuntimeCommand],
+    error: Option<&'static str>,
     selected_index: Option<usize>,
-    scroll_handle: &ScrollHandle,
+    scroll_handle: &'a ScrollHandle,
     result_height: f32,
+}
+
+fn render_content(
+    content: PaletteContent<'_>,
     cx: &mut Context<gpui_kit::component::popover::PopoverState>,
 ) -> impl IntoElement {
+    let PaletteContent {
+        entity,
+        search,
+        actions,
+        runtime,
+        error,
+        selected_index,
+        scroll_handle,
+        result_height,
+    } = content;
     let muted = cx.theme().muted_foreground;
     let selected_background = cx.theme().list_active;
     let selected_border = cx.theme().list_active_border;
@@ -350,7 +670,7 @@ fn render_content(
         .overflow_y_scroll()
         .track_scroll(scroll_handle)
         .vertical_scrollbar(scroll_handle);
-    let results = if actions.is_empty() {
+    let results = if actions.is_empty() && runtime.is_empty() {
         results.child(
             div()
                 .p_3()
@@ -359,55 +679,97 @@ fn render_content(
                 .child(labels::NO_MATCHING_COMMANDS),
         )
     } else {
-        results.children(
-            actions
-                .iter()
-                .enumerate()
-                .map(|(index, (command, keystrokes, reason))| {
-                    let command = *command;
-                    let entity = entity.clone();
-                    let on_action = move |_: &gpui::ClickEvent, _: &mut Window, app: &mut App| {
-                        entity.update(app, |_, cx| cx.emit(PaletteEvent::Execute(command)));
-                    };
-                    let shortcut = keystrokes
-                        .as_deref()
-                        .and_then(menu_labels::format_keystrokes);
-                    let mut row = div()
-                        .flex()
-                        .w_full()
-                        .justify_between()
-                        .child(command.label());
-                    if let Some(shortcut) = shortcut {
-                        row = row.child(
-                            div()
-                                .flex_shrink_0()
-                                .text_sm()
-                                .text_color(muted)
-                                .child(shortcut),
-                        );
-                    }
-                    if let Some(reason) = reason {
-                        row = row.child(div().text_sm().text_color(muted).child(*reason));
-                    }
-                    components::Button::new(command.id())
-                        .accessibility_label(command.label())
-                        .ghost()
-                        .compact()
-                        .rounded(px(2.0))
-                        .shadow_none()
-                        .role(Role::MenuItem)
-                        .flex_shrink_0()
-                        .w_full()
-                        .border_1()
-                        .selected(Some(index) == selected_index)
-                        .when(Some(index) == selected_index, |button| {
-                            button.bg(selected_background).border_color(selected_border)
-                        })
-                        .disabled(reason.is_some())
-                        .child(row)
-                        .on_click(on_action)
-                }),
-        )
+        results
+            .children(
+                actions
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (command, keystrokes, reason))| {
+                        let command = *command;
+                        let entity = entity.clone();
+                        let on_action = move |_: &gpui::ClickEvent, _: &mut Window, app: &mut App| {
+                            entity.update(app, |_, cx| cx.emit(PaletteEvent::Execute(command)));
+                        };
+                        let shortcut = keystrokes
+                            .as_deref()
+                            .and_then(menu_labels::format_keystrokes);
+                        let mut row = div()
+                            .flex()
+                            .w_full()
+                            .justify_between()
+                            .child(command.label());
+                        if let Some(shortcut) = shortcut {
+                            row = row.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .child(shortcut),
+                            );
+                        }
+                        if let Some(reason) = reason {
+                            row = row.child(div().text_sm().text_color(muted).child(*reason));
+                        }
+                        components::Button::new(command.id())
+                            .accessibility_label(command.label())
+                            .ghost()
+                            .compact()
+                            .rounded(px(2.0))
+                            .shadow_none()
+                            .role(Role::MenuItem)
+                            .flex_shrink_0()
+                            .w_full()
+                            .border_1()
+                            .selected(Some(index) == selected_index)
+                            .when(Some(index) == selected_index, |button| {
+                                button.bg(selected_background).border_color(selected_border)
+                            })
+                            .disabled(reason.is_some())
+                            .child(row)
+                            .on_click(on_action)
+                    }),
+            )
+            .children(
+                runtime
+                    .iter()
+                    .cloned()
+                    .enumerate()
+                    .map(|(offset, command)| {
+                        let entity = entity.clone();
+                        let index = actions.len() + offset;
+                        components::Button::new(command.id.clone())
+                            .accessibility_label(command.label.clone())
+                            .ghost()
+                            .compact()
+                            .rounded(px(2.0))
+                            .shadow_none()
+                            .role(Role::MenuItem)
+                            .w_full()
+                            .border_1()
+                            .selected(Some(index) == selected_index)
+                            .when(Some(index) == selected_index, |button| {
+                                button.bg(selected_background).border_color(selected_border)
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .w_full()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(Icon::default().data(PUZZLE))
+                                            .child(command.label.clone()),
+                                    )
+                                    .child(div().text_color(muted).child(command.slash.clone())),
+                            )
+                            .on_click(move |_, _, app| {
+                                entity.update(app, |_, cx| cx.emit(PaletteEvent::ExecuteRuntime(command.clone())))
+                            })
+                    }),
+            )
     };
     div()
         .flex()
@@ -422,6 +784,9 @@ fn render_content(
                 .w_full(),
         )
         .child(results)
+        .when_some(error, |view, error| {
+            view.child(div().text_color(cx.theme().danger).child(error))
+        })
         .child(
             div()
                 .h(px(FOOTER_HEIGHT))
@@ -436,4 +801,72 @@ fn render_content(
                 .when(selected_index.is_some(), |footer| footer.child(labels::RUN_HINT))
                 .child(labels::CLOSE_HINT),
         )
+}
+
+fn render_layers(
+    entity: &Entity<CommandPaletteOverlay>,
+    layer: Option<&hermes::ChoiceLayer>,
+    breadcrumbs: &[String],
+    selected: usize,
+    busy: bool,
+    error: Option<&'static str>,
+    cx: &mut Context<gpui_kit::component::popover::PopoverState>,
+) -> impl IntoElement {
+    let muted = cx.theme().muted_foreground;
+    let selected_background = cx.theme().list_active;
+    let back = entity.clone();
+    let mut header = div().flex().items_center().gap_2();
+    if !breadcrumbs.is_empty() {
+        header = header.child(
+            components::Button::new("plugin-layer-back")
+                .ghost()
+                .compact()
+                .label(plugin_labels::BACK)
+                .on_click(move |_, _, app| back.update(app, |this, cx| this.back(cx))),
+        );
+    }
+    header = header.children(
+        breadcrumbs
+            .iter()
+            .cloned()
+            .map(|label| div().text_sm().text_color(muted).child(label)),
+    );
+    let options = layer
+        .into_iter()
+        .flat_map(|layer| layer.options.iter())
+        .cloned()
+        .enumerate()
+        .map(|(index, option)| {
+            let entity = entity.clone();
+            components::Button::new(("plugin-choice", index))
+                .ghost()
+                .compact()
+                .w_full()
+                .disabled(busy)
+                .selected(index == selected)
+                .when(index == selected, |button| button.bg(selected_background))
+                .child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .justify_between()
+                        .child(option.label)
+                        .when_some(option.detail, |row, detail| {
+                            row.child(div().text_color(muted).child(detail))
+                        })
+                        .when(option.marked, |row| row.child("✓")),
+                )
+                .on_click(move |_, _, app| entity.update(app, |this, cx| this.choose_layer(index, cx)))
+        });
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_2()
+        .child(header)
+        .when_some(layer, |view, layer| view.child(div().child(layer.title.clone())))
+        .children(options)
+        .when_some(error, |view, error| {
+            view.child(div().text_color(cx.theme().danger).child(error))
+        })
 }

@@ -6,4 +6,4 @@ pub const LOAD_FAILED: &str = "Unable to load projects.";
 pub const CREATE_FAILED: &str = "Unable to create the ticket.";
 pub const LAUNCH_FAILED: &str = "The ticket was created, but its session could not start.";
 pub const TITLE: &str = "Just do it";
-pub const PROVIDER_SAVE_FAILED: &str = "The session started, but the provider preference could not be saved.";
+pub const PROVIDER_SAVE_FAILED: &str = "The session started, but the harness preference could not be saved.";

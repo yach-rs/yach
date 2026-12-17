@@ -111,13 +111,33 @@ impl ChatPage {
                 .into_any_element()
         });
         let stage = link.map(|link| self.render_stage_overview(link, cx));
-        SessionLinks {
-            back,
-            details: [project_details, ticket_details, stage]
-                .into_iter()
-                .flatten()
-                .collect(),
+        let plugins = self
+            .bridge
+            .plugins()
+            .map(|service| service.session(session))
+            .unwrap_or_default();
+        let mut details: Vec<AnyElement> = [project_details, ticket_details]
+            .into_iter()
+            .flatten()
+            .collect();
+        for (index, space) in plugins.spaces.into_iter().enumerate() {
+            let plugin = space.plugin_id;
+            let selected = self.plugin_rail.is_open(session, &plugin);
+            details.push(
+                Button::new(("chat-plugin-space", index))
+                    .ghost()
+                    .small()
+                    .label(crate::labels::plugin_chat::space_button(&space.name))
+                    .selected(selected)
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        page.plugin_rail.toggle(session, plugin.clone());
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
         }
+        details.extend(stage);
+        SessionLinks { back, details }
     }
 
     /// The ticket's track from the flow before this session's phase to the flow after it, then Approve when this

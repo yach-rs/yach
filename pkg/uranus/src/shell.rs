@@ -275,6 +275,7 @@ impl Interaction {
         self.bind_project(app);
         self.bind_ticket(app);
         self.bind_chat(app);
+        crate::chat_plugins::bind(app, self);
         self.bind_attachments(app, platform.pick_image);
         self.bind_chat_pickers(app);
         self.bind_questions(app);
@@ -643,6 +644,7 @@ pub(crate) struct Screens {
     pub(crate) project: project::Project,
     pub(crate) ticket: ticket::Ticket,
     pub(crate) chat: chat::Chat,
+    pub(crate) chat_plugins: crate::chat_plugins::ChatPlugins,
     pub(super) chat_pages: chat_pages::ChatPages,
     pub(crate) file: file::File,
     pub(crate) me: me::Me,
@@ -667,6 +669,21 @@ impl Screens {
         app.set_me_model(self.me.model(app, &snapshot, held, &self.hosts));
         self.chat
             .show(app, &snapshot, &self.me.preferences, held, client.as_ref());
+        let sheet_was_open = app.get_plugin_sheet_open();
+        if client.is_none()
+            && let Some(chat) = self.chat.open.as_ref()
+        {
+            self.chat_plugins.show(app, chat);
+        } else {
+            self.chat_plugins
+                .show_optional(app, self.chat.open.as_ref(), client.as_ref(), connected);
+        }
+        if sheet_was_open
+            && !app.get_plugin_sheet_open()
+            && let Some(chat) = self.chat.open.as_mut()
+        {
+            chat.outcome = HostStatus::ErrorWithRetry(Reason::HostError);
+        }
         self.chat_pages.show(
             app,
             self.chat.open.as_ref(),

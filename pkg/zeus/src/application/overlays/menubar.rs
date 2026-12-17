@@ -12,7 +12,10 @@ use linkme::distributed_slice;
 
 use super::super::shell::YachUserInterface;
 use super::coordinator::Overlay;
-use crate::commands::menu::{Category, Command as MenuCommand, available_categories, category_commands, groups};
+use crate::commands::RuntimeCommand;
+use crate::commands::menu::{
+    Category, Command as MenuCommand, available_categories_with, category_commands, groups, runtime_menu_commands,
+};
 use crate::commands::{
     COMMANDS, Command as RegisteredCommand, CommandContext, CommandScope, MenuPlacement, MenuSection, MenuSubsection,
     install_handler,
@@ -28,6 +31,7 @@ pub(crate) struct MenuConfiguration {
     pub(crate) workspace: BindingWorkspace,
     pub(crate) context: CommandContext,
     pub(crate) shortcut_resolver: ShortcutResolver,
+    pub(crate) runtime: Vec<RuntimeCommand>,
 }
 
 const MENU_GAP: f32 = 4.0;
@@ -91,11 +95,12 @@ impl RegisteredCommand for ToggleMenubar {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum MenuEvent {
     OpenRequested,
     DismissRequested,
     Execute(&'static dyn RegisteredCommand),
+    ExecuteRuntime(RuntimeCommand),
 }
 
 pub(crate) struct MenubarOverlay {
@@ -105,6 +110,7 @@ pub(crate) struct MenubarOverlay {
     shortcut_resolver: ShortcutResolver,
     active_category: Category,
     focus_handle: FocusHandle,
+    runtime: Vec<RuntimeCommand>,
 }
 
 impl EventEmitter<MenuEvent> for MenubarOverlay {}
@@ -118,6 +124,7 @@ impl MenubarOverlay {
             shortcut_resolver: Rc::new(|_, _| None),
             active_category: Category::File,
             focus_handle: cx.focus_handle(),
+            runtime: Vec::new(),
         }
     }
 
@@ -127,6 +134,7 @@ impl MenubarOverlay {
             workspace,
             context,
             shortcut_resolver,
+            runtime,
         } = configuration;
         if open && !self.open {
             self.active_category = Category::File;
@@ -135,6 +143,7 @@ impl MenubarOverlay {
         self.context = context;
         self.open = open;
         self.shortcut_resolver = shortcut_resolver;
+        self.runtime = runtime;
         cx.notify();
     }
 
@@ -169,7 +178,8 @@ impl Render for MenubarOverlay {
         let context = self.context.clone();
         let active = self.active_category;
         let shortcuts = Rc::clone(&self.shortcut_resolver);
-        let tabs = available_categories(workspace, &context)
+        let runtime = self.runtime.clone();
+        let tabs = available_categories_with(workspace, &context, &runtime)
             .into_iter()
             .map(|category| {
                 let hover = entity.clone();
@@ -199,6 +209,11 @@ impl Render for MenubarOverlay {
                         })
                     });
                 let commands = category_commands(category, shortcuts.as_ref(), workspace, &context);
+                let runtime_commands = if category == Category::Chat {
+                    runtime_menu_commands(&runtime)
+                } else {
+                    Vec::new()
+                };
                 let execute = entity.clone();
                 Popover::new(category.popover_id())
                     .anchor(Anchor::TopLeft)
@@ -212,7 +227,9 @@ impl Render for MenubarOverlay {
                             open_change.update(app, |_, cx| cx.emit(MenuEvent::DismissRequested));
                         }
                     })
-                    .content(move |_, _, cx| dropdown(&commands, execute.clone(), cx).into_any_element())
+                    .content(move |_, _, cx| {
+                        dropdown(&commands, &runtime_commands, execute.clone(), cx).into_any_element()
+                    })
                     .border_0()
                     .p_0()
                     .shadow_none()
@@ -236,6 +253,7 @@ impl Render for MenubarOverlay {
 /// The category's commands, grouped by section with a rule between groups; shortcuts right-aligned.
 fn dropdown(
     commands: &[MenuCommand],
+    runtime: &[RuntimeCommand],
     menu: gpui::Entity<MenubarOverlay>,
     cx: &mut Context<PopoverState>,
 ) -> impl IntoElement {
@@ -303,6 +321,28 @@ fn dropdown(
                         }))
                 }),
         )
+        .children(runtime.iter().cloned().map(|command| {
+            let menu = menu.clone();
+            components::Button::new(command.id.clone())
+                .accessibility_label(command.label.clone())
+                .ghost()
+                .compact()
+                .rounded(px(2.0))
+                .h(px(28.0))
+                .w_full()
+                .role(Role::MenuItem)
+                .child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .justify_between()
+                        .child(command.label.clone())
+                        .child(div().text_color(muted).child(command.slash.clone())),
+                )
+                .on_click(move |_, _, app| {
+                    menu.update(app, |_, cx| cx.emit(MenuEvent::ExecuteRuntime(command.clone())))
+                })
+        }))
 }
 
 #[cfg(test)]
@@ -334,6 +374,7 @@ mod test {
             workspace: Workspace::Dashboard,
             context: CommandContext::None,
             shortcut_resolver: Rc::new(|_, _| None),
+            runtime: Vec::new(),
         }
     }
 
@@ -354,7 +395,7 @@ mod test {
         let (host, cx) = app.add_window_view(|window, cx| {
             let menu = cx.new(|cx| MenubarOverlay::new(window, cx));
             *slot.borrow_mut() = Some(cx.subscribe(&menu, move |_, _, event, _| {
-                observed.borrow_mut().push(*event);
+                observed.borrow_mut().push(event.clone());
             }));
             Host { menu }
         });

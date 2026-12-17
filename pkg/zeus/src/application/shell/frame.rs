@@ -7,7 +7,10 @@ use gpui_kit::component::ActiveTheme as _;
 
 use super::view::{DomainStreamStatus, FirstTouchScreen, YachUserInterface};
 use super::workspace::Workspace;
-use crate::application::overlays::{coordinator::Overlay, manager::HostEvent};
+use crate::application::overlays::{
+    coordinator::Overlay,
+    manager::{HostEvent, PluginLayerRequest},
+};
 use crate::chat::ChatPageEvent;
 use crate::commands::keyboard::workspace_key_context;
 use crate::commands::{COMMANDS, CommandContext, dispatch_registered_command};
@@ -428,6 +431,26 @@ impl YachUserInterface {
                 ChatPageEvent::OpenTicket(ticket) => self.open_ticket(&ticket, window, cx),
                 ChatPageEvent::OpenWorkshop(destination) => self.open_workshop(destination, cx),
                 ChatPageEvent::OpenSession(id) => self.open_session_in_chat(id, window, cx),
+                ChatPageEvent::OpenPluginLayers { session, outcome } => {
+                    if let (Some(layer), Some(inputs), Some(domains)) = (
+                        outcome.layer,
+                        self.ticket_session_inputs.as_ref(),
+                        self.runtime_services.domains.as_ref(),
+                    ) && let Some(service) = inputs.0.plugins()
+                    {
+                        let request = PluginLayerRequest {
+                            session,
+                            plugin_id: outcome.plugin_id,
+                            command_id: outcome.command_id,
+                            layer,
+                            generation: outcome.generation,
+                            service,
+                            runtime: domains.runtime.clone(),
+                        };
+                        self.overlays
+                            .update(cx, |host, cx| host.open_plugin_layers(request, window, cx));
+                    }
+                }
             }
         }
         let myself_events = std::mem::take(&mut self.pending_myself_events);

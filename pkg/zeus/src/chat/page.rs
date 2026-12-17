@@ -214,6 +214,7 @@ pub(crate) struct ChatPage {
     pub(super) options: ConfigOptionsLoad,
     pub(super) retained_options: HashMap<DiscussSessionId, RetainedOptions>,
     pub(super) surface: SessionSurface,
+    pub(super) plugin_rail: super::plugin_rail::PluginRail,
     pub(super) workshop_domains: Option<crate::application::shell::services::DomainServices>,
     response_save: Option<response_save::PendingResponseSave>,
     pub(super) response_form: Option<(TurnIdentity, Entity<response_save::ResponseSaveForm>)>,
@@ -276,6 +277,10 @@ pub(crate) struct ShownSession {
 
 #[derive(Clone)]
 pub(crate) enum ChatPageEvent {
+    OpenPluginLayers {
+        session: DiscussSessionId,
+        outcome: hermes::plugins::CaptureOutcome,
+    },
     /// Navigate to the dashboard workspace.
     OpenDashboard,
     /// Navigate to the associated project workspace.
@@ -690,7 +695,7 @@ impl Render for ChatPage {
             let mut bar = None;
             if self.session_id == Some(id) {
                 // A focused chat (Manage) wears Chat's own info bar across the page.
-                if !self.embedded_read_only && !self.hosted_info_bar {
+                if !self.hosted_info_bar {
                     bar = Some(info_bar(self.render_info_bar(id, window, cx), cx));
                 }
                 let (session, detached) = self.render_session(id, window, cx);

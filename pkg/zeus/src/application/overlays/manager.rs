@@ -13,6 +13,7 @@ use super::coordinator::{Overlay, OverlayCoordinator, TransitionPhase, transitio
 use super::menubar::{MenuConfiguration, MenuEvent, MenubarOverlay, ShortcutResolver};
 use super::palette::{CommandPaletteOverlay, PaletteEvent, Transition};
 use crate::commands::CommandContext;
+use crate::commands::RuntimeCommand;
 use crate::commands::keyboard::EffectiveBindingProvider;
 use crate::components::bill_art_path;
 use crate::profile::{MyDay, MyDayEvent, MyselfPage};
@@ -32,6 +33,17 @@ use {
 
 /// Reveal zone: pointer within 2 px of the left edge, centered in the middle third.
 const MY_DAY_REVEAL_EDGE_PX: f32 = 2.0;
+
+#[derive(Clone)]
+pub(crate) struct PluginLayerRequest {
+    pub session: corv::DiscussSessionId,
+    pub plugin_id: String,
+    pub command_id: String,
+    pub layer: hermes::ChoiceLayer,
+    pub generation: u64,
+    pub service: hermes::PluginService,
+    pub runtime: tokio::runtime::Handle,
+}
 
 /// Application effects requested by an overlay after its own interaction completes.
 pub(crate) enum HostEvent {
@@ -94,6 +106,12 @@ pub(crate) struct OverlayManager {
     dismissal_pending: bool,
     menu_allowed: bool,
     my_day_allowed: bool,
+    runtime_commands: Vec<RuntimeCommand>,
+    plugin_session: Option<corv::DiscussSessionId>,
+    plugin_service: Option<hermes::plugins::PluginService>,
+    plugin_runtime: Option<tokio::runtime::Handle>,
+    pending_layers: Option<PluginLayerRequest>,
+    pending_plugin_error: bool,
 }
 
 impl EventEmitter<HostEvent> for OverlayManager {}
@@ -147,6 +165,12 @@ impl OverlayManager {
             dismissal_pending: false,
             menu_allowed: true,
             my_day_allowed: true,
+            runtime_commands: Vec::new(),
+            plugin_session: None,
+            plugin_service: None,
+            plugin_runtime: None,
+            pending_layers: None,
+            pending_plugin_error: false,
         }
     }
 
@@ -305,6 +329,87 @@ impl OverlayManager {
         cx.notify();
     }
 
+    pub(crate) fn set_runtime_commands(
+        &mut self,
+        session: Option<corv::DiscussSessionId>,
+        commands: Vec<RuntimeCommand>,
+        service: Option<hermes::plugins::PluginService>,
+        runtime: tokio::runtime::Handle,
+        cx: &mut Context<Self>,
+    ) {
+        if self.plugin_session != session {
+            self.pending_layers = None;
+            self.pending_plugin_error = false;
+            if let Some(palette) = &self.palette {
+                palette.update(cx, |palette, _| palette.clear_layers());
+            }
+        }
+        self.plugin_session = session;
+        self.runtime_commands = commands;
+        self.plugin_service = service;
+        self.plugin_runtime = Some(runtime);
+        if let Some(palette) = &self.palette {
+            palette.update(cx, |palette, cx| {
+                palette.set_runtime_commands(self.runtime_commands.clone(), cx)
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_plugin_layers(
+        &mut self,
+        request: PluginLayerRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_layers = Some(request);
+        self.coordinator.open(Overlay::CommandPalette, window, cx);
+        cx.notify();
+    }
+
+    fn invoke_runtime(&mut self, command: RuntimeCommand, cx: &mut Context<Self>) {
+        let (Some(session), Some(service), Some(runtime)) = (
+            self.plugin_session,
+            self.plugin_service.clone(),
+            self.plugin_runtime.clone(),
+        ) else {
+            return;
+        };
+        let call_service = service.clone();
+        let call = runtime.spawn(async move {
+            call_service
+                .invoke_command(session, &command.plugin_id, &command.command_id)
+                .await
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = call.await;
+            let _ = weak.update(cx, |host, cx| {
+                if host.plugin_session != Some(session) {
+                    return;
+                }
+                match result {
+                    Ok(Ok(Some(outcome))) => {
+                        if let Some(layer) = outcome.layer {
+                            host.pending_layers = Some(PluginLayerRequest {
+                                session,
+                                plugin_id: outcome.plugin_id,
+                                command_id: outcome.command_id,
+                                layer,
+                                generation: outcome.generation,
+                                service,
+                                runtime,
+                            });
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    _ => host.pending_plugin_error = true,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn update_pointer(&mut self, position: Point<Pixels>, window: &mut Window, _: &mut Context<Self>) {
         let height = window.viewport_size().height;
         if self.coordinator.proximity_reveals_allowed()
@@ -345,6 +450,10 @@ impl OverlayManager {
                         host.pending_command = Some((command.id(), host.context.clone()));
                         host.request_dismiss();
                     }
+                    MenuEvent::ExecuteRuntime(command) => {
+                        host.invoke_runtime(command.clone(), cx);
+                        host.request_dismiss();
+                    }
                 }
                 cx.notify();
             }));
@@ -362,6 +471,7 @@ impl OverlayManager {
                     workspace: self.workspace,
                     context: self.context.clone(),
                     shortcut_resolver: resolver,
+                    runtime: self.runtime_commands.clone(),
                 },
                 cx,
             );
@@ -496,6 +606,7 @@ impl OverlayManager {
                 surface.update(cx, |palette, cx| {
                     if prepare_open {
                         palette.prepare_open(workspace, context.clone(), transition, window, cx);
+                        palette.set_runtime_commands(self.runtime_commands.clone(), cx);
                     } else {
                         palette.set_workspace(workspace, cx);
                         palette.set_context(context.clone(), cx);
@@ -505,6 +616,15 @@ impl OverlayManager {
                             palette.set_transition(transition);
                         }
                     }
+                    if transition.phase == Some(TransitionPhase::Exiting) {
+                        palette.clear_layers();
+                    } else if let Some(request) = self.pending_layers.take() {
+                        palette.prepare_layers(request, cx);
+                    }
+                    if transition.phase != Some(TransitionPhase::Exiting) && self.pending_plugin_error {
+                        self.pending_plugin_error = false;
+                        palette.show_invoke_error(cx);
+                    }
                 });
                 if self.palette_events.is_none() {
                     self.palette_events = Some(cx.subscribe(&surface, |host, _, event, cx| {
@@ -512,6 +632,10 @@ impl OverlayManager {
                             PaletteEvent::Dismiss => host.request_dismiss(),
                             PaletteEvent::Execute(command) => {
                                 host.pending_command = Some((command.id(), host.context.clone()));
+                                host.request_dismiss();
+                            }
+                            PaletteEvent::ExecuteRuntime(command) => {
+                                host.invoke_runtime(command.clone(), cx);
                                 host.request_dismiss();
                             }
                         }
@@ -656,6 +780,12 @@ impl OverlayManager {
 
 impl Render for OverlayManager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if (self.pending_layers.is_some() || self.pending_plugin_error)
+            && self.coordinator.current() != Some(Overlay::CommandPalette)
+            && self.coordinator.phase() != Some(TransitionPhase::Exiting)
+        {
+            self.coordinator.open(Overlay::CommandPalette, window, cx);
+        }
         if self.coordinator.current() == Some(Overlay::Myself)
             && self.coordinator.phase() == Some(TransitionPhase::Exiting)
             && self.identity_clear_generation != Some(self.coordinator.generation())

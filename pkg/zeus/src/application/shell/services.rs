@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -7,7 +8,10 @@ use std::{
 use aves::bus::BusRpcContext;
 use aves::config::{GetConfigSectionInput, dispatch_get_config_section};
 use aves_utils::SubscriptionSudoService;
-use corv::DiscussStreamingService;
+use corv::{
+    DiscussConfigOption, DiscussProviderConfigSudoService, DiscussStreamingService,
+    discuss_operation_descriptors_with_root_error,
+};
 use gpui::{App, AppContext as _, Context, Entity, Task, Window};
 use serde_json::{Value, from_value, json};
 use tokio::{
@@ -45,6 +49,7 @@ use hades::ticket::{
 };
 use hades::user::{UserSudoService, WorkshopRoom};
 use hades::utils::credentials::{CredentialOwner, CredentialSupplyState};
+use hades::utils::error::YachError;
 use hades::utils::events::YachBroadcast;
 use hades::workshop::{
     LinkRow, LinkedStageSet, ListLinkedStageDefinitionsInput, ListWorkshopLinksInput, WorkshopSudoService,
@@ -68,6 +73,52 @@ use super::last_view::{UserInterfaceStatePersistence, UserInterfaceStateWriter};
 use super::view::YachUserInterface;
 
 pub(crate) type SettingsSurfaceClose = Box<dyn Fn(&mut Window, &mut App)>;
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProviderConfig {
+    pub(crate) options_discovered: bool,
+    pub(crate) options: Vec<DiscussConfigOption>,
+    pub(crate) defaults: BTreeMap<String, String>,
+    pub(crate) agent_config_option_id: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct ProviderConfigReply {
+    config: ProviderConfig,
+}
+
+/// Reads cached options, optionally refreshing first or when discovery is missing.
+pub(crate) async fn provider_config(
+    bus: BusRpcContext,
+    provider: &str,
+    refresh_first: bool,
+    refresh_if_undiscovered: bool,
+) -> Result<ProviderConfig, ()> {
+    let request = json!({"providerName": provider});
+    if refresh_first {
+        provider_call(bus.clone(), "discuss.refreshProviderConfig", request.clone()).await?;
+    }
+    let read = |value: Value| {
+        serde_json::from_value::<ProviderConfigReply>(value)
+            .map(|reply| reply.config)
+            .map_err(|_| ())
+    };
+    let config = read(provider_call(bus.clone(), "discuss.getProviderConfig", request.clone()).await?)?;
+    if refresh_if_undiscovered && !config.options_discovered {
+        provider_call(bus.clone(), "discuss.refreshProviderConfig", request.clone()).await?;
+        return read(provider_call(bus, "discuss.getProviderConfig", request).await?);
+    }
+    Ok(config)
+}
+
+async fn provider_call(bus: BusRpcContext, operation: &str, input: Value) -> Result<Value, ()> {
+    let descriptor = discuss_operation_descriptors_with_root_error::<YachError>()
+        .into_iter()
+        .find(|descriptor| descriptor.qualified_operation == operation)
+        .ok_or(())?;
+    (descriptor.dispatch)(bus, input).await.map_err(|_| ())
+}
 
 /// Builds the scope-specific live settings and serialized-save callback for a reader.
 pub(crate) fn reader_settings(domains: &DomainServices, scope: ReaderScope) -> ReadingSettingsInputs {
@@ -595,6 +646,7 @@ pub(crate) struct DomainServices {
     pub(crate) documents: Option<Arc<dyn hades::documents::DocumentsSudoService>>,
     pub(crate) user: Arc<dyn UserSudoService>,
     pub(crate) discuss: Option<Arc<dyn DiscussStreamingService>>,
+    pub(crate) provider_config: Option<Arc<dyn DiscussProviderConfigSudoService>>,
     pub(crate) workshop: Option<Arc<dyn WorkshopSudoService>>,
     /// Root custody service; absent when custody is unavailable.
     pub(crate) enclave: Option<Arc<dyn EnclaveManagementService>>,
@@ -640,6 +692,7 @@ impl DomainServices {
             documents: None,
             user: hades::user::unavailable_test_service(),
             discuss: None,
+            provider_config: None,
             workshop: None,
             enclave: Some(hades::enclave::rootless_test_service(&runtime)),
             store: Store::start(requests.clone(), runtime.clone(), broadcasts.subscribe(), None),
@@ -718,6 +771,7 @@ impl UserInterfaceInputs {
             documents: Some(application.documents_sudo_service()),
             user: application.user_sudo_service(),
             discuss: Some(application.discuss_streaming_service()),
+            provider_config: Some(application.discuss_provider_config_service()),
             workshop: Some(application.workshop_sudo_service()),
             enclave: Some(application.enclave_management_service()),
             runtime: runtime.clone(),

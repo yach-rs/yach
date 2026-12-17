@@ -202,7 +202,7 @@ pub(crate) const OPEN_BLAME_TASK: &str = "Open task";
 pub(crate) const SCROLL_TO_TOP: &str = "Scroll to the Top";
 pub(crate) const SCROLL_TO_BOTTOM: &str = "Scroll to the Bottom";
 pub(crate) const TOOL_ID: &str = "ID";
-pub(crate) const PROVIDER_REQUIRED: &str = "Configure a provider in Settings to start a session.";
+pub(crate) const PROVIDER_REQUIRED: &str = "Configure a harness in Settings to start a session.";
 pub(crate) const COMMAND_SEARCH: &str = "Search commands and responses";
 pub(crate) const COMMANDS_NAVIGATE: &str = "to navigate";
 pub(crate) const COMMANDS_SELECT: &str = "to select";
@@ -219,10 +219,10 @@ pub(crate) const PROJECT_FLYOVER: &str = "Project details";
 pub(crate) const TICKET_FLYOVER: &str = "Ticket details";
 pub(crate) const DEFAULT_SESSION_NAME: &str = "New chat";
 pub(crate) const NEW_CHAT: &str = "New Chat";
-pub(crate) const NEW_CHAT_CHOOSE: &str = "Choose a team leader or provider";
+pub(crate) const NEW_CHAT_CHOOSE: &str = "Choose a team leader or harness";
 pub(crate) const NEW_CHAT_SETTINGS: &str = "Session settings";
-pub(crate) const NEW_CHAT_CUSTOM_PROVIDER: &str = "Custom Provider";
-pub(crate) const NEW_CHAT_PROVIDER: &str = "Choose a provider";
+pub(crate) const NEW_CHAT_CUSTOM_PROVIDER: &str = "Custom Harness";
+pub(crate) const NEW_CHAT_PROVIDER: &str = "Choose a harness";
 pub(crate) const NEW_CHAT_NAME: &str = "Session name";
 pub(crate) const NEW_CHAT_PROJECT: &str = "Choose a project";
 pub(crate) const NEW_CHAT_DIRECTORY: &str = "Custom directory…";
@@ -232,19 +232,19 @@ pub(crate) const NEW_CHAT_LOADING: &str = "Loading…";
 pub(crate) const NEW_CHAT_STARTING: &str = "Starting chat…";
 pub(crate) const NEW_CHAT_FAILED: &str = "Could not start the chat.";
 pub(crate) const NEW_CHAT_CATALOG_FAILED: &str = "Could not load installed teams.";
-pub(crate) const NEW_CHAT_OPTIONS_FAILED: &str = "Could not load provider options.";
+pub(crate) const NEW_CHAT_OPTIONS_FAILED: &str = "Could not load harness options.";
 pub(crate) const NEW_CHAT_DIRECTORY_FAILED: &str = "Could not open the directory picker.";
 pub(crate) const NEW_CHAT_WAIT_FAILED: &str =
     "The ticket was created, but its chat is not ready. Open the ticket to check its status.";
-pub(crate) const PROVIDERS_LOADING: &str = "Loading configured providers…";
+pub(crate) const PROVIDERS_LOADING: &str = "Loading configured harnesses…";
 pub(crate) const RETRY_PROVIDERS: &str = "Retry";
 pub(crate) const SETTINGS_DISCUSS: &str = "Settings → Discuss";
-pub(crate) const CHOOSE_PROVIDER: &str = "Choose a configured provider to start a session.";
+pub(crate) const CHOOSE_PROVIDER: &str = "Choose a configured harness to start a session.";
 pub(crate) const START_TITLE: &str = "Start a conversation";
 pub(crate) const ATTACH_IMAGES: &str = "Attach files";
 pub(crate) const SESSION_MODE: &str = "Mode";
 pub(crate) const VIEW_FULL_SCREEN: &str = "View full screen";
-pub(crate) const IMAGE_OUTSIDE_FOLDER: &str = "This image is outside the provider's image folder.";
+pub(crate) const IMAGE_OUTSIDE_FOLDER: &str = "This image is outside the harness's image folder.";
 pub(crate) const REMOVE_ATTACHMENT: &str = "Remove attachment";
 pub(crate) const RESUME_TITLE: &str = "Resume a conversation";
 pub(crate) const RESUME_HINT: &str = "Pick up where a saved conversation left off.";
@@ -281,8 +281,8 @@ pub(crate) const LOAD_EARLIER: &str = "Load earlier";
 pub(crate) const HISTORY_FAILED: &str = "Saved transcript could not be loaded.";
 pub(crate) const HISTORY_NOT_LOADED: &str = "Select a saved conversation to load its transcript.";
 pub(crate) const NO_SAVED_TURNS: &str = "No saved turns.";
-pub(crate) const OPTIONS_LOADING: &str = "Loading provider-advertised options…";
-pub(crate) const OPTIONS_FAILED: &str = "Provider options could not be refreshed.";
+pub(crate) const OPTIONS_LOADING: &str = "Loading harness-advertised options…";
+pub(crate) const OPTIONS_FAILED: &str = "Harness options could not be refreshed.";
 pub(crate) const REMOVE_SESSION_TITLE: &str = "Remove this conversation?";
 pub(crate) const REMOVE_SESSION_DESCRIPTION: &str = "This removes the local conversation record and its saved transcript. It does not send a turn-cancel or session-cancel request.";
 pub(crate) const SESSION_ACTION_FAILED: &str = "The conversation change could not be completed.";
@@ -290,13 +290,13 @@ pub(crate) const RECONNECT_FAILED: &str = "The saved transcript loaded, but the 
 pub(crate) const RETRY_HISTORY: &str = "Retry history load";
 pub(crate) const PHASE_READ_ONLY: &str = "Read-only";
 pub(crate) const HISTORY_ONLY_SESSION: &str =
-    "This saved conversation has no provider session and is available as history only.";
+    "This saved conversation has no harness session and is available as history only.";
 pub(crate) const UNREADABLE_SAVED_TURN: &str = "Saved turn content could not be interpreted.";
 pub(crate) const STRUCTURED_TURN_CONTENT: &str =
     "This saved turn contains structured content not displayed in this view.";
 pub(crate) const SAVED_PERMISSION: &str = "Saved permission request (not actionable).";
 pub(crate) const SAVED_ELICITATION: &str = "Saved elicitation (not actionable).";
-pub(crate) const PROVIDER_RUNTIME_FAILURE: &str = "Provider runtime failure";
+pub(crate) const PROVIDER_RUNTIME_FAILURE: &str = "Harness runtime failure";
 pub(crate) const PERMISSION_REQUEST: &str = "Permission request";
 pub(crate) const REQUEST_SUBMIT: &str = "Submit";
 pub(crate) const REQUEST_DECLINE: &str = "Decline";
@@ -304,7 +304,7 @@ pub(crate) const REQUEST_CANCEL: &str = "Cancel request";
 pub(crate) const QUESTION_NEXT: &str = "Next";
 pub(crate) const QUESTION_BACK: &str = "Back";
 pub(crate) const QUESTION_OTHER: &str = "Something else…";
-pub(crate) const REQUEST_NO_PERMISSION_OPTIONS: &str = "The provider supplied no permission choices.";
+pub(crate) const REQUEST_NO_PERMISSION_OPTIONS: &str = "The harness supplied no permission choices.";
 pub(crate) const REQUEST_TOOL_DETAILS: &str = "Requested tool: ";
 pub(crate) const REQUEST_SUBMITTING: &str = "Sending response…";
 pub(crate) const REQUEST_ACTION_FAILED: &str = "The response was not acknowledged. This request is still pending.";
@@ -358,8 +358,8 @@ pub(crate) const SESSION_ERRORS: &str = "Session errors";
 pub(crate) const SESSION_PROBLEMS: &str = "Session problems";
 pub(crate) const DETAIL_PROBLEMS: &str = "Problems";
 pub(crate) const PROBLEMS_HARMLESS: &str = "Your conversation isn't affected.";
-pub(crate) const PROBLEM_UNREAD_UPDATE: &str = "Provider sent updates Yach doesn't read";
-pub(crate) const PROBLEM_UNPARSED: &str = "Provider sent a message Yach couldn't parse";
+pub(crate) const PROBLEM_UNREAD_UPDATE: &str = "Harness sent updates Yach doesn't read";
+pub(crate) const PROBLEM_UNPARSED: &str = "Harness sent a message Yach couldn't parse";
 pub(crate) const DRAFT_KEPT: &str = "Your draft is kept.";
 pub(crate) const REFUSAL_REPLY: &str = "The model declined to answer this message.";
 pub(crate) const HIDE_SUBAGENTS: &str = "Hide subagents";
@@ -425,13 +425,13 @@ pub(crate) const PERSISTED_LIVE_BOUNDARY: &str = "Reconnected · some messages m
 pub(crate) const HISTORY_BOUNDARY: &str = "Earlier messages aren't shown here";
 pub(crate) const RECONNECTED_BOUNDARY: &str = "Reconnected";
 pub(crate) const PROJECTION_LIMIT: &str = "Earlier messages aren't shown here";
-pub(crate) const PROVIDER: &str = "Provider";
-pub(crate) const PROVIDER_SEARCH: &str = "Switch providers";
-pub(crate) const PROVIDER_UNAVAILABLE: &str = "Provider can't be changed right now";
+pub(crate) const PROVIDER: &str = "Harness";
+pub(crate) const PROVIDER_SEARCH: &str = "Switch harnesses";
+pub(crate) const PROVIDER_UNAVAILABLE: &str = "Harness can't be changed right now";
 
 /// The divider after a conversation moved to another provider.
 pub(crate) fn provider_changed(provider: &str) -> String {
-    format!("Provider changed to {provider}")
+    format!("Harness changed to {provider}")
 }
 pub(crate) const TOOL_INPUT: &str = "Input";
 pub(crate) const TOOL_OUTPUT: &str = "Output";
@@ -482,7 +482,7 @@ pub(crate) const TAKE_BACK_FAILED: &str = "Could not take the session back from 
 pub(crate) const ATTACHING: &str = "Attaching to the session…";
 pub(crate) const MODEL: &str = "Model";
 pub(crate) const AGENT: &str = "Agent";
-pub(crate) const AGENT_UNAVAILABLE: &str = "This provider does not offer agent selection.";
+pub(crate) const AGENT_UNAVAILABLE: &str = "This harness does not offer agent selection.";
 pub(crate) const DETAIL_CONNECTION: &str = "Connection";
 pub(crate) const DETAIL_TOOLS: &str = "Yach tools";
 pub(crate) const DETAIL_HARNESS: &str = "Harness";
@@ -720,7 +720,7 @@ pub(crate) fn slash_command(name: &str) -> String {
 }
 
 pub(crate) fn tool_reported_id(id: &str) -> String {
-    format!("Provider-reported tool ID: {id}")
+    format!("Harness-reported tool ID: {id}")
 }
 
 /// A scale value as a whole percentage, e.g. `100%`.
@@ -776,7 +776,7 @@ pub(crate) fn turn_failure(reason: &str) -> String {
 }
 
 pub(crate) fn response_error(message: &str) -> String {
-    format!("The provider returned an error: {message}")
+    format!("The harness returned an error: {message}")
 }
 
 /// Muted record under a stopped turn.
@@ -906,7 +906,7 @@ pub(crate) fn session_issue(issue: &hermes::SessionIssue) -> String {
         SessionIssue::PendingCapacity => {
             "Pending-request capacity exceeded; cancelling this session rather than losing a user decision".into()
         }
-        SessionIssue::ProviderCapacity => "Provider-state capacity exceeded".into(),
+        SessionIssue::ProviderCapacity => "Harness-state capacity exceeded".into(),
         SessionIssue::StreamClosed => "Discuss event stream closed".into(),
         SessionIssue::MissedBroadcasts(count) => {
             format!("Missed {count} lifecycle broadcasts; session status may be incomplete")

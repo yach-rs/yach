@@ -57,6 +57,7 @@ pub(crate) struct OpenChat {
     pub(crate) submission_waiting: bool,
     /// How the last action on the conversation, and on its tabs, went.
     pub(crate) outcome: HostStatus,
+    pub(crate) action_error: Option<String>,
     pub(crate) page_outcome: HostStatus,
     /// The step each open question card is on.
     pub(crate) steps: HashMap<String, usize>,
@@ -93,6 +94,7 @@ impl OpenChat {
             submission: None,
             submission_waiting: false,
             outcome: HostStatus::Idle,
+            action_error: None,
             page_outcome: HostStatus::Idle,
             steps: HashMap::new(),
             shown_subagents: HashSet::new(),
@@ -1091,7 +1093,11 @@ impl Chat {
             reset_enabled: !read_only && connected,
             action_status: load_status(&open.outcome),
             submission_waiting: open.submission_waiting,
-            action_error: app.global::<crate::MobileLabels>().get_common_error(),
+            action_error: open
+                .action_error
+                .clone()
+                .map(Into::into)
+                .unwrap_or_else(|| app.global::<crate::MobileLabels>().get_common_error()),
             action_reason: status_reason(&open.outcome).1,
             ..Default::default()
         };
@@ -1231,7 +1237,11 @@ impl Chat {
                 .collect()
         } else {
             pickers
-                .choices(self.picker_kind, &open.live.commands)
+                .choices(
+                    self.picker_kind,
+                    &open.live.commands,
+                    client.and_then(|client| client.plugins(session)).as_ref(),
+                )
                 .into_iter()
                 .filter(|(_, label, detail)| {
                     label.to_lowercase().contains(search) || detail.to_lowercase().contains(search)

@@ -1,7 +1,7 @@
 //! Workspace-aware command palette results and selection state.
 
 use super::keyboard::EffectiveBindingProvider;
-use crate::commands::{self, Command, CommandContext};
+use crate::commands::{self, Command, CommandContext, RuntimeCommand};
 use crate::labels::tickets_commands as labels;
 use crate::settings::store::Workspace;
 
@@ -11,6 +11,8 @@ pub(crate) struct PaletteModel {
     workspace: Workspace,
     context: CommandContext,
     results: Vec<&'static dyn Command>,
+    runtime_commands: Vec<RuntimeCommand>,
+    runtime_results: Vec<RuntimeCommand>,
     selected_index: usize,
     catalog: fn(Workspace, &CommandContext) -> Vec<&'static dyn Command>,
 }
@@ -31,6 +33,8 @@ impl PaletteModel {
             workspace,
             context,
             results: Vec::new(),
+            runtime_commands: Vec::new(),
+            runtime_results: Vec::new(),
             selected_index: 0,
             catalog,
         };
@@ -44,6 +48,16 @@ impl PaletteModel {
             self.selected_index = 0;
             self.refresh();
         }
+    }
+
+    /// Replaces the current session's runtime command projection.
+    pub(crate) fn set_runtime_commands(&mut self, commands: Vec<RuntimeCommand>) {
+        self.runtime_commands = commands;
+        self.refresh();
+    }
+
+    pub(crate) fn runtime_results(&self) -> &[RuntimeCommand] {
+        &self.runtime_results
     }
 
     pub(crate) fn set_workspace(&mut self, workspace: Workspace) -> bool {
@@ -76,26 +90,19 @@ impl PaletteModel {
             commands.push(approve);
         }
         self.results = matching_commands_from(&self.query, &commands);
+        let query = self.query.trim().to_lowercase();
+        self.runtime_results = self
+            .runtime_commands
+            .iter()
+            .filter(|command| command.label.to_lowercase().contains(&query))
+            .cloned()
+            .collect();
         if self.selected_command().is_none() {
             self.selected_index = self
                 .results
                 .iter()
                 .position(|command| command.available(self.workspace, &self.context))
                 .unwrap_or(0);
-        }
-    }
-
-    pub(crate) fn move_selection(&mut self, direction: i8) {
-        let available = |index: usize| self.results[index].available(self.workspace, &self.context);
-        let next = if direction < 0 {
-            (0..self.selected_index)
-                .rev()
-                .find(|&index| available(index))
-        } else {
-            (self.selected_index + 1..self.results.len()).find(|&index| available(index))
-        };
-        if let Some(index) = next {
-            self.selected_index = index;
         }
     }
 
@@ -160,8 +167,24 @@ mod tests {
 
     use super::{PaletteModel, matching_commands_from};
     use crate::application::shell::YachUserInterface;
-    use crate::commands::{Command, CommandContext, CommandScope};
+    use crate::commands::{Command, CommandContext, CommandScope, RuntimeCommand};
     use crate::settings::store::Workspace;
+
+    impl PaletteModel {
+        fn move_selection(&mut self, direction: i8) {
+            let available = |index: usize| self.results[index].available(self.workspace, &self.context);
+            let next = if direction < 0 {
+                (0..self.selected_index)
+                    .rev()
+                    .find(|&index| available(index))
+            } else {
+                (self.selected_index + 1..self.results.len()).find(|&index| available(index))
+            };
+            if let Some(index) = next {
+                self.selected_index = index;
+            }
+        }
+    }
 
     #[derive(Clone, Debug, PartialEq, Action)]
     #[action(namespace = yach_palette_test, no_json)]
@@ -311,6 +334,26 @@ mod tests {
         model.move_selection(1);
         assert_eq!(model.selected_index(), 0);
         assert!(model.selected_command().is_none());
+    }
+
+    #[test]
+    fn runtime_results_follow_query_and_replacement() {
+        let mut model = PaletteModel::with_catalog(Workspace::Chat, CommandContext::None, test_catalog);
+        let command = RuntimeCommand {
+            id: "plugin:example:change".into(),
+            label: "Change Priority".into(),
+            slash: "/change".into(),
+            plugin_id: "example".into(),
+            command_id: "change".into(),
+        };
+        model.set_runtime_commands(vec![command.clone()]);
+        model.set_query("  PRIORITY  ".into());
+        assert_eq!(model.runtime_results(), &[command]);
+        model.set_query("missing".into());
+        assert!(model.runtime_results().is_empty());
+        model.set_runtime_commands(Vec::new());
+        model.reset();
+        assert!(model.runtime_results().is_empty());
     }
 
     #[test]

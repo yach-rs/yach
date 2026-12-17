@@ -32,7 +32,7 @@ pub(crate) const SEARCH: &str = "Search agents";
 pub(crate) const NO_MATCHES: &str = "No agents match your search.";
 pub(crate) const REGISTRY_LOADING: &str = "Reading the ACP registry…";
 pub(crate) const REGISTRY_UNAVAILABLE: &str =
-    "The ACP registry couldn't be reached. Only your configured providers are shown.";
+    "The ACP registry couldn't be reached. Only your configured harnesses are shown.";
 pub(crate) const REGISTRY_RETRY: &str = "Try the registry again";
 
 pub(crate) const STATE_READY: &str = "Ready";

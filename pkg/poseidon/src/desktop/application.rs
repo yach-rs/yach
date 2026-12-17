@@ -114,6 +114,7 @@ impl Services {
                 routes: config_watches.notification_routes.clone(),
                 actions,
             },
+            config_watches.plugins.clone(),
             discuss_stream_rx,
         );
         let pipe = app.machine_peer_services().as_ref().map(PipeBridge::new);

@@ -21,7 +21,7 @@ const DEFAULT_PASSPHRASE_NAME: &str = "Passphrase";
 const FIRST_APPROVAL_REASON: &str = "Approved your first ticket";
 pub(crate) const SECURITY_KEY_WRAPPING: &str = "Security key";
 pub(crate) const LOADING: &str = "Loading…";
-pub(crate) const PROVIDER_UNAVAILABLE: &str = "Provider unavailable";
+pub(crate) const PROVIDER_UNAVAILABLE: &str = "Harness unavailable";
 pub(crate) const ROOT_KEY_PREFIX: &str = "Root key · ";
 pub(crate) const ROOTLESS: &str =
     "This machine has no root key. You can pair it with a machine that already holds your identity.";

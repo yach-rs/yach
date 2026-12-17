@@ -11,6 +11,8 @@ mod page_sidebar;
 mod page_stage_links;
 mod page_surface;
 mod page_transcript_actions;
+mod plugin_rail;
+mod plugin_space;
 mod reading;
 mod requests;
 mod tasks_rail;

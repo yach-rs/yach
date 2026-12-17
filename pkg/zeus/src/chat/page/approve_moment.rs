@@ -281,11 +281,7 @@ impl ChatPage {
     }
 
     fn moment_merge_back(stored: &StoredTicket, next: usize) -> Option<&TicketStageDetail> {
-        let approved = stored
-            .view
-            .ticket
-            .entries
-            .get(next.checked_sub(1)?)?;
+        let approved = stored.view.ticket.entries.get(next.checked_sub(1)?)?;
         stored
             .detail
             .as_ref()?

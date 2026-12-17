@@ -21,8 +21,9 @@ use aves::runtime::{ConstructionInputs, DomainDescriptor, Runtime, RuntimeOption
 use aves::tasks::{TasksDomain as ScriptsDomain, generated_guest_rpc_factory};
 use aves_utils::{SubscriptionDomain, SubscriptionSudoService, subscription_operation_descriptors_with_root_error};
 use corv::{
-    DiscussBootOptions, DiscussDomain, DiscussStreamEvent, DiscussStreamingService, McpResourceDesignation,
-    discuss_mcp_domains_with_resources, discuss_operation_descriptors_with_root_error, run_mcp_with_resources,
+    DiscussBootOptions, DiscussDomain, DiscussProviderConfigSudoService, DiscussStreamEvent, DiscussStreamingService,
+    McpResourceDesignation, discuss_mcp_domains_with_resources, discuss_operation_descriptors_with_root_error,
+    run_mcp_with_resources,
 };
 use jj_lib::config::{ConfigLayer, ConfigSource, StackedConfig};
 use jj_lib::settings::UserSettings;
@@ -711,6 +712,14 @@ impl YachBackend {
             .service_reader::<dyn ConfigRegistrationSudoService>()
             .get()
             .expect("Config registration service must be published")
+    }
+
+    /// Returns the narrow Discuss provider configuration authority for native owners.
+    pub fn discuss_provider_config_service(&self) -> Arc<dyn DiscussProviderConfigSudoService> {
+        self.runtime
+            .service_reader::<dyn DiscussProviderConfigSudoService>()
+            .get()
+            .expect("Discuss provider configuration service must be published")
     }
 
     /// Returns Tyto's privileged in-memory messaging credential service.

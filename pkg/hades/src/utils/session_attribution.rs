@@ -285,7 +285,8 @@ mod tests {
             }
         }
 
-        let reader = ServiceReader::from_published_test_service(Arc::new(ProviderOnly) as Arc<dyn DiscussIdentityService>);
+        let reader =
+            ServiceReader::from_published_test_service(Arc::new(ProviderOnly) as Arc<dyn DiscussIdentityService>);
         let stages = Stages {
             resolution: SessionStageResolution::Resolved {
                 ticket_id: TicketId("ticket".into()),
@@ -293,12 +294,19 @@ mod tests {
             },
             calls: AtomicUsize::new(0),
         };
-        let session = super::resolve_verified_session(projection(), &reader, &stages).await.unwrap();
+        let session = super::resolve_verified_session(projection(), &reader, &stages)
+            .await
+            .unwrap();
         assert_eq!(session.display_label, "provider");
-        assert!(matches!(session.stage, super::StageOutcome::Stage { stage_number: 1, .. }));
+        assert!(matches!(
+            session.stage,
+            super::StageOutcome::Stage { stage_number: 1, .. }
+        ));
         assert!(matches!(
             resolve_session_binding(projection(), &reader, &stages).await,
-            Err(SessionBindingError::IdentityResolution(DiscussError::SessionIdentityUnassigned))
+            Err(SessionBindingError::IdentityResolution(
+                DiscussError::SessionIdentityUnassigned
+            ))
         ));
         assert_eq!(stages.calls.load(Ordering::SeqCst), 1);
     }

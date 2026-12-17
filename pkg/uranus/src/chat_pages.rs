@@ -901,9 +901,9 @@ impl Interaction {
                 overview.map(|open| open.ticket.clone()),
                 overview.and_then(|open| open.stage),
                 overview.and_then(|open| match tab {
-                    2 => open.task_detail.clone(),
-                    3 => open.review_detail.clone(),
-                    4 => screens.chat_pages.run_detail(&open.ticket),
+                    3 => open.task_detail.clone(),
+                    4 => open.review_detail.clone(),
+                    5 => screens.chat_pages.run_detail(&open.ticket),
                     _ => None,
                 }),
             ))
@@ -934,7 +934,7 @@ impl Interaction {
                 );
                 state.touch();
             }
-            if tab == 1 && ticket.is_none() && !project.is_empty() {
+            if tab == 2 && ticket.is_none() && !project.is_empty() {
                 let _ = store::workbooks(&project).ask(&store).await;
             }
             let Some(ticket) = ticket else { return };
@@ -943,7 +943,7 @@ impl Interaction {
             };
             let stage = stage.unwrap_or(held.view.ticket.current_stage);
             match tab {
-                1 => {
+                2 => {
                     let schema = held
                         .view
                         .ticket
@@ -966,13 +966,13 @@ impl Interaction {
                         },
                     );
                 }
-                2 => {
+                3 => {
                     let _ = store::stage_tasks(&ticket, stage).ask(&store).await;
                 }
-                3 => {
+                4 => {
                     let _ = store::reviews(&ticket).ask(&store).await;
                 }
-                4 => {
+                5 => {
                     let _ = tokio::join!(
                         store::builds(&project).ask(&store),
                         store::build_runs(&ticket, Some(&client)).ask(&store),
@@ -1005,7 +1005,7 @@ impl Interaction {
     /// Opens a drill-in on the current Chat tab and asks the host for it.
     fn open_detail(&self, app: &Weak<MobileApp>, tab: i32, detail: Option<Detail>) {
         if let Some(app) = app.upgrade() {
-            if tab == 3 {
+            if tab == 4 {
                 SCREENS.with(|screens| {
                     let mut screens = screens.borrow_mut();
                     let mutation = &mut screens.chat_pages.review_mutation;
@@ -1015,8 +1015,8 @@ impl Interaction {
                 });
             }
             with_ticket(&app, |open| match tab {
-                2 => open.task_detail = detail,
-                3 => open.review_detail = detail,
+                3 => open.task_detail = detail,
+                4 => open.review_detail = detail,
                 _ => {}
             });
             self.refresh_chat(tab);
@@ -1087,7 +1087,7 @@ impl Interaction {
         let (this, weak) = (self.clone(), app.as_weak());
         app.on_page_open_task(move |id| {
             if let Ok(id) = id.parse() {
-                this.open_detail(&weak, 2, Some(Detail::Task(id)));
+                this.open_detail(&weak, 3, Some(Detail::Task(id)));
             }
         });
         let (this, weak) = (self.clone(), app.as_weak());
@@ -1095,7 +1095,7 @@ impl Interaction {
             if let Ok(id) = id.parse()
                 && review_in_selected_phase(ReviewId(id))
             {
-                this.open_detail(&weak, 3, Some(Detail::Review(id)));
+                this.open_detail(&weak, 4, Some(Detail::Review(id)));
             }
         });
         let (this, weak) = (self.clone(), app.as_weak());
@@ -1110,13 +1110,13 @@ impl Interaction {
                     }
                 });
                 this.run(|client| async move { client.follow_build(ticket, run).await });
-                this.refresh_chat(4);
+                this.refresh_chat(5);
             }
         });
         let (this, weak) = (self.clone(), app.as_weak());
         app.on_page_back_detail(move || {
             let Some(app) = weak.upgrade() else { return };
-            if app.get_current_chat_tab() == 4 {
+            if app.get_current_chat_tab() == 5 {
                 SCREENS.with(|screens| {
                     let mut screens = screens.borrow_mut();
                     screens.chat_pages.selected_run = None;

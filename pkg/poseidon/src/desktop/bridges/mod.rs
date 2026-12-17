@@ -11,6 +11,8 @@ use tokio::task::JoinHandle;
 use corv::DiscussStreamEvent;
 
 use hades::app::YachBackend;
+use hades::utils::config::PluginSettings;
+use hermes::plugins::PluginService;
 use hermes::{DiscussBridge, Store};
 use zeus::settings::NotificationRouteSettings;
 use zeus::utils::desktop_action::DesktopAction;
@@ -19,6 +21,7 @@ use notifications::NotificationInputs;
 
 pub(super) struct Bridges {
     discuss_bridge: DiscussBridge,
+    plugins: PluginService,
     /// The one Hermes store, shared by the notifier and every window.
     store: Store,
     discuss_stream: JoinHandle<()>,
@@ -31,6 +34,7 @@ impl Bridges {
         app: Arc<YachBackend>,
         executor: &Handle,
         notifications: NotificationWatches,
+        plugins: watch::Receiver<PluginSettings>,
         discuss_stream: mpsc::Receiver<DiscussStreamEvent>,
     ) -> Self {
         let connection = app.harness_connection();
@@ -42,9 +46,18 @@ impl Bridges {
             Some(app.ticket_sudo_service()),
         );
 
+        let requests = connection.bus_requests.clone();
         let discuss_bridge = DiscussBridge::new(Some(app.discuss_streaming_service()), Some(connection.bus_requests))
             .with_ticket_service(app.ticket_sudo_service())
             .with_project_service(app.project_sudo_service());
+        let plugins = PluginService::start(
+            discuss_bridge.clone(),
+            store.clone(),
+            requests,
+            plugins,
+            executor.clone(),
+        );
+        discuss_bridge.bind_plugins(plugins.clone());
         app.session_enqueue_handle()
             .bind(Arc::new(discuss_bridge.clone()));
         store.bind_recipient_source(
@@ -63,12 +76,14 @@ impl Bridges {
             app,
             discuss: discuss_bridge.clone(),
             store: store.clone(),
+            plugins: plugins.subscribe_notifications(),
             enabled: notifications.enabled,
             routes: notifications.routes,
             actions: notifications.actions,
         }));
         Self {
             discuss_bridge,
+            plugins,
             store,
             discuss_stream,
             notifications,
@@ -86,6 +101,7 @@ impl Bridges {
 
     pub(super) async fn shutdown(self) {
         let _ = self.shutdown.send(true);
+        self.plugins.stop().await;
         let _ = self.discuss_stream.await;
         self.notifications.abort();
     }

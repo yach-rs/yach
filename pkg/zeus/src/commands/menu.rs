@@ -1,8 +1,8 @@
 //! Typed projection of registered commands for the application menu.
 
 use crate::commands::{
-    Command as RegisteredCommand, CommandContext, CommandScope, MenuSection, MenuSubsection, available_in,
-    ordered_menu_commands,
+    Command as RegisteredCommand, CommandContext, CommandScope, MenuSection, MenuSubsection, RuntimeCommand,
+    available_in, ordered_menu_commands,
 };
 use crate::labels::menubar as labels;
 use crate::settings::store::Workspace;
@@ -12,6 +12,7 @@ pub(crate) enum Category {
     File,
     View,
     Tools,
+    Chat,
 }
 
 impl Category {
@@ -24,6 +25,7 @@ impl Category {
             Self::File => labels::FILE,
             Self::View => labels::VIEW,
             Self::Tools => labels::TOOLS,
+            Self::Chat => crate::labels::switcher::CHAT,
         }
     }
 
@@ -32,6 +34,7 @@ impl Category {
             Self::File => "yach-menu-category-file",
             Self::View => "yach-menu-category-view",
             Self::Tools => "yach-menu-category-tools",
+            Self::Chat => "yach-menu-category-chat",
         }
     }
 
@@ -40,6 +43,7 @@ impl Category {
             Self::File => "yach-application-menu-file",
             Self::View => "yach-application-menu-view",
             Self::Tools => "yach-application-menu-tools",
+            Self::Chat => "yach-application-menu-chat",
         }
     }
 }
@@ -85,8 +89,12 @@ pub(crate) struct Command {
     pub(crate) shortcut: Option<String>,
 }
 
-pub(crate) fn available_categories(workspace: Workspace, context: &CommandContext) -> Vec<Category> {
-    Category::all()
+pub(crate) fn available_categories_with(
+    workspace: Workspace,
+    context: &CommandContext,
+    runtime: &[RuntimeCommand],
+) -> Vec<Category> {
+    let mut categories: Vec<_> = Category::all()
         .into_iter()
         .filter(|category| {
             available_in(workspace, context).iter().any(|command| {
@@ -95,7 +103,16 @@ pub(crate) fn available_categories(workspace: Workspace, context: &CommandContex
                     .is_some_and(|placement| Category::from(placement.section) == *category)
             })
         })
-        .collect()
+        .collect();
+    if !runtime.is_empty() {
+        categories.push(Category::Chat);
+    }
+    categories
+}
+
+/// Returns runtime entries in the session's plugin order, without shortcuts.
+pub(crate) fn runtime_menu_commands(runtime: &[RuntimeCommand]) -> Vec<RuntimeCommand> {
+    runtime.to_vec()
 }
 
 pub(crate) fn category_commands(
@@ -136,4 +153,31 @@ pub(crate) fn groups(commands: &[Command]) -> Vec<Vec<Command>> {
         })
         .filter(|group| !group.is_empty())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Category, available_categories_with, runtime_menu_commands};
+    use crate::commands::{CommandContext, RuntimeCommand};
+    use crate::settings::store::Workspace;
+
+    #[test]
+    fn runtime_commands_add_chat_category_without_changing_static_projection() {
+        let context = CommandContext::None;
+        let command = RuntimeCommand {
+            id: "plugin:example:change".into(),
+            label: "Change Priority".into(),
+            slash: "/change".into(),
+            plugin_id: "example".into(),
+            command_id: "change".into(),
+        };
+        let original = available_categories_with(Workspace::Chat, &context, &[]);
+        assert_eq!(original, available_categories_with(Workspace::Chat, &context, &[]));
+        assert!(!original.contains(&Category::Chat));
+        let runtime = vec![command];
+        let mut expected = original;
+        expected.push(Category::Chat);
+        assert_eq!(available_categories_with(Workspace::Chat, &context, &runtime), expected);
+        assert_eq!(runtime_menu_commands(&runtime), runtime);
+    }
 }

@@ -9,15 +9,17 @@ This is the single owner for application preferences and configuration screens. 
 - Keep feature-specific operational UI with its feature rather than treating every feature operation as a setting.
 - Headings, descriptions, control labels, validation messages, and confirmations come from [application/labels](../application/labels/AGENTS.md). Configuration keys/enum storage values remain stable and non-translatable.
 
-## Current inventory
+## Area order
 
-Eight areas are mounted and seven sections are shown. `Area::index()` assigns stable array positions (Desktop=0, Flow=1, Appearance=2, Knowledge=3, Discuss=4, Accounts=5, Identity=6, Terminal=7); `ORDER` in `overlay.rs` defines the visual order: Discuss, Identity & machines, Tickets (the Flow area), Docs (the Knowledge area), App (the Appearance area, which also shows the Desktop area), Terminal, Accounts. Desktop has no section of its own. The render loop walks `ORDER` and pulls `self.areas[area.index()]`. Do not assume `ORDER[i].index() == i`.
+`ORDER` in `settings/pages/overlay.rs` defines the visual order; the render loop walks `ORDER` and pulls `self.areas[area.index()]`. `Area::index()` gives stable array positions. Do not assume `ORDER[i].index() == i`, and do not reshuffle the mounted array. Area lists are not maintained here; read `overlay.rs`.
 
 Knowledge and Discuss preference writes patch one field at a time via single-key JSON `Map` and `dispatch_save_config_section`. List fields (excluded_paths, allowed_extensions) encode per-row inputs to JSON arrays on blur; embedded delimiters are preserved through the encode/decode round trip.
 
+Plugin registrations (the Plugins section of the Harnesses page, reached from Workshop's App lens) read and write the `plugins` Config section as a whole-section read-modify-write. The Hermes service reconciles from the Config watch; this UI never starts or stops a process, and only Retry calls the service. See [Chat harness plugins](../../../../docs/engineering/architecture/chat-plugins.md).
+
 Account records belong to Tyto. Account saves are explicit user actions (Save button), not implicit preference blurs. Tyto owns the authoritative connection list; Yach UI is a form layer over Tyto's records.
 
-Discuss provider persistence: Settings → Discuss → Add Provider persists the configured provider list in the `discuss` Config section via `dispatch_save_config_section`. A new chat session reads the current configured providers on session start; per-session runtime choices (model, effort, reading preferences) are not part of this Config section and live with the chat-page/session owner. The Settings area does not poll provider runtime state per turn.
+Harness provider persistence: Workshop → App → Harnesses adds harnesses through the existing provider registration path, either `dispatch_add_provider` (`settings/pages/discuss_provider.rs`) or saving the configured or discovered provider list. Records are stored in the `discuss` Config section. A new chat session reads the current configured providers on session start; per-session runtime choices (model, effort, reading preferences) are not part of this Config section and live with the chat-page/session owner. The Settings area does not poll provider runtime state per turn.
 
 ## Owner gotchas
 

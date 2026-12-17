@@ -116,7 +116,11 @@ pub(crate) fn gate_mark_state(gate: Option<&GateReadView>) -> MarkState {
 /// its flow's completion evidence.
 pub(crate) fn flow_mark_state(status: &EntryStatus, gate: Option<&GateReadView>) -> MarkState {
     match status {
-        EntryStatus::Running if gate.is_some_and(|gate| gate.flow_failed) => MarkState::Failed,
+        EntryStatus::Running
+            if gate.is_some_and(|gate| gate.flow_failed && gate_mark_state(Some(gate)) != MarkState::Landed) =>
+        {
+            MarkState::Failed
+        }
         EntryStatus::Running if gate.is_some_and(|gate| gate.flow_completed) => MarkState::Landed,
         EntryStatus::Running => MarkState::Running,
         status => entry_mark_state(status, gate),
@@ -127,7 +131,7 @@ pub(crate) fn flow_mark_state(status: &EntryStatus, gate: Option<&GateReadView>)
 pub(crate) fn entry_mark_state(status: &EntryStatus, gate: Option<&GateReadView>) -> MarkState {
     match status {
         EntryStatus::Upcoming => MarkState::Upcoming,
-        EntryStatus::Running if gate.is_some_and(|gate| gate.flow_failed) => MarkState::Failed,
+        EntryStatus::Running if gate.is_some_and(GateReadView::unresolved_flow_failure) => MarkState::Failed,
         EntryStatus::Running
             if gate.is_some_and(|gate| {
                 matches!(
@@ -143,9 +147,6 @@ pub(crate) fn entry_mark_state(status: &EntryStatus, gate: Option<&GateReadView>
             state => state,
         },
         EntryStatus::Running => MarkState::Running,
-        EntryStatus::Finished {
-            outcome: FinishedStage::Completed,
-        } if gate.is_some_and(|gate| gate.flow_failed) => MarkState::Failed,
         EntryStatus::Finished {
             outcome: FinishedStage::Completed | FinishedStage::OverrideSettled,
         } => MarkState::Landed,
@@ -180,7 +181,7 @@ pub(crate) fn ticket_mark_state(view: &TicketReadView) -> MarkState {
         },
         CurrentFactKind::ActiveWork => MarkState::Running,
         CurrentFactKind::Waiting => match stage {
-            Some(state @ (MarkState::Upcoming | MarkState::CancelledNeverStarted)) => state,
+            Some(state @ (MarkState::Upcoming | MarkState::CancelledNeverStarted | MarkState::Landed)) => state,
             _ => MarkState::Waiting,
         },
     }

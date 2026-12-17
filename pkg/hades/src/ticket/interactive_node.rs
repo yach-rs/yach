@@ -1,3 +1,4 @@
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,7 +10,7 @@ use aves::flow::{
     SideEffectDisposition, WorkspacePreparation,
 };
 use aves::runtime::ServiceReader;
-use aves::utils::database::connect_database;
+use aves::utils::database::{DatabaseError, connect_database};
 use corv::{
     CancelSessionInput, DiscussError, DiscussSessionId, DiscussSessionSetup, DiscussStreamingService,
     GetConfigOptionsInput, GetSessionModesInput, LoadSessionInput, NewSessionInput, SendUserTurnInput,
@@ -21,7 +22,7 @@ use uuid::Uuid;
 
 use crate::app::ProfileRoots;
 use crate::gate::{
-    DecisionKind, DecisionSigner, GateEvaluation, GateSudoService, ListDecisionsInput, ReadGateProgressInput,
+    DecisionKind, DecisionSigner, GateError, GateEvaluation, GateSudoService, ListDecisionsInput, ReadGateProgressInput,
     dispatch_read_gate_progress,
 };
 use crate::project::delegation::{DelegationManifest, DelegationRecord};
@@ -205,13 +206,21 @@ pub(super) fn registration(
         },
         |context: NodeLifecycleContext, _config| async move {
             let service = owner_service(&context)?;
-            let output = service
+            let output = match service
                 .tick_interactive_session(TickInteractiveSessionInput {
                     flow_id: context.correlation.flow_id,
                     execution_id: context.correlation.flow_execution_id,
                 })
                 .await
-                .map_err(|error| NodeLifecycleDispatchError::Owner(Box::new(error)))?;
+            {
+                Ok(output) => output,
+                Err(error) if temporarily_unavailable(&error) => {
+                    tracing::debug!(execution_id = %context.correlation.flow_execution_id, ?error,
+                        "Interactive phase state check deferred until the next tick");
+                    return Ok(NodeLifecycleResult::Running);
+                }
+                Err(error) => return Err(NodeLifecycleDispatchError::Owner(Box::new(error))),
+            };
             match output.decision {
                 None | Some(DecisionKind::Decline) => Ok(NodeLifecycleResult::Running),
                 Some(DecisionKind::Approval | DecisionKind::Override) => Ok(NodeLifecycleResult::Succeeded {
@@ -239,6 +248,30 @@ pub(super) fn registration(
             project,
         })),
         WorkspacePreparation::new(),
+    )
+}
+
+/// Storage pressure is not terminal evidence about an interactive session.
+fn temporarily_unavailable(error: &TicketError) -> bool {
+    let query = match error {
+        TicketError::Query(error) | TicketError::Gate(GateError::Query(error)) => error,
+        TicketError::Database(error) | TicketError::Gate(GateError::Database(error)) => match error {
+            DatabaseError::Database(error) | DatabaseError::OpenDatabase { source: error, .. } => error,
+            DatabaseError::CreateDirectory { source, .. } => return source.kind() == ErrorKind::StorageFull,
+            _ => return false,
+        },
+        TicketError::Session(error) => match error.as_ref() {
+            TicketStorageError::Query(error) => error,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    matches!(
+        query,
+        turso::Error::IoError(ErrorKind::StorageFull, _)
+            | turso::Error::DatabaseFull(_)
+            | turso::Error::Busy(_)
+            | turso::Error::BusySnapshot(_)
     )
 }
 
@@ -612,7 +645,6 @@ pub(super) struct InteractiveServices {
     pub(super) gate: ServiceReader<dyn GateSudoService>,
     pub(super) discuss: ServiceReader<dyn DiscussStreamingService>,
     pub(super) broadcasts: tokio::sync::mpsc::Sender<TicketBroadcast>,
-    pub(super) interactive_failure_recording_failed: bool,
     pub(super) instruction_delivery: Arc<tokio::sync::Mutex<()>>,
     pub(super) interactive_start: Arc<tokio::sync::Mutex<()>>,
 }
@@ -658,7 +690,6 @@ impl Actor {
             gate: self.gate.clone(),
             discuss: self.discuss.clone(),
             broadcasts: self.broadcasts.clone(),
-            interactive_failure_recording_failed: self.interactive_failure_recording_failed,
             instruction_delivery: self.instruction_delivery.clone(),
             interactive_start: self.interactive_start.clone(),
         }
@@ -1290,9 +1321,6 @@ impl InteractiveServices {
         flow_id: FlowId,
         execution_id: FlowExecutionId,
     ) -> Result<Option<DecisionKind>, TicketError> {
-        if self.interactive_failure_recording_failed {
-            return Err(TicketError::InteractiveFailureRecordingUnavailable);
-        }
         let database = open_local_db(&self.config_dir).await?;
         let connection = connect_database(&database).await?;
         let mut rows = connection

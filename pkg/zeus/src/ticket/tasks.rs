@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Canvas, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, PathBuilder, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
@@ -35,6 +34,7 @@ pub(crate) type OnSetPayload = Rc<dyn Fn(TaskId, BTreeMap<String, Value>, &mut W
 
 pub(crate) struct TaskGraph {
     tasks: Option<Arc<StageTasks>>,
+    unmet: HashMap<TaskId, Vec<String>>,
     selected: Option<TaskId>,
     workbooks: TaskWorkbookChoices,
     /// The sidebar shows the selected task's detail in place of its list.
@@ -62,6 +62,7 @@ impl TaskGraph {
     pub(crate) fn new() -> Self {
         Self {
             tasks: None,
+            unmet: HashMap::new(),
             selected: None,
             workbooks: TaskWorkbookChoices::default(),
             opened: false,
@@ -116,6 +117,7 @@ impl TaskGraph {
     }
 
     pub(crate) fn set(&mut self, tasks: Option<StageTasks>) {
+        self.unmet = tasks.as_ref().map_or_else(HashMap::new, unmet_dependencies);
         self.selected = tasks.as_ref().and_then(|stage| {
             self.selected
                 .filter(|id| stage.tasks.iter().any(|task| task.id == *id))
@@ -197,7 +199,7 @@ impl TaskGraph {
         let graph = self
             .placed
             .as_ref()
-            .map(|placement| graph(stage, placement, self.selected, false, &self.workbooks, on_select, cx));
+            .map(|placement| graph(stage, placement, self.selected, &self.unmet, &self.workbooks, on_select, cx));
         Some(
             div()
                 .flex()
@@ -273,7 +275,7 @@ fn graph(
     stage: &StageTasks,
     placement: &Placement,
     selected: Option<TaskId>,
-    vertical: bool,
+    unmet: &HashMap<TaskId, Vec<String>>,
     workbooks: &TaskWorkbookChoices,
     on_select: OnSelectTask,
     cx: &App,
@@ -295,7 +297,7 @@ fn graph(
             edge_paths(
                 placement,
                 selected.and_then(|id| stage.tasks.iter().position(|task| task.id == id)),
-                vertical,
+                false,
             )
             .absolute()
             .top_0()
@@ -308,6 +310,7 @@ fn graph(
                 stage,
                 &stage.tasks[index],
                 selected,
+                unmet.get(&stage.tasks[index].id).map_or(&[], Vec::as_slice),
                 workbooks,
                 on_select.clone(),
                 cx,
@@ -325,7 +328,15 @@ fn graph(
     if !isolated.is_empty() {
         let mut group = div().flex().flex_wrap().gap_2();
         for task in isolated {
-            group = group.child(node(stage, task, selected, workbooks, on_select.clone(), cx));
+            group = group.child(node(
+                stage,
+                task,
+                selected,
+                unmet.get(&task.id).map_or(&[], Vec::as_slice),
+                workbooks,
+                on_select.clone(),
+                cx,
+            ));
         }
         graph = graph
             .child(
@@ -338,7 +349,7 @@ fn graph(
     // Room under the graph for Kit's horizontal scrollbar, so it never sits on the cards.
     div()
         .id("task-graph-scroll")
-        .when(!vertical, |scroll| scroll.flex_1())
+        .flex_1()
         .min_w_0()
         .pb(px(12.0))
         .child(graph)
@@ -471,12 +482,30 @@ fn connected(stage: &StageTasks) -> Vec<bool> {
         .collect()
 }
 
+/// Resolve blocked tasks in dependency order once per snapshot, not once per card on every redraw.
+fn unmet_dependencies(stage: &StageTasks) -> HashMap<TaskId, Vec<String>> {
+    let incomplete: HashMap<_, _> = stage
+        .tasks
+        .iter()
+        .filter(|task| task.progress != TaskProgress::Completed)
+        .map(|task| (task.id, split_number(&task.title)))
+        .collect();
+    let mut unmet: HashMap<_, Vec<_>> = HashMap::new();
+    for edge in &stage.dependencies {
+        if let Some(&(number, title)) = incomplete.get(&edge.depends_on) {
+            unmet.entry(edge.task_id).or_default().push(number.unwrap_or(title).to_owned());
+        }
+    }
+    unmet
+}
+
 /// One task card: its state mark, number and title up to two lines, then a quiet line naming what a blocked task
 /// waits on and who owns it, when there is either. Finished tasks recede.
 fn node(
     stage: &StageTasks,
     task: &StageTask,
     selected: Option<TaskId>,
+    unmet: &[String],
     workbooks: &TaskWorkbookChoices,
     on_select: OnSelectTask,
     cx: &App,
@@ -486,21 +515,10 @@ fn node(
     let is_selected = selected == Some(id);
     let done = task.progress == TaskProgress::Completed;
     let (number, title) = split_number(&task.title);
-    let unmet: Vec<String> = stage
-        .dependencies
-        .iter()
-        .filter(|edge| edge.task_id == id)
-        .filter_map(|edge| stage.tasks.iter().find(|other| other.id == edge.depends_on))
-        .filter(|other| other.progress != TaskProgress::Completed)
-        .map(|other| {
-            let (number, title) = split_number(&other.title);
-            number.unwrap_or(title).to_owned()
-        })
-        .collect();
     let ready = task.progress == TaskProgress::Pending && unmet.is_empty();
     // The mark and its colour carry the state; words appear only for what they can't show: what a blocked
     // task waits on, and who owns it.
-    let waits = (task.progress == TaskProgress::Pending && !ready).then(|| labels::waits_on(&unmet));
+    let waits = (task.progress == TaskProgress::Pending && !ready).then(|| labels::waits_on(unmet));
     let owner = task
         .payload
         .get("owner")

@@ -20,6 +20,7 @@ Yach is the loop orchestrator for those who craft code: it helps them guide thei
 - [Workshop](pkg/hades/src/workshop/AGENTS.md) — personal Work lab: trials, immutable revisions, links and room Bill evidence.
 - [Tasks](pkg/hades/src/tasks/AGENTS.md) — the domain behind user-facing Tasks: task schemas, predefined lists and stage plans; tasks communicate and never gate.
 - [Publishing](pkg/hades/src/publishing/AGENTS.md) — the YachShare pusher node, the provider registry, and durable publication outcomes.
+- Harness plugins: [chat plugins](docs/engineering/architecture/chat-plugins.md) — machine-local Config registrations, Hermes supervision, the version 1 wire and native projections.
 - Project sharing: [architecture](docs/engineering/architecture/project-sharing.md), [coordination chains](docs/engineering/architecture/coordination-chains.md), [trust model](docs/engineering/concepts/sharing-trust-model.md). Supporting context only; the owning `AGENTS.md` files above govern.
 - [Application content](pkg/content/AGENTS.md) — personas, skills, and commands.
 - Context bundles: [documents domain](docs/engineering/architecture/documents-domain.md), [project vaults](docs/engineering/architecture/project-vaults.md), [context bundles guide](docs/engineering/guides/context-bundles.md), and [documents rules](pkg/hades/src/documents/AGENTS.md).

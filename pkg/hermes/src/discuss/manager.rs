@@ -584,15 +584,16 @@ impl DiscussBridge {
         {
             tracing::warn!(%error, session_id = %input.session_id, "Could not reserve replacement researcher conversation");
         }
+        let session_id = input.session_id;
         let result = match &self.ticket_service {
             Some(service) => service.record_interactive_failure(input).await.map(|_| ()),
             None => {
                 return;
             }
         };
-        if result.is_err() {
-            tracing::warn!("Interactive session failure could not be delivered to Ticket");
-            let _ = self.update(|state| state.interrupted(SessionIssue::FailureRelayUnavailable));
+        if let Err(error) = result {
+            tracing::warn!(%session_id, ?error, "Interactive session failure could not be delivered to Ticket");
+            let _ = self.update(|state| state.failure_relay_unavailable(session_id));
         }
     }
 

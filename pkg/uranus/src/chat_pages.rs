@@ -903,8 +903,17 @@ impl Interaction {
             let detail = store::review(&ticket, review).held(&store)?;
             let findings = &detail.detail.findings;
             let start = findings.iter().position(|item| item.finding.id == id)?;
-            findings.iter().cycle().skip(start + 1).take(findings.len() - 1)
-                .find(|item| matches!(item.finding.effective, EffectiveState::Undecided | EffectiveState::Outstanding))
+            findings
+                .iter()
+                .cycle()
+                .skip(start + 1)
+                .take(findings.len() - 1)
+                .find(|item| {
+                    matches!(
+                        item.finding.effective,
+                        EffectiveState::Undecided | EffectiveState::Outstanding
+                    )
+                })
                 .map(|item| item.finding.id)
         });
         let busy = SCREENS.with(|screens| {
@@ -1198,8 +1207,7 @@ impl Interaction {
                     screens.chat_pages.selected_run = None;
                     screens.reshow(&app);
                 });
-            } else if app.get_current_chat_tab() == 3
-                && open_ticket(|open| open.review_finding.is_some()) == Some(true)
+            } else if app.get_current_chat_tab() == 3 && open_ticket(|open| open.review_finding.is_some()) == Some(true)
             {
                 with_ticket(&app, |open| open.review_finding = None);
             } else {

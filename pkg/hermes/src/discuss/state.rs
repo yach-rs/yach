@@ -819,6 +819,12 @@ impl State {
         }
     }
 
+    pub(super) fn failure_relay_unavailable(&mut self, id: DiscussSessionId) {
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.warning = Some(SessionIssue::FailureRelayUnavailable);
+        }
+    }
+
     pub(super) fn interrupted(&mut self, message: SessionIssue) {
         self.issue = Some(message);
         for session in self.sessions.values_mut() {

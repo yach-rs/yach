@@ -4,7 +4,9 @@
 
 mod discuss;
 mod errors;
+mod labels;
 mod pipe;
+pub mod plugins;
 mod poll;
 mod store;
 
@@ -27,6 +29,11 @@ pub use pipe::types::{
 pub use pipe::{
     ApplicationFrame, ChatLive, ChatWorkspaceFiles, ConnectionPhase, HostSelection, PeerProof, PipeAttempt, PipeBridge,
     PipeClient, PipeHostServices, SelectedHost, Snapshot, list_chat_workspace_files, notify_review_finalized,
+};
+pub use plugins::{
+    CaptureFailure, CaptureOutcome, CaptureResult, ChoiceLayer, ChoiceOption, ClaimStatus, ClaimWinner,
+    CommandDescriptor, Origin, PluginCommand, PluginCommandStatus, PluginError, PluginService, PluginSpace,
+    PluginState, PluginStatus, SessionPlugins, SpaceNode, Tone,
 };
 pub use poll::{
     CurrentAllowanceReply, MAX_CONCURRENT_READS, MAX_DAY_KEYS, POLL_INTERVAL, PollError, PollKey, PollLease, PollRead,

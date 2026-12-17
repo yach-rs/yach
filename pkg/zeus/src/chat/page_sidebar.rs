@@ -206,6 +206,9 @@ impl ChatPage {
             return false;
         }
         self.clear_sidebar_for_panel(cx);
+        if let Some(session) = self.session_id {
+            self.plugin_rail.close(session);
+        }
         self.sidebar_shown = false;
         cx.notify();
         true
@@ -476,6 +479,44 @@ impl ChatPage {
         // Supplemental content (tool details, a subagent inspector, the save-response form, project details)
         // shares one sidebar.
         let mut sidebar: Vec<AnyElement> = Vec::new();
+        if let Some(service) = self.bridge.plugins() {
+            let projection = service.session(id);
+            let spaces: Vec<_> = projection
+                .spaces
+                .iter()
+                .filter(|space| self.plugin_rail.is_open(id, &space.plugin_id))
+                .collect();
+            if !spaces.is_empty() {
+                let mut stack = div().flex().flex_col();
+                let mut states = self.plugin_rail.spaces.borrow_mut();
+                let state = states.entry(id).or_default();
+                for space in spaces {
+                    let actions = self.plugin_rail.actions.clone();
+                    stack = stack.child(crate::chat::plugin_space::render_space(
+                        space,
+                        state,
+                        move |plugin, action| {
+                            let _ = actions.send((id, plugin.to_owned(), action.to_owned()));
+                        },
+                        cx,
+                    ));
+                    if self
+                        .plugin_rail
+                        .errors
+                        .get(&id)
+                        .is_some_and(|errors| errors.contains(&space.plugin_id))
+                    {
+                        use gpui_kit::component::ActiveTheme as _;
+                        stack = stack.child(
+                            div()
+                                .text_color(cx.theme().danger)
+                                .child(crate::labels::plugin_chat::INVOKE_FAILED),
+                        );
+                    }
+                }
+                sidebar.push(stack.into_any_element());
+            }
+        }
         if let Some(rail) = self.surface.builds.get(&id) {
             let weak = cx.weak_entity();
             let close: PanelClick = Box::new(move |_, _, cx| {

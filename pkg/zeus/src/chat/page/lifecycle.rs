@@ -168,6 +168,7 @@ impl ChatPage {
         });
         let running_builds_unit = ProjectStore::watch_global(GlobalUnit::RunningBuilds, cx, |_, cx| cx.notify());
         let surface = SessionSurface::new(bridge.clone(), runtime.clone(), bus.clone(), reading.0, reading.1, cx);
+        let plugin_rail = crate::chat::plugin_rail::PluginRail::new(&bridge, cx);
         let mut page = Self {
             bridge,
             runtime,
@@ -250,6 +251,7 @@ impl ChatPage {
             options: ConfigOptionsLoad::default(),
             retained_options: HashMap::new(),
             surface,
+            plugin_rail,
             workshop_domains: Some(domains.clone()),
             response_save: None,
             response_form: None,

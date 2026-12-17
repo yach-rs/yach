@@ -33,6 +33,8 @@ import {
     MentionEdit,
 } from "views/chat.slint";
 import { ChatFieldKind } from "views/chat-questions.slint";
+import { ChatPlugins, PluginNodeRow } from "views/chat-plugins.slint";
+import { PluginChoiceRow } from "components/sheets.slint";
 import {
     ChatPages,
     WorkbookSlot,
@@ -64,10 +66,10 @@ export component MobileApp inherits Window {
     callback back-availability-changed(bool);
     private property <bool> ticket-detail-open: stack.current-view == MobileView.chat
         && (stack.current.chat-tab < 0 ? root.ticket-model.detail.id != ""
-        : stack.current.chat-tab == 2 ? root.page-task-detail.id != ""
-        : stack.current.chat-tab == 3 ? root.page-review-detail.id != ""
-        : stack.current.chat-tab == 4 && root.page-run-detail.id != "");
-    private property <bool> can-go-back: stack.can-go-back || root.chat-file-link != "" || root.ticket-detail-open || root.build-prompt-questions.length > 0;
+        : stack.current.chat-tab == 3 ? root.page-task-detail.id != ""
+        : stack.current.chat-tab == 4 ? root.page-review-detail.id != ""
+        : stack.current.chat-tab == 5 && root.page-run-detail.id != "");
+    private property <bool> can-go-back: stack.can-go-back || root.chat-file-link != "" || root.ticket-detail-open || root.build-prompt-questions.length > 0 || root.plugin-sheet-open;
     changed can-go-back => { root.back-availability-changed(root.can-go-back); }
     out property <MobileView> current-view: stack.current-view;
     out property <int> stack-entry-id: stack.entry-id;
@@ -90,6 +92,19 @@ export component MobileApp inherits Window {
     in property <ProjectViewModel> project-model;
     in property <TicketViewModel> ticket-model;
     in property <ChatViewModel> chat-model;
+    in property <bool> plugins-available;
+    in property <[PluginNodeRow]> plugin-rows;
+    in property <bool> plugins-disconnected;
+    in property <bool> plugin-sheet-open;
+    in property <string> plugin-sheet-title;
+    in property <[PluginChoiceRow]> plugin-sheet-rows;
+    in property <bool> plugin-sheet-can-back;
+    in property <bool> plugin-sheet-disabled;
+    callback plugin-toggle-section(string, int);
+    callback plugin-action(string, string);
+    callback plugin-choose(string);
+    callback plugin-back();
+    callback plugin-sheet-close();
     in-out property <bool> chat-approval-waiting;
     in-out property <bool> chat-approval-lowered;
     in-out property <string> chat-approval-result;
@@ -266,6 +281,13 @@ export component MobileApp inherits Window {
         }
     }
     public function go-back() {
+        if root.plugin-sheet-open {
+            if !root.plugin-sheet-disabled && !root.plugins-disconnected {
+                if root.plugin-sheet-can-back { root.plugin-back(); }
+                else { root.plugin-sheet-close(); }
+            }
+            return;
+        }
         if root.build-prompt-questions.length > 0 {
             root.dismiss-build-prompt();
             return;
@@ -413,6 +435,19 @@ export component MobileApp inherits Window {
                 }
                 draft <=> root.chat-draft;
                 model: root.chat-model;
+                plugins-available: root.plugins-available;
+                plugin-rows: root.plugin-rows;
+                plugins-disconnected: root.plugins-disconnected;
+                plugin-sheet-open: root.plugin-sheet-open;
+                plugin-sheet-title: root.plugin-sheet-title;
+                plugin-sheet-rows: root.plugin-sheet-rows;
+                plugin-sheet-can-back: root.plugin-sheet-can-back;
+                plugin-sheet-disabled: root.plugin-sheet-disabled;
+                plugin-toggle-section(id, index) => { root.plugin-toggle-section(id, index); }
+                plugin-action(id, action) => { root.plugin-action(id, action); }
+                plugin-choose(id) => { root.plugin-choose(id); }
+                plugin-back => { root.plugin-back(); }
+                plugin-sheet-close => { root.plugin-sheet-close(); }
                 current-tab: stack.current.chat-tab;
                 has-overview: stack.current.ticket-id != "";
                 overview-title: root.ticket-model.project == "" ? root.ticket-model.title : root.ticket-model.project + " · " + root.ticket-model.title;
@@ -476,8 +511,8 @@ export component MobileApp inherits Window {
                     open-task(stage, id) => { root.ticket-open-task(stage, id); }
                     open-review(stage, id) => {
                         root.page-open-review(id);
-                        stack.current.chat-tab = 3;
-                        root.chat-tab-changed(3);
+                        stack.current.chat-tab = 4;
+                        root.chat-tab-changed(4);
                     }
                     open-workbook(stage, id) => { root.ticket-open-workbook(stage, id); }
                     open-link(link) => { root.chat-open-link(link); }
@@ -489,14 +524,25 @@ export component MobileApp inherits Window {
                     cancel-setup => { root.ticket-cancel-setup(); }
                 }
 
-                for page in [1, 2, 3, 4]: ChatPages {
+                if root.plugins-available: ChatPlugins {
+                    x: chat-view.pane-x(1);
+                    y: 0px;
+                    width: chat-view.pane-width;
+                    height: chat-view.pane-height;
+                    visible: self.x > -self.width && self.x < self.width;
+                    rows: chat-view.plugin-rows;
+                    disconnected: chat-view.plugins-disconnected;
+                    toggle-section(id, index) => { chat-view.plugin-toggle-section(id, index); }
+                    invoke-action(id, action) => { chat-view.plugin-action(id, action); }
+                }
+                for page in [2, 3, 4, 5]: ChatPages {
                     x: chat-view.pane-x(page);
                     y: 0px;
                     width: chat-view.pane-width;
                     height: chat-view.pane-height;
                     visible: self.x > -self.width && self.x < self.width;
                     page: page;
-                    status: root.page-statuses[page - 1];
+                    status: root.page-statuses[page - 2];
                     error: root.page-error;
                     slots: root.page-slots;
                     loaded-workbooks: root.page-loaded-workbooks;
@@ -507,7 +553,7 @@ export component MobileApp inherits Window {
                     builds: root.page-builds;
                     builds-other-phase: root.page-builds-other-phase;
                     runs: root.page-runs;
-                    detail: page == 2 ? root.page-task-detail : page == 3 ? root.page-review-detail : page == 4 ? root.page-run-detail : { };
+                    detail: page == 3 ? root.page-task-detail : page == 4 ? root.page-review-detail : page == 5 ? root.page-run-detail : { };
                     can-cancel-run: root.page-can-cancel-run;
                     cancel-run-reason: root.page-cancel-run-reason;
                     stdout-lines: root.page-stdout-lines;

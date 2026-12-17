@@ -16,9 +16,51 @@ use crate::utils::error::YachError;
 
 pub const CONTINUE_IN_SECTION: &str = "continue_in";
 pub const CHAT_PROVIDER_SECTION: &str = "chat_provider";
+pub const PLUGIN_SECTION: &str = "plugins";
 pub const RECORD_RETENTION_SECTION: &str = "record_retention";
 pub const EXECUTION_WORKSPACE_SECTION: &str = "execution_workspace";
 static CHAT_PROVIDER_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// One explicitly registered machine-local plugin executable.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PluginRegistration {
+    pub id: String,
+    pub path: String,
+    pub enabled: bool,
+}
+
+/// Plugin registrations in user-defined precedence order.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PluginSettings {
+    pub plugins: Vec<PluginRegistration>,
+}
+
+/// Loads the ordered plugin registrations without masking Config errors.
+pub async fn load_plugin_settings(context: &BusRpcContext) -> Result<PluginSettings, ConfigError> {
+    let result = dispatch_get_config_section(
+        context,
+        GetConfigSectionInput {
+            section: PLUGIN_SECTION.to_owned(),
+        },
+    )
+    .await?;
+    Ok(serde_json::from_value(result.value)?)
+}
+
+/// Saves the ordered plugin registrations.
+pub async fn save_plugin_settings(context: &BusRpcContext, settings: &PluginSettings) -> Result<(), ConfigError> {
+    dispatch_save_config_section(
+        context,
+        SaveConfigSectionInput {
+            section: PLUGIN_SECTION.to_owned(),
+            value: serde_json::to_value(settings)?,
+        },
+    )
+    .await?;
+    Ok(())
+}
 
 /// Managed execution workspace parent; unset uses the data directory's default.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

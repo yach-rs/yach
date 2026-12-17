@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use aves::bus::BusRpcContext;
-use corv::{DiscussConfigOption, DiscussSessionId, NewSessionInput, discuss_operation_descriptors_with_root_error};
+use corv::{DiscussSessionId, NewSessionInput};
 use gpui::{Context, Entity, PathPromptOptions, Render, Subscription, WeakEntity, Window, div, prelude::*, px};
 use gpui_kit::component::{
     Disableable as _,
@@ -16,15 +16,14 @@ use hades::ticket::{
     CreateJustDoItInput, LaunchCurrentStageInput, NewChatChoice, NewChatLaunch, dispatch_create_just_do_it,
     dispatch_launch_current_stage,
 };
-use hades::utils::{acp_registry, error::YachError};
+use hades::utils::acp_registry;
 use hermes::{DiscussBridge, Store};
 use serde::Deserialize;
-use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use super::{ChatPage, OptionChoice};
-use crate::application::shell::services::stored_discuss_query;
+use crate::application::shell::services::{ProviderConfig, provider_config, stored_discuss_query};
 use crate::components::{Button, WindowExt as _};
 use crate::labels::chat as labels;
 
@@ -48,20 +47,6 @@ struct CatalogTeam {
 #[derive(Deserialize)]
 struct TeamCatalog {
     entries: Vec<CatalogTeam>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ProviderConfig {
-    options_discovered: bool,
-    options: Vec<DiscussConfigOption>,
-    defaults: BTreeMap<String, String>,
-    agent_config_option_id: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct ProviderConfigReply {
-    config: ProviderConfig,
 }
 
 type PendingOptions = (u64, String, tokio::task::JoinHandle<Result<ProviderConfig, ()>>);
@@ -278,7 +263,7 @@ impl NewChat {
         let bus = self.bus.clone();
         let read = self.runtime.spawn({
             let provider = provider.clone();
-            async move { provider_config(bus, &provider).await }
+            async move { provider_config(bus, &provider, false, true).await }
         });
         self.pending_options = Some((generation, provider, read));
     }
@@ -554,29 +539,6 @@ fn provider_name(provider: &str) -> String {
     acp_registry::display_name(provider)
         .map(crate::labels::providers::provider_name)
         .unwrap_or_else(|| provider.to_owned())
-}
-
-async fn provider_config(bus: BusRpcContext, provider: &str) -> Result<ProviderConfig, ()> {
-    let request = json!({"providerName": provider});
-    let read = |value: Value| {
-        serde_json::from_value::<ProviderConfigReply>(value)
-            .map(|reply| reply.config)
-            .map_err(|_| ())
-    };
-    let config = read(provider_call(bus.clone(), "discuss.getProviderConfig", request.clone()).await?)?;
-    if config.options_discovered {
-        return Ok(config);
-    }
-    provider_call(bus.clone(), "discuss.refreshProviderConfig", request.clone()).await?;
-    read(provider_call(bus, "discuss.getProviderConfig", request).await?)
-}
-
-async fn provider_call(bus: BusRpcContext, operation: &str, input: Value) -> Result<Value, ()> {
-    let descriptor = discuss_operation_descriptors_with_root_error::<YachError>()
-        .into_iter()
-        .find(|descriptor| descriptor.qualified_operation == operation)
-        .ok_or(())?;
-    (descriptor.dispatch)(bus, input).await.map_err(|_| ())
 }
 
 async fn start_project(

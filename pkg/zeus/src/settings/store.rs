@@ -231,7 +231,7 @@ async fn save_workshop_library(bus: &BusRpcContext, settings: &WorkshopOrderSett
 
 use hades::utils::config::{
     CHAT_PROVIDER_SECTION, CONTINUE_IN_SECTION, ChatProviderSettings, ContinueSettings, EXECUTION_WORKSPACE_SECTION,
-    ExecutionWorkspaceSettings, RECORD_RETENTION_SECTION, RecordRetentionSettings,
+    ExecutionWorkspaceSettings, PLUGIN_SECTION, PluginSettings, RECORD_RETENTION_SECTION, RecordRetentionSettings,
 };
 
 /// Terminal launch and typography preferences; unset typography follows the application theme.
@@ -540,9 +540,11 @@ pub struct ConfigWatches {
     pub(crate) _keybinding_overrides: watch::Receiver<KeybindingOverridesSettings>,
     pub(crate) _shell_state: watch::Receiver<ShellStateSettings>,
     pub notification_routes: watch::Receiver<NotificationRouteSettings>,
+    pub plugins: watch::Receiver<PluginSettings>,
     pub(crate) machine_names: watch::Receiver<MachineNameSettings>,
     machine_names_sender: watch::Sender<MachineNameSettings>,
     notification_routes_sender: watch::Sender<NotificationRouteSettings>,
+    plugins_sender: watch::Sender<PluginSettings>,
     appearance_sender: watch::Sender<AppearanceSettings>,
     assistant_reading_sender: watch::Sender<AssistantReadingSettings>,
     workshop_reading_sender: watch::Sender<AssistantReadingSettings>,
@@ -663,6 +665,8 @@ pub async fn register(
     let (notification_routes_sender, notification_routes) = watch::channel(NotificationRouteSettings::default());
     register_section::<NotificationRouteSettings>(app, NOTIFICATIONS_SECTION, notification_routes_sender.clone())
         .await?;
+    let (plugins_sender, plugins) = watch::channel(PluginSettings::default());
+    register_section::<PluginSettings>(app, PLUGIN_SECTION, plugins_sender.clone()).await?;
     let (machine_names_sender, machine_names) = watch::channel(MachineNameSettings::default());
     register_section::<MachineNameSettings>(app, MACHINE_NAMES_SECTION, machine_names_sender.clone()).await?;
     Ok(ConfigWatches {
@@ -670,6 +674,8 @@ pub async fn register(
         machine_names_sender,
         notification_routes,
         notification_routes_sender,
+        plugins,
+        plugins_sender,
         terminal,
         appearance,
         assistant_reading,
@@ -748,6 +754,9 @@ pub async fn load_config(
     watches
         .notification_routes_sender
         .send_replace(load_section::<NotificationRouteSettings>(app, NOTIFICATIONS_SECTION).await?);
+    watches
+        .plugins_sender
+        .send_replace(load_section::<PluginSettings>(app, PLUGIN_SECTION).await?);
     watches
         .machine_names_sender
         .send_replace(load_section::<MachineNameSettings>(app, MACHINE_NAMES_SECTION).await?);

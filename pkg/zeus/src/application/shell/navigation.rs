@@ -293,6 +293,7 @@ impl YachUserInterface {
             host.set_workspace(binding_workspace);
             host.set_command_context(command_context, cx);
         });
+        self.sync_plugin_commands(cx);
         let chat_session = self
             .chat
             .as_ref()

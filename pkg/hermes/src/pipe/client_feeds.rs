@@ -21,6 +21,7 @@ use super::types::{
     QueueEntry, SignalUpdate, TranscriptCursor, TranscriptUpdate,
 };
 use crate::discuss::DiscussBridge;
+use crate::plugins::SessionPlugins;
 use crate::store::{RemoteHost, Scope, Store};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -133,6 +134,11 @@ struct ChatFeeds {
     live: ChatLive,
 }
 
+struct PluginFeed {
+    session: DiscussSessionId,
+    subscription: Uuid,
+}
+
 /// The output feed of the build run the client has open.
 struct BuildFeed {
     ticket: TicketId,
@@ -168,11 +174,23 @@ pub(super) struct Following {
     store: Option<Store>,
     bridge: DiscussBridge,
     chat: Option<ChatFeeds>,
+    plugin_feed: Option<PluginFeed>,
+    plugin_states: HashMap<DiscussSessionId, SessionPlugins>,
+    plugin_fresh: std::collections::HashSet<DiscussSessionId>,
     build: Option<BuildFeed>,
     marks: Option<MarkFeed>,
 }
 
 impl Following {
+    fn plugin_subscription(&self) -> Option<FeedMessage> {
+        let feed = self.plugin_feed.as_ref()?;
+        Some(FeedMessage::Subscribe {
+            generation: self.generation,
+            subscription: feed.subscription,
+            selection: FeedSelection::Plugins { session: feed.session },
+        })
+    }
+
     /// The subscription that follows the marks of the rows on screen.
     fn mark_subscription(&self) -> Option<FeedMessage> {
         let feed = self.marks.as_ref()?;
@@ -267,6 +285,72 @@ impl PipeClient {
                 .send_application(host.id(), ApplicationFrame::Feed(message))
                 .await;
         }
+    }
+
+    /// Follows the plugin projection for one conversation, replacing the previous feed.
+    pub async fn follow_plugins(&self, session: DiscussSessionId) {
+        let messages = {
+            let Ok(mut following) = self.following.lock() else {
+                return;
+            };
+            let Some(current) = following.as_mut() else { return };
+            if current
+                .plugin_feed
+                .as_ref()
+                .is_some_and(|feed| feed.session == session)
+            {
+                return;
+            }
+            let previous = current.plugin_feed.replace(PluginFeed {
+                session,
+                subscription: Uuid::new_v4(),
+            });
+            current.plugin_fresh.remove(&session);
+            previous
+                .into_iter()
+                .map(|feed| current.unsubscribe(feed.subscription))
+                .chain(current.plugin_subscription())
+                .collect()
+        };
+        self.send_feeds(messages).await;
+    }
+
+    /// Stops following the projection without detaching the host's session.
+    pub async fn unfollow_plugins(&self) {
+        let messages = {
+            let Ok(mut following) = self.following.lock() else {
+                return;
+            };
+            let Some(current) = following.as_mut() else { return };
+            current
+                .plugin_feed
+                .take()
+                .into_iter()
+                .map(|feed| current.unsubscribe(feed.subscription))
+                .collect()
+        };
+        self.send_feeds(messages).await;
+    }
+
+    /// Returns the last projection received for this session, including while disconnected.
+    pub fn plugins(&self, session: DiscussSessionId) -> Option<SessionPlugins> {
+        self.following
+            .lock()
+            .ok()?
+            .as_ref()?
+            .plugin_states
+            .get(&session)
+            .cloned()
+    }
+
+    /// Whether the current connection has received this session's projection.
+    pub fn plugins_fresh(&self, session: DiscussSessionId) -> bool {
+        self.proven().is_some()
+            && self.following.lock().ok().is_some_and(|following| {
+                following
+                    .as_ref()
+                    .is_some_and(|current| current.plugin_fresh.contains(&session))
+            })
     }
 
     /// Follows one conversation: its events feed the bridge, and its queue and mark are held
@@ -436,9 +520,11 @@ impl PipeClient {
             match following.as_mut().filter(|current| &current.host == host) {
                 Some(current) => {
                     current.generation = generation;
+                    current.plugin_fresh.clear();
                     current.subscription = subscription;
                     current.notification_subscription = None;
                     messages.extend(current.chat_subscriptions());
+                    messages.extend(current.plugin_subscription());
                     messages.extend(current.build_subscription());
                     messages.extend(current.mark_subscription());
                 }
@@ -454,6 +540,9 @@ impl PipeClient {
                         store: None,
                         bridge: DiscussBridge::new(None, None),
                         chat: None,
+                        plugin_feed: None,
+                        plugin_states: HashMap::new(),
+                        plugin_fresh: Default::default(),
                         build: None,
                         marks: None,
                     });
@@ -603,6 +692,17 @@ impl PipeClient {
                 Some(chat),
             ) if *session == chat.session => chat.live.mark = Some(*mark),
             (_, Some(_)) => {}
+            (FeedUpdate::Plugins { session, state }, None) => {
+                if !current
+                    .plugin_feed
+                    .as_ref()
+                    .is_some_and(|feed| feed.subscription == subscription && feed.session == *session)
+                {
+                    return;
+                }
+                current.plugin_states.insert(*session, state.clone());
+                current.plugin_fresh.insert(*session);
+            }
             (FeedUpdate::BuildOutput { run, tail }, None) => match current.build.as_mut() {
                 Some(build) if build.subscription == subscription && build.run == *run => {
                     build.output = Some(tail.clone());

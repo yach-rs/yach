@@ -599,7 +599,15 @@ impl ChatPage {
             return None;
         }
         let parts = self.session_parts(id, window, cx);
-        Some(self.session_controls(id, parts, cx))
+        let links = self.render_link_buttons(id, cx);
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .children(links.details)
+                .child(self.session_controls(id, parts, cx)),
+        )
     }
 
     pub(crate) fn hosted_reading_toggle(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

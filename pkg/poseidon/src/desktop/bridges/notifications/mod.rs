@@ -47,6 +47,7 @@ pub(crate) struct NotificationInputs {
     pub(crate) discuss: DiscussBridge,
     /// The Hermes store the notifier reads session names through.
     pub(crate) store: Store,
+    pub(crate) plugins: broadcast::Receiver<(Option<DiscussSessionId>, String, String)>,
     pub(crate) enabled: watch::Receiver<bool>,
     pub(crate) routes: watch::Receiver<NotificationRouteSettings>,
     /// The window loop's action queue; absent for launches without windows.
@@ -141,6 +142,15 @@ pub(super) async fn start_notification_bridge(inputs: NotificationInputs) {
                 Ok(event) => notifier.discuss(&event).await,
                 Err(broadcast::error::RecvError::Lagged(skipped)) => tracing::warn!(skipped, "Desktop notification bridge missed agent requests"),
                 Err(broadcast::error::RecvError::Closed) => break,
+            },
+            notice = notifier.inputs.plugins.recv() => match notice {
+                Ok((session, title, body)) => {
+                    let follow = session.map(|id| (OPEN, labels::ACTION_OPEN, FollowUp::Open(OpenTarget::Session(id))))
+                        .into_iter().collect();
+                    notifier.send_with_title(&catalog::QUESTION, title, body, follow);
+                },
+                Err(RecvError::Lagged(skipped)) => tracing::warn!(skipped, "Desktop notification bridge missed plugin notifications"),
+                Err(RecvError::Closed) => break,
             },
             () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
                 deadline = None;
@@ -366,12 +376,22 @@ impl Notifier {
         body: String,
         follow: Vec<(&'static str, &'static str, FollowUp)>,
     ) {
+        self.send_with_title(route, route.title.to_owned(), body, follow);
+    }
+
+    fn send_with_title(
+        &self,
+        route: &'static NotificationRoute,
+        title: String,
+        body: String,
+        follow: Vec<(&'static str, &'static str, FollowUp)>,
+    ) {
         if !self.allowed(route) {
             return;
         }
         let openable = follow.iter().any(|(key, ..)| *key == OPEN) && self.inputs.actions.is_some();
         let shown = Shown {
-            title: route.title,
+            title,
             body,
             urgent: route.urgent,
             actions: follow

@@ -118,15 +118,90 @@ impl Composer {
     }
 
     pub(super) fn submit_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only || !self.agent_admitted() || (self.queue.failed && self.restored_failed_ids.is_none()) {
+        if self.capture_pending
+            || self.read_only
+            || !self.agent_admitted()
+            || (self.queue.failed && self.restored_failed_ids.is_none())
+        {
             return;
         }
         self.submit_admitted_draft(window, cx);
     }
 
     fn submit_admitted_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.input.read(cx).value().trim().to_owned();
+        let raw = self.input.read(cx).value().to_string();
+        let text = raw.trim().to_owned();
         if text.is_empty() && self.attachments.is_empty() {
+            return;
+        }
+        self.capture_error = None;
+        if self.restored_failed_ids.is_none() && self.bridge.plugins().is_some() {
+            self.capture_pending = true;
+            let bridge = self.bridge.clone();
+            let session = self.session_id;
+            let submitted = raw.clone();
+            let attachments = std::mem::take(&mut self.attachments);
+            let removed = self.removed_image_numbers.clone();
+            let image_number = self.draft_image_number;
+            let has_attachments = !attachments.is_empty();
+            self.clear_submitted_draft(window, cx);
+            let task = self.runtime.spawn(async move {
+                bridge
+                    .capture_submission(session, None, &submitted, has_attachments, true)
+                    .await
+            });
+            let mut async_window = self.async_window.clone();
+            let composer = cx.entity();
+            cx.spawn(async move |_, _| {
+                let result = task.await;
+                let _ = async_window.update_window_entity(&composer, |this, window, cx| {
+                    this.capture_pending = false;
+                    match result {
+                        Ok(hermes::plugins::CaptureResult::NoMatch) => {
+                            queue_draft(
+                                text,
+                                attachments,
+                                &removed,
+                                None,
+                                |text, attachments, numbers, removed, ids| {
+                                    this.bridge.enqueue_numbered_draft(
+                                        session,
+                                        text,
+                                        attachments,
+                                        numbers,
+                                        removed,
+                                        ids,
+                                    )
+                                },
+                            );
+                            this.refresh_queue(cx);
+                        }
+                        Ok(hermes::plugins::CaptureResult::Captured(outcome)) => {
+                            cx.emit(ComposerEvent::OpenPluginLayers(session, outcome));
+                        }
+                        failure => {
+                            this.capture_error = Some(match failure {
+                                Ok(hermes::plugins::CaptureResult::Failed(failure)) => failure.message,
+                                _ => crate::labels::chat::SESSION_ACTION_FAILED.to_owned(),
+                            });
+                            let current = this.input.read(cx).value().to_string();
+                            let restored = if current.is_empty() {
+                                raw
+                            } else {
+                                [raw, current].join("\n")
+                            };
+                            this.input
+                                .update(cx, |input, cx| input.set_value(restored, window, cx));
+                            this.attachments.splice(0..0, attachments);
+                            this.removed_image_numbers.extend(removed);
+                            this.draft_image_number = this.draft_image_number.max(image_number);
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            cx.notify();
             return;
         }
         queue_draft(
@@ -139,6 +214,11 @@ impl Composer {
                     .enqueue_numbered_draft(self.session_id, text, attachments, numbers, removed, ids)
             },
         );
+        self.clear_submitted_draft(window, cx);
+        self.refresh_queue(cx);
+    }
+
+    fn clear_submitted_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.restored_failed_ids = None;
         self.restored_failed_text = None;
         self.recall = None;
@@ -146,7 +226,6 @@ impl Composer {
         self.draft_image_number = 0;
         self.input
             .update(cx, |state, cx| state.set_value(String::new(), window, cx));
-        self.refresh_queue(cx);
     }
 
     pub(crate) fn send_text(&mut self, text: &str, cx: &mut Context<Self>) {

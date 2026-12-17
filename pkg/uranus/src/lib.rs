@@ -4,6 +4,7 @@ mod chat;
 mod chat_actions;
 mod chat_pages;
 mod chat_pickers;
+mod chat_plugins;
 mod chat_questions;
 mod chat_transcript;
 mod common;

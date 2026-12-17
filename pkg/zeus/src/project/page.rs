@@ -219,6 +219,7 @@ pub(crate) struct ProjectView {
     chat_inputs: Option<EmbeddedChatInputs>,
     manage_chat: Option<Entity<ChatPage>>,
     manage_chat_events: Option<Subscription>,
+    manage_chat_changes: Option<Subscription>,
     manage_loading: bool,
     manage_failed: bool,
     manage_generation: u64,
@@ -241,6 +242,13 @@ pub(crate) struct ProjectView {
 impl EventEmitter<ProjectViewEvent> for ProjectView {}
 
 impl ProjectView {
+    /// The Manage conversation only while it is actually visible in this project.
+    pub(crate) fn active_chat(&self) -> Option<Entity<ChatPage>> {
+        (self.shown && self.records.is_none() && self.tab == ProjectTab::Manage)
+            .then(|| self.manage_chat.clone())
+            .flatten()
+    }
+
     pub(super) fn reconcile_chat_visibility(&self, cx: &mut Context<Self>) {
         if let Some(chat) = &self.manage_chat {
             let shown = self.shown && self.records.is_none() && self.tab == ProjectTab::Manage;
@@ -249,6 +257,7 @@ impl ProjectView {
     }
 
     fn clear_manage_chat(&mut self, cx: &mut Context<Self>) {
+        self.manage_chat_changes = None;
         if let Some(chat) = self.manage_chat.take() {
             chat.update(cx, |chat, cx| chat.set_workspace_shown(false, cx));
         }
@@ -365,6 +374,7 @@ impl ProjectView {
             chat_inputs,
             manage_chat: None,
             manage_chat_events: None,
+            manage_chat_changes: None,
             manage_loading: false,
             manage_failed: false,
             manage_generation: 0,
@@ -444,6 +454,7 @@ impl ProjectView {
                         view.manage_chat_events = Some(cx.subscribe(&chat, |_, _, event: &ChatPageEvent, cx| {
                             cx.emit(ProjectViewEvent::Chat(event.clone()));
                         }));
+                        view.manage_chat_changes = Some(cx.observe(&chat, |_, _, cx| cx.notify()));
                         view.manage_chat = Some(chat);
                         view.reconcile_chat_visibility(cx);
                         if view.open_sonya_when_ready {

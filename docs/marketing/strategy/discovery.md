@@ -1,9 +1,9 @@
 ---
-title: Audience Discovery Brainstorm
-description: Union of the two discovery brainstorms. Places both lists named come first. Not a checked inventory.
+title: Audience Discovery Map
+description: Prioritized map of where Yach's target audience discovers and evaluates local developer tools, plus explicit non-channels.
 type: concept
-status: brainstorm
-updated: 2026-12-14
+status: active
+updated: 2026-12-18
 references:
   - docs/marketing/strategy/strategy.md
   - docs/marketing/campaigns/awesome-lists.md
@@ -13,11 +13,11 @@ references:
 
 # How this audience finds new software
 
-Union of the two brainstorms for the audience in [strategy.md](strategy.md): OSS maintainers, solo and founder engineers, and senior ICs on teams of about ten or fewer, with local tool autonomy. They already run parallel agent sessions and repo rules. The bottleneck is verification and diff quality.
+Discovery map for the audience in [strategy.md](strategy.md): OSS maintainers, solo and founder engineers, and senior ICs on teams of about ten or fewer, with local tool autonomy. They already run parallel agent sessions and repo rules, and are bottlenecked on verification and diff quality.
 
-Nothing here was checked the way [awesome-lists.md](../campaigns/awesome-lists.md) was. Names can be stale or noisier than they look. Places both brainstorms named are first. Everything only one brainstorm named follows, so the tent stays large.
+Tier 1 lists our highest-priority, highest-consensus channels. Tier 2 captures secondary and opportunistic venues. Unlike [awesome-lists.md](../campaigns/awesome-lists.md), individual rooms and newsletters here should be spot-checked for activity before pitching.
 
-## Named in both
+## Tier 1 — Priority channels
 
 ### Aggregators and the essay that stands alone
 
@@ -27,8 +27,8 @@ Nothing here was checked the way [awesome-lists.md](../campaigns/awesome-lists.m
 
 ### Threads where the pain is already the topic
 
-- **Reddit.** Answering real "how do you run several Claude Code or Codex sessions?" and "what is your worktree setup?" posts. Shared subreddits: `r/ClaudeAI`, `r/ExperiencedDevs`, `r/rust`, `r/NixOS`, `r/neovim`, `r/LocalLLaMA`.
-- **X, Bluesky, and Mastodon.** Replies under complaints about tmux chaos, a rogue build, or a huge diff, with a short screen recording of one moment (checkout untouched, a gate stopping a plan, a build that is visibly stuck).
+- **Reddit.** Answering real "how do you run several parallel coding-agent sessions?" and "what is your worktree setup?" posts. Core subreddits: `r/ClaudeAI`, `r/ExperiencedDevs`, `r/rust`, `r/NixOS`, `r/neovim`, `r/LocalLLaMA`.
+- **X, Bluesky, and Mastodon.** Replies under complaints about tmux chaos, a rogue build, or a huge diff, with a short screen recording of one moment (checkout untouched, a gate stopping a plan, cross-harness agent cross-talk, or a build that is visibly stuck).
 - **GitHub issues and discussions** on the harnesses and on worktree or loop tools, where someone has already hit a multi-session or verification limit.
 
 ### Shelves they browse on purpose
@@ -40,14 +40,14 @@ Nothing here was checked the way [awesome-lists.md](../campaigns/awesome-lists.m
 
 ### Search
 
-- Queries they type while stuck: parallel Claude Code or Codex sessions, a worktree per agent, keeping the checkout clean, forcing the project's build command, `jj` with coding agents, a token that must stay out of the session, a huge diff, the agent declaring done.
+- Queries they type while stuck: parallel coding-agent sessions, a worktree per agent, keeping the checkout clean, forcing the project's build command, `jj` with coding agents, coordinating agents across harnesses, a huge diff, the agent declaring done.
 - **Comparison pages** a search or a chat answer can land on: against tmux plus worktrees, against an unattended Ralph or `/goal` loop, against an IDE-embedded agent, against other multi-session orchestrators.
 - **Answers from Claude, ChatGPT, Perplexity, and Gemini.** Those answers repeat whatever the docs, the lists, and the threads already say. A chatbot is a waypoint into those, not a separate decision.
 
 ### Publications, audio, and video
 
-- **Newsletters both lists named:** Console.dev, This Week in Rust, Changelog News, TLDR Dev, Pragmatic Engineer tooling roundups, Latent Space, Simon Willison, NixOS Weekly.
-- **Podcasts both lists named:** Changelog (including Ship It), Latent Space, Rustacean Station. The episode that works is the engineering story, not a product tour.
+- **Newsletters:** Console.dev, This Week in Rust, Changelog News, TLDR Dev, Pragmatic Engineer tooling roundups, Latent Space, Simon Willison, NixOS Weekly.
+- **Podcasts:** Changelog (including Ship It), Latent Space, Rustacean Station. The episode that works is the engineering story, not a product tour.
 - **Practitioner video.** Systems, Rust, Neovim, Nix, and coding-agent builders demoing a real workflow or a co-build. A 30–60 second silent clip of one concrete moment, for the feeds and for the README.
 
 ### Rooms
@@ -61,9 +61,9 @@ Nothing here was checked the way [awesome-lists.md](../campaigns/awesome-lists.m
 - Lightning talks and local meetups: Rust, Nix, systems, local-first, AI engineering.
 - RustConf, NixCon, and AI Engineer. A live ticket on a real repo beats a slide deck.
 
-## Only one brainstorm named them
+## Tier 2 — Secondary and opportunistic channels
 
-Still in the tent. Grouped so the extra names stay findable.
+Additional venues worth activating selectively alongside Tier 1.
 
 ### Also inside the harness
 
@@ -77,9 +77,9 @@ Still in the tent. Grouped so the extra names stay findable.
 
 - Geoffrey Huntley's writing and talks, `awesome-ralph`, `ralph-orchestrator`, the Cursor Ralph ports, and the Anthropic Ralph plugin page.
 - `claude-squad` and its forks, Zellij layouts, container or sandbox wrappers, Steve Klabnik and the `jj` repo itself.
-- Failure-titled posts beyond the ones above: a 400k-line diff, credentials left in the session, repo rules forgotten after a few runs.
+- Failure-titled posts beyond the ones above: a 400k-line diff, repo rules forgotten after a few runs, agents deleting failing tests.
 - Terminal-agent roundups where the comments argue permissions. Thoughtworks Technology Radar once a technique they already use is a blip.
-- Comparison targets named in one pass: Conductor, Vibe Kanban, Superset, Windsurf, and Zed as an IDE-embedded agent. Problem queries named in one pass: offloading a Rust build to another machine.
+- Additional comparison targets: Conductor, Vibe Kanban, Superset, Windsurf, and Zed as an IDE-embedded agent. Additional problem query: offloading a Rust build to another machine.
 
 ### Also publications and video
 
@@ -91,11 +91,11 @@ Still in the tent. Grouped so the extra names stay findable.
 
 ### Also rooms and subreddits
 
-- Reddit: `r/ClaudeCode`, `r/codex`, `r/opencode`, `r/tmux`, `r/claudecode`, `r/ChatGPTCoding`, `r/commandline`, `r/HelixEditor`, `r/git`, `r/github`.
+- Reddit: `r/ClaudeCode`, `r/codex`, `r/opencode`, `r/tmux`, `r/ChatGPTCoding`, `r/commandline`, `r/HelixEditor`, `r/git`, `r/github`.
 - Mastodon instances: fosstodon.org and hachyderm.io.
 - Iroh and n0 Discord, Local-First Software Discord, Helix's chat.
 - Rands and other staff-plus groups. Technical founder circles when the post is a repo and a diff, including YC. A city meetup's leftover group chat.
-- LWN, oss-security, and the maintainer Discords of libraries they are responsible for. The Git Contributor Summit and the small BoF, not the keynote.
+- LWN and the maintainer Discords of libraries they are responsible for. The Git Contributor Summit and the small BoF, not the keynote.
 
 ### Also shelves and install paths
 
@@ -111,7 +111,7 @@ Still in the tent. Grouped so the extra names stay findable.
 - Upstream fixes and issues on `gpui`, `jj`, `iroh`, ACP, OpenCode, and the Claude and Codex ACP adapters. A contributor profile is a backlink.
 - Small extracted notes or crates from internals that pull a Rust or systems engineer back.
 - Stack teams that highlight real apps: n0, Zed, ACP, OpenCode, Turso, Cachix, and `jj`.
-- A committed `.config/yach.toml` sitting in a tree the way `flake.nix` or `mise.toml` does, so a passerby looks the name up. The distribution plan retired requiring a Yach file in someone else's `CONTRIBUTING.md`. This stays a discovery idea, not a prong.
+- A committed `.config/yach.toml` sitting in a tree the way `flake.nix` or `mise.toml` does, so a passerby looks the name up without requiring anyone else to install Yach.
 
 ## Easy to mistake for this audience
 

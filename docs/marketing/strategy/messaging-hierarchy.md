@@ -1,29 +1,20 @@
 ---
-title: Messaging Hierarchy and Channel Audit
-description: Operational messaging hierarchy for Yach, channel adaptations, and an audit of existing monorepo copy against strategy.md.
+title: Messaging Hierarchy
+description: Operational messaging hierarchy and channel adaptation matrix for Yach, aligned to strategy.md.
 type: reference
 status: active
-updated: 2026-12-16
+updated: 2026-12-18
 references:
   - README.md
   - docs/site/index.html
-  - docs/pages/index.md
-  - docs/engineering/guides/founders-note.md
   - docs/engineering/guides/chat-conversations.md
-  - docs/engineering/architecture/workshop-domain.md
-  - docs/product/overview/01.system/about.md
   - docs/marketing/strategy/strategy.md
   - docs/marketing/strategy/pain.md
-  - pkg/poseidon/packaging/linux/desktop/package-deb.sh
-  - pkg/poseidon/packaging/linux/desktop/yach.spec
-  - pkg/poseidon/packaging/linux/desktop/PKGBUILD.in
-  - pkg/poseidon/packaging/windows/winget/Yach.Yach.locale.en-US.yaml
-  - pkg/poseidon/packaging/windows/chocolatey/yach.nuspec
 ---
 
 # Messaging Hierarchy
 
-Operational messaging spine for [strategy.md](strategy.md), grounded in [pain.md](pain.md) and audited against existing copy across the monorepo.
+Operational messaging spine for [strategy.md](strategy.md), grounded in [pain.md](pain.md).
 
 ## 1. Master Anchor (Owned Surfaces and Catalogs)
 
@@ -36,7 +27,7 @@ Operational messaging spine for [strategy.md](strategy.md), grounded in [pain.md
 
 ### Pillar 1 — Nothing ships on "the agent said done" *(WHY #1: Trust over "done")*
 
-- **Lead pain:** Agents delete failing tests, write tautological checks, or dump 1,500-line plausible diffs with no record of why.
+- **Lead pain:** Agents delete failing tests, write tautological checks, or dump 1,000-line plausible diffs with no record of why.
 - **Core message:** Agents propose; the gate disposes.
 - **Deployed proof:** Ordered task plans + commit per task, Yach-managed build definitions, independent review stages with structured findings, reviewer quorum or human gates, and content-addressed Parquet ticket archives.
 
@@ -44,13 +35,13 @@ Operational messaging spine for [strategy.md](strategy.md), grounded in [pain.md
 
 - **Lead pain:** 20–40 minute silent stalls in background `tmux` panes, tabbing across harnesses to see what stopped, and brittle wrapper-script burnout.
 - **Core message:** One live view of what's running, what's waiting on you, and what landed—without terminal tetris.
-- **Deployed proof:** Project-led delivery dashboard (`Needs you` / `In flight` / `Recently landed`), distinct visual states, streaming build rail, subagent inspector, desktop notifications, Slack/Telegram (Tyto), and Android P2P companion.
+- **Deployed proof:** Project-led delivery dashboard (`Needs you` / `In flight` / `Recently landed`), distinct visual states, streaming build rail, subagent inspector, desktop notifications, Slack/Telegram approvals, and Android P2P companion.
 
 ### Pillar 3 — Cross-harness agent cross-talk and continuity across limits *(WHY #3: Continuity across harnesses and compaction)*
 
 - **Lead pain:** Carrying messages manually between sessions, hitting a rate limit and handing off via a scratch file, compaction dropping unfinished tasks, and `CLAUDE.md`/`AGENTS.md`/MCP drift across tools.
 - **Core message:** Your agents talk directly to each other—even across completely different harnesses—while durable ticket state outlives any single session, compaction, or plan cap.
-- **Deployed proof:** Cross-session `@` messaging (`queueSessionMessage`) between tickets/sessions on different harnesses (e.g., Claude Code, Codex, OpenCode, Grok, Antigravity), durable Ticket Workbooks, task/review records and build logs outside chat history, and unified teams/skills/MCPs across ACP harnesses.
+- **Deployed proof:** Cross-session `@` messaging between tickets/sessions on different harnesses (e.g., Claude Code, Codex, OpenCode, Goose, Pi, Gemini CLI, Antigravity), durable Ticket Workbooks, task/review records and build logs outside chat history, and unified teams/skills/MCPs across ACP harnesses.
 
 ### Pillar 4 — Your harness, your checkout, your machines *(WHY #4: Zero-risk local sovereignty)*
 
@@ -66,15 +57,5 @@ Operational messaging spine for [strategy.md](strategy.md), grounded in [pain.md
 | **`yach.fun` & `README.md`** | Master anchor → 3-layer stack → 4 Pillars (with cross-harness cross-talk + failure-mode receipts) | Unsourced telemetry claims or unshipped automation |
 | **Show HN / Lobste.rs / Engineering essays** | Specific failure mode (Pillar 1–3) + real run / architecture receipt | Abstract "what is a loop orchestrator?" category pitch |
 | **Reddit / X / Bluesky pain threads** | Single matching pain + 30–45s uncut clip (e.g., cross-harness cross-talk, gate rejecting a bad plan, build rail) | Generic product links or feature lists |
-| **Comparison pages & GEO (`yach.fun`)** | Pillars 2, 3, and 4 contrasted cleanly against `tmux`+worktrees, unattended loops, and IDE-only agents | Competitor bashing |
+| **Comparison pages & GEO (`yach.fun`)** | Pillars 1–4 contrasted cleanly against `tmux`+worktrees, unattended loops, IDE-only agents, and peer multi-session wrappers (`Conductor`, `claude-squad`, `Vibe Kanban`, `Superset` — which wrap panes/worktrees without enforced stages, independent review/quorum gates, managed builds, durable archives, or cross-harness cross-talk) | Competitor bashing |
 | **Co-builds & colleague shares** | Real run on readable code + `YachShare` story between existing installs | Mandated repo configs or PR badges |
-
-## 4. Audit of Existing Monorepo Copy vs. `strategy.md`
-
-| Surface | What works today | Gaps / adjustments needed |
-|---|---|---|
-| [docs/site/index.html](../../site/index.html) (`yach.fun`) | Strong hero (*"Build the right thing. The right way."*), clean 3-layer stack diagram, founder quote, clear 5-minute tour, crisp feature table. | **Updated:** Added cross-harness agent cross-talk to *"Stop being the glue"* and *"Everything in the box"*; replaced *"project manager for the robots"* with *"glue between terminals"*; elevated WHY #2 (stalled sessions) and WHY #3 (compaction/rate-limit continuity); aligned Workshop section with shipped researcher chats and disposable trial runs. |
-| [README.md](../../../README.md) | Direct developer voice, clear 3-layer diagram, honest Goals/Non-Goals, strong *"keeps the receipts"* hook. | **Updated:** Added cross-harness agent cross-talk under *Stop being the glue* and *Chat with your agents*; replaced *"project manager for robots"* with *"glue between terminals"*; elevated compaction/rate-limit continuity; aligned Workshop section with shipped researcher chats and disposable trial runs. |
-| [founders-note.md](../../engineering/guides/founders-note.md) | Authentic, high-trust engineering voice; great concrete build-command drift example. | Minor copy-edit pass (*"jus do it"*, *"it's own ticks"*, *"succes"*) and optional 2-line mention of cross-harness agent cross-talk if desired. |
-| [about.md](../../product/overview/01.system/about.md) | Clear *"Agents don't grade their own homework"* framing and ACP harness-agnostic positioning. | Product-concept overview; no feature-level messaging changes needed. |
-| Packaging metadata (`package-deb.sh`, `yach.spec`, `PKGBUILD.in`, `winget`, `choco`, `.desktop`) | Consistent master anchor (*"The loop orchestrator for those who craft code"*) and harness-agnostic subline. | No strategic conflicts; ready as-is. |

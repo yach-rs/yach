@@ -18,6 +18,21 @@ use super::types::{
 /// The Flow node kind of an interactive session.
 const INTERACTIVE_NODE_KIND: &str = "YachInteractiveSession";
 
+/// A reopen starts with one interactive session, including the pinned Just do it flow.
+pub(super) fn is_reopen_stage(entry: &SequenceDefinition) -> bool {
+    let SequenceDefinition::Stage { stage } = entry else {
+        return false;
+    };
+    match &stage.child {
+        ChildSource::Interactive { .. } => true,
+        ChildSource::Pinned { definition, .. } => matches!(
+            &definition.graph.root,
+            GraphNode::Leaf { node } if node.node_kind.as_str() == INTERACTIVE_NODE_KIND
+        ),
+        _ => false,
+    }
+}
+
 /// Blackboard key reserved for delivery of a ticket's work instruction.
 pub(crate) const WORK_INSTRUCTION_KEY: &str = "work_instruction";
 

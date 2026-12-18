@@ -1,10 +1,12 @@
 ---
-depends_on: []
-references: []
-roadmap_row: null
-description: Connect external events to event-driven routines.
 title: 1058 External Routine Events
+description: Connect external events to event-driven routines.
+roadmap_row: null
+references: []
+depends_on:
+  - 1045
 ---
+
 ## To be done
 
 * Connect event-driven routines to external systems so they can react to their events.

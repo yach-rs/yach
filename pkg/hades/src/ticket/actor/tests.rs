@@ -1752,6 +1752,35 @@ fn task_stage(name: &str) -> crate::ticket::types::SequenceDefinition {
     }
 }
 
+#[test]
+fn reopen_accepts_pinned_just_do_it_stage() {
+    use crate::ticket::compose::{interactive_child, is_reopen_stage};
+    use crate::ticket::types::{ChildSource, InteractiveConfig, SequenceDefinition, StageWorkspace};
+
+    let mut entry = task_stage("Just do it");
+    assert!(!is_reopen_stage(&entry));
+    let SequenceDefinition::Stage { stage } = &mut entry else {
+        panic!("expected a stage");
+    };
+    stage.workspace = StageWorkspace::User;
+    stage.task = StageTaskSetup::Unconfigured;
+    stage.child = ChildSource::Pinned {
+        definition: interactive_child(
+            "Just do it",
+            &InteractiveConfig {
+                provider: "provider".into(),
+                new_chat: None,
+                subject: None,
+                tooling: Default::default(),
+                response_id: None,
+            },
+        )
+        .unwrap(),
+        provenance: None,
+    };
+    assert!(is_reopen_stage(&entry));
+}
+
 #[tokio::test]
 async fn legacy_stage_definitions_match_launch_placement_and_shape_guards() {
     let directory = tempdir().unwrap();

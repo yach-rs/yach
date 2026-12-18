@@ -29,7 +29,7 @@ use super::messages::{
     LaunchCurrentStageInput, TicketBroadcast, TicketRequest, TicketRequestPayload, TicketResponse, UpcomingStageEntry,
 };
 use super::types::{
-    ChildSource, EntryStatus, InteractiveSessionState, ProjectId, ReopenReason, ReopenSource, SequenceDefinition,
+    EntryStatus, InteractiveSessionState, ProjectId, ReopenReason, ReopenSource, SequenceDefinition,
     SequenceState, Ticket, TicketEntry, TicketError, TicketId, TicketState,
 };
 use super::{launch, messages, record_levels, shape};
@@ -165,9 +165,7 @@ pub(super) async fn replace(
         active_start,
     )?;
     validate_policies(context, &original.project_id.0, &definitions).await?;
-    if preserve_reopen
-        && !matches!(definitions.first(), Some(SequenceDefinition::Stage { stage }) if matches!(stage.child, ChildSource::Interactive { .. }))
-    {
+    if preserve_reopen && !definitions.first().is_some_and(super::compose::is_reopen_stage) {
         return Err(TicketError::ReopenInteractiveRequired);
     }
     let actions = classify_entries(&original, from_stage, &entries, origin_mode, preserve_reopen)?;
@@ -635,9 +633,7 @@ fn validate_replacement(
         if reopen_source.is_none() {
             return Err(TicketError::LandingRequired);
         }
-        if from_stage != next
-            || !matches!(definitions.first(), Some(SequenceDefinition::Stage { stage }) if matches!(stage.child, ChildSource::Interactive { .. }))
-        {
+        if from_stage != next || !definitions.first().is_some_and(super::compose::is_reopen_stage) {
             return Err(TicketError::ReopenInteractiveRequired);
         }
     } else {

@@ -7,6 +7,7 @@ mod controller;
     reason = "User-facing text formatting is centralized in the label catalogs"
 )]
 mod labels;
+mod network;
 mod notifications;
 mod pairing;
 mod platform;
@@ -97,12 +98,17 @@ impl MobileSession {
         self.progress(4.0, labels::BACKEND);
         let (discuss_stream_tx, mut discuss_stream_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
         tokio::spawn(async move { while discuss_stream_rx.recv().await.is_some() {} });
+        let (debate_stream_tx, mut debate_stream_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
+        tokio::spawn(async move { while debate_stream_rx.recv().await.is_some() {} });
         let mut app = YachBackend::new(YachStartOptions {
             config_dir: roots.config,
             data_dir: roots.data,
             cache_dir: roots.cache,
             credential_store: Some(store),
-            harness: YachHarnessPlug { discuss_stream_tx },
+            harness: YachHarnessPlug {
+                discuss_stream_tx,
+                debate_stream_tx,
+            },
         })
         .await?;
         let registration = SectionRegistration::new::<MobilePreferences>(MOBILE_PREFERENCES_SECTION)?;

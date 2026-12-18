@@ -8,7 +8,7 @@ use corv::{
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, Render, Subscription, Task, Window, div};
 use gpui_kit::component::{
-    ActiveTheme as _,
+    ActiveTheme as _, Icon, IconName, Sizable as _,
     button::ButtonVariants as _,
     select::{SearchableVec, Select, SelectEvent, SelectState},
 };
@@ -20,7 +20,7 @@ use tokio::runtime::Handle;
 use super::discuss_provider::{HarnessServices, ProviderEditEvent, ProviderEditor, discovered_provider};
 use super::harness_rows::{HarnessRowProps, RowConfirm, render_harness_row, working_chats};
 use super::types::{AreaView, hint, labeled};
-use crate::components::{Button, layout, model_menu::OptionChoice};
+use crate::components::{Button, layout, model_menu::OptionChoice, rail::RailRow};
 use crate::labels::{discuss_settings as labels, harness_list as list, plugin_manage as plugin_labels};
 use crate::settings::edit::read_section;
 
@@ -538,16 +538,24 @@ impl Render for DiscussArea {
             );
         } else {
             body = body.child(
-                Button::new("harness-add")
-                    .text()
-                    .label(list::ADD_HARNESS)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.adding = true;
-                        this.expanded = None;
-                        this.editor = None;
-                        this.editor_subscription = None;
-                        cx.notify();
-                    })),
+                RailRow::new(
+                    "harness-add",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(Icon::new(IconName::Plus).small())
+                        .child(list::ADD_HARNESS),
+                )
+                .opens()
+                .render(cx)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.adding = true;
+                    this.expanded = None;
+                    this.editor = None;
+                    this.editor_subscription = None;
+                    cx.notify();
+                })),
             );
         }
         layout::settings_page(

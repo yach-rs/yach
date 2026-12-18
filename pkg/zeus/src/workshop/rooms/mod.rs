@@ -301,7 +301,7 @@ fn render_accepted(
                     for stage in &payload.stages {
                         projects = match &stage.gate {
                             GatePolicySelection::UserOpen => projects.child(labels::ROOM_GATE_USER),
-                            GatePolicySelection::Quorum { policy_id } => projects
+                            GatePolicySelection::Quorum { policy_id, .. } => projects
                                 .child(labels::ROOM_GATE_QUORUM)
                                 .child(policy_id.clone()),
                         };

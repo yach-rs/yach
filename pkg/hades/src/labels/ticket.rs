@@ -1,4 +1,10 @@
 pub(crate) const SERVICES_UNAVAILABLE: &str = "Ticket services unavailable";
+pub(crate) const DEBATE_SERVICE_UNAVAILABLE: &str = "Debate service unavailable";
+pub(crate) const DEBATE_FAILED: &str = "Debate failed";
+pub(crate) const DEBATE_ROOM_MISSING: &str = "Debate room missing";
+pub(crate) const DEBATE_MAPPING_MISMATCH: &str = "Debate participant mapping mismatch";
+pub(crate) const DEBATE_VALID_NODE_KIND: &str = "valid node kind";
+pub(crate) const DEBATE_NEW_SESSIONS_REQUIRED: &str = "Gate debate participants must be new sessions";
 pub(crate) const WORKBOOK_READ_FAILED: &str = "Could not read the ticket workbook.";
 pub(crate) const SESSION_PROVIDER_REQUIRED: &str = "An interactive session needs a provider.";
 pub(crate) const SESSION_FAILED: &str = "The merge-back session failed.";

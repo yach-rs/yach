@@ -5,14 +5,13 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use aves::bus::BusRpcContext;
-use aves::coordination::messages::{
+use crate::coordination::{ChangeRegistered, EnvelopeRef, ShareScope};
+use crate::coordination::{
     GetMemberAuthorityInput, ListMembersInput, ListShareGrantsInput, dispatch_get_member_authority,
     dispatch_list_members, dispatch_list_share_grants,
 };
-use aves::coordination::{
-    BlobHash, ChangeRegistered, DomainId, EnvelopeRef, MachineId, RecordHash, ShareScope, UserId,
-};
+use aves::bus::BusRpcContext;
+use aves::coordination::{BlobHash, DomainId, MachineId, RecordHash, UserId};
 use aves::machine::ContentRoot;
 use aves::machine::messages::{
     ImportContentInput, ReadMachineStatusInput, dispatch_import_content, dispatch_read_machine_status,
@@ -23,7 +22,7 @@ use uuid::Uuid;
 use crate::ticket::archive_artifact::collaborator::{CollaboratorArtifact, FORMAT_VERSION, decode, encode, validate};
 
 use super::share_coverage::{CoveredMachine, covered_machines, covered_users};
-use super::sharing_work::SharingWork;
+use super::sharing_work::{SharingWork, coordination_error};
 use super::types::ProjectError;
 use super::workspace::{WorkspaceError, YachWorkspaceHook, publish_collaborator_archive};
 use crate::user::{GetUserPublicIdentityInput, dispatch_get_user_public_identity};
@@ -169,19 +168,19 @@ async fn read_recipients(
                 },
             )
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+            .map_err(coordination_error)?
             .records,
         );
     }
     let members = dispatch_list_members(context, ListMembersInput { domain })
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .records;
     let mut authorities = BTreeMap::new();
     for member in covered_users(domain, owner, scopes, &grants, &members) {
         let authority = dispatch_get_member_authority(context, GetMemberAuthorityInput { domain, member })
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+            .map_err(coordination_error)?
             .authority
             .ok_or(ProjectError::SharedRecordPending)?;
         authorities.insert(member, authority);
@@ -388,9 +387,8 @@ mod tests {
 
     #[tokio::test]
     async fn repeated_publication_reuses_registered_descriptor_and_identity() {
-        use aves::coordination::{
-            BlobHash, ChangeRegistered, EnvelopeRef, GenesisFingerprint, MachineId, RecordHash, UserId,
-        };
+        use crate::coordination::{ChangeRegistered, EnvelopeRef};
+        use aves::coordination::{BlobHash, GenesisFingerprint, MachineId, RecordHash, UserId};
 
         let temp = TempDir::new().unwrap();
         apply_all_migrations(temp.path()).await.unwrap();

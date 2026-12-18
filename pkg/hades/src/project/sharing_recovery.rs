@@ -2,9 +2,17 @@ use super::actor::Actor;
 use super::member_work::MemberWork;
 use super::messages::{ProjectBroadcast, ProjectRequest, ProjectRequestPayload, ProjectResponse};
 use super::sharing_work::{
-    SharingWork, approved_sharing_operations, authority_set_id, coordination_event_id_from_hex, coordination_id_hex,
+    SharingWork, approved_sharing_operations, authority_set_id, coordination_error, coordination_event_id_from_hex,
+    coordination_id_hex,
 };
 use super::types::ProjectError;
+use crate::coordination::{
+    BindMachineInput, GetMemberAuthorityInput, ListMembersInput, MemberStatus, MembershipDecision,
+    RotateUserRootKeyInput, SharingNoticeKey, SubmitMemberAuthorityUpdatedInput, SubmitSharingNoticeInput,
+    UnbindMachineInput, dispatch_bind_machine, dispatch_get_member_authority, dispatch_list_members,
+    dispatch_rotate_user_root_key, dispatch_submit_member_authority_updated, dispatch_submit_sharing_notice,
+    dispatch_unbind_machine,
+};
 use crate::utils::database::open_local_db;
 use aves::auth::messages::{ListPeersInput, SetPeerRelationshipInput};
 use aves::auth::{
@@ -12,16 +20,8 @@ use aves::auth::{
     RelationshipKey,
 };
 use aves::bus::BusRpcContext;
-use aves::coordination::messages::{
-    BindMachineInput, GetMemberAuthorityInput, GetSubmissionStatusInput, ListMembersInput, RotateUserRootKeyInput,
-    SubmissionStatus, SubmitMemberAuthorityUpdatedInput, UnbindMachineInput, dispatch_bind_machine,
-    dispatch_get_member_authority, dispatch_get_submission_status, dispatch_list_members,
-    dispatch_rotate_user_root_key, dispatch_submit_member_authority_updated, dispatch_unbind_machine,
-};
-use aves::coordination::messages::{SubmitSharingNoticeInput, dispatch_submit_sharing_notice};
-use aves::coordination::{
-    CoordinationEventId, DomainId, InvitationId, MemberStatus, MembershipDecision, SharingNoticeKey, SignedBody, UserId,
-};
+use aves::coordination::messages::{GetSubmissionStatusInput, SubmissionStatus, dispatch_get_submission_status};
+use aves::coordination::{CoordinationEventId, DomainId, InvitationId, SignedBody, UserId};
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
 use std::path::PathBuf;
@@ -101,7 +101,7 @@ impl Actor {
             let event_id = coordination_event_id_from_hex(&event_id).ok_or(ProjectError::SharingPending)?;
             let status = dispatch_get_submission_status(&context, GetSubmissionStatusInput { domain, event_id })
                 .await
-                .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+                .map_err(coordination_error)?
                 .status;
             let status = match status {
                 SubmissionStatus::Absent => {
@@ -113,31 +113,31 @@ impl Actor {
                                 SubmitMemberAuthorityUpdatedInput { domain, record },
                             )
                             .await
-                            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+                            .map_err(coordination_error)?;
                         }
                         "personal_machine_bound" => {
                             let record = serde_json::from_slice(&bytes)?;
                             dispatch_bind_machine(&context, BindMachineInput { domain, record })
                                 .await
-                                .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+                                .map_err(coordination_error)?;
                         }
                         "personal_machine_unbound" => {
                             let record = serde_json::from_slice(&bytes)?;
                             dispatch_unbind_machine(&context, UnbindMachineInput { domain, record })
                                 .await
-                                .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+                                .map_err(coordination_error)?;
                         }
                         "personal_user_root_rotated" => {
                             let record = serde_json::from_slice(&bytes)?;
                             dispatch_rotate_user_root_key(&context, RotateUserRootKeyInput { domain, record })
                                 .await
-                                .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+                                .map_err(coordination_error)?;
                         }
                         _ => return Err(ProjectError::SharingPending),
                     }
                     dispatch_get_submission_status(&context, GetSubmissionStatusInput { domain, event_id })
                         .await
-                        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+                        .map_err(coordination_error)?
                         .status
                 }
                 status => status,
@@ -227,7 +227,7 @@ impl Actor {
         for domain in bindings {
             let members = dispatch_list_members(&context, ListMembersInput { domain })
                 .await
-                .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+                .map_err(coordination_error)?
                 .records;
             for member in members
                 .into_iter()
@@ -241,7 +241,7 @@ impl Actor {
                     },
                 )
                 .await
-                .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+                .map_err(coordination_error)?
                 .authority
                 .ok_or(ProjectError::SharingPending)?;
                 for certificate in authority.certified_machines {

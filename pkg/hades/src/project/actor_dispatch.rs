@@ -1,7 +1,9 @@
 use super::actor::Actor;
 use super::messages::{ProjectRequestPayload, ProjectResponse};
 use super::sharing_work::SharingDecisionWork;
-use super::sonya_session::{list_scope_sessions, replace_missing_researcher_session, scope_for_session};
+use super::sonya_session::{
+    list_researcher_sessions, list_scope_sessions, replace_missing_researcher_session, scope_for_session,
+};
 use super::types::ProjectError;
 use super::workspace::{JobRecordStore, WorkspaceError};
 use super::{agent_project, removal, rotation_delivery};
@@ -83,6 +85,10 @@ impl Actor {
             ProjectRequestPayload::ListSonyaScopeSessions {} => {
                 let sessions = list_scope_sessions(&self.config_dir).await?;
                 Ok(ProjectResponse::SonyaScopeSessionsListed { sessions })
+            }
+            ProjectRequestPayload::ListResearcherSessions {} => {
+                let sessions = list_researcher_sessions(&self.config_dir).await?;
+                Ok(ProjectResponse::ResearcherSessionsListed { sessions })
             }
             ProjectRequestPayload::GetSonyaScopeForSession { session_id } => {
                 let scope = scope_for_session(&self.config_dir, session_id).await?;

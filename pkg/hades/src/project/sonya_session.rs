@@ -38,7 +38,9 @@ use crate::user::{
 use crate::utils::{database::open_local_db, error::YachError};
 
 use super::agent_project::{CHIEF_OF_STAFF_DIRECTORY, CHIEF_OF_STAFF_ROLE};
-use super::messages::{EnsureSonyaScopeSessionInput, SonyaScopeSession, dispatch_ensure_sonya_scope_session};
+use super::messages::{
+    EnsureSonyaScopeSessionInput, ResearcherSession, SonyaScopeSession, dispatch_ensure_sonya_scope_session,
+};
 use super::{GET_PROJECT_SQL, ProjectError, ensure_sonya_project};
 
 const RESERVE_SESSION: &str = include_str!("queries/reserve_sonya_session.sql");
@@ -1188,6 +1190,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn researcher_read_only_returns_registered_matching_conversations() {
+        let dir = tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let database = open_local_db(dir.path()).await.unwrap();
+        let db = connect_database(&database).await.unwrap();
+        db.execute("INSERT INTO projects (id, name, created_at, machine_kind) VALUES ('phase', 'Phase', 0, 'yach_agent'), ('other', 'Other', 0, 'yach_agent')", ()).await.unwrap();
+        db.execute(
+            "INSERT INTO workshop_researchers (room, project_id) VALUES ('stages', 'phase')",
+            (),
+        )
+        .await
+        .unwrap();
+        let phase = DiscussSessionId::new();
+        let mismatch = DiscussSessionId::new();
+        let unregistered = DiscussSessionId::new();
+        db.execute("INSERT INTO project_sonya_sessions (project_id, provider, purpose, session_id) VALUES ('phase', 'pinned', 'researcher-phases', ?1), ('phase', 'pinned', 'researcher-context', ?2), ('other', 'pinned', 'researcher-phases', ?3)", (phase.to_string(), mismatch.to_string(), unregistered.to_string())).await.unwrap();
+        db.execute("INSERT INTO sonya_scope_sessions (scope_kind, project_id, provider, session_id, created_at, updated_at) VALUES ('application', NULL, 'p', ?1, 0, 0), ('project', 'phase', 'p', ?2, 0, 0)", (DiscussSessionId::new().to_string(), DiscussSessionId::new().to_string())).await.unwrap();
+
+        let sessions = super::list_researcher_sessions(dir.path()).await.unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].researcher_id, "phase-researcher");
+        assert_eq!(sessions[0].name, "Phase researcher");
+        assert_eq!(sessions[0].session_id, phase);
+        assert_eq!(sessions[0].provider, "pinned");
+    }
+
+    #[tokio::test]
     async fn built_in_projects_reserve_existing_agent_conversations() {
         let dir = tempdir().unwrap();
         let roots = ProfileRoots::new(dir.path().to_owned(), dir.path().to_owned());
@@ -1261,6 +1290,7 @@ mod tests {
 }
 
 const LIST_SCOPE_SESSIONS: &str = include_str!("queries/list_sonya_scope_sessions.sql");
+const LIST_RESEARCHER_SESSIONS: &str = include_str!("queries/list_researcher_sessions.sql");
 const GET_SCOPE_FOR_SESSION: &str = include_str!("queries/get_sonya_scope_for_session.sql");
 
 /// Decode a stored scope, rejecting malformed owner columns.
@@ -1289,6 +1319,29 @@ pub(super) async fn list_scope_sessions(config_dir: &Path) -> Result<Vec<SonyaSc
             scope: decode_scope(&row)?,
             provider: row.get(3)?,
             session_id: stored.parse().map_err(|_| ProjectError::TaskDataInvalid)?,
+        });
+    }
+    Ok(sessions)
+}
+
+/// List the persisted conversations belonging to registered researchers.
+pub(super) async fn list_researcher_sessions(config_dir: &Path) -> Result<Vec<ResearcherSession>, ProjectError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection.query(LIST_RESEARCHER_SESSIONS, ()).await?;
+    let mut sessions = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let purpose: String = row.get(0)?;
+        let researcher = RESEARCHERS
+            .iter()
+            .find(|researcher| researcher.purpose() == purpose)
+            .ok_or(ProjectError::TaskDataInvalid)?;
+        let stored: String = row.get(1)?;
+        sessions.push(ResearcherSession {
+            researcher_id: researcher.agent_id().to_owned(),
+            name: researcher.stable_name().to_owned(),
+            session_id: stored.parse().map_err(|_| ProjectError::TaskDataInvalid)?,
+            provider: row.get(2)?,
         });
     }
     Ok(sessions)

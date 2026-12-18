@@ -12,7 +12,7 @@ use super::types::{
     Attribution, LinkMode, LinkRow, LinkedStageSet, ROOM_PAYLOAD_VERSION, RoomPayload, SetPayload, StageDraftRow,
     StagePayload, StageStep, WorkItemState, WorkshopError, WorkshopRoom,
 };
-use crate::gate::GatePolicySelection;
+use crate::gate::{GatePolicySelection, ListPoliciesInput, QuorumPolicy, RoleScope, dispatch_list_policies};
 use crate::tasks::StageTaskSetup;
 use crate::ticket::{ChildSource, InteractiveConfig, StageDefinition, StageWorkspace, interactive_child};
 use crate::user::{GetUserStateInput, dispatch_get_user_state};
@@ -341,13 +341,45 @@ impl Actor {
         &self,
         draft_id: Option<Uuid>,
         work_item_id: Option<Uuid>,
-        payload: SetPayload,
+        mut payload: SetPayload,
         project_id: Option<String>,
     ) -> Result<(Uuid, i64, Option<LinkRow>), WorkshopError> {
         if !payload.is_complete() {
             return Err(WorkshopError::InvalidInput);
         }
         validate_merge_back(&payload)?;
+        let SetPayload::Stages(stages) = &mut payload;
+        if stages
+            .stages
+            .iter()
+            .any(|stage| matches!(stage.gate, GatePolicySelection::Quorum { .. }))
+        {
+            let mut policies = dispatch_list_policies(
+                &self.bus_context,
+                ListPoliciesInput {
+                    scope: RoleScope::Global,
+                },
+            )
+            .await
+            .map_err(|_| WorkshopError::ChannelReceive)?
+            .policies;
+            if let Some(project_id) = &project_id {
+                policies.extend(
+                    dispatch_list_policies(
+                        &self.bus_context,
+                        ListPoliciesInput {
+                            scope: RoleScope::Project {
+                                project_id: project_id.clone(),
+                            },
+                        },
+                    )
+                    .await
+                    .map_err(|_| WorkshopError::ChannelReceive)?
+                    .policies,
+                );
+            }
+            embed_policies(stages, &policies)?;
+        }
         let room = payload.room();
         let payload_json = serde_json::to_string(
             &payload
@@ -457,6 +489,34 @@ impl Actor {
     }
 }
 
+/// Freeze the selected registry policies before writing a revision.
+fn embed_policies(payload: &mut StagePayload, policies: &[QuorumPolicy]) -> Result<(), WorkshopError> {
+    for stage in &mut payload.stages {
+        if let GatePolicySelection::Quorum {
+            policy_id,
+            question,
+            policy,
+        } = &mut stage.gate
+        {
+            if question
+                .as_deref()
+                .is_none_or(|value| value.trim().is_empty())
+            {
+                return Err(WorkshopError::InvalidInput);
+            }
+            let selected = policies
+                .iter()
+                .find(|candidate| candidate.id == *policy_id)
+                .ok_or(WorkshopError::InvalidInput)?;
+            if selected.rules.is_empty() {
+                return Err(WorkshopError::InvalidInput);
+            }
+            *policy = Some(Box::new(selected.clone()));
+        }
+    }
+    Ok(())
+}
+
 /// One interactive session on the harness's default agent, in the project folder, then a gate the user opens.
 fn just_do_it_payload(provider: &str) -> Result<StagePayload, WorkshopError> {
     let config = InteractiveConfig {
@@ -528,8 +588,84 @@ fn validate_merge_back(payload: &SetPayload) -> Result<(), WorkshopError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SetPayload, StageWorkspace, WorkshopError, just_do_it_payload, validate_merge_back};
+    use super::{SetPayload, StageWorkspace, WorkshopError, embed_policies, just_do_it_payload, validate_merge_back};
+    use crate::gate::{CombinationMode, GatePolicySelection, QuorumPolicy, QuorumRule, RoleScope};
     use crate::ticket::MergeBackConfig;
+
+    fn quorum_policy() -> QuorumPolicy {
+        QuorumPolicy {
+            id: "review".into(),
+            scope: RoleScope::Global,
+            mode: CombinationMode::And,
+            revision: 1,
+            rules: vec![QuorumRule {
+                role_id: "reviewer".into(),
+                required_approvals: 1,
+            }],
+        }
+    }
+
+    fn quorum_payload(question: Option<&str>) -> super::StagePayload {
+        let mut payload = just_do_it_payload("provider").unwrap();
+        payload.stages[0].gate = GatePolicySelection::Quorum {
+            policy_id: "review".into(),
+            question: question.map(str::to_owned),
+            policy: None,
+        };
+        payload
+    }
+
+    #[test]
+    fn quorum_embed_freezes_each_revision() {
+        let mut first = quorum_payload(Some("Ready?"));
+        let mut policy = quorum_policy();
+        embed_policies(&mut first, &[policy.clone()]).unwrap();
+        let mut second = first.clone();
+        policy.revision = 2;
+        embed_policies(&mut second, &[policy.clone()]).unwrap();
+        let GatePolicySelection::Quorum {
+            question,
+            policy: Some(old),
+            ..
+        } = &first.stages[0].gate
+        else {
+            panic!()
+        };
+        assert_eq!(question.as_deref(), Some("Ready?"));
+        assert_eq!(old.revision, 1);
+        let GatePolicySelection::Quorum { policy: Some(new), .. } = &second.stages[0].gate else {
+            panic!()
+        };
+        assert_eq!(new.as_ref(), &policy);
+    }
+
+    #[test]
+    fn quorum_embed_rejects_missing_question_policy_and_rules() {
+        for question in [None, Some("  ")] {
+            assert!(matches!(
+                embed_policies(&mut quorum_payload(question), &[quorum_policy()]),
+                Err(WorkshopError::InvalidInput)
+            ));
+        }
+        assert!(matches!(
+            embed_policies(&mut quorum_payload(Some("Ready?")), &[]),
+            Err(WorkshopError::InvalidInput)
+        ));
+        let mut empty = quorum_policy();
+        empty.rules.clear();
+        assert!(matches!(
+            embed_policies(&mut quorum_payload(Some("Ready?")), &[empty]),
+            Err(WorkshopError::InvalidInput)
+        ));
+    }
+
+    #[test]
+    fn embedding_leaves_user_open_unchanged() {
+        let mut payload = just_do_it_payload("provider").unwrap();
+        let original = payload.clone();
+        embed_policies(&mut payload, &[]).unwrap();
+        assert_eq!(payload, original);
+    }
 
     fn payload() -> SetPayload {
         let mut payload = just_do_it_payload("provider").unwrap();

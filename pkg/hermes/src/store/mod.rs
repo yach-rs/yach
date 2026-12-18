@@ -6,6 +6,8 @@
 
 mod builds;
 mod changes;
+mod debate_candidates;
+mod debates;
 mod host;
 mod models;
 mod queries;
@@ -16,6 +18,7 @@ mod types;
 mod user;
 
 pub use builds::{BuildLogs, BuildRunFeed, RunningBuilds};
+pub use debate_candidates::{DebateAvailability, DebateCandidate, DebateCandidateKind};
 pub use host::{Operations, RemoteHost};
 pub use models::ModelCatalog;
 pub use queries::{Held, WorkbookCandidate, shared, workbook_candidates};

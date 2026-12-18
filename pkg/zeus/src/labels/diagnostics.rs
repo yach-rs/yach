@@ -11,3 +11,4 @@ pub const DEFAULT_JJ_SETTINGS_VALID: &str = "app-owned default jj settings are v
 pub const VERSION_BEFORE_RUNTIME: &str = "version exits before runtime startup";
 #[cfg(feature = "qa")]
 pub const QA_BEFORE_RUNTIME: &str = "qa commands are dispatched before runtime startup";
+pub(crate) const DISMISS_COMMAND_ERROR: &str = "Dismiss error";

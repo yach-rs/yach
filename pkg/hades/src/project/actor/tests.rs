@@ -77,10 +77,9 @@ fn hello_world_readiness_requires_live_session_and_no_launch_failure() {
     assert!(!hello_world_ready(&ticket));
 }
 
-async fn received_change_fixture() -> (TempDir, aves::coordination::ChangeRecord, BusRpcContext, MockBus) {
-    use aves::coordination::{
-        BlobHash, ChangeRecord, ChangeRegistered, DomainId, EnvelopeRef, Height, MachineId, RecordHash, UserId,
-    };
+async fn received_change_fixture() -> (TempDir, crate::coordination::ChangeRecord, BusRpcContext, MockBus) {
+    use crate::coordination::{ChangeRecord, ChangeRegistered, EnvelopeRef};
+    use aves::coordination::{BlobHash, DomainId, Height, MachineId, RecordHash, UserId};
     use aves::machine::{ContentEnvelope, ContentHash};
     let dir = TempDir::new().unwrap();
     apply_all_migrations(dir.path()).await.unwrap();
@@ -127,9 +126,9 @@ async fn received_change_fixture() -> (TempDir, aves::coordination::ChangeRecord
 
 #[tokio::test]
 async fn received_change_rejects_tampered_ciphertext_before_decrypt() {
-    use aves::coordination::{
-        CoordinationDomain,
-        messages::{CoordinationRequest, CoordinationResponse},
+    use crate::coordination::{
+        YachCoordinationDomain as CoordinationDomain, YachCoordinationRequest as CoordinationRequest,
+        YachCoordinationResponse as CoordinationResponse,
     };
     use aves::machine::{
         MachineDomain,
@@ -171,13 +170,13 @@ async fn received_change_rejects_tampered_ciphertext_before_decrypt() {
 
 #[tokio::test]
 async fn received_change_rejects_wrong_artifact_identity_after_decrypt() {
+    use crate::coordination::{
+        YachCoordinationDomain as CoordinationDomain, YachCoordinationRequest as CoordinationRequest,
+        YachCoordinationResponse as CoordinationResponse,
+    };
     use crate::ticket::archive_artifact::collaborator::{CollaboratorArtifact, encode};
     use arrow::datatypes::Schema;
     use arrow::record_batch::RecordBatch;
-    use aves::coordination::{
-        CoordinationDomain,
-        messages::{CoordinationRequest, CoordinationResponse},
-    };
     use aves::machine::{
         MachineDomain,
         messages::{MachineRequest, MachineRequestPayload, MachineResponse},
@@ -258,9 +257,10 @@ async fn received_change_rejects_wrong_artifact_identity_after_decrypt() {
 
 #[tokio::test]
 async fn received_change_list_keeps_cached_rows_without_a_peer() {
+    use crate::coordination::{ChangeRecord, ChangeRegistered};
     use crate::project::received_changes;
     use crate::project::shared_records::ReceivedCacheState;
-    use aves::coordination::{BlobHash, ChangeRecord, ChangeRegistered, DomainId, Height, MachineId, UserId};
+    use aves::coordination::{BlobHash, DomainId, Height, MachineId, UserId};
 
     let dir = TempDir::new().unwrap();
     apply_all_migrations(dir.path()).await.unwrap();
@@ -396,17 +396,18 @@ async fn unhosted_chain_preserves_unsigned_private_registration() {
 struct ChangeTestSigner(std::sync::atomic::AtomicUsize);
 
 #[async_trait::async_trait]
-impl aves::coordination::CoordinationSigningService for ChangeTestSigner {
+impl crate::coordination::YachCoordinationSudoService for ChangeTestSigner {
     async fn sign_machine_record(
         &self,
-        input: aves::coordination::messages::SignMachineRecordInput,
-    ) -> Result<aves::coordination::messages::SignedMachineRecordOutput, aves::coordination::CoordinationError> {
-        use aves::coordination::{CoordinationEventId, PublicKey, SignableMachineRecord, SignedBody};
+        input: crate::coordination::SignMachineRecordTypedInput,
+    ) -> Result<crate::coordination::CoordinationSigned, crate::coordination::YachCoordinationError> {
+        use crate::coordination::SignableMachineRecord;
+        use aves::coordination::{CoordinationEventId, PublicKey, SignedBody};
         self.0.fetch_add(1, Ordering::SeqCst);
         let SignableMachineRecord::ChangeRegistered(body) = input.record else {
             panic!("unexpected record")
         };
-        Ok(aves::coordination::messages::SignedMachineRecordOutput {
+        Ok(crate::coordination::CoordinationSigned {
             signed_bytes: serde_json::to_vec(&SignedBody {
                 body,
                 signer: PublicKey([7; 32]),
@@ -419,13 +420,13 @@ impl aves::coordination::CoordinationSigningService for ChangeTestSigner {
 }
 
 async fn exercise_change_recovery(observe_commit: bool) {
+    use crate::coordination::ChangeRegistered;
+    use crate::coordination::{YachCoordinationRequest, YachCoordinationRequestPayload, YachCoordinationResponse};
     use crate::project::workspace::YachWorkspaceHook;
     use aves::coordination::messages::{
         CoordinationRequest, CoordinationRequestPayload, CoordinationResponse, SubmissionStatus,
     };
-    use aves::coordination::{
-        BlobHash, ChangeRegistered, CoordinationEventId, DomainId, Height, MachineId, SignedBody, UserId,
-    };
+    use aves::coordination::{BlobHash, CoordinationEventId, DomainId, Height, MachineId, SignedBody, UserId};
 
     let temp = TempDir::new().unwrap();
     apply_all_migrations(temp.path()).await.unwrap();
@@ -484,10 +485,10 @@ async fn exercise_change_recovery(observe_commit: bool) {
             }
             let envelope = bus.recv_request().await.unwrap();
             let request = envelope
-                .test_downcast::<CoordinationRequest>()
+                .test_downcast::<YachCoordinationRequest>()
                 .ok()
                 .unwrap();
-            let CoordinationRequestPayload::SubmitChangeRegistered { record, .. } = request.payload else {
+            let YachCoordinationRequestPayload::SubmitChangeRegistered { record, .. } = request.payload else {
                 panic!("expected submit")
             };
             let bytes = serde_json::to_vec(&record).unwrap();
@@ -515,7 +516,7 @@ async fn exercise_change_recovery(observe_commit: bool) {
             previous = Some(bytes);
             request
                 .reply_to
-                .send(Ok(CoordinationResponse::TransactionSubmitted {
+                .send(Ok(YachCoordinationResponse::TransactionSubmitted {
                     event_id: CoordinationEventId::from_bytes([9; 32]),
                 }))
                 .unwrap();
@@ -1152,6 +1153,7 @@ fn remote_project_allowlist_preserves_previous_operations() {
                         | "setProjectTicketOrder"
                         | "getCommitInstructions"
                         | "queueSessionMessage"
+                        | "listResearcherSessions"
                 )
             })
             .collect();
@@ -2258,8 +2260,8 @@ async fn vault_reconcile_root_change_and_unbind() {
 
 #[derive(serde::Serialize)]
 enum MockPendingTransaction<'a> {
-    MachineUnbound(&'a aves::coordination::SignedBody<aves::coordination::MachineUnbound>),
-    MemberAuthorityUpdated(&'a aves::coordination::SignedBody<aves::coordination::MemberAuthorityUpdated>),
+    MachineUnbound(&'a aves::coordination::SignedBody<crate::coordination::MachineUnbound>),
+    MemberAuthorityUpdated(&'a aves::coordination::SignedBody<crate::coordination::MemberAuthorityUpdated>),
 }
 
 fn mock_event_id(transaction: MockPendingTransaction<'_>) -> aves::coordination::CoordinationEventId {
@@ -2276,9 +2278,9 @@ async fn authority_submission_persists_exact_signed_event_for_recovery() {
     let source_domain = aves::coordination::DomainId([31; 32]);
     let target_domain = aves::coordination::DomainId([32; 32]);
     let member = aves::coordination::UserId([33; 32]);
-    let source = serde_json::to_vec(&vec![aves::coordination::SourceProof::MachineUnbound(
+    let source = serde_json::to_vec(&vec![crate::coordination::SourceProof::MachineUnbound(
         aves::coordination::SignedBody {
-            body: aves::coordination::MachineUnbound {
+            body: crate::coordination::MachineUnbound {
                 user: member,
                 machine: aves::coordination::MachineId([34; 32]),
                 effective_at: 10,
@@ -2380,6 +2382,10 @@ async fn authority_submission_persists_exact_signed_event_for_recovery() {
 
 #[tokio::test]
 async fn unbinding_persists_personal_and_each_collective_event_before_submit() {
+    use crate::coordination::{
+        MachineBound, MemberAuthority, SourceProof, YachCoordinationDomain, YachCoordinationRequest,
+        YachCoordinationRequestPayload, YachCoordinationResponse,
+    };
     use crate::user::{PersonalChainState, UserDomain, UserRequest, UserRequestPayload, UserResponse};
     use aves::auth::Jwt;
     use aves::bus::BusRpcContext;
@@ -2387,8 +2393,7 @@ async fn unbinding_persists_personal_and_each_collective_event_before_submit() {
         CoordinationRequest, CoordinationRequestPayload, CoordinationResponse, SubmissionStatus,
     };
     use aves::coordination::{
-        CoordinationDomain, CoordinationEventId, DomainId, MachineBound, MachineId, MemberAuthority, PublicKey,
-        SignedBody, SourceProof, UserId,
+        CoordinationDomain, CoordinationEventId, DomainId, MachineId, PublicKey, SignedBody, UserId,
     };
     use aves::utils::test_support::MockBus;
     async fn assert_saved(
@@ -2448,7 +2453,7 @@ async fn unbinding_persists_personal_and_each_collective_event_before_submit() {
     }
     drop(connection);
     let unbinding = SignedBody {
-        body: aves::coordination::MachineUnbound {
+        body: crate::coordination::MachineUnbound {
             user: member,
             machine: MachineId([46; 32]),
             effective_at: 100,
@@ -2470,14 +2475,13 @@ async fn unbinding_persists_personal_and_each_collective_event_before_submit() {
         relay_key: PublicKey,
     }
     #[async_trait::async_trait]
-    impl aves::coordination::CoordinationSigningService for RelaySigner {
+    impl crate::coordination::YachCoordinationSudoService for RelaySigner {
         async fn sign_machine_record(
             &self,
-            input: aves::coordination::messages::SignMachineRecordInput,
-        ) -> Result<aves::coordination::messages::SignedMachineRecordOutput, aves::coordination::CoordinationError>
-        {
+            input: crate::coordination::SignMachineRecordTypedInput,
+        ) -> Result<crate::coordination::CoordinationSigned, crate::coordination::YachCoordinationError> {
             let domain = input.domain;
-            let aves::coordination::SignableMachineRecord::MemberAuthorityUpdated(body) = input.record else {
+            let crate::coordination::SignableMachineRecord::MemberAuthorityUpdated(body) = input.record else {
                 panic!("expected authority relay")
             };
             assert!(self.collective_domains.contains(&domain));
@@ -2492,19 +2496,20 @@ async fn unbinding_persists_personal_and_each_collective_event_before_submit() {
                 sig: [49; 64],
             };
             let event_id = mock_event_id(MockPendingTransaction::MemberAuthorityUpdated(&signed));
-            Ok(aves::coordination::messages::SignedMachineRecordOutput {
+            Ok(crate::coordination::CoordinationSigned {
                 signed_bytes: serde_json::to_vec(&signed).unwrap(),
                 event_id,
             })
         }
     }
-    let signer: std::sync::Arc<dyn aves::coordination::CoordinationSigningService> = std::sync::Arc::new(RelaySigner {
-        member,
-        source,
-        proofs: proofs.clone(),
-        collective_domains,
-        relay_key,
-    });
+    let signer: std::sync::Arc<dyn crate::coordination::YachCoordinationSudoService> =
+        std::sync::Arc::new(RelaySigner {
+            member,
+            source,
+            proofs: proofs.clone(),
+            collective_domains,
+            relay_key,
+        });
     let (sender, mut bus) = MockBus::new(16);
     let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-authority".to_owned()));
     let config = directory.path().to_path_buf();
@@ -2532,20 +2537,44 @@ async fn unbinding_persists_personal_and_each_collective_event_before_submit() {
                     .unwrap();
                 continue;
             }
-            assert_eq!(envelope.test_target(), TypeId::of::<CoordinationDomain>());
+            if envelope.test_target() == TypeId::of::<CoordinationDomain>() {
+                let request = envelope
+                    .test_downcast::<CoordinationRequest>()
+                    .ok()
+                    .unwrap();
+                let CoordinationRequestPayload::GetSubmissionStatus { domain, event_id } = request.payload else {
+                    panic!("unexpected authority status request")
+                };
+                let is_submitted = submitted.contains(&event_id);
+                let status = if is_submitted {
+                    SubmissionStatus::Pending
+                } else {
+                    SubmissionStatus::Absent
+                };
+                if is_submitted {
+                    resolved_count += 1;
+                }
+                request
+                    .reply_to
+                    .send(Ok(CoordinationResponse::SubmissionStatus { status }))
+                    .unwrap();
+                assert!(domain == source || collective_domains.contains(&domain));
+                continue;
+            }
+            assert_eq!(envelope.test_target(), TypeId::of::<YachCoordinationDomain>());
             let request = envelope
-                .test_downcast::<CoordinationRequest>()
+                .test_downcast::<YachCoordinationRequest>()
                 .ok()
                 .unwrap();
             match request.payload {
-                CoordinationRequestPayload::GetMemberAuthority {
+                YachCoordinationRequestPayload::GetMemberAuthority {
                     domain,
                     member: requested,
                 } => {
                     assert_eq!(requested, member);
                     request
                         .reply_to
-                        .send(Ok(CoordinationResponse::MemberAuthority {
+                        .send(Ok(YachCoordinationResponse::MemberAuthority {
                             authority: Some(MemberAuthority {
                                 root: unbinding.signer,
                                 certified_machines: vec![MachineBound {
@@ -2563,23 +2592,7 @@ async fn unbinding_persists_personal_and_each_collective_event_before_submit() {
                         .unwrap();
                     assert!(collective_domains.contains(&domain));
                 }
-                CoordinationRequestPayload::GetSubmissionStatus { domain, event_id } => {
-                    let is_submitted = submitted.contains(&event_id);
-                    let status = if is_submitted {
-                        SubmissionStatus::Pending
-                    } else {
-                        SubmissionStatus::Absent
-                    };
-                    if is_submitted {
-                        resolved_count += 1;
-                    }
-                    request
-                        .reply_to
-                        .send(Ok(CoordinationResponse::SubmissionStatus { status }))
-                        .unwrap();
-                    assert!(domain == source || collective_domains.contains(&domain));
-                }
-                CoordinationRequestPayload::UnbindMachine { domain, record } => {
+                YachCoordinationRequestPayload::UnbindMachine { domain, record } => {
                     assert_eq!(domain, source);
                     assert_eq!(record, unbinding);
                     let event = mock_event_id(MockPendingTransaction::MachineUnbound(&record));
@@ -2598,10 +2611,10 @@ async fn unbinding_persists_personal_and_each_collective_event_before_submit() {
                     personal_submissions += 1;
                     request
                         .reply_to
-                        .send(Ok(CoordinationResponse::TransactionSubmitted { event_id: event }))
+                        .send(Ok(YachCoordinationResponse::TransactionSubmitted { event_id: event }))
                         .unwrap();
                 }
-                CoordinationRequestPayload::SubmitMemberAuthorityUpdated { domain, record } => {
+                YachCoordinationRequestPayload::SubmitMemberAuthorityUpdated { domain, record } => {
                     let bytes = serde_json::to_vec(&record).unwrap();
                     let event = mock_event_id(MockPendingTransaction::MemberAuthorityUpdated(&record));
                     let target = serde_json::to_string(&domain).unwrap();
@@ -2621,7 +2634,7 @@ async fn unbinding_persists_personal_and_each_collective_event_before_submit() {
                     collective_submissions += 1;
                     request
                         .reply_to
-                        .send(Ok(CoordinationResponse::TransactionSubmitted { event_id: event }))
+                        .send(Ok(YachCoordinationResponse::TransactionSubmitted { event_id: event }))
                         .unwrap();
                 }
                 payload => panic!("unexpected authority request: {payload:?}"),
@@ -2646,14 +2659,16 @@ async fn unbinding_persists_personal_and_each_collective_event_before_submit() {
 
 #[tokio::test]
 async fn authority_recovery_resubmits_only_absent_saved_events_without_resigning() {
+    use crate::coordination::{
+        MemberAuthorityUpdated, SourceProof, YachCoordinationDomain, YachCoordinationRequest,
+        YachCoordinationRequestPayload, YachCoordinationResponse,
+    };
     use aves::auth::Jwt;
     use aves::bus::BusRpcContext;
     use aves::coordination::messages::{
         CoordinationRequest, CoordinationRequestPayload, CoordinationResponse, SubmissionStatus,
     };
-    use aves::coordination::{
-        CoordinationDomain, DomainId, MachineId, MemberAuthorityUpdated, PublicKey, SignedBody, SourceProof, UserId,
-    };
+    use aves::coordination::{CoordinationDomain, DomainId, MachineId, PublicKey, SignedBody, UserId};
     use aves::utils::test_support::MockBus;
     let directory = tempfile::tempdir().unwrap();
     apply_all_migrations(directory.path()).await.unwrap();
@@ -2661,7 +2676,7 @@ async fn authority_recovery_resubmits_only_absent_saved_events_without_resigning
     let member = UserId([52; 32]);
     let relay_key = PublicKey([53; 32]);
     let proof = SourceProof::MachineUnbound(SignedBody {
-        body: aves::coordination::MachineUnbound {
+        body: crate::coordination::MachineUnbound {
             user: member,
             machine: MachineId([54; 32]),
             effective_at: 100,
@@ -2760,32 +2775,40 @@ async fn authority_recovery_resubmits_only_absent_saved_events_without_resigning
         let mut submit_count = 0;
         while final_statuses < 1 || submit_count < 1 {
             let envelope = bus.recv_request().await.unwrap();
-            assert_eq!(envelope.test_target(), TypeId::of::<CoordinationDomain>());
+            if envelope.test_target() == TypeId::of::<CoordinationDomain>() {
+                let request = envelope
+                    .test_downcast::<CoordinationRequest>()
+                    .ok()
+                    .unwrap();
+                let CoordinationRequestPayload::GetSubmissionStatus { domain, event_id } = request.payload else {
+                    panic!("unexpected recovery status request")
+                };
+                let known = saved_for_mock
+                    .iter()
+                    .find(|(candidate, _, candidate_event)| *candidate == domain && *candidate_event == event_id)
+                    .unwrap();
+                let absent_row = known.2 == absent_event;
+                let status = if submitted.contains(&event_id) || !absent_row {
+                    SubmissionStatus::Pending
+                } else {
+                    SubmissionStatus::Absent
+                };
+                if submitted.contains(&event_id) {
+                    final_statuses += 1;
+                }
+                request
+                    .reply_to
+                    .send(Ok(CoordinationResponse::SubmissionStatus { status }))
+                    .unwrap();
+                continue;
+            }
+            assert_eq!(envelope.test_target(), TypeId::of::<YachCoordinationDomain>());
             let request = envelope
-                .test_downcast::<CoordinationRequest>()
+                .test_downcast::<YachCoordinationRequest>()
                 .ok()
                 .unwrap();
             match request.payload {
-                CoordinationRequestPayload::GetSubmissionStatus { domain, event_id } => {
-                    let known = saved_for_mock
-                        .iter()
-                        .find(|(candidate, _, candidate_event)| *candidate == domain && *candidate_event == event_id)
-                        .unwrap();
-                    let absent_row = known.2 == absent_event;
-                    let status = if submitted.contains(&event_id) || !absent_row {
-                        SubmissionStatus::Pending
-                    } else {
-                        SubmissionStatus::Absent
-                    };
-                    if submitted.contains(&event_id) {
-                        final_statuses += 1;
-                    }
-                    request
-                        .reply_to
-                        .send(Ok(CoordinationResponse::SubmissionStatus { status }))
-                        .unwrap();
-                }
-                CoordinationRequestPayload::SubmitMemberAuthorityUpdated { domain, record } => {
+                YachCoordinationRequestPayload::SubmitMemberAuthorityUpdated { domain, record } => {
                     let (_, bytes, event) = saved_for_mock
                         .iter()
                         .find(|(candidate, _, _)| *candidate == domain)
@@ -2825,10 +2848,10 @@ async fn authority_recovery_resubmits_only_absent_saved_events_without_resigning
                     submit_count += 1;
                     request
                         .reply_to
-                        .send(Ok(CoordinationResponse::TransactionSubmitted { event_id: *event }))
+                        .send(Ok(YachCoordinationResponse::TransactionSubmitted { event_id: *event }))
                         .unwrap();
                 }
-                CoordinationRequestPayload::SignMachineRecord { .. } => panic!("recovery must not sign again"),
+                YachCoordinationRequestPayload::SignMachineRecord { .. } => panic!("recovery must not sign again"),
                 payload => panic!("unexpected recovery request: {payload:?}"),
             }
         }
@@ -2841,6 +2864,10 @@ async fn authority_recovery_resubmits_only_absent_saved_events_without_resigning
 
 #[tokio::test]
 async fn staged_rotation_proof_is_relayed_to_every_local_collective() {
+    use crate::coordination::{
+        MachineBound, MemberAuthority, SourceProof, UserRootRotated, YachCoordinationDomain, YachCoordinationRequest,
+        YachCoordinationRequestPayload, YachCoordinationResponse,
+    };
     use crate::enclave::certificates::{Anchor, RotationBundle, RotationLink};
     use crate::user::{PersonalChainState, UserDomain, UserRequest, UserRequestPayload, UserResponse};
     use aves::auth::Jwt;
@@ -2848,10 +2875,7 @@ async fn staged_rotation_proof_is_relayed_to_every_local_collective() {
     use aves::coordination::messages::{
         CoordinationRequest, CoordinationRequestPayload, CoordinationResponse, SubmissionStatus,
     };
-    use aves::coordination::{
-        CoordinationDomain, DomainId, MachineBound, MachineId, MemberAuthority, PublicKey, SignedBody, SourceProof,
-        UserId, UserRootRotated,
-    };
+    use aves::coordination::{CoordinationDomain, DomainId, MachineId, PublicKey, SignedBody, UserId};
     use aves::utils::test_support::MockBus;
     let directory = tempfile::tempdir().unwrap();
     apply_all_migrations(directory.path()).await.unwrap();
@@ -2928,13 +2952,12 @@ async fn staged_rotation_proof_is_relayed_to_every_local_collective() {
         relay_key: PublicKey,
     }
     #[async_trait::async_trait]
-    impl aves::coordination::CoordinationSigningService for RelaySigner {
+    impl crate::coordination::YachCoordinationSudoService for RelaySigner {
         async fn sign_machine_record(
             &self,
-            input: aves::coordination::messages::SignMachineRecordInput,
-        ) -> Result<aves::coordination::messages::SignedMachineRecordOutput, aves::coordination::CoordinationError>
-        {
-            let aves::coordination::SignableMachineRecord::MemberAuthorityUpdated(body) = input.record else {
+            input: crate::coordination::SignMachineRecordTypedInput,
+        ) -> Result<crate::coordination::CoordinationSigned, crate::coordination::YachCoordinationError> {
+            let crate::coordination::SignableMachineRecord::MemberAuthorityUpdated(body) = input.record else {
                 panic!("expected root-proof relay")
             };
             assert_eq!(body.member, self.member);
@@ -2948,18 +2971,19 @@ async fn staged_rotation_proof_is_relayed_to_every_local_collective() {
                 sig: [70; 64],
             };
             let event_id = mock_event_id(MockPendingTransaction::MemberAuthorityUpdated(&signed));
-            Ok(aves::coordination::messages::SignedMachineRecordOutput {
+            Ok(crate::coordination::CoordinationSigned {
                 signed_bytes: serde_json::to_vec(&signed).unwrap(),
                 event_id,
             })
         }
     }
-    let signer: std::sync::Arc<dyn aves::coordination::CoordinationSigningService> = std::sync::Arc::new(RelaySigner {
-        member,
-        source,
-        proofs: proofs.clone(),
-        relay_key,
-    });
+    let signer: std::sync::Arc<dyn crate::coordination::YachCoordinationSudoService> =
+        std::sync::Arc::new(RelaySigner {
+            member,
+            source,
+            proofs: proofs.clone(),
+            relay_key,
+        });
     let responder = tokio::spawn(async move {
         use std::collections::HashSet;
         let mut submitted = HashSet::new();
@@ -2978,13 +3002,35 @@ async fn staged_rotation_proof_is_relayed_to_every_local_collective() {
                     .unwrap();
                 continue;
             }
-            assert_eq!(envelope.test_target(), TypeId::of::<CoordinationDomain>());
+            if envelope.test_target() == TypeId::of::<CoordinationDomain>() {
+                let request = envelope
+                    .test_downcast::<CoordinationRequest>()
+                    .ok()
+                    .unwrap();
+                let CoordinationRequestPayload::GetSubmissionStatus { event_id, .. } = request.payload else {
+                    panic!("unexpected rotation status request")
+                };
+                let status = if submitted.contains(&event_id) {
+                    SubmissionStatus::Pending
+                } else {
+                    SubmissionStatus::Absent
+                };
+                if submitted.contains(&event_id) {
+                    final_statuses += 1;
+                }
+                request
+                    .reply_to
+                    .send(Ok(CoordinationResponse::SubmissionStatus { status }))
+                    .unwrap();
+                continue;
+            }
+            assert_eq!(envelope.test_target(), TypeId::of::<YachCoordinationDomain>());
             let request = envelope
-                .test_downcast::<CoordinationRequest>()
+                .test_downcast::<YachCoordinationRequest>()
                 .ok()
                 .unwrap();
             match request.payload {
-                CoordinationRequestPayload::GetMemberAuthority {
+                YachCoordinationRequestPayload::GetMemberAuthority {
                     domain,
                     member: requested,
                 } => {
@@ -2992,7 +3038,7 @@ async fn staged_rotation_proof_is_relayed_to_every_local_collective() {
                     assert!(domains_for_mock.contains(&domain));
                     request
                         .reply_to
-                        .send(Ok(CoordinationResponse::MemberAuthority {
+                        .send(Ok(YachCoordinationResponse::MemberAuthority {
                             authority: Some(MemberAuthority {
                                 root: old,
                                 certified_machines: vec![MachineBound {
@@ -3009,21 +3055,7 @@ async fn staged_rotation_proof_is_relayed_to_every_local_collective() {
                         }))
                         .unwrap();
                 }
-                CoordinationRequestPayload::GetSubmissionStatus { event_id, .. } => {
-                    let status = if submitted.contains(&event_id) {
-                        SubmissionStatus::Pending
-                    } else {
-                        SubmissionStatus::Absent
-                    };
-                    if submitted.contains(&event_id) {
-                        final_statuses += 1;
-                    }
-                    request
-                        .reply_to
-                        .send(Ok(CoordinationResponse::SubmissionStatus { status }))
-                        .unwrap();
-                }
-                CoordinationRequestPayload::SubmitMemberAuthorityUpdated { domain, record } => {
+                YachCoordinationRequestPayload::SubmitMemberAuthorityUpdated { domain, record } => {
                     assert!(domains_for_mock.contains(&domain));
                     assert_eq!(record.body.proofs, proofs_for_mock);
                     let event = mock_event_id(MockPendingTransaction::MemberAuthorityUpdated(&record));
@@ -3058,7 +3090,7 @@ async fn staged_rotation_proof_is_relayed_to_every_local_collective() {
                     submitted.insert(event);
                     request
                         .reply_to
-                        .send(Ok(CoordinationResponse::TransactionSubmitted { event_id: event }))
+                        .send(Ok(YachCoordinationResponse::TransactionSubmitted { event_id: event }))
                         .unwrap();
                 }
                 payload => panic!("unexpected rotation authority request: {payload:?}"),
@@ -3111,7 +3143,8 @@ fn approved_sharing_operations_adds_only_shared_record_descriptors() {
 
 #[test]
 fn sharing_identity_proof_serializes_no_profile_or_bundle() {
-    use aves::coordination::{EncKey, MachineBound, MachineId, PublicKey, SignedBody, UserId};
+    use crate::coordination::MachineBound;
+    use aves::coordination::{EncKey, MachineId, PublicKey, SignedBody, UserId};
     let key = PublicKey([1; 32]);
     let proof = crate::project::types::SharingIdentityProof {
         source_domain: aves::coordination::DomainId([5; 32]),
@@ -3247,13 +3280,11 @@ async fn owner_removal_revokes_only_after_commit_and_waits_for_auth_ack() {
 
 #[test]
 fn sharing_acceptance_binds_the_authenticated_sender() {
+    use crate::coordination::{Acceptance, MachineBound, MemberIdentityProof};
     use crate::project::domain::authorize_project_request;
     use crate::project::types::SharingAcceptanceEvidence;
     use aves::auth::{AuthProjection, MachineIssuerId};
-    use aves::coordination::{
-        Acceptance, DomainId, EncKey, InvitationId, MachineBound, MachineId, MemberIdentityProof, PublicKey,
-        SignedBody, UserId,
-    };
+    use aves::coordination::{DomainId, EncKey, InvitationId, MachineId, PublicKey, SignedBody, UserId};
 
     let owner_key = iroh::SecretKey::from_bytes(&[1; 32]).public();
     let other_key = iroh::SecretKey::from_bytes(&[2; 32]).public();
@@ -3301,9 +3332,10 @@ fn sharing_acceptance_binds_the_authenticated_sender() {
 
 #[test]
 fn sharing_response_requires_current_same_user_machine_authority() {
+    use crate::coordination::{MachineBound, MachineUnbound};
     use crate::enclave::certificates::{Anchor, PairingBundle, PairingProfile};
     use aves::auth::MachineIssuerId;
-    use aves::coordination::{EncKey, MachineBound, MachineId, MachineUnbound, PublicKey, SignedBody, UserId};
+    use aves::coordination::{EncKey, MachineId, PublicKey, SignedBody, UserId};
 
     let user = UserId([1; 32]);
     let root = PublicKey([2; 32]);
@@ -3368,8 +3400,12 @@ fn sharing_response_requires_current_same_user_machine_authority() {
 
 #[tokio::test]
 async fn shared_record_reader_rejects_non_members_from_committed_membership() {
-    use aves::coordination::messages::{CoordinationRequest, CoordinationRequestPayload};
-    use aves::coordination::{CoordinationDomain, CoordinationResponse, DomainId, ScopedPublicationKey, UserId};
+    use crate::coordination::{
+        ScopedPublicationKey, YachCoordinationDomain as CoordinationDomain,
+        YachCoordinationRequest as CoordinationRequest, YachCoordinationRequestPayload as CoordinationRequestPayload,
+        YachCoordinationResponse as CoordinationResponse,
+    };
+    use aves::coordination::{DomainId, UserId};
     let (sender, mut bus) = MockBus::new(8);
     let responder = tokio::spawn(async move {
         let envelope = bus.recv_request().await.unwrap();
@@ -3529,16 +3565,16 @@ impl crate::enclave::EnclaveRootSigningService for SharingSigner {
 struct SharingMachineSigner;
 
 #[async_trait::async_trait]
-impl aves::coordination::CoordinationSigningService for SharingMachineSigner {
+impl crate::coordination::YachCoordinationSudoService for SharingMachineSigner {
     async fn sign_machine_record(
         &self,
-        input: aves::coordination::messages::SignMachineRecordInput,
-    ) -> Result<aves::coordination::messages::SignedMachineRecordOutput, aves::coordination::CoordinationError> {
-        let aves::coordination::SignableMachineRecord::MachineRegistered(body) = input.record else {
+        input: crate::coordination::SignMachineRecordTypedInput,
+    ) -> Result<crate::coordination::CoordinationSigned, crate::coordination::YachCoordinationError> {
+        let crate::coordination::SignableMachineRecord::MachineRegistered(body) = input.record else {
             panic!("unexpected record")
         };
         let signer = body.machine_key;
-        Ok(aves::coordination::messages::SignedMachineRecordOutput {
+        Ok(crate::coordination::CoordinationSigned {
             signed_bytes: serde_json::to_vec(&aves::coordination::SignedBody {
                 body,
                 signer,
@@ -3553,6 +3589,9 @@ impl aves::coordination::CoordinationSigningService for SharingMachineSigner {
 /// Drives the actual Project sharing worker against typed bus and signer mocks.
 #[tokio::test]
 async fn sharing_persists_before_genesis_reuses_domain_and_waits_for_commit() {
+    use crate::coordination::{
+        YachCoordinationDomain, YachCoordinationRequest, YachCoordinationRequestPayload, YachCoordinationResponse,
+    };
     use crate::user::{UserDomain, UserPublicIdentity, UserRequest, UserRequestPayload, UserResponse};
     use aves::coordination::messages::{
         CoordinationRequest, CoordinationRequestPayload, CoordinationResponse, SubmissionStatus,
@@ -3616,7 +3655,7 @@ async fn sharing_persists_before_genesis_reuses_domain_and_waits_for_commit() {
                     .reply_to
                     .send(Ok(UserResponse::UserPublicIdentityRead { identity }))
                     .unwrap();
-            } else {
+            } else if envelope.test_target() == TypeId::of::<CoordinationDomain>() {
                 assert_eq!(envelope.test_target(), TypeId::of::<CoordinationDomain>());
                 let request = envelope
                     .test_downcast::<CoordinationRequest>()
@@ -3661,16 +3700,26 @@ async fn sharing_persists_before_genesis_reuses_domain_and_waits_for_commit() {
                         };
                         CoordinationResponse::SubmissionStatus { status }
                     }
-                    CoordinationRequestPayload::RegisterCollectiveOwner { record, .. } => {
+                    _ => panic!("unexpected coordination request"),
+                };
+                request.reply_to.send(Ok(response)).unwrap();
+            } else {
+                assert_eq!(envelope.test_target(), TypeId::of::<YachCoordinationDomain>());
+                let request = envelope
+                    .test_downcast::<YachCoordinationRequest>()
+                    .ok()
+                    .unwrap();
+                let response = match request.payload {
+                    YachCoordinationRequestPayload::RegisterCollectiveOwner { record, .. } => {
                         let bytes =
                             serde_json::to_vec(&super::SharingRegistrationEvent::OwnerRegistration(&record)).unwrap();
                         let event_id = aves::coordination::CoordinationEventId::from_bytes(
                             super::SharingWork::digest(&bytes).unwrap(),
                         );
                         bus_committed.lock().unwrap().push(event_id);
-                        CoordinationResponse::TransactionSubmitted { event_id }
+                        YachCoordinationResponse::TransactionSubmitted { event_id }
                     }
-                    CoordinationRequestPayload::RegisterUser { domain, record } => {
+                    YachCoordinationRequestPayload::RegisterUser { domain, record } => {
                         assert_eq!(domain, observed.lock().unwrap()[0]);
                         let bytes =
                             serde_json::to_vec(&super::SharingRegistrationEvent::UserRegistered(&record)).unwrap();
@@ -3679,16 +3728,16 @@ async fn sharing_persists_before_genesis_reuses_domain_and_waits_for_commit() {
                         );
                         bus_submissions.lock().unwrap().push("user");
                         bus_committed.lock().unwrap().push(event_id);
-                        CoordinationResponse::TransactionSubmitted { event_id }
+                        YachCoordinationResponse::TransactionSubmitted { event_id }
                     }
-                    CoordinationRequestPayload::RegisterMachine { domain, .. } => {
+                    YachCoordinationRequestPayload::RegisterMachine { domain, .. } => {
                         assert_eq!(domain, observed.lock().unwrap()[0]);
                         let event_id = aves::coordination::CoordinationEventId::from_bytes([9; 32]);
                         bus_submissions.lock().unwrap().push("machine");
                         bus_committed.lock().unwrap().push(event_id);
-                        CoordinationResponse::TransactionSubmitted { event_id }
+                        YachCoordinationResponse::TransactionSubmitted { event_id }
                     }
-                    CoordinationRequestPayload::BindMachine { domain, record } => {
+                    YachCoordinationRequestPayload::BindMachine { domain, record } => {
                         assert_eq!(domain, observed.lock().unwrap()[0]);
                         let bytes =
                             serde_json::to_vec(&super::SharingRegistrationEvent::MachineBound(&record)).unwrap();
@@ -3697,10 +3746,10 @@ async fn sharing_persists_before_genesis_reuses_domain_and_waits_for_commit() {
                         );
                         bus_submissions.lock().unwrap().push("binding");
                         bus_committed.lock().unwrap().push(event_id);
-                        CoordinationResponse::TransactionSubmitted { event_id }
+                        YachCoordinationResponse::TransactionSubmitted { event_id }
                     }
-                    CoordinationRequestPayload::ListMembers { .. } => {
-                        CoordinationResponse::Members { records: Vec::new() }
+                    YachCoordinationRequestPayload::ListMembers { .. } => {
+                        YachCoordinationResponse::Members { records: Vec::new() }
                     }
                     _ => panic!("unexpected coordination request"),
                 };
@@ -4095,13 +4144,14 @@ async fn seed_sharing_decision(
     temp: &TempDir,
     approved: bool,
 ) -> (
-    aves::coordination::SharingNoticeKey,
+    crate::coordination::SharingNoticeKey,
     aves::auth::MachineIssuerId,
     aves::coordination::PublicKey,
 ) {
+    use crate::coordination::{Invitation, MachineBound, MemberIdentityProof, MembershipDecision};
     use aves::coordination::{
-        AUTHORITY_RULES_VERSION, ChainKind, DomainId, EncKey, GenesisDescriptor, Invitation, InvitationId,
-        MachineBound, MachineId, MemberIdentityProof, MembershipDecision, PublicKey, RecordHash, SignedBody, UserId,
+        AUTHORITY_RULES_VERSION, ChainKind, DomainId, EncKey, GenesisDescriptor, InvitationId, MachineId, PublicKey,
+        RecordHash, SignedBody, UserId,
     };
 
     let domain = DomainId([31; 32]);
@@ -4202,7 +4252,7 @@ async fn seed_sharing_decision(
         .await
         .unwrap();
     (
-        aves::coordination::SharingNoticeKey {
+        crate::coordination::SharingNoticeKey {
             collective_domain: domain,
             invitation: invitation_id,
             target_user,
@@ -5404,18 +5454,19 @@ fn fixture_settings() -> UserSettings {
 struct MemberMachineSigner(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 
 #[async_trait::async_trait]
-impl aves::coordination::CoordinationSigningService for MemberMachineSigner {
+impl crate::coordination::YachCoordinationSudoService for MemberMachineSigner {
     async fn sign_machine_record(
         &self,
-        input: aves::coordination::messages::SignMachineRecordInput,
-    ) -> Result<aves::coordination::messages::SignedMachineRecordOutput, aves::coordination::CoordinationError> {
-        use aves::coordination::{CoordinationEventId, SignableMachineRecord, SignedBody};
+        input: crate::coordination::SignMachineRecordTypedInput,
+    ) -> Result<crate::coordination::CoordinationSigned, crate::coordination::YachCoordinationError> {
+        use crate::coordination::SignableMachineRecord;
+        use aves::coordination::{CoordinationEventId, SignedBody};
         let SignableMachineRecord::MachineSelfRegistration(body) = input.record else {
             panic!("unexpected machine record")
         };
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let signer = body.machine_key;
-        Ok(aves::coordination::messages::SignedMachineRecordOutput {
+        Ok(crate::coordination::CoordinationSigned {
             signed_bytes: serde_json::to_vec(&SignedBody {
                 body,
                 signer,
@@ -5429,13 +5480,15 @@ impl aves::coordination::CoordinationSigningService for MemberMachineSigner {
 
 #[tokio::test]
 async fn rootless_member_machine_registration_uses_machine_signing_only() {
-    use aves::coordination::{DomainId, MachineId, MemberMachineSelfRegistration, PublicKey, UserId};
+    use crate::coordination::MemberMachineSelfRegistration;
+    use aves::coordination::{DomainId, MachineId, PublicKey, UserId};
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
     let calls = Arc::new(AtomicUsize::new(0));
-    let signer: Arc<dyn aves::coordination::CoordinationSigningService> = Arc::new(MemberMachineSigner(calls.clone()));
+    let signer: Arc<dyn crate::coordination::YachCoordinationSudoService> =
+        Arc::new(MemberMachineSigner(calls.clone()));
     let work = super::MemberWork {
         config_dir: std::path::PathBuf::new(),
         context: BusRpcContext::unavailable(),
@@ -5464,11 +5517,9 @@ async fn rootless_member_machine_registration_uses_machine_signing_only() {
 
 #[test]
 fn rejected_split_keeps_the_previous_committed_roster_values() {
+    use crate::coordination::{MemberPowerRecord, MemberValidatorSplitRecord, ValidatorSplitPart};
     use aves::coordination::messages::{SubmissionRejectionReason, SubmissionStatus};
-    use aves::coordination::{
-        EffectiveValidator, Height, MachineId, MemberPowerRecord, MemberValidatorSplitRecord, PublicKey, UserId,
-        ValidatorSplitPart,
-    };
+    use aves::coordination::{EffectiveValidator, Height, MachineId, PublicKey, UserId};
     let member = UserId([8; 32]);
     let machine = MachineId(PublicKey([7; 32]).0);
     let other_machine = PublicKey([9; 32]);

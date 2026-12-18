@@ -8,10 +8,11 @@ use uuid::Uuid;
 
 use crate::utils::database::open_local_db;
 
+use super::debate::{DebateBindingState, DebateOutcomeKind, decode};
 use super::messages::{GateBroadcast, GateRequest, GateRequestPayload, GateResponse};
 use super::policy::{
-    CombinationMode, GateIdentity, GatePolicySelection, PolicyEvaluation, PolicyOutcome, PolicyVote, QuorumPolicy,
-    QuorumRule, RoleMembership, RoleScope, evaluate_policy,
+    CombinationMode, GateIdentity, GatePolicySelection, PolicyOutcome, QuorumPolicy, QuorumRule, RoleMembership,
+    RoleScope, evaluate_policy,
 };
 use super::types::{
     ApprovalBasis, DecisionKind, DecisionSigner, GateDecision, GateError, GateEvaluation, GateOpening, GateProgress,
@@ -25,6 +26,7 @@ const INSERT_OVERRIDE_OPENING_SQL: &str = include_str!("queries/insert_override_
 const INSTANCE_EXECUTION_SQL: &str = include_str!("queries/instance_execution.sql");
 const UPSERT_INSTANCE: &str = include_str!("queries/upsert_instance.sql");
 const LOAD_INSTANCE: &str = include_str!("queries/load_instance.sql");
+const READ_DEBATE_BINDING: &str = include_str!("queries/read_debate_binding.sql");
 const LOAD_ACTIVE_INSTANCE: &str = include_str!("queries/load_active_instance.sql");
 const IS_OPEN: &str = include_str!("queries/is_open.sql");
 const USER_OPEN_DECISION: &str = include_str!("queries/user_open_decision.sql");
@@ -33,7 +35,6 @@ const INSERT_OPENING: &str = include_str!("queries/insert_opening.sql");
 const LOAD_POLICY: &str = include_str!("queries/load_policy.sql");
 const LOAD_POLICY_RULES: &str = include_str!("queries/load_policy_rules.sql");
 const LOAD_ROLES: &str = include_str!("queries/load_roles.sql");
-const LOAD_VOTES: &str = include_str!("queries/load_votes.sql");
 const AGENT_TARGET: &str = include_str!("queries/agent_decision_target.sql");
 const AGENT_ROLE: &str = include_str!("queries/agent_vote_role.sql");
 const INSERT_VOTE: &str = include_str!("queries/insert_vote.sql");
@@ -62,9 +63,9 @@ const HUMAN_ROLE_NAME: &str = "Human";
 
 /// Single owner of durable Gate decision history and policy evaluation.
 pub(super) struct Actor {
-    config_dir: PathBuf,
+    pub(super) config_dir: PathBuf,
     requests: mpsc::Receiver<GateRequest>,
-    broadcasts: mpsc::Sender<GateBroadcast>,
+    pub(super) broadcasts: mpsc::Sender<GateBroadcast>,
 }
 
 impl Actor {
@@ -82,6 +83,35 @@ impl Actor {
 
     async fn handle_message(&mut self, payload: GateRequestPayload) -> Result<GateResponse, GateError> {
         match payload {
+            GateRequestPayload::VerifyDebate {
+                ticket_id,
+                stage_number,
+                execution_id,
+            } => {
+                let evaluation = self
+                    .verify_debate(ticket_id, stage_number, execution_id)
+                    .await?;
+                Ok(GateResponse::DebateVerified { evaluation })
+            }
+            GateRequestPayload::ReadDebateBindingForRoom { room_id } => {
+                let binding = self.read_debate_binding_for_room(&room_id).await?;
+                Ok(GateResponse::DebateBindingForRoomRead { binding })
+            }
+            GateRequestPayload::RecordDebateBinding {
+                ticket_id,
+                stage_number,
+                execution_id,
+                write,
+            } => {
+                let binding = self
+                    .record_debate_binding(ticket_id, stage_number, execution_id, write)
+                    .await?;
+                Ok(GateResponse::DebateBindingRecorded { binding })
+            }
+            GateRequestPayload::ReadDebateBinding { by } => {
+                let binding = self.read_debate_binding(by).await?;
+                Ok(GateResponse::DebateBindingRead { binding })
+            }
             GateRequestPayload::CastAgentVote { .. } => Err(GateError::IdentityUnresolved),
             GateRequestPayload::AttributedAgentVote {
                 ticket_id,
@@ -528,7 +558,7 @@ impl Actor {
     }
 
     async fn validate_selection(&self, project_id: &str, selection: &GatePolicySelection) -> Result<(), GateError> {
-        if let GatePolicySelection::Quorum { policy_id } = selection {
+        if let GatePolicySelection::Quorum { policy_id, .. } = selection {
             let database = open_local_db(&self.config_dir).await?;
             let connection = connect_database(&database).await?;
             let policy = load_policy(&connection, policy_id).await?;
@@ -569,19 +599,21 @@ impl Actor {
                 _ => Vec::new(),
             };
             (GateEvaluation::Open, rules)
-        } else if let GatePolicySelection::Quorum { policy_id } = &selection {
-            let policy = load_policy(&connection, policy_id).await?;
-            if matches!(&policy.scope, RoleScope::Project { project_id: owner } if owner != &project_id) {
-                return Err(GateError::ScopeMismatch);
-            }
-            let result =
-                load_policy_evaluation(&connection, &policy, ticket_id, stage, &execution_id.to_string()).await?;
-            let evaluation = if !completed {
-                GateEvaluation::WaitingForWork
+        } else if let GatePolicySelection::Quorum { policy, .. } = &selection {
+            let rules = if let Some(policy) = policy {
+                let roles = load_roles(&connection, &policy.scope).await?;
+                evaluate_policy(policy, &roles, &[]).evidence.rules
             } else {
-                policy_outcome(result.outcome)
+                Vec::new()
             };
-            (evaluation, result.evidence.rules)
+            let evidence = StageOutcomeEvidence {
+                ticket_id: ticket_id.to_owned(),
+                stage_number,
+                run,
+                flow_completed: completed,
+            };
+            let evaluation = Self::evaluate_on(&connection, project_id, selection.clone(), evidence).await?;
+            (evaluation, rules)
         } else {
             (
                 if completed {
@@ -630,6 +662,20 @@ impl Actor {
         let database = open_local_db(&self.config_dir).await?;
         let connection = connect_database(&database).await?;
         let execution = vote.execution_id.to_string();
+        let mut rows = connection
+            .query(LOAD_INSTANCE, (vote.ticket_id.as_str(), stage))
+            .await?;
+        if let Some(row) = rows.next().await? {
+            let selection: GatePolicySelection = serde_json::from_str(&row.get::<String>(1)?)?;
+            if matches!(selection, GatePolicySelection::Quorum { .. }) {
+                return if approval {
+                    Ok(GateResponse::GateVoteRecorded { vote })
+                } else {
+                    Err(GateError::QuorumVoteRefused)
+                };
+            }
+        }
+        drop(rows);
         if let GateIdentity::Agent { provider, name } = &vote.identity {
             let mut rows = connection
                 .query(AGENT_TARGET, (vote.ticket_id.as_str(), stage))
@@ -661,7 +707,7 @@ impl Actor {
             if row.get::<Option<String>>(3)?.as_deref() != Some(execution.as_str()) {
                 return Err(GateError::AgentNotAuthorized);
             }
-            let GatePolicySelection::Quorum { policy_id } = selection else {
+            let GatePolicySelection::Quorum { policy_id, .. } = selection else {
                 return Err(GateError::AgentNotAuthorized);
             };
             drop(rows);
@@ -883,34 +929,52 @@ impl Actor {
         } else {
             match selection {
                 GatePolicySelection::UserOpen => user_open(connection, &evidence, stage, &execution).await?,
-                GatePolicySelection::Quorum { policy_id } => {
-                    let policy = load_policy(connection, &policy_id).await?;
-                    if let RoleScope::Project {
-                        project_id: scope_project,
-                    } = &policy.scope
-                        && scope_project != &project_id
+                GatePolicySelection::Quorum { policy, .. } => {
+                    if matches!(policy.as_ref().map(|p| &p.scope), Some(RoleScope::Project { project_id: owner }) if owner != &project_id)
                     {
                         return Err(GateError::ScopeMismatch);
                     }
-                    let result =
-                        load_policy_evaluation(connection, &policy, &evidence.ticket_id, stage, &execution).await?;
-                    match result.outcome {
-                        PolicyOutcome::Passed => {
-                            persist_opening(
-                                connection,
-                                &evidence.ticket_id,
-                                stage,
-                                "quorum",
-                                OpeningEvidence::Quorum {
-                                    policy: result.evidence,
-                                },
-                            )
-                            .await?;
-                            GateEvaluation::Open
+                    let mut binding = connection
+                        .query(
+                            READ_DEBATE_BINDING,
+                            (evidence.ticket_id.as_str(), stage, execution.as_str()),
+                        )
+                        .await?;
+                    if let Some(row) = binding.next().await? {
+                        let binding = decode(&row)?;
+                        if binding.view.state == DebateBindingState::Blocked
+                            || binding
+                                .view
+                                .outcome_kind
+                                .is_some_and(|value| value != DebateOutcomeKind::Consensus)
+                        {
+                            GateEvaluation::Blocked
+                        } else if let Some(policy) = policy {
+                            let roster = binding.view.roster;
+                            let roles: Vec<RoleMembership> = roster
+                                .roles
+                                .iter()
+                                .map(|role| RoleMembership {
+                                    role_id: role.role_id.clone(),
+                                    scope: role.scope.clone(),
+                                    members: roster
+                                        .members
+                                        .iter()
+                                        .filter(|member| member.role_ids.contains(&role.role_id))
+                                        .map(|member| member.identity.clone())
+                                        .collect(),
+                                })
+                                .collect();
+                            if evaluate_policy(&policy, &roles, &[]).outcome == PolicyOutcome::Impossible {
+                                GateEvaluation::Blocked
+                            } else {
+                                GateEvaluation::WaitingForApproval
+                            }
+                        } else {
+                            GateEvaluation::WaitingForApproval
                         }
-                        PolicyOutcome::Impossible => GateEvaluation::Blocked,
-                        PolicyOutcome::Waiting => GateEvaluation::WaitingForApproval,
-                        PolicyOutcome::UserOpenOnly => user_open(connection, &evidence, stage, &execution).await?,
+                    } else {
+                        GateEvaluation::WaitingForApproval
                     }
                 }
             }
@@ -999,26 +1063,6 @@ async fn scoped_ids(connection: &Connection, query: &str, scope: &RoleScope) -> 
         ids.push(row.get(0)?);
     }
     Ok(ids)
-}
-
-async fn load_policy_evaluation(
-    connection: &Connection,
-    policy: &QuorumPolicy,
-    ticket_id: &str,
-    stage: i64,
-    execution: &str,
-) -> Result<PolicyEvaluation, GateError> {
-    let roles = load_roles(connection, &policy.scope).await?;
-    let votes = load_votes(connection, ticket_id, stage, execution).await?;
-    Ok(evaluate_policy(policy, &roles, &votes))
-}
-
-fn policy_outcome(outcome: PolicyOutcome) -> GateEvaluation {
-    match outcome {
-        PolicyOutcome::Passed => GateEvaluation::Open,
-        PolicyOutcome::Impossible => GateEvaluation::Blocked,
-        PolicyOutcome::Waiting | PolicyOutcome::UserOpenOnly => GateEvaluation::WaitingForApproval,
-    }
 }
 
 fn check_mutable_role(role_id: &str) -> Result<(), GateError> {
@@ -1121,7 +1165,7 @@ fn read_vote(row: &Row) -> Result<GateVote, GateError> {
     })
 }
 
-async fn persist_opening(
+pub(super) async fn persist_opening(
     connection: &Connection,
     ticket_id: &str,
     stage: i64,
@@ -1178,7 +1222,7 @@ async fn user_open(
     }
 }
 
-async fn load_policy(connection: &Connection, policy_id: &str) -> Result<QuorumPolicy, GateError> {
+pub(super) async fn load_policy(connection: &Connection, policy_id: &str) -> Result<QuorumPolicy, GateError> {
     let mut rows = connection.query(LOAD_POLICY, (policy_id,)).await?;
     let row = rows.next().await?.ok_or(GateError::UnknownPolicy)?;
     let scope = match (row.get::<String>(0)?.as_str(), row.get::<Option<String>>(1)?) {
@@ -1236,41 +1280,6 @@ async fn load_roles(connection: &Connection, scope: &RoleScope) -> Result<Vec<Ro
         }
     }
     Ok(roles)
-}
-
-async fn load_votes(
-    connection: &Connection,
-    ticket_id: &str,
-    stage: i64,
-    execution: &str,
-) -> Result<Vec<PolicyVote>, GateError> {
-    let mut rows = connection
-        .query(LOAD_VOTES, (ticket_id, stage, execution))
-        .await?;
-    let mut votes = Vec::new();
-    while let Some(row) = rows.next().await? {
-        let identity = match (
-            row.get::<String>(2)?.as_str(),
-            row.get::<Option<String>>(3)?,
-            row.get::<Option<String>>(4)?,
-        ) {
-            ("user", None, None) => GateIdentity::User,
-            ("agent", Some(provider), Some(name)) => GateIdentity::Agent { provider, name },
-            _ => return Err(GateError::StoredDecisionInvalid),
-        };
-        let yes = match row.get::<String>(5)?.as_str() {
-            "yes" => true,
-            "no" => false,
-            _ => return Err(GateError::StoredDecisionInvalid),
-        };
-        votes.push(PolicyVote {
-            id: row.get(0)?,
-            seq: row.get(1)?,
-            identity,
-            yes,
-        });
-    }
-    Ok(votes)
 }
 
 impl DecisionKind {

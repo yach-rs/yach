@@ -114,6 +114,7 @@ pub(super) struct Recipients {
 #[derive(Default)]
 struct RecipientState {
     cache: HashMap<DiscussSessionId, Vec<MessageRecipient>>,
+    debate_candidates: Vec<super::DebateCandidate>,
     wake: Option<watch::Sender<u64>>,
 }
 
@@ -172,7 +173,8 @@ mod tests {
     use aves::{auth::Jwt, bus::BusRpcContext, utils::test_support::MockBus};
     use corv::DiscussSessionId;
     use hades::project::{
-        ProjectDomain, ProjectRequest, ProjectRequestPayload, ProjectResponse, SonyaScope, SonyaScopeSession,
+        ProjectDomain, ProjectRequest, ProjectRequestPayload, ProjectResponse, ResearcherSession, SonyaScope,
+        SonyaScopeSession,
     };
     use hades::ticket::{EntryStatus, ProjectId, SequenceDefinition, Ticket, TicketReadView};
     use hades::utils::session_enqueue::{EnqueueOutcome, SessionEligibility, SessionEnqueue};
@@ -270,14 +272,21 @@ mod tests {
                 let request = bus
                     .expect_request::<ProjectDomain, ProjectRequest>(Duration::from_secs(3600))
                     .await;
-                assert!(matches!(
-                    request.payload,
-                    ProjectRequestPayload::ListSonyaScopeSessions {}
-                ));
-                let sessions = responses.lock().unwrap().clone();
-                let _ = request
-                    .reply_to
-                    .send(Ok(ProjectResponse::SonyaScopeSessionsListed { sessions }));
+                let response = match request.payload {
+                    ProjectRequestPayload::ListSonyaScopeSessions {} => ProjectResponse::SonyaScopeSessionsListed {
+                        sessions: responses.lock().unwrap().clone(),
+                    },
+                    ProjectRequestPayload::ListResearcherSessions {} => ProjectResponse::ResearcherSessionsListed {
+                        sessions: vec![ResearcherSession {
+                            researcher_id: "context".into(),
+                            name: "Vera".into(),
+                            session_id: "00000000-0000-4000-8000-000000000012".parse().unwrap(),
+                            provider: "test".into(),
+                        }],
+                    },
+                    _ => panic!("unexpected project read"),
+                };
+                let _ = request.reply_to.send(Ok(response));
             }
         });
         let (changes, _) = tokio::sync::broadcast::channel(32);
@@ -322,6 +331,83 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn debate_candidates_include_durable_sessions_across_projects_without_changing_recipients() {
+        use super::super::{DebateAvailability, DebateCandidateKind};
+
+        let first = DiscussSessionId::new();
+        let second = DiscussSessionId::new();
+        let sonya = DiscussSessionId::new();
+        let application = DiscussSessionId::new();
+        let (store, associations) = store(ticket(first), sonya);
+        associations.lock().unwrap().push(SonyaScopeSession {
+            scope: SonyaScope::Application,
+            provider: "test".into(),
+            session_id: application,
+        });
+        let mut other = ticket(second);
+        other.id.0 = "t2".into();
+        other.project_id.0 = "other".into();
+        {
+            let mut state = store.state();
+            state.ticket_order.push(other.id.clone());
+            state.tickets.insert(
+                other.id.clone(),
+                TicketSlot {
+                    ticket: Some(StoredTicket {
+                        view: view(other),
+                        detail: None,
+                    }),
+                    ..Default::default()
+                },
+            );
+        }
+        let source = Arc::new(FakeSource::default());
+        source.set(first, true, true, false);
+        source.set(second, true, true, true);
+        source.set(sonya, true, true, false);
+        source.set(application, true, true, false);
+        let (_wake, readiness) = tokio::sync::watch::channel(0_u64);
+        let mut changes = store.subscribe();
+        store.bind_recipient_source(source, readiness);
+        sessions_changed(&mut changes).await;
+        let candidates = store.debate_candidates();
+        let find = |id| {
+            candidates
+                .iter()
+                .find(|candidate| candidate.session == id)
+                .unwrap()
+        };
+        assert_eq!(find(first).kind, DebateCandidateKind::Ticket { ticket_id: "t1".into() });
+        assert_eq!(
+            find(second).kind,
+            DebateCandidateKind::Ticket { ticket_id: "t2".into() }
+        );
+        assert_eq!(find(second).availability, DebateAvailability::Busy);
+        assert_eq!(
+            find(sonya).kind,
+            DebateCandidateKind::ProjectSonya {
+                project_id: "project".into()
+            }
+        );
+        assert_eq!(find(application).kind, DebateCandidateKind::WorkshopSonya);
+        let vera = "00000000-0000-4000-8000-000000000012".parse().unwrap();
+        assert_eq!(
+            find(vera).kind,
+            DebateCandidateKind::Researcher {
+                researcher_id: "context".into()
+            }
+        );
+        assert_eq!(find(vera).availability, DebateAvailability::Disconnected);
+        assert_eq!(find(vera).label, "Vera");
+        assert_eq!(store.messageable_recipients(first).len(), 1);
+        assert_eq!(
+            store.messageable_recipients(first)[0].address,
+            MessageRecipientAddress::ProjectSonya
+        );
+        assert!(store.messageable_recipients(second).is_empty());
     }
 
     #[tokio::test]
@@ -543,6 +629,17 @@ fn resolve(candidates: &[Candidate]) -> HashMap<DiscussSessionId, Vec<MessageRec
 }
 
 impl Store {
+    /// The durable debate participant candidates from the last resolution.
+    pub fn debate_candidates(&self) -> Vec<super::DebateCandidate> {
+        self.inner
+            .recipients
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .debate_candidates
+            .clone()
+    }
+
     /// Returns the held suggestions for a qualified session without reading the bus.
     pub fn messageable_recipients(&self, session: DiscussSessionId) -> Vec<MessageRecipient> {
         self.inner
@@ -604,6 +701,9 @@ impl Store {
                 .await
                 .ok()
                 .map(|output| output.sessions);
+        let debate_candidates = self
+            .resolve_debate_candidates(associations.as_deref(), source)
+            .await;
         let mut candidates = Vec::new();
         if let Some(associations) = associations {
             for association in associations {
@@ -640,10 +740,11 @@ impl Store {
                 .state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if state.cache == cache {
+            if state.cache == cache && state.debate_candidates == debate_candidates {
                 false
             } else {
                 state.cache = cache;
+                state.debate_candidates = debate_candidates;
                 true
             }
         };

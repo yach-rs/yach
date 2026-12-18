@@ -1,5 +1,4 @@
-use aves::coordination::messages::{ListShareGrantsInput, dispatch_list_share_grants};
-use aves::coordination::{MemberStatus, ShareScope, UserId};
+use aves::coordination::UserId;
 use gpui::{
     Context, Div, ElementId, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     Styled as _, Subscription, Window, div,
@@ -8,6 +7,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, button::ButtonVari
 
 use crate::labels::project_view;
 use crate::labels::publishing as publishing_labels;
+use hades::coordination::{ListShareGrantsInput, MemberStatus, ShareScope, dispatch_list_share_grants};
 use hades::project::{
     ProjectSharingState, ReadProjectSharingInput, SetShareGrantInput, dispatch_read_project_sharing,
     dispatch_set_share_grant,

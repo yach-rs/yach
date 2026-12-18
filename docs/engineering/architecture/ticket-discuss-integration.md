@@ -61,7 +61,7 @@ The persistent Discuss ACP anchor (the provider-side `acp_session_id`) is differ
 
 An interactive child Flow's session is ticked by the `YachInteractiveSession` node. The tick reads the stage's durable gate decisions and looks for a **user** approval whose basis matches the current ticket, stage, and execution, or an override. A "no" vote and a historical decline are ignored — a decline never ends a live session.
 
-This is the stage's existing approval button, and it is **independent of the aggregate quorum**: the user's yes releases the interactive work even when a quorum policy's counts are not satisfied. Conversely, an agent's vote can never release user work — agent decisions are recorded as votes, and only a user-signed approval (or an override) ends the interactive session.
+This is the stage's existing Approve action, which writes a user-signed approval decision to the legacy ledger. It is **independent of any quorum**: a quorum's gate debate never gates an interactive session. A direct user or agent vote in `gate_votes` does not release it; only a matching user-origin approval decision releases it, and an override ends it through Flow's abort.
 
 ## Sonya reconciliation is a brief in Sonya's conversation
 

@@ -396,15 +396,18 @@ impl Store {
 
     /// One ticket's detail: the held one, or read and then held when the store has none.
     pub async fn ticket_detail(&self, ticket_id: &TicketId) -> Result<Arc<TicketDetail>, TicketError> {
-        let held = self
-            .state()
-            .tickets
-            .get(ticket_id)
-            .and_then(|slot| slot.ticket.as_ref()?.detail.clone());
-        match held {
+        match self.held_ticket_detail(ticket_id) {
             Some(detail) => Ok(detail),
             None => self.fresh_ticket_detail(ticket_id).await,
         }
+    }
+
+    /// Shares the current detail without cloning its view or dispatching a read.
+    pub fn held_ticket_detail(&self, ticket_id: &TicketId) -> Option<Arc<TicketDetail>> {
+        self.state()
+            .tickets
+            .get(ticket_id)
+            .and_then(|slot| slot.ticket.as_ref()?.detail.clone())
     }
 
     /// Reads one ticket's detail now, for a check that must not rest on a held value, and holds the answer.

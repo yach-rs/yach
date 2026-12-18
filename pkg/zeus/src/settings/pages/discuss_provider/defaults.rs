@@ -3,13 +3,14 @@ use std::collections::BTreeMap;
 use aves::bus::BusRpcContext;
 use gpui::{Context, Entity, Render, Subscription, Window, div, prelude::*};
 use gpui_kit::component::{
-    Disableable as _,
+    ActiveTheme as _, Disableable as _,
     select::{SearchableVec, Select, SelectEvent, SelectState},
 };
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 
 use crate::application::shell::services::{ProviderConfig, provider_config};
+use crate::application::theme::section_heading;
 use crate::components::{Button, model_menu::OptionChoice};
 use crate::labels::harness_panel as labels;
 
@@ -204,8 +205,13 @@ impl Render for SessionDefaults {
                         div()
                             .flex()
                             .flex_col()
-                            .child(labels::SESSION_DEFAULTS)
-                            .child(labels::SESSION_DEFAULTS_HINT),
+                            .child(section_heading(labels::SESSION_DEFAULTS))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(labels::SESSION_DEFAULTS_HINT),
+                            ),
                     )
                     .child(
                         Button::new("session-defaults-reset")

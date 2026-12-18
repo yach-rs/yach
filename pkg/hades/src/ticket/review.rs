@@ -1,4 +1,3 @@
-use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -16,9 +15,8 @@ use turso::Connection;
 use uuid::Uuid;
 
 use crate::gate::{
-    GateError, GateEvaluation, GateIdentity, GatePolicySelection, GateSudoService, ListRolesInput,
-    ReadGateProgressInput, RecordReviewVoteInput, RoleScope, VoteDecision, dispatch_list_roles,
-    dispatch_read_gate_progress,
+    GateError, GateEvaluation, GateIdentity, GatePolicySelection, GateSudoService, ReadGateProgressInput,
+    RecordReviewVoteInput, VoteDecision, dispatch_read_gate_progress,
 };
 use crate::project::workspace::{
     ReviewParent, WorkspaceAgentIdentity, WorkspaceCancelMode, WorkspaceIntentSource, WorkspaceOwner,
@@ -41,11 +39,7 @@ use super::types::TicketId;
 use super::types::{Ticket, TicketError, TicketState};
 use crate::gate::GateProgress;
 
-const RESERVE_AGENT_REVIEW: &str = include_str!("queries/reserve_agent_review.sql");
 const SET_AGENT_REVIEW_STATUS: &str = include_str!("queries/set_agent_review_status.sql");
-const LIVE_AGENT_REVIEWS: &str = include_str!("queries/live_agent_reviews.sql");
-const CLOSE_AGENT_REVIEW: &str = include_str!("queries/close_agent_review.sql");
-const MARK_AGENT_REVIEW_QUIESCING: &str = include_str!("queries/mark_agent_review_quiescing.sql");
 const RECOVER_AGENT_REVIEWS: &str = include_str!("queries/recover_agent_reviews.sql");
 const RECONCILE_AGENT_REVIEW: &str = include_str!("queries/reconcile_agent_review.sql");
 const LATEST_AGENT_REVIEW: &str = include_str!("queries/latest_agent_review.sql");
@@ -148,6 +142,7 @@ pub(super) enum WritersState {
 pub(super) async fn quiesce_writers(
     config_dir: &Path,
     context: &BusRpcContext,
+    gate: Option<&dyn GateSudoService>,
     _discuss: Option<&dyn DiscussStreamingService>,
     ticket: &Ticket,
     run: StageRun,
@@ -160,6 +155,11 @@ pub(super) async fn quiesce_writers(
     let key = (ticket.id.0.as_str(), i64::from(run.stage_number), execution.as_str());
     connection.execute(QUIESCE_REVIEWS, key).await?;
     let mut flows = fence_retired_preparations(&connection, &ticket.id, run.stage_number).await?;
+    if let Some(gate) = gate
+        && let Some(binding) = super::debate::binding(gate, ticket, run).await?
+    {
+        flows.push(binding.flow_id);
+    }
     let mut rows = connection.query(QUIESCING_REVIEWS, key).await?;
     while let Some(row) = rows.next().await? {
         let flow: String = row.get(0)?;
@@ -480,6 +480,9 @@ pub(super) async fn retry(
     .await
     .map_err(TicketError::Gate)?
     .progress;
+    if let Some(progress) = &progress {
+        ensure_retry_selection(&progress.selection)?;
+    }
     if progress
         .as_ref()
         .is_none_or(|progress| progress.opening.is_some() || progress.execution_id() != Some(execution_id))
@@ -642,6 +645,13 @@ pub(super) async fn retry(
     Ok(attempt_number)
 }
 
+fn ensure_retry_selection(selection: &GatePolicySelection) -> Result<(), TicketError> {
+    if matches!(selection, GatePolicySelection::Quorum { .. }) {
+        return Err(TicketError::ReviewRetryNotAllowed);
+    }
+    Ok(())
+}
+
 /// Reconcile starts and re-drive durable pending attempts.
 pub(super) async fn reconcile_started(
     config_dir: &Path,
@@ -651,6 +661,7 @@ pub(super) async fn reconcile_started(
     ticket: &Ticket,
 ) -> Result<(), TicketError> {
     let _guard = AGENT_REVIEW_LOCK.lock().await;
+    super::debate::reconcile(config_dir, context, gate, project, ticket).await?;
     if let Err(error) = reconcile_messaging(config_dir, context, gate, ticket).await {
         tracing::warn!(%error, "Messaging review recovery failed");
     }
@@ -981,14 +992,16 @@ pub(super) async fn dispatch_agents(
     run: StageRun,
 ) -> Result<(), TicketError> {
     let _guard = AGENT_REVIEW_LOCK.lock().await;
-    let input = || ReadGateProgressInput {
-        ticket_id: ticket.id.0.clone(),
-        stage_number: run.stage_number,
-    };
-    let Some(progress) = dispatch_read_gate_progress(context, input())
-        .await
-        .map_err(TicketError::Gate)?
-        .progress
+    let Some(progress) = dispatch_read_gate_progress(
+        context,
+        ReadGateProgressInput {
+            ticket_id: ticket.id.0.clone(),
+            stage_number: run.stage_number,
+        },
+    )
+    .await
+    .map_err(TicketError::Gate)?
+    .progress
     else {
         return Ok(());
     };
@@ -1002,139 +1015,7 @@ pub(super) async fn dispatch_agents(
     {
         return Ok(());
     }
-    let role_ids: HashSet<_> = progress
-        .rules
-        .iter()
-        .map(|rule| rule.role_id.as_str())
-        .collect();
-    let mut agents = BTreeMap::new();
-    for scope in [
-        RoleScope::Global,
-        RoleScope::Project {
-            project_id: ticket.project_id.0.clone(),
-        },
-    ] {
-        for role in dispatch_list_roles(context, ListRolesInput { scope })
-            .await
-            .map_err(TicketError::Gate)?
-            .roles
-        {
-            if role_ids.contains(role.id.as_str()) {
-                for member in role.members {
-                    if matches!(member, GateIdentity::Agent { .. }) {
-                        agents.insert(member.member_key(), member);
-                    }
-                }
-            }
-        }
-    }
-    close_removed(config_dir, context, ticket, run, &agents).await?;
-    for vote in &progress.votes {
-        if vote.execution_id == run.execution_id {
-            agents.remove(&vote.identity.member_key());
-        }
-    }
-    if agents.is_empty() {
-        return Ok(());
-    }
-    let workspace = prepare_review_workspace(
-        project,
-        PrepareStageReviewWorkspaceInput {
-            project_id: ticket.project_id.0.clone(),
-            ticket_id: ticket.id.0.clone(),
-            stage_number: run.stage_number,
-            flow_id: run.flow_id,
-            execution_id: run.execution_id,
-        },
-    )
-    .await?;
-    let StageReviewWorkspace::Ready { root_id, .. } = workspace else {
-        return Ok(());
-    };
-    let detail = super::read_model::detail(config_dir, context, gate, project, ticket.clone()).await?;
-    let facts = serde_json::to_string(&detail)?;
-    let prompt =
-        super::prompts::agent_review_prompt(&ticket.id.0, run.stage_number, &run.execution_id.to_string(), &facts);
-    let step = ticket.step_name(run.stage_number);
-    for (member_key, member) in agents {
-        let Some(current) = dispatch_read_gate_progress(context, input())
-            .await
-            .map_err(TicketError::Gate)?
-            .progress
-        else {
-            break;
-        };
-        if current.opening.is_some()
-            || current.execution_id() != Some(run.execution_id)
-            || !matches!(
-                current.evaluation,
-                GateEvaluation::WaitingForApproval | GateEvaluation::Blocked
-            )
-        {
-            break;
-        }
-        let GateIdentity::Agent { provider, name } = member else {
-            continue;
-        };
-        let flow_id = FlowId(Uuid::new_v4());
-        let node = AgentNodeConfig {
-            session_name: Some([&name[..], &detail.view.project_name, &ticket.title, &step].join(" | ")),
-            provider_name: provider.clone(),
-            agent_name: name.clone(),
-            prompt: prompt.clone(),
-            max_turns: None,
-            max_tool_calls: None,
-            max_duration_secs: None,
-            config_overrides: Default::default(),
-            launch_config: None,
-            application_mcp_enabled: true,
-            workspace: None,
-        };
-        let mut flow = agent_flow(flow_id, node, RuntimeConstraints::default())?;
-        configure_graph_agents(&mut flow.graph).await?;
-        let GraphNode::Leaf { node } = &flow.graph.root else {
-            return Err(TicketError::LaunchAmbiguous);
-        };
-        let node_id = node.id.0.to_string();
-        let definition = serde_json::to_string(&flow)?;
-        let database = open_local_db(config_dir).await?;
-        let mut connection = connect_database(&database).await?;
-        let transaction = connection.transaction().await?;
-        let inserted = transaction
-            .execute(
-                RESERVE_AGENT_REVIEW,
-                (
-                    ticket.id.0.as_str(),
-                    i64::from(run.stage_number),
-                    run.execution_id.to_string(),
-                    member_key.as_str(),
-                    flow_id.to_string(),
-                    node_id.as_str(),
-                    definition.as_str(),
-                ),
-            )
-            .await?;
-        transaction.commit().await?;
-        if inserted == 0 {
-            continue;
-        }
-        launch_attempt(
-            config_dir,
-            context,
-            project,
-            ticket,
-            run,
-            Attempt {
-                root_id: &root_id,
-                flow_id,
-                provider,
-                name,
-                flow,
-            },
-        )
-        .await?;
-    }
-    Ok(())
+    super::debate::dispatch(config_dir, context, gate, project, ticket, run, &progress.selection).await
 }
 
 struct Attempt<'a> {
@@ -1246,63 +1127,6 @@ async fn launch_attempt(
     Ok(())
 }
 
-/// Stop removed members before closing their durable attempts.
-async fn close_removed(
-    config_dir: &Path,
-    context: &BusRpcContext,
-    ticket: &Ticket,
-    run: StageRun,
-    eligible: &BTreeMap<String, GateIdentity>,
-) -> Result<(), TicketError> {
-    let database = open_local_db(config_dir).await?;
-    let connection = connect_database(&database).await?;
-    let mut rows = connection
-        .query(
-            LIVE_AGENT_REVIEWS,
-            (
-                ticket.id.0.as_str(),
-                i64::from(run.stage_number),
-                run.execution_id.to_string(),
-            ),
-        )
-        .await?;
-    let mut removed = Vec::new();
-    while let Some(row) = rows.next().await? {
-        let member: String = row.get(0)?;
-        let status: String = row.get(2)?;
-        if status == "quiescing" || !eligible.contains_key(&member) {
-            let flow: String = row.get(1)?;
-            removed.push(FlowId(
-                Uuid::parse_str(&flow).map_err(|_| TicketError::LaunchAmbiguous)?,
-            ));
-        }
-    }
-    drop(rows);
-    for flow_id in removed {
-        match recover_child(context, flow_id).await? {
-            LaunchRecovery::Active(detail) => {
-                dispatch_abort(
-                    context,
-                    AbortInput {
-                        execution_id: detail.execution.execution_id,
-                    },
-                )
-                .await
-                .map_err(TicketStorageError::from)?;
-                connection
-                    .execute(MARK_AGENT_REVIEW_QUIESCING, (flow_id.to_string(),))
-                    .await?;
-                continue;
-            }
-            LaunchRecovery::Absent | LaunchRecovery::Terminal(_) => {}
-        }
-        connection
-            .execute(CLOSE_AGENT_REVIEW, (flow_id.to_string(),))
-            .await?;
-    }
-    Ok(())
-}
-
 /// Compose a non-interactive agent child before applying its explicit tooling.
 pub(super) fn agent_flow(
     flow_id: FlowId,
@@ -1316,4 +1140,23 @@ pub(super) fn agent_flow(
         runtime,
         false,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GatePolicySelection, TicketError, ensure_retry_selection};
+
+    #[test]
+    fn quorum_review_retry_is_refused_but_user_open_is_unchanged() {
+        let quorum = GatePolicySelection::Quorum {
+            policy_id: "reviewers".to_owned(),
+            question: None,
+            policy: None,
+        };
+        assert!(matches!(
+            ensure_retry_selection(&quorum),
+            Err(TicketError::ReviewRetryNotAllowed)
+        ));
+        assert!(ensure_retry_selection(&GatePolicySelection::UserOpen).is_ok());
+    }
 }

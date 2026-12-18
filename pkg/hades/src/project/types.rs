@@ -5,10 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use aves::auth::{AvesAuthError, MachineIssuerId};
 use aves::bus::DispatchContextError;
-use aves::coordination::{
-    Acceptance, ChainHalted, CoordinationError, DomainId, Invitation, MachineBound, MachineId, MemberIdentityProof,
-    MemberRecord, MembershipDecision, SharingBootstrap, SharingDecision, SharingNoticeKey, SignedBody, UserId,
-};
+use aves::coordination::{ChainHalted, CoordinationError, DomainId, MachineId, SignedBody, UserId};
 use aves::flow::{FlowError, FlowExecutionId, FlowExecutionStatus, FlowId, FlowTimestamp, LifecycleCorrelation};
 use aves::machine::MachineError;
 use aves::runtime::GeneratedCallError;
@@ -20,6 +17,10 @@ use uuid::Uuid;
 
 use super::canvas::{CanvasErrorReason, ProjectCanvasReadiness};
 use super::delegation::{DelegationError, client::DelegationClientError, launch::ReceiverPreparationError};
+use crate::coordination::{
+    Acceptance, Invitation, MachineBound, MemberIdentityProof, MemberRecord, MembershipDecision, SharingBootstrap,
+    SharingDecision, SharingNoticeKey,
+};
 use crate::enclave::EnclaveError;
 use crate::labels::builds as labels;
 use crate::project::workspace::{

@@ -54,12 +54,16 @@ impl Services {
         actions: Option<mpsc::Sender<DesktopAction>>,
     ) -> Result<Option<Self>, YachError> {
         let (discuss_stream_tx, discuss_stream_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
+        let (debate_stream_tx, debate_stream_rx) = mpsc::channel(DEFAULT_BUFFER_SIZE);
         let options = YachStartOptions {
             config_dir,
             data_dir: roots.data_dir().to_path_buf(),
             cache_dir: roots.cache_dir().to_path_buf(),
             credential_store: None,
-            harness: YachHarnessPlug { discuss_stream_tx },
+            harness: YachHarnessPlug {
+                discuss_stream_tx,
+                debate_stream_tx,
+            },
         };
         let (enabled, notifications) = watch::channel(true);
         let (peer_connectivity, _) = watch::channel(false);
@@ -116,6 +120,7 @@ impl Services {
             },
             config_watches.plugins.clone(),
             discuss_stream_rx,
+            debate_stream_rx,
         );
         let pipe = app.machine_peer_services().as_ref().map(PipeBridge::new);
         if let Some(pipe) = &pipe

@@ -660,6 +660,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "project_archive",
         sql: include_str!("../../../migrations/0140_project_archive.sql"),
     },
+    Migration {
+        version: 141,
+        name: "gate_debate_bindings",
+        sql: include_str!("../../../migrations/0141_gate_debate_bindings.sql"),
+    },
 ];
 
 pub(crate) async fn apply_all_migrations(config_dir: &Path) -> Result<(), DatabaseError> {

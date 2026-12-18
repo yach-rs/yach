@@ -5,7 +5,7 @@ use aves::bus::{BusRpcContext, EventBus};
 use aves::flow::NodeRegistrationSupply;
 use aves::runtime::{ServicePublisher, ServiceReader};
 use aves::utils::buffers::DEFAULT_BUFFER_SIZE;
-use corv::{DiscussIdentityService, DiscussStreamingService};
+use corv::{DebateNodeLifecycleService, DebateOperatorService, DiscussIdentityService, DiscussStreamingService};
 use tokio::sync::mpsc;
 
 use crate::utils::events::YachBroadcast;
@@ -21,13 +21,19 @@ pub(super) struct ServiceReaders {
     pub(super) documents: Option<ServiceReader<dyn crate::documents::DocumentsSudoService>>,
 }
 
+pub(super) struct DiscussServices {
+    pub(super) identity: ServiceReader<dyn DiscussIdentityService>,
+    pub(super) debate_lifecycle: ServiceReader<dyn DebateNodeLifecycleService>,
+    pub(super) debate_operator: ServiceReader<dyn DebateOperatorService>,
+}
+
 pub(super) async fn new(
     bus: &mut EventBus<YachBroadcast>,
     roots: ProfileRoots,
     bus_context: BusRpcContext,
     publisher: ServicePublisher<dyn TicketSudoService>,
     registrations: NodeRegistrationSupply,
-    identity: ServiceReader<dyn DiscussIdentityService>,
+    discuss_services: DiscussServices,
     readers: ServiceReaders,
 ) -> TicketGeneratedHandler<YachBroadcast, TicketBroadcast> {
     let config_dir = roots.data_dir().to_path_buf();
@@ -63,6 +69,11 @@ pub(super) async fn new(
         service.clone(),
         readers.project.clone(),
     ));
+    registrations.push(super::debate_node::registration(
+        readers.gate.clone(),
+        discuss_services.debate_lifecycle,
+        discuss_services.debate_operator,
+    ));
     registrations.push(super::merge_back_node::registration(
         config_dir.clone(),
         bus_context.clone(),
@@ -73,7 +84,7 @@ pub(super) async fn new(
         channels.requests_rx,
         forwarded,
         requests.clone(),
-        identity,
+        discuss_services.identity,
         readers.project.clone(),
         config_dir.clone(),
         bus_context.clone(),

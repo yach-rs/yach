@@ -1,15 +1,8 @@
 //! Durable registration recovery for private and collaborator changes.
 
 use aves::auth::MachineIssuerId;
-use aves::coordination::messages::{
-    GetMemberAuthorityInput, GetSubmissionStatusInput, SignMachineRecordInput, SubmissionStatus,
-    SubmitChangeRegisteredInput, dispatch_get_member_authority, dispatch_get_submission_status,
-    dispatch_submit_change_registered,
-};
-use aves::coordination::{
-    BlobHash, ChangeRegistered, CoordinationEventId, DomainId, EnvelopeRef, MachineId, RecordHash,
-    SignableMachineRecord, SignedBody, UserId,
-};
+use aves::coordination::messages::{GetSubmissionStatusInput, SubmissionStatus, dispatch_get_submission_status};
+use aves::coordination::{BlobHash, CoordinationEventId, DomainId, MachineId, RecordHash, SignedBody, UserId};
 use aves::machine::ContentRoot;
 use aves::machine::messages::{ImportContentInput, dispatch_import_content};
 use aves::runtime::ServiceReader;
@@ -18,6 +11,10 @@ use turso::Connection;
 
 use super::publish::publish_private_archive;
 use super::{WorkspaceError, YachWorkspaceHook};
+use crate::coordination::{
+    ChangeRegistered, EnvelopeRef, GetMemberAuthorityInput, SignMachineRecordTypedInput, SignableMachineRecord,
+    SubmitChangeRegisteredInput, dispatch_get_member_authority, dispatch_submit_change_registered,
+};
 use crate::enclave::{ReadCertificateAnchorInput, ReadMachineBindingInput};
 use crate::utils::database::open_local_db;
 
@@ -504,7 +501,7 @@ impl YachWorkspaceHook {
                 return Ok(());
             };
             let result = service
-                .sign_machine_record(SignMachineRecordInput {
+                .sign_machine_record(SignMachineRecordTypedInput {
                     domain,
                     record: SignableMachineRecord::ChangeRegistered(body.clone()),
                 })
@@ -584,13 +581,17 @@ impl YachWorkspaceHook {
 
 #[cfg(test)]
 mod tests {
-    use aves::coordination::{BlobHash, ChangeRegistered, DomainId, EnvelopeRef, MachineId, RecordHash, UserId};
+    use aves::coordination::{BlobHash, DomainId, MachineId, RecordHash, UserId};
     use aves::utils::database::connect_database;
     use jj_lib::config::{ConfigLayer, ConfigSource, StackedConfig};
     use jj_lib::settings::UserSettings;
     use tempfile::TempDir;
 
     use super::{PendingChange, PrivatePreparation, WorkspaceError, YachWorkspaceHook};
+    use crate::coordination::{
+        ChangeRegistered, CoordinationSigned, EnvelopeRef, SignMachineRecordTypedInput, SignableMachineRecord,
+        YachCoordinationError, YachCoordinationSudoService,
+    };
     use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
 
     struct AvailablePrivatePreparation;
@@ -598,17 +599,16 @@ mod tests {
     struct TestSigner;
 
     #[async_trait::async_trait]
-    impl aves::coordination::CoordinationSigningService for TestSigner {
+    impl YachCoordinationSudoService for TestSigner {
         async fn sign_machine_record(
             &self,
-            input: aves::coordination::messages::SignMachineRecordInput,
-        ) -> Result<aves::coordination::messages::SignedMachineRecordOutput, aves::coordination::CoordinationError>
-        {
-            use aves::coordination::{CoordinationEventId, PublicKey, SignableMachineRecord, SignedBody};
+            input: SignMachineRecordTypedInput,
+        ) -> Result<CoordinationSigned, YachCoordinationError> {
+            use aves::coordination::{CoordinationEventId, PublicKey, SignedBody};
             let SignableMachineRecord::ChangeRegistered(body) = input.record else {
                 panic!("unexpected record")
             };
-            Ok(aves::coordination::messages::SignedMachineRecordOutput {
+            Ok(CoordinationSigned {
                 signed_bytes: serde_json::to_vec(&SignedBody {
                     body,
                     signer: PublicKey([7; 32]),
@@ -670,7 +670,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(first, second);
-        let record = aves::coordination::ChangeRegistered {
+        let record = ChangeRegistered {
             domain,
             owner: aves::coordination::UserId([2; 32]),
             publisher: aves::coordination::MachineId([3; 32]),
@@ -748,6 +748,7 @@ mod tests {
             id
         );
         // The same sweep advances the reserved row once preparation and chain services return.
+        use crate::coordination::{YachCoordinationRequest, YachCoordinationRequestPayload, YachCoordinationResponse};
         use aves::auth::Jwt;
         use aves::bus::BusRpcContext;
         use aves::coordination::messages::{
@@ -785,16 +786,16 @@ mod tests {
                 if round == 0 {
                     let envelope = bus.recv_request().await.unwrap();
                     let request = envelope
-                        .test_downcast::<CoordinationRequest>()
+                        .test_downcast::<YachCoordinationRequest>()
                         .ok()
                         .unwrap();
                     assert!(matches!(
                         request.payload,
-                        CoordinationRequestPayload::SubmitChangeRegistered { .. }
+                        YachCoordinationRequestPayload::SubmitChangeRegistered { .. }
                     ));
                     request
                         .reply_to
-                        .send(Ok(CoordinationResponse::TransactionSubmitted {
+                        .send(Ok(YachCoordinationResponse::TransactionSubmitted {
                             event_id: CoordinationEventId::from_bytes([9; 32]),
                         }))
                         .unwrap();

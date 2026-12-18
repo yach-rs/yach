@@ -296,7 +296,7 @@ pub struct ProjectHistoryLanding {
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, JsonSchema)]
 pub enum ProjectHistoryEvidence {
     MatchedOpening {
-        opening: GateOpening,
+        opening: Box<GateOpening>,
         counted_votes: Vec<GateVote>,
     },
     MatchedApproval {

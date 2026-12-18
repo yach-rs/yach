@@ -66,7 +66,7 @@ Ticket documents live only in the ticket's own store. Callers never supply a pat
 - An **interactive-stage** session or a **delegation-root** session resolves to its stage.
 - A **Flow node** caller is rejected: the forwarder returns `StageUnresolved` with `ReviewerFlowAgent`.
 - **Ticket Sonya cannot file.** Its session is not a stage session, and the Conversation stage was removed in the Just do it rebase. Ticket Manage no longer exists.
-- Other sessions get an `UnresolvedSessionClass` (`ProjectOrApplicationSonya`, `WorkshopResearcher`, or `Unrecorded`). Unvoted gate reviewers, ad-hoc chats and delegated-harness subagents are `Unrecorded`.
+- Other sessions get an `UnresolvedSessionClass` (`ProjectOrApplicationSonya`, `WorkshopResearcher`, or `Unrecorded`). Ad-hoc chats, delegated-harness subagents and flow agents with no recorded session mapping are `Unrecorded`.
 
 ## Migrations
 

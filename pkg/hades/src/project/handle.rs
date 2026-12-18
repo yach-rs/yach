@@ -5,6 +5,7 @@ use std::time::Instant;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::app::{PeerInputsSlot, ProfileRoots};
+use crate::coordination::YachCoordinationSudoService;
 use crate::enclave::{EnclaveBroadcast, EnclaveManagementService, EnclaveRootSigningService, ReadRotationBundleInput};
 use crate::gate::GateSudoService;
 use crate::publishing::PublishingSharedRecordsService;
@@ -14,7 +15,7 @@ use crate::utils::events::YachBroadcast;
 use aves::auth::{AuthProjection, AuthSudoService, PairingOwner};
 use aves::bus::{BusRpcContext, EventBus};
 use aves::config::BootDirectories;
-use aves::coordination::{CoordinationBroadcast, CoordinationSigningService, DomainId};
+use aves::coordination::{CoordinationBroadcast, DomainId};
 use aves::flow::{FlowBroadcast, FlowTriggerSourceService};
 use aves::machine::MachinePeerServices;
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
@@ -210,7 +211,7 @@ where
     let gate = facade.reader::<dyn GateSudoService>();
     let enclave = facade.reader::<dyn EnclaveManagementService>();
     let root_signing = facade.reader::<dyn EnclaveRootSigningService>();
-    let machine_signing = facade.reader::<dyn CoordinationSigningService>();
+    let machine_signing = facade.reader::<dyn YachCoordinationSudoService>();
     let auth = facade.reader::<dyn AuthSudoService>();
     let peer = delegation_peer(facade);
     let machine_peer = facade.input::<MachinePeerServices>().cloned();

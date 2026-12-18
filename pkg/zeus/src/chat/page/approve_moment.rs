@@ -13,11 +13,10 @@ use gpui::{
 use gpui_kit::component::{ActiveTheme as _, button::ButtonVariants as _};
 
 use hades::ticket::{
-    ChildSource, EntryStatus, InteractiveSessionState, MergeBackState, SequenceDefinition, TicketId, TicketReadView,
-    TicketStageDetail, TicketState,
+    ChildSource, EntryStatus, InteractiveSessionState, MergeBackState, SequenceDefinition, TicketDetail, TicketId,
+    TicketReadView, TicketStageDetail, TicketState,
 };
 use hades::user::BillScene;
-use hermes::StoredTicket;
 
 use super::ChatPage;
 use {
@@ -163,15 +162,24 @@ impl ChatPage {
         if moment.layer != Layer::Wait || moment.failure.is_some() {
             return;
         }
-        let Some(stored) = self
-            .workshop_domains
+        let Some(domains) = self.workshop_domains.as_ref() else {
+            return;
+        };
+        let detail = domains.store.held_ticket_detail(&moment.ticket);
+        let summary = detail
+            .is_none()
+            .then(|| domains.store.ticket(&moment.ticket))
+            .flatten();
+        let Some(view) = detail
             .as_ref()
-            .and_then(|domains| domains.store.ticket(&moment.ticket))
+            .map(|detail| &detail.view)
+            .or_else(|| summary.as_ref().map(|stored| &stored.view))
         else {
             return;
         };
-        let view = &stored.view;
-        let merge_back = Self::moment_merge_back(&stored, moment.next);
+        let merge_back = detail
+            .as_deref()
+            .and_then(|detail| Self::moment_merge_back(detail, moment.next));
         let progress = self.moment_progress(view);
         let returning = merge_back.is_some() || progress.is_none();
         let wait_changed = moment.returning != returning || moment.progress != progress;
@@ -280,11 +288,9 @@ impl ChatPage {
         }
     }
 
-    fn moment_merge_back(stored: &StoredTicket, next: usize) -> Option<&TicketStageDetail> {
-        let approved = stored.view.ticket.entries.get(next.checked_sub(1)?)?;
-        stored
-            .detail
-            .as_ref()?
+    fn moment_merge_back(detail: &TicketDetail, next: usize) -> Option<&TicketStageDetail> {
+        let approved = detail.view.ticket.entries.get(next.checked_sub(1)?)?;
+        detail
             .stages
             .as_ref()?
             .iter()

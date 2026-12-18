@@ -2,20 +2,22 @@
 
 use std::path::Path;
 
-use aves::auth::MachineIssuerId;
-use aves::bus::BusRpcContext;
-use aves::coordination::messages::{
+use crate::coordination::{ChangeRecord, ChangeRegistered, EnvelopeRef, ShareScope};
+use crate::coordination::{
     GetChangeInput, GetMemberAuthorityInput, ListChangesInput, ListMembersInput, ListShareGrantsInput,
     dispatch_get_change, dispatch_get_member_authority, dispatch_list_changes, dispatch_list_members,
     dispatch_list_share_grants,
 };
-use aves::coordination::{ChangeRecord, ChangeRegistered, DomainId, EnvelopeRef, MachineId, ShareScope};
+use aves::auth::MachineIssuerId;
+use aves::bus::BusRpcContext;
+use aves::coordination::{DomainId, MachineId};
 use aves::machine::ContentHash;
 use aves::machine::messages::{ReadContentInput, dispatch_read_content};
 use aves::utils::database::connect_database;
 use uuid::Uuid;
 
 use super::share_coverage::covered_users;
+use super::sharing_work::coordination_error;
 use super::types::ProjectError;
 use crate::utils::database::open_local_db;
 
@@ -56,7 +58,7 @@ async fn authorize(
     ];
     let members = dispatch_list_members(context, ListMembersInput { domain })
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .records;
     let grants = dispatch_list_share_grants(
         context,
@@ -67,13 +69,13 @@ async fn authorize(
         },
     )
     .await
-    .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+    .map_err(coordination_error)?
     .records;
     let machine = MachineId(*requester.public_key().as_bytes());
     for member in covered_users(domain, change.owner, &scopes, &grants, &members) {
         let authority = dispatch_get_member_authority(context, GetMemberAuthorityInput { domain, member })
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+            .map_err(coordination_error)?
             .authority;
         if let Some(authority) = authority
             && authority.certified_machines.iter().any(|certificate| {
@@ -98,7 +100,7 @@ pub(super) async fn list(
 ) -> Result<Vec<ChangeRecord>, ProjectError> {
     let records = dispatch_list_changes(context, ListChangesInput { domain })
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .records;
     let mut result = Vec::new();
     for record in records {
@@ -123,7 +125,7 @@ async fn committed(context: &BusRpcContext, domain: DomainId, change_id: Uuid) -
         },
     )
     .await
-    .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+    .map_err(coordination_error)?
     .record
     .ok_or(ProjectError::SharedRecordPending)?;
     if record.change.domain != domain || record.change.change_id != *change_id.as_bytes() {
@@ -208,16 +210,17 @@ fn validate_envelope(envelope: &EnvelopeRef, bytes: &[u8]) -> Result<(), Project
 
 #[cfg(test)]
 mod tests {
-    use aves::coordination::{BlobHash, ChangeRegistered, DomainId, EnvelopeRef, MachineId, RecordHash, UserId};
+    use crate::coordination::{ChangeRegistered, EnvelopeRef};
+    use aves::coordination::{BlobHash, DomainId, MachineId, RecordHash, UserId};
 
     use super::{committed_envelope, validate_envelope};
 
     #[test]
     fn revoked_grant_supersedes_old_active_grant() {
-        use aves::coordination::{
-            EncKey, MachineBound, MemberIdentityProof, MemberRecord, MemberStatus, PublicKey, ShareGrantChanged,
-            ShareScope, SignedBody,
+        use crate::coordination::{
+            MachineBound, MemberIdentityProof, MemberRecord, MemberStatus, ShareGrantChanged, ShareScope,
         };
+        use aves::coordination::{EncKey, PublicKey, SignedBody};
         let domain = DomainId([1; 32]);
         let owner = UserId([2; 32]);
         let recipient = UserId([3; 32]);

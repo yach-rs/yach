@@ -8,6 +8,20 @@ use super::sharing_recovery::{
 };
 use super::types::{ProjectError, ProjectSharingState};
 use super::types::{SharingDecisionEvidence, SharingInvitationResponse};
+use crate::coordination::{
+    BindMachineInput, ChainPolicyChanged, GetMemberAuthorityInput, Invitation, ListEnvelopeAdditionsInput,
+    ListMembersInput, ListPublicationsInput, ListShareGrantsInput, MachineBound, MachineRegistered, MachineUnbound,
+    MemberAuthorityUpdated, MemberIdentityProof, MemberPowerChanged, MemberRecord, MemberRemoved, MemberStatus,
+    MembershipDecision, OwnerRegistration, RegisterCollectiveOwnerInput, RegisterMachineInput, RegisterUserInput,
+    RotateUserRootKeyInput, ScopedPublicationKey, ShareGrantChanged, ShareScope, SharingNoticeKey,
+    SignMachineRecordTypedInput, SignableMachineRecord, SourceProof, SubmitMemberAuthorityUpdatedInput,
+    SubmitShareGrantChangedInput, UnbindMachineInput, UserRegistered, UserRootRotated, YachCoordinationError,
+    YachCoordinationSudoService, dispatch_bind_machine, dispatch_get_member_authority,
+    dispatch_list_envelope_additions, dispatch_list_members, dispatch_list_publications, dispatch_list_share_grants,
+    dispatch_register_collective_owner, dispatch_register_machine, dispatch_register_user,
+    dispatch_rotate_user_root_key, dispatch_submit_member_authority_updated, dispatch_submit_share_grant_changed,
+    dispatch_unbind_machine,
+};
 use crate::enclave::ReadSonyaPublicKeyInput;
 use crate::enclave::{
     EnclaveError, EnclaveManagementService, EnclaveRootSigningService, RootRecord, SignRootRecordInput,
@@ -20,23 +34,13 @@ use crate::user::{
 use crate::utils::database::open_local_db;
 use aves::auth::{AuthSudoService, MachineIssuerId, QualifiedOperation};
 use aves::bus::BusRpcContext;
-use aves::coordination::ScopedPublicationKey;
 use aves::coordination::messages::{
-    BindMachineInput, GenesisInput, GetMemberAuthorityInput, GetSubmissionStatusInput, ListEnvelopeAdditionsInput,
-    ListMembersInput, ListPublicationsInput, ListShareGrantsInput, RegisterCollectiveOwnerInput, RegisterMachineInput,
-    RegisterUserInput, RotateUserRootKeyInput, SignMachineRecordInput, StartServerInput, SubmissionStatus,
-    SubmitMemberAuthorityUpdatedInput, SubmitShareGrantChangedInput, UnbindMachineInput, dispatch_bind_machine,
-    dispatch_genesis, dispatch_get_member_authority, dispatch_get_submission_status, dispatch_list_envelope_additions,
-    dispatch_list_members, dispatch_list_publications, dispatch_list_share_grants, dispatch_register_collective_owner,
-    dispatch_register_machine, dispatch_register_user, dispatch_rotate_user_root_key, dispatch_start_server,
-    dispatch_submit_member_authority_updated, dispatch_submit_share_grant_changed, dispatch_unbind_machine,
+    GenesisInput, GetSubmissionStatusInput, StartServerInput, SubmissionStatus, dispatch_genesis,
+    dispatch_get_submission_status, dispatch_start_server,
 };
 use aves::coordination::{
-    AUTHORITY_RULES_VERSION, ChainKind, ChainPolicyChanged, CoordinationEventId, CoordinationSigningService, DomainId,
-    EncKey, GenesisDescriptor, GenesisFingerprint, Invitation, MachineBound, MachineId, MachineRegistered,
-    MachineUnbound, MemberAuthorityUpdated, MemberIdentityProof, MemberPowerChanged, MemberRecord, MemberRemoved,
-    MemberStatus, MembershipDecision, OwnerRegistration, PublicKey, ShareGrantChanged, ShareScope, SharingNoticeKey,
-    SignableMachineRecord, SignedBody, SourceProof, UserId, UserRegistered, UserRootRotated,
+    AUTHORITY_RULES_VERSION, ChainKind, CoordinationEventId, DomainId, EncKey, GenesisDescriptor, GenesisFingerprint,
+    MachineId, PublicKey, SignedBody, UserId,
 };
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
@@ -46,6 +50,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use uuid::Uuid;
+
+pub(super) fn coordination_error(error: impl Into<YachCoordinationError>) -> ProjectError {
+    let YachCoordinationError::Coordination(error) = error.into();
+    ProjectError::SharingCoordination(Box::new(error))
+}
 
 #[derive(Serialize)]
 enum PersonalAuthorityEvent<'a> {
@@ -90,7 +99,7 @@ struct PersonalAuthorityProofSubmission<'a> {
 pub(super) struct SharingDecisionWork {
     pub(super) config_dir: PathBuf,
     pub(super) context: BusRpcContext,
-    pub(super) machine_signer: Option<ServiceReader<dyn CoordinationSigningService>>,
+    pub(super) machine_signer: Option<ServiceReader<dyn YachCoordinationSudoService>>,
     pub(super) auth: Option<Arc<dyn AuthSudoService>>,
     pub(super) descriptors: Option<Vec<QualifiedOperation>>,
     pub(super) broadcasts: mpsc::Sender<ProjectBroadcast>,
@@ -101,7 +110,7 @@ pub(super) struct SharingDecisionWork {
 pub(super) struct SharingInvitationResponseWork {
     pub(super) config_dir: PathBuf,
     pub(super) context: BusRpcContext,
-    pub(super) machine_signer: Option<ServiceReader<dyn CoordinationSigningService>>,
+    pub(super) machine_signer: Option<ServiceReader<dyn YachCoordinationSudoService>>,
     pub(super) enclave_reader: Option<ServiceReader<dyn EnclaveManagementService>>,
     pub(super) peer: Option<DelegationPeer>,
     pub(super) issuer: MachineIssuerId,
@@ -248,7 +257,7 @@ async fn submit_personal_authority_proof(submission: PersonalAuthorityProofSubmi
         },
     )
     .await
-    .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+    .map_err(coordination_error)?
     .status;
     let status = if matches!(&status, SubmissionStatus::Absent) {
         match proof {
@@ -261,7 +270,7 @@ async fn submit_personal_authority_proof(submission: PersonalAuthorityProofSubmi
                     },
                 )
                 .await
-                .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+                .map_err(coordination_error)?;
             }
             SourceProof::MachineUnbound(signed) => {
                 dispatch_unbind_machine(
@@ -272,7 +281,7 @@ async fn submit_personal_authority_proof(submission: PersonalAuthorityProofSubmi
                     },
                 )
                 .await
-                .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+                .map_err(coordination_error)?;
             }
             SourceProof::UserRootRotated(signed) => {
                 dispatch_rotate_user_root_key(
@@ -283,7 +292,7 @@ async fn submit_personal_authority_proof(submission: PersonalAuthorityProofSubmi
                     },
                 )
                 .await
-                .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+                .map_err(coordination_error)?;
             }
         }
         dispatch_get_submission_status(
@@ -294,7 +303,7 @@ async fn submit_personal_authority_proof(submission: PersonalAuthorityProofSubmi
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .status
     } else {
         status
@@ -326,7 +335,7 @@ async fn submit_personal_authority_proof(submission: PersonalAuthorityProofSubmi
 pub(super) async fn submit_member_authority_proofs(
     config_dir: &Path,
     context: &BusRpcContext,
-    machine_signer: Option<ServiceReader<dyn CoordinationSigningService>>,
+    machine_signer: Option<ServiceReader<dyn YachCoordinationSudoService>>,
     source_domain: DomainId,
     member: UserId,
     proofs: Vec<SourceProof>,
@@ -372,7 +381,7 @@ pub(super) async fn submit_member_authority_proofs(
     for domain in domains {
         let Some(authority) = dispatch_get_member_authority(context, GetMemberAuthorityInput { domain, member })
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+            .map_err(coordination_error)?
             .authority
         else {
             continue;
@@ -424,7 +433,7 @@ pub(super) async fn submit_member_authority_proofs(
                     .and_then(ServiceReader::get)
                     .ok_or(ProjectError::SharingPending)?;
                 let signed = signer
-                    .sign_machine_record(SignMachineRecordInput {
+                    .sign_machine_record(SignMachineRecordTypedInput {
                         domain,
                         record: SignableMachineRecord::MemberAuthorityUpdated(MemberAuthorityUpdated {
                             domain,
@@ -436,7 +445,7 @@ pub(super) async fn submit_member_authority_proofs(
                         }),
                     })
                     .await
-                    .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+                    .map_err(coordination_error)?;
                 let event_id = coordination_id_hex(signed.event_id.as_bytes());
                 connection
                     .execute(
@@ -486,14 +495,14 @@ pub(super) async fn submit_member_authority_proofs(
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .status;
         let status = match status {
             SubmissionStatus::Absent => {
                 let record = serde_json::from_slice(&bytes)?;
                 dispatch_submit_member_authority_updated(context, SubmitMemberAuthorityUpdatedInput { domain, record })
                     .await
-                    .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+                    .map_err(coordination_error)?;
                 dispatch_get_submission_status(
                     context,
                     GetSubmissionStatusInput {
@@ -502,7 +511,7 @@ pub(super) async fn submit_member_authority_proofs(
                     },
                 )
                 .await
-                .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+                .map_err(coordination_error)?
                 .status
             }
             status => status,
@@ -664,7 +673,7 @@ impl SharingWork {
         Ok(
             dispatch_list_members(&self.context, ListMembersInput { domain: binding.domain })
                 .await
-                .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+                .map_err(coordination_error)?
                 .records,
         )
     }
@@ -732,7 +741,7 @@ impl SharingWork {
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .records;
         let previous = grants
             .into_iter()
@@ -775,7 +784,7 @@ impl SharingWork {
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .status;
         if status == SubmissionStatus::Absent {
             let submitted = dispatch_submit_share_grant_changed(
@@ -786,7 +795,7 @@ impl SharingWork {
                 },
             )
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+            .map_err(coordination_error)?;
             if submitted.event_id != event_id {
                 return Err(ProjectError::SharingGenesisInputsChanged);
             }
@@ -798,7 +807,7 @@ impl SharingWork {
                 },
             )
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+            .map_err(coordination_error)?
             .status;
         }
         match status {
@@ -836,7 +845,7 @@ impl SharingWork {
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .authority
         .ok_or(ProjectError::SharedRecordPending)?;
         let revision = authority.proof_revision;
@@ -847,7 +856,7 @@ impl SharingWork {
             .collect();
         let publications = dispatch_list_publications(&self.context, ListPublicationsInput { domain: binding.domain })
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+            .map_err(coordination_error)?
             .records;
         for publication in publications.into_iter().filter(|publication| {
             publication.publication.key.origin_owner_user == grantor
@@ -862,7 +871,7 @@ impl SharingWork {
                 },
             )
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+            .map_err(coordination_error)?
             .records;
             for record in &publication.publication.records {
                 for (machine, revision) in &machines {
@@ -886,7 +895,7 @@ impl SharingWork {
         &self,
         project_id: &str,
         enable: bool,
-        machine_signer: Option<Arc<dyn CoordinationSigningService>>,
+        machine_signer: Option<Arc<dyn YachCoordinationSudoService>>,
         enclave: Option<Arc<dyn EnclaveManagementService>>,
     ) -> Result<ProjectSharingState, ProjectError> {
         let binding = self.binding(project_id).await?;
@@ -996,10 +1005,10 @@ impl SharingWork {
         }
         dispatch_genesis(&self.context, GenesisInput { domain, genesis })
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+            .map_err(coordination_error)?;
         dispatch_start_server(&self.context, StartServerInput { domain })
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+            .map_err(coordination_error)?;
         let record = self
             .sign(
                 domain,
@@ -1016,14 +1025,14 @@ impl SharingWork {
         )?)?);
         let status = dispatch_get_submission_status(&self.context, GetSubmissionStatusInput { domain, event_id })
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+            .map_err(coordination_error)?
             .status;
         match status {
             SubmissionStatus::Absent => {
                 let submitted =
                     dispatch_register_collective_owner(&self.context, RegisterCollectiveOwnerInput { domain, record })
                         .await
-                        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+                        .map_err(coordination_error)?;
                 if submitted.event_id != event_id {
                     return Err(ProjectError::SharingGenesisInputsChanged);
                 }
@@ -1054,13 +1063,13 @@ impl SharingWork {
                 )?)?);
                 match dispatch_get_submission_status(&self.context, GetSubmissionStatusInput { domain, event_id })
                     .await
-                    .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+                    .map_err(coordination_error)?
                     .status
                 {
                     SubmissionStatus::Absent => {
                         let result = dispatch_register_user(&self.context, RegisterUserInput { domain, record: user })
                             .await
-                            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+                            .map_err(coordination_error)?;
                         if result.event_id != event_id {
                             return Err(ProjectError::SharingGenesisInputsChanged);
                         }
@@ -1083,12 +1092,12 @@ impl SharingWork {
                     enc_key: EncKey(machine.0),
                 };
                 let signed = machine_signer
-                    .sign_machine_record(SignMachineRecordInput {
+                    .sign_machine_record(SignMachineRecordTypedInput {
                         domain,
                         record: SignableMachineRecord::MachineRegistered(registration),
                     })
                     .await
-                    .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+                    .map_err(coordination_error)?;
                 match dispatch_get_submission_status(
                     &self.context,
                     GetSubmissionStatusInput {
@@ -1097,14 +1106,14 @@ impl SharingWork {
                     },
                 )
                 .await
-                .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+                .map_err(coordination_error)?
                 .status
                 {
                     SubmissionStatus::Absent => {
                         let record = serde_json::from_slice(&signed.signed_bytes)?;
                         let result = dispatch_register_machine(&self.context, RegisterMachineInput { domain, record })
                             .await
-                            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+                            .map_err(coordination_error)?;
                         if result.event_id != signed.event_id {
                             return Err(ProjectError::SharingGenesisInputsChanged);
                         }
@@ -1132,7 +1141,7 @@ impl SharingWork {
                 )?)?);
                 match dispatch_get_submission_status(&self.context, GetSubmissionStatusInput { domain, event_id })
                     .await
-                    .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+                    .map_err(coordination_error)?
                     .status
                 {
                     SubmissionStatus::Absent => {
@@ -1144,7 +1153,7 @@ impl SharingWork {
                             },
                         )
                         .await
-                        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+                        .map_err(coordination_error)?;
                         if result.event_id != event_id {
                             return Err(ProjectError::SharingGenesisInputsChanged);
                         }

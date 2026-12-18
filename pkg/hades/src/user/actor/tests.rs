@@ -59,17 +59,18 @@ impl crate::enclave::EnclaveRootSigningService for PersonalRootSigner {
 struct PersonalMachineSigner;
 
 #[async_trait::async_trait]
-impl aves::coordination::CoordinationSigningService for PersonalMachineSigner {
+impl crate::coordination::YachCoordinationSudoService for PersonalMachineSigner {
     async fn sign_machine_record(
         &self,
-        input: aves::coordination::messages::SignMachineRecordInput,
-    ) -> Result<aves::coordination::messages::SignedMachineRecordOutput, aves::coordination::CoordinationError> {
-        use aves::coordination::{CoordinationEventId, SignableMachineRecord, SignedBody};
+        input: crate::coordination::SignMachineRecordTypedInput,
+    ) -> Result<crate::coordination::CoordinationSigned, crate::coordination::YachCoordinationError> {
+        use crate::coordination::SignableMachineRecord;
+        use aves::coordination::{CoordinationEventId, SignedBody};
         let SignableMachineRecord::MachineRegistered(body) = input.record else {
             panic!("unexpected machine record")
         };
         let signer = body.machine_key;
-        Ok(aves::coordination::messages::SignedMachineRecordOutput {
+        Ok(crate::coordination::CoordinationSigned {
             signed_bytes: serde_json::to_vec(&SignedBody {
                 body,
                 signer,
@@ -154,7 +155,7 @@ fn personal_work(
     let enclave: Arc<dyn EnclaveManagementService> =
         crate::enclave::personal_chain_test_service(root, descriptor, bundle, aves::coordination::PublicKey([6; 32]));
     let root_signer: Arc<dyn EnclaveRootSigningService> = Arc::new(PersonalRootSigner);
-    let machine_signer: Arc<dyn aves::coordination::CoordinationSigningService> = Arc::new(PersonalMachineSigner);
+    let machine_signer: Arc<dyn crate::coordination::YachCoordinationSudoService> = Arc::new(PersonalMachineSigner);
     let (state, _) = tokio::sync::watch::channel(crate::user::PersonalChainState::Initializing);
     super::PersonalChainWork {
         config_dir: path.to_path_buf(),
@@ -223,15 +224,17 @@ async fn personal_chain_conflict_stops_host() {
 
 #[tokio::test]
 async fn personal_chain_creator_genesis_precedes_registration_and_binding() {
+    use crate::coordination::{
+        MachineRecord as ChainMachine, YachCoordinationDomain, YachCoordinationRequest, YachCoordinationRequestPayload,
+        YachCoordinationResponse,
+    };
     use crate::enclave::certificates::CreatorDescriptorState;
     use aves::auth::Jwt;
     use aves::bus::BusRpcContext;
     use aves::coordination::messages::{
         CoordinationRequest, CoordinationRequestPayload, CoordinationResponse, SubmissionStatus,
     };
-    use aves::coordination::{
-        ChainRecord, CoordinationDomain, CoordinationEventId, DomainId, Height, MachineRecord as ChainMachine,
-    };
+    use aves::coordination::{ChainRecord, CoordinationDomain, CoordinationEventId, DomainId, Height};
     use aves::machine::{
         MachineDomain,
         messages::{MachineRequest, MachineRequestPayload, MachineResponse},
@@ -272,6 +275,43 @@ async fn personal_chain_creator_genesis_precedes_registration_and_binding() {
                     .unwrap();
                 continue;
             }
+            if envelope.test_target() == TypeId::of::<YachCoordinationDomain>() {
+                let request = envelope
+                    .test_downcast::<YachCoordinationRequest>()
+                    .ok()
+                    .unwrap();
+                let response = match request.payload {
+                    YachCoordinationRequestPayload::RegisterMachine { .. } => {
+                        events.lock().unwrap().push("machine");
+                        let event_id = CoordinationEventId::from_bytes([9; 32]);
+                        committed.insert(event_id);
+                        YachCoordinationResponse::TransactionSubmitted { event_id }
+                    }
+                    YachCoordinationRequestPayload::RegisterUser { record, .. } => {
+                        events.lock().unwrap().push("user");
+                        let event_id = super::event_id(&super::PersonalEvent::UserRegistered(&record)).unwrap();
+                        committed.insert(event_id);
+                        YachCoordinationResponse::TransactionSubmitted { event_id }
+                    }
+                    YachCoordinationRequestPayload::GetMachine { machine, .. } => YachCoordinationResponse::Machine {
+                        record: Some(ChainMachine {
+                            machine,
+                            registrations: vec![],
+                            bindings: vec![],
+                            unbindings: vec![],
+                        }),
+                    },
+                    YachCoordinationRequestPayload::BindMachine { record, .. } => {
+                        events.lock().unwrap().push("binding");
+                        let event_id = super::event_id(&super::PersonalEvent::MachineBound(&record)).unwrap();
+                        committed.insert(event_id);
+                        YachCoordinationResponse::TransactionSubmitted { event_id }
+                    }
+                    _ => panic!("unexpected coordination request"),
+                };
+                request.reply_to.send(Ok(response)).unwrap();
+                continue;
+            }
             assert_eq!(envelope.test_target(), TypeId::of::<CoordinationDomain>());
             let request = envelope
                 .test_downcast::<CoordinationRequest>()
@@ -296,32 +336,6 @@ async fn personal_chain_creator_genesis_precedes_registration_and_binding() {
                             SubmissionStatus::Absent
                         },
                     }
-                }
-                CoordinationRequestPayload::RegisterMachine { .. } => {
-                    events.lock().unwrap().push("machine");
-                    let event_id = CoordinationEventId::from_bytes([9; 32]);
-                    committed.insert(event_id);
-                    CoordinationResponse::TransactionSubmitted { event_id }
-                }
-                CoordinationRequestPayload::RegisterUser { record, .. } => {
-                    events.lock().unwrap().push("user");
-                    let event_id = super::event_id(&super::PersonalEvent::UserRegistered(&record)).unwrap();
-                    committed.insert(event_id);
-                    CoordinationResponse::TransactionSubmitted { event_id }
-                }
-                CoordinationRequestPayload::GetMachine { machine, .. } => CoordinationResponse::Machine {
-                    record: Some(ChainMachine {
-                        machine,
-                        registrations: vec![],
-                        bindings: vec![],
-                        unbindings: vec![],
-                    }),
-                },
-                CoordinationRequestPayload::BindMachine { record, .. } => {
-                    events.lock().unwrap().push("binding");
-                    let event_id = super::event_id(&super::PersonalEvent::MachineBound(&record)).unwrap();
-                    committed.insert(event_id);
-                    CoordinationResponse::TransactionSubmitted { event_id }
                 }
                 _ => panic!("unexpected coordination request"),
             };
@@ -456,6 +470,9 @@ async fn rejected_personal_validator_submission_is_reported() {
 
 #[tokio::test]
 async fn rejected_validator_update_returns_the_unchanged_committed_roster() {
+    use crate::coordination::{
+        YachCoordinationDomain, YachCoordinationRequest, YachCoordinationRequestPayload, YachCoordinationResponse,
+    };
     use crate::enclave::certificates::CreatorDescriptorState;
     use aves::auth::Jwt;
     use aves::bus::BusRpcContext;
@@ -472,22 +489,33 @@ async fn rejected_validator_update_returns_the_unchanged_committed_roster() {
     let server = tokio::spawn(async move {
         let mut status_requests = 0;
         while let Some(envelope) = bus.recv_request().await {
+            if envelope.test_target() == std::any::TypeId::of::<YachCoordinationDomain>() {
+                let request = envelope
+                    .test_downcast::<YachCoordinationRequest>()
+                    .ok()
+                    .unwrap();
+                let response = match request.payload {
+                    YachCoordinationRequestPayload::GetMemberPower { .. } => YachCoordinationResponse::MemberPower {
+                        power: None,
+                        split: None,
+                    },
+                    YachCoordinationRequestPayload::SubmitMemberPowerChanged { .. }
+                    | YachCoordinationRequestPayload::SubmitMemberValidatorSplitChanged { .. } => {
+                        YachCoordinationResponse::TransactionSubmitted {
+                            event_id: CoordinationEventId::from_bytes([1; 32]),
+                        }
+                    }
+                    _ => panic!("unexpected coordination request"),
+                };
+                request.reply_to.send(Ok(response)).unwrap();
+                continue;
+            }
             assert_eq!(envelope.test_target(), std::any::TypeId::of::<CoordinationDomain>());
             let request = envelope
                 .test_downcast::<CoordinationRequest>()
                 .ok()
                 .unwrap();
             let response = match request.payload {
-                CoordinationRequestPayload::GetMemberPower { .. } => CoordinationResponse::MemberPower {
-                    power: None,
-                    split: None,
-                },
-                CoordinationRequestPayload::SubmitMemberPowerChanged { .. }
-                | CoordinationRequestPayload::SubmitMemberValidatorSplitChanged { .. } => {
-                    CoordinationResponse::TransactionSubmitted {
-                        event_id: CoordinationEventId::from_bytes([1; 32]),
-                    }
-                }
                 CoordinationRequestPayload::GetSubmissionStatus { .. } => {
                     status_requests += 1;
                     CoordinationResponse::SubmissionStatus {

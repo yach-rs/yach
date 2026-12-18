@@ -100,7 +100,7 @@ For a stage that ran on another machine, `PrepareStageReviewWorkspace` resolves 
 
 ## River joins gate evidence by exact match
 
-The project's change map joins gate evidence to its landings by **exact matching**, never by proximity: an opening is matched only when its ticket id and stage number equal the landing's, its execution id resolves, and the landing's commit matches that execution's landed work. The matched opening carries the counted votes frozen with the quorum proof — policy revision, per-rule counts, and the counted vote ids — and a matching approval decision is the fallback when no opening matches. A landing with no matching evidence says so explicitly rather than implying a decision.
+The project's change map joins gate evidence to its landings by **exact matching**, never by proximity: an opening is matched only when its ticket id and stage number equal the landing's, its execution id resolves, and the landing's commit matches that execution's landed work. The matched opening carries the quorum evidence frozen with it — for a debate opening, the policy revision, roster, participants, room and backers — and a matching approval decision is the fallback when no opening matches. A landing with no matching evidence says so explicitly rather than implying a decision.
 
 ## No mutation of the project's Git working state
 

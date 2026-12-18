@@ -191,6 +191,17 @@ impl ProjectStore {
                 }
                 self.tickets_unit.update(cx, |_, cx| cx.notify());
             }
+            Some(StoreChange::TicketQueries { ticket_id, project_id }) => {
+                if let Some(unit) = self.ticket_units.get(&ticket_id) {
+                    unit.update(cx, |_, cx| cx.notify());
+                }
+                if let Some(unit) = project_id
+                    .as_ref()
+                    .and_then(|id| self.project_units.get(id))
+                {
+                    unit.update(cx, |_, cx| cx.notify());
+                }
+            }
             Some(StoreChange::Tickets | StoreChange::All) => self.notify_tickets(cx),
             Some(StoreChange::Sessions) => self.sessions_unit.update(cx, |_, cx| cx.notify()),
             Some(StoreChange::User(unit)) => {

@@ -1,8 +1,7 @@
 use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
 use aves::coordination::{
-    BlobHash, ChangeRegistered, CoordinationEventId, DomainId, InvitationId, MachineBound, MachineId, MachineUnbound,
-    PublicKey, ScopedPublicationKey, ShareScope, SharingNoticeKey, SignedBody, UserId,
+    BlobHash, CoordinationEventId, DomainId, InvitationId, MachineId, PublicKey, SignedBody, UserId,
 };
 use aves::flow::{FlowDefinition, FlowExecutionId, FlowId, FlowTimestamp};
 use corv::{DiscussSessionId, SessionLaunchConfig};
@@ -25,6 +24,9 @@ use super::types::{
     SharingInvitationResponse,
 };
 use super::workbooks::{WorkbookFileRef, WorkbookFileRole, WorkbookLevel};
+use crate::coordination::{
+    ChangeRegistered, MachineBound, MachineUnbound, ScopedPublicationKey, ShareScope, SharingNoticeKey,
+};
 use crate::utils::broadcast_selector::BroadcastSelector;
 
 use crate::enclave::certificates::{Anchor, RotationLink};
@@ -158,6 +160,16 @@ pub struct SonyaScopeSession {
     pub session_id: DiscussSessionId,
 }
 
+/// A durable Workshop researcher conversation.
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ResearcherSession {
+    pub researcher_id: String,
+    pub name: String,
+    pub session_id: DiscussSessionId,
+    pub provider: String,
+}
+
 /// A running delegation executed by this machine.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -249,6 +261,9 @@ pub enum ProjectRequestPayload {
     /// List all current scope associations.
     #[operation(name = "listSonyaScopeSessions", kind = "query", response = SonyaScopeSessionsListedOutput, response_variant = "SonyaScopeSessionsListed")]
     ListSonyaScopeSessions {},
+    /// List durable Workshop researcher conversations.
+    #[operation(name = "listResearcherSessions", kind = "query", response = ResearcherSessionsListedOutput, response_variant = "ResearcherSessionsListed")]
+    ListResearcherSessions {},
     /// Find the owning scope for a conversation, if associated.
     #[operation(name = "getSonyaScopeForSession", kind = "query", response = SonyaScopeForSessionFoundOutput, response_variant = "SonyaScopeForSessionFound")]
     GetSonyaScopeForSession { session_id: DiscussSessionId },
@@ -1167,13 +1182,13 @@ pub use super::message_responses::{
     ReceivedChangesListedOutput, ReceivedStoriesListedOutput, ReceivedStoryDeletedOutput,
     ReceivedStoryNoticeDismissedOutput, ReceivedStoryNoticesListedOutput, ReceivedStoryOpenedOutput,
     RecordDependencyCheckedOutput, RepositoryPackPublishedOutput, ResearcherProjectEnsuredOutput,
-    RotatedCertificatesAppliedOutput, RotationDeliveriesListedOutput, RuntimeStartedOutput, SessionMessageResultOutput,
-    ShareGrantSetOutput, SharedChangeEnvelopeReadOutput, SharedChangeOpenedOutput, SharedChangesListedOutput,
-    SharedRecipientEnvelopeReadOutput, SharedStoriesListedOutput, SharedStoryOpenedOutput,
-    SharingAcceptanceSubmittedOutput, SharingAcceptancesListedOutput, SharingChainPolicySetOutput,
-    SharingDecisionDeliveredOutput, SharingIdentityReadOutput, SharingInvitationDeliveredOutput,
-    SharingInvitationRespondedOutput, SharingMemberDecisionOutput, SharingMemberInvitedOutput,
-    SharingMemberPowerSetOutput, SharingMemberRemovedOutput, SharingReceiptsListedOutput,
+    ResearcherSessionsListedOutput, RotatedCertificatesAppliedOutput, RotationDeliveriesListedOutput,
+    RuntimeStartedOutput, SessionMessageResultOutput, ShareGrantSetOutput, SharedChangeEnvelopeReadOutput,
+    SharedChangeOpenedOutput, SharedChangesListedOutput, SharedRecipientEnvelopeReadOutput, SharedStoriesListedOutput,
+    SharedStoryOpenedOutput, SharingAcceptanceSubmittedOutput, SharingAcceptancesListedOutput,
+    SharingChainPolicySetOutput, SharingDecisionDeliveredOutput, SharingIdentityReadOutput,
+    SharingInvitationDeliveredOutput, SharingInvitationRespondedOutput, SharingMemberDecisionOutput,
+    SharingMemberInvitedOutput, SharingMemberPowerSetOutput, SharingMemberRemovedOutput, SharingReceiptsListedOutput,
     SonyaScopeForSessionFoundOutput, SonyaScopeSessionEnsuredOutput, SonyaScopeSessionsListedOutput,
     StageCommittedBackOutput, StageLandingReadOutput, StageReviewWorkspacePreparedOutput, TaskAdoptedOutput,
     TaskCaptureAdmittedOutput, TaskRevisionAppliedOutput, TaskRevisionRestoredOutput,

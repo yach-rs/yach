@@ -85,6 +85,20 @@ Stage tasks open from the Tasks action after Approve in the supplemental rail (`
 - Each composer's ticket and project context is per session: `page.rs` sets it through `set_response_context` when the composer is created and again in `refresh_composer_contexts` after `sync_ticket_links`. Never substitute another session's ticket. Context is read from the store.
 - Expansion is local to the draft. Never write an expanded response back to the saved response; the flyover keeps listing the original.
 
+## Debate rooms (desktop only)
+
+- Start from **+** → Debate, or **Loop in** on a conversation, which preselects that session. Participants come from `store.debate_candidates` (durable sessions across projects, no project filter). A disconnected candidate is reconnected first; a concluded or busy one is refused on its row.
+- Setup takes a question, one row per participant with its roles, an agreement rule and a disagreement rule (**Same** reuses the agreement). Defaults: 30-second mic, proposals and turns equal to the participant count.
+- A participant already in an active room refuses setup with a message that does not name the participant. Setup returns to the participant step and keeps every selection.
+- An origin that is concluded or not eligible appears as an origin row with its reason. It blocks Start until removed with ×. Other rows keep their selection.
+- Reconnect reattaches the same discuss session id through Hermes `reconnect_debate_participant` and `reconnect_saved_session`. That path rejects only a known inactive ticket association; a missing ticket association does not exclude a durable Sonya or researcher session, and no standalone eligibility check is added here. Candidate and refusal rules still apply. A failed reconnect leaves the room uncreated.
+- Rooms render from Hermes operator snapshots (`store.debate_rooms`, `store.debate_room`, `observe_debate_room`). Hermes resnapshots observed rooms and the list after each drained batch and once more at stream close, without reattaching. Coalesced events make one further pass. `UnknownRoom` stores an absent tombstone; a transient failure keeps the last good snapshot.
+- The room view shows only shared ledger entries; participant sessions are never projected (`ledger_rows`). Operator comments post to the shared ledger from the room composer, and the view does not check the mic.
+- Results are distinct: **Agreed** shows the answer, its backers (you or participant labels) and View proposal; **No consensus** shows its reason and whether you or the timeout ended it; **Cancelled**, **Failed** and **Unavailable** (ended with no recorded result) each have their own text. Terminal result cards have no timestamp footer; ledger rows do show timestamps.
+- Vote, mic, mute and reorder are re-checked at the effect boundary (`dispatch`) and reorder is refused once ended.
+- Archive needs an ended room with a result. Delete needs recorded provenance: the room was started here and its id is in the `supervised_debates` marker of chat provider settings, or Gate binding evidence (`evidence_stored`). `remove_debate_room` reads the room and Gate evidence again at confirmation.
+- **Close tab** hides the room from tabs and navigation only; it does not end, archive or delete it. Reopen from **All conversations**. The selected room is restored after restart. **All conversations** lists sessions and debate rooms.
+- Not implemented: timestamp footers on terminal results, and a Retry action for room reconnect.
 ## Related
 
 - [Chat conversations guide](../../../../docs/engineering/guides/chat-conversations.md)

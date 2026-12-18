@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use aves::bus::BusRpcContext;
-use aves::coordination::CoordinationSigningService;
 use aves::flow::{
     BoundOutputs, FlowExecutionId, FlowId, LifecycleCorrelation, NodeExecutionId, NodeLifecycleDispatchError,
     NodeLifecycleResult,
@@ -25,10 +24,11 @@ use super::types::{
     ItemCategory, ItemResult, ItemSummary, OperationRecord, OperationResult, OperationStatus, PublishingError,
     SharedIntentPhase,
 };
+use crate::coordination::{ScopedPublicationKey, YachCoordinationSudoService};
 use crate::project::{ProjectSudoService, ReadPublicationContextInput as ProjectContextInput};
 use crate::ticket::{ProjectId, ReadPublicationContextInput as TicketContextInput, TicketId, TicketSudoService};
 use crate::utils::database::open_local_db;
-use aves::coordination::{CoordinationEventId, DomainId, MachineId, ScopedPublicationKey};
+use aves::coordination::{CoordinationEventId, DomainId, MachineId};
 
 const LIST_INTERRUPTED_OPERATIONS_SQL: &str = include_str!("queries/list_interrupted_operations.sql");
 const INSERT_OPERATION_SQL: &str = include_str!("queries/insert_operation.sql");
@@ -1004,7 +1004,7 @@ struct Worker {
     bus: BusRpcContext,
     ticket: ServiceReader<dyn TicketSudoService>,
     project: ServiceReader<dyn ProjectSudoService>,
-    signing: ServiceReader<dyn CoordinationSigningService>,
+    signing: ServiceReader<dyn YachCoordinationSudoService>,
     sender: mpsc::Sender<NodeEvent>,
     start: NodeStart,
     cancel: watch::Receiver<bool>,
@@ -1177,9 +1177,10 @@ mod tests {
     #[tokio::test]
     async fn pending_then_committed_intent_recovers_outcome_and_broadcasts() {
         use super::{IntentStore, reconcile_shared_with};
+        use crate::coordination::ScopedPublicationKey;
         use crate::publishing::messages::PublishingResponse;
         use crate::publishing::types::{OperationStatus, SharedIntentPhase};
-        use aves::coordination::{CoordinationEventId, DomainId, ScopedPublicationKey, UserId};
+        use aves::coordination::{CoordinationEventId, DomainId, UserId};
         use aves::flow::NodeExecutionId;
         use std::collections::HashSet;
 

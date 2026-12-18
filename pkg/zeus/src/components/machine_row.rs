@@ -9,7 +9,8 @@ use crate::application::shell::services::DomainServices;
 use crate::components::marks::MarkState;
 use crate::components::rail::{RailRow, rail_empty};
 use crate::labels::project_view as labels;
-use aves::coordination::{DomainId, MachineBound, PublicKey, SignedBody, UserId};
+use aves::coordination::{DomainId, PublicKey, SignedBody, UserId};
+use hades::coordination::MachineBound;
 use hades::enclave::{
     ReadCertificateAnchorInput, ReadCertifiedMachinesInput, ReadRootStateInput, ReadSonyaPublicKeyInput, RootMechanism,
     RootStatus,

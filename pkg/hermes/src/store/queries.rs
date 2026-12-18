@@ -322,7 +322,7 @@ impl Store {
         }
         self.announce(match scope {
             Scope::Project => StoreChange::Project(id.to_owned()),
-            Scope::Ticket => StoreChange::Ticket {
+            Scope::Ticket => StoreChange::TicketQueries {
                 ticket_id: TicketId(id.to_owned()),
                 project_id: None,
             },
@@ -363,7 +363,7 @@ impl Store {
                 .get(&ticket_id)
                 .and_then(|slot| Some(slot.ticket.as_ref()?.view.ticket.project_id.0.clone()))
         };
-        self.announce(StoreChange::Ticket { ticket_id, project_id });
+        self.announce(StoreChange::TicketQueries { ticket_id, project_id });
     }
 
     /// Marks the held answers of one owner, or of every owner in `scope`, stale.

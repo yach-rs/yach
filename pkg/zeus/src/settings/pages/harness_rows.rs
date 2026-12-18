@@ -5,7 +5,7 @@ use std::rc::Rc;
 use corv::{DiscussSessionInfo, ProviderRuntimeState, ProviderRuntimeStatus};
 use gpui::prelude::*;
 use gpui::{AnyElement, App, IntoElement, Window, div};
-use gpui_kit::component::{ActiveTheme as _, button::ButtonVariants as _, popover::Popover, switch::Switch};
+use gpui_kit::component::{ActiveTheme as _, IconName, button::ButtonVariants as _, popover::Popover, switch::Switch};
 
 use crate::{
     components::{Button, ProviderIcon},
@@ -97,11 +97,15 @@ pub(super) fn render_harness_row(
     let confirm_toggle = props.on_confirm.clone();
     let working = props.working_chats;
     let expand = props.on_expand.clone();
+    let expand_row = props.on_expand.clone();
     let mut header = div()
+        .id(id("row"))
         .flex()
         .items_center()
         .gap_2()
         .py_2()
+        .cursor_pointer()
+        .on_click(move |_, window, cx| expand_row(window, cx))
         .child(div().text_color(color).child(mark))
         .child(ProviderIcon::new(hades::utils::acp_registry::icon(&props.name)))
         .child(
@@ -132,21 +136,30 @@ pub(super) fn render_harness_row(
     }
     header = header
         .child(
-            Switch::new(id("toggle"))
-                .checked(running)
-                .on_change(move |checked, window, cx| {
-                    if !*checked && working > 0 {
-                        confirm_toggle(Some(RowConfirm::Stop), window, cx);
-                    } else {
-                        toggle(*checked, window, cx);
-                    }
-                }),
+            div()
+                .id(id("toggle-slot"))
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    Switch::new(id("toggle"))
+                        .checked(running)
+                        .on_change(move |checked, window, cx| {
+                            if !*checked && working > 0 {
+                                confirm_toggle(Some(RowConfirm::Stop), window, cx);
+                            } else {
+                                toggle(*checked, window, cx);
+                            }
+                        }),
+                ),
         )
         .child(menu)
         .child(
             Button::new(id("disclosure"))
                 .ghost()
-                .label(if props.expanded { "⌄" } else { "›" })
+                .icon(if props.expanded {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
                 .accessibility_label(labels::DETAILS)
                 .on_click(move |_, window, cx| expand(window, cx)),
         );

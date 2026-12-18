@@ -1,9 +1,9 @@
 ---
-roadmap_row: null
+title: 1047 Extract Coordination App
 description: Move Yach's ABCI application out of Aves and complete the application boundary.
-title: 1056 Extract Coordination App
 depends_on: []
 references: []
+roadmap_row: null
 ---
 ## To be done
 

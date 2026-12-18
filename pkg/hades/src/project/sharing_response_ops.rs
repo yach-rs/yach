@@ -8,9 +8,15 @@ use super::sharing_recovery::{
     RECORD_SHARING_RESPONSE_SQL,
 };
 use super::sharing_work::{
-    SharingInvitationKeyText, SharingInvitationResponseWork, SharingInvitationRow, sharing_submission_is_absent,
+    SharingInvitationKeyText, SharingInvitationResponseWork, SharingInvitationRow, coordination_error,
+    sharing_submission_is_absent,
 };
 use super::types::{ProjectError, SharingAcceptanceEvidence, SharingInvitationResponse};
+use crate::coordination::{
+    Acceptance, CoordinationSigned, GetSharingNoticeInput, Invitation, MemberIdentityProof, SharingNotice,
+    SharingNoticeKey, SharingNoticeState, SharingResponse, SignMachineRecordTypedInput, SignableMachineRecord,
+    SubmitSharingNoticeInput, YachCoordinationSudoService, dispatch_get_sharing_notice, dispatch_submit_sharing_notice,
+};
 use crate::enclave::{EnclaveManagementService, ReadCertificateAnchorInput, ReadCertificateHistoryInput};
 use crate::user::{
     GetUserPublicIdentityInput, PersonalChainState, ReadPersonalChainStateInput, dispatch_get_user_public_identity,
@@ -19,15 +25,8 @@ use crate::user::{
 use crate::utils::database::open_local_db;
 use aves::auth::MachineIssuerId;
 use aves::bus::{BusRpcContext, RemoteOperationError};
-use aves::coordination::messages::{
-    GetSharingNoticeInput, GetSubmissionStatusInput, SignMachineRecordInput, SignedMachineRecordOutput,
-    SubmitSharingNoticeInput, dispatch_get_sharing_notice, dispatch_get_submission_status,
-    dispatch_submit_sharing_notice,
-};
-use aves::coordination::{
-    Acceptance, CoordinationSigningService, DomainId, Invitation, MemberIdentityProof, PublicKey, SharingNotice,
-    SharingNoticeKey, SharingNoticeState, SharingResponse, SignableMachineRecord, SignedBody, UserId,
-};
+use aves::coordination::messages::{GetSubmissionStatusInput, dispatch_get_submission_status};
+use aves::coordination::{DomainId, PublicKey, SignedBody, UserId};
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
@@ -198,7 +197,7 @@ impl Actor {
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .record
         .ok_or(ProjectError::StaleSharingResponse)?;
         notice
@@ -407,7 +406,7 @@ impl Actor {
 
     /// Signs the Acceptance on an Accept response; Dismiss signs nothing.
     async fn sign_sharing_acceptance(
-        machine_signer: Option<&ServiceReader<dyn CoordinationSigningService>>,
+        machine_signer: Option<&ServiceReader<dyn YachCoordinationSudoService>>,
         notice_key: SharingNoticeKey,
         invitation: SignedBody<Invitation>,
         source_proof: MemberIdentityProof,
@@ -426,7 +425,7 @@ impl Actor {
             .and_then(ServiceReader::get)
             .ok_or(ProjectError::SharingPending)?;
         let signed = signer
-            .sign_machine_record(SignMachineRecordInput {
+            .sign_machine_record(SignMachineRecordTypedInput {
                 domain: notice_key.collective_domain,
                 record: SignableMachineRecord::Acceptance {
                     body: acceptance,
@@ -434,20 +433,20 @@ impl Actor {
                 },
             })
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+            .map_err(coordination_error)?;
         Ok(Some(serde_json::from_slice(&signed.signed_bytes)?))
     }
 
     /// Signs the next SharingNotice revision and records it as prepared before effects.
     async fn record_sharing_notice_submission(
         connection: &Connection,
-        machine_signer: Option<&ServiceReader<dyn CoordinationSigningService>>,
+        machine_signer: Option<&ServiceReader<dyn YachCoordinationSudoService>>,
         keys: &SharingInvitationKeyText,
         personal_domain: DomainId,
         previous: SignedBody<SharingNotice>,
         next_revision: i64,
         response: SharingInvitationResponse,
-    ) -> Result<SignedMachineRecordOutput, ProjectError> {
+    ) -> Result<CoordinationSigned, ProjectError> {
         let notice_response = match response {
             SharingInvitationResponse::Accept => SharingResponse::Accept,
             SharingInvitationResponse::Dismiss => SharingResponse::Dismiss,
@@ -462,12 +461,12 @@ impl Actor {
             .and_then(ServiceReader::get)
             .ok_or(ProjectError::SharingPending)?;
         let signed_notice = signer
-            .sign_machine_record(SignMachineRecordInput {
+            .sign_machine_record(SignMachineRecordTypedInput {
                 domain: personal_domain,
                 record: SignableMachineRecord::SharingNotice(Box::new(notice)),
             })
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+            .map_err(coordination_error)?;
         let event_id = serde_json::to_string(&signed_notice.event_id)?;
         let personal_domain_text = serde_json::to_string(&personal_domain)?;
         connection
@@ -514,7 +513,7 @@ impl Actor {
     async fn publish_sharing_notice(
         context: &BusRpcContext,
         personal_domain: DomainId,
-        signed_notice: SignedMachineRecordOutput,
+        signed_notice: CoordinationSigned,
     ) -> Result<(), ProjectError> {
         let status = dispatch_get_submission_status(
             context,
@@ -524,7 +523,7 @@ impl Actor {
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .status;
         if sharing_submission_is_absent(&status) {
             let record = serde_json::from_slice(&signed_notice.signed_bytes)?;
@@ -536,7 +535,7 @@ impl Actor {
                 },
             )
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+            .map_err(coordination_error)?;
         }
         Ok(())
     }

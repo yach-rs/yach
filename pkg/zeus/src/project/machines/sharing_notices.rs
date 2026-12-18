@@ -1,5 +1,3 @@
-use aves::coordination::messages::{ListSharingNoticesInput, dispatch_list_sharing_notices};
-use aves::coordination::{SharingDecision, SharingNoticeKey, SharingNoticeRecord, SharingNoticeState, SharingResponse};
 use gpui::prelude::*;
 use gpui::{Context, Div, EventEmitter, Render, Subscription, Window, div, px};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
@@ -11,6 +9,10 @@ use crate::components::machine_row::stored_anchor;
 use crate::components::project_store::ProjectStore;
 use crate::labels::profile::sharing_notices as labels;
 use crate::labels::project_view;
+use hades::coordination::{
+    ListSharingNoticesInput, SharingDecision, SharingNoticeKey, SharingNoticeRecord, SharingNoticeState,
+    SharingResponse, dispatch_list_sharing_notices,
+};
 use hades::project::{
     DismissReceivedStoryNoticeInput, ListReceivedStoryNoticesInput, ListSharingReceiptsInput, ProjectError,
     ReceivedStoryNotice, RespondToSharingInvitationInput, SharingInvitationResponse, SharingReceipt,

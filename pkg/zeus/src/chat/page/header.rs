@@ -23,8 +23,10 @@ use super::{
 use hades::ticket::{StageLandingState, Ticket, TicketReadView};
 use hermes::{SessionSnapshot, StoredTicket};
 use {
-    crate::application::theme::ticket_heading, crate::chat::view_model::ProblemKind, crate::components::Button,
-    crate::labels::chat as labels,
+    crate::application::theme::ticket_heading,
+    crate::chat::view_model::ProblemKind,
+    crate::components::Button,
+    crate::labels::{chat as labels, debate as debate_labels},
 };
 
 /// The project and ticket a saved session works on.
@@ -75,27 +77,26 @@ impl SessionLink {
 
     /// Where this session sits on the ticket's track: its own entry, else the ticket's current stage.
     pub(in crate::chat) fn here(&self) -> Option<usize> {
-        self.entry.or_else(|| {
-            self.view
-                .ticket
-                .entries
-                .iter()
-                .position(|entry| entry.stage_number == self.view.ticket.current_stage)
-        })
+        self.here_in(&self.view)
+    }
+
+    /// Resolves the link's stage by number in the current ticket rather than reusing a snapshot index.
+    pub(in crate::chat) fn here_in(&self, view: &TicketReadView) -> Option<usize> {
+        let stage = match self.entry {
+            Some(index) => self.view.ticket.entries.get(index)?.stage_number,
+            None => view.ticket.current_stage,
+        };
+        view.ticket
+            .entries
+            .iter()
+            .position(|entry| entry.stage_number == stage)
     }
 
     /// The entry index whose gate this session's Approve opens: its own stage, when that is the ticket's
     /// current stage, or the current stage for the ticket's Sonya conversation.
-    pub(in crate::chat) fn approvable_entry(&self) -> Option<usize> {
-        let current = self
-            .view
-            .ticket
-            .entries
-            .iter()
-            .position(|entry| entry.stage_number == self.view.ticket.current_stage)?;
-        self.entry
-            .is_none_or(|entry| entry == current)
-            .then_some(current)
+    pub(in crate::chat) fn approvable_entry(&self, view: &TicketReadView) -> Option<usize> {
+        let index = self.here_in(view)?;
+        (view.ticket.entries[index].stage_number == view.ticket.current_stage).then_some(index)
     }
 }
 
@@ -145,12 +146,24 @@ const LUCIDE_TRASH_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" vie
 // Lucide (ISC license): messages-square.svg.
 const LUCIDE_MESSAGES_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/><path d="M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1"/></svg>"##;
 
+// Phosphor Icons, Copyright (c) 2023 Phosphor Icons, MIT License. Regular-weight menu glyphs.
+const PENCIL_SIMPLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"><path d="M40 168v48h48L216 88a17 17 0 0 0 0-24l-24-24a17 17 0 0 0-24 0L40 168ZM144 64l48 48"/></svg>"##;
+const ARROW_COUNTER_CLOCKWISE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"><path d="M24 56v56h56M28 112a88 88 0 1 1 21 75"/></svg>"##;
+const TRASH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"><path d="M32 64h192M104 112v64M152 112v64M48 64l8 144a8 8 0 0 0 8 8h128a8 8 0 0 0 8-8l8-144M88 64V40a8 8 0 0 1 8-8h64a8 8 0 0 1 8 8v24"/></svg>"##;
+
 /// Saved sessions, or why they are not listed: still loading (`None`) or a load error.
 type SavedSessions = Result<Vec<DiscussSessionInfo>, Option<String>>;
 
 /// The rows shared by the Recent conversations popover and the Resume column: each opens its
 /// session, links to its ticket where it has one, and removes it after confirmation.
-fn session_list(page: &ChatPage, sessions: &SavedSessions, query: &str, weak: &WeakEntity<ChatPage>, cx: &App) -> Div {
+fn session_list(
+    page: &ChatPage,
+    sessions: &SavedSessions,
+    query: &str,
+    has_rooms: bool,
+    weak: &WeakEntity<ChatPage>,
+    cx: &App,
+) -> Div {
     let mut menu = div().flex().flex_col();
     let list = match sessions {
         Err(None) => return menu.child(labels::SESSIONS_LOADING),
@@ -167,7 +180,13 @@ fn session_list(page: &ChatPage, sessions: &SavedSessions, query: &str, weak: &W
                         }),
                 );
         }
-        Ok(list) if list.is_empty() => return menu.child(labels::NO_SAVED_SESSIONS),
+        Ok(list) if list.is_empty() => {
+            return if has_rooms {
+                menu
+            } else {
+                menu.child(labels::NO_SAVED_SESSIONS)
+            };
+        }
         Ok(list) => list,
     };
     let query = query.trim().to_lowercase();
@@ -189,7 +208,11 @@ fn session_list(page: &ChatPage, sessions: &SavedSessions, query: &str, weak: &W
         })
         .collect();
     if list.is_empty() {
-        return menu.child(labels::SESSION_NO_MATCHES);
+        return if has_rooms {
+            menu
+        } else {
+            menu.child(labels::SESSION_NO_MATCHES)
+        };
     }
     list.sort_by_key(|session| Reverse(session.last_interaction_at));
     let snapshot = page.bridge.snapshot().ok();
@@ -325,7 +348,7 @@ enum HeaderStatus {
 }
 
 /// A left-aligned row in the ⋯ menu; the caller attaches its click handler.
-fn menu_item(id: &'static str, label: &'static str, icon: Option<IconName>, cx: &App) -> Stateful<Div> {
+fn menu_item(id: &'static str, label: &'static str, icon: &'static [u8], cx: &App) -> Stateful<Div> {
     let hover = cx.theme().accent;
     div()
         .id(id)
@@ -338,7 +361,13 @@ fn menu_item(id: &'static str, label: &'static str, icon: Option<IconName>, cx: 
         .rounded(px(2.0))
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
-        .children(icon.map(Icon::new))
+        .text_color(cx.theme().muted_foreground)
+        .child(
+            div()
+                .w(px(16.0))
+                .flex_none()
+                .child(Icon::default().data(icon).with_size(px(16.0))),
+        )
         .child(label)
 }
 
@@ -465,6 +494,39 @@ impl ChatPage {
                         input
                     };
                     let query = input.read(cx).value().to_string();
+                    let search = query.trim().to_lowercase();
+                    let rooms: Vec<_> = this
+                        .debate_rooms_for_listing()
+                        .into_iter()
+                        .filter(|room| search.is_empty() || room.question.to_lowercase().contains(&search))
+                        .collect();
+                    let has_rooms = !rooms.is_empty();
+                    let mut results = session_list(this, &this.saved_sessions(), &query, has_rooms, &weak, cx);
+                    let accent = cx.theme().accent;
+                    for (index, room) in rooms.into_iter().enumerate() {
+                        let id = room.id;
+                        let open = weak.clone();
+                        results = results.child(
+                            div()
+                                .id(("chat-debate-room", index))
+                                .flex()
+                                .items_center()
+                                .px_2()
+                                .py_2()
+                                .border_b_1()
+                                .border_color(cx.theme().border)
+                                .cursor_pointer()
+                                .hover(move |style| style.bg(accent))
+                                .child(div().min_w_0().truncate().child(room.question))
+                                .on_click(move |_, window, cx| {
+                                    let _ = open.update(cx, |this, cx| {
+                                        this.session_menu_open = false;
+                                        this.open_debate_room(id, window, cx);
+                                        cx.notify();
+                                    });
+                                }),
+                        );
+                    }
                     div()
                         .w(px(360.0))
                         .flex()
@@ -475,7 +537,7 @@ impl ChatPage {
                                 .id("chat-session-results")
                                 .max_h(px(480.0))
                                 .overflow_y_scroll()
-                                .child(session_list(this, &this.saved_sessions(), &query, &weak, cx)),
+                                .child(results),
                         )
                         .into_any_element()
                 })
@@ -502,7 +564,7 @@ impl ChatPage {
                     .pt_2()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .child(session_list(self, &self.saved_sessions(), "", &weak, cx)),
+                    .child(session_list(self, &self.saved_sessions(), "", false, &weak, cx)),
             )
             .into_any_element()
     }
@@ -876,11 +938,28 @@ impl ChatPage {
                 let remove = weak.clone();
                 let rename = weak.clone();
                 let reset = weak.clone();
+                let loop_in = weak.clone();
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
                     .w(px(320.0))
+                    .child(
+                        menu_item(
+                            "chat-loop-in",
+                            debate_labels::LOOP_IN,
+                            crate::components::library::TEAM_GLYPH,
+                            cx,
+                        )
+                        .on_click(move |_, window, cx| {
+                            let _ = loop_in.update(cx, |this, cx| {
+                                this.conversation_menu_open = false;
+                                this.open_loop_in(id, window, cx);
+                                cx.notify();
+                            });
+                        }),
+                    )
+                    .child(div().h(px(1.0)).w_full().bg(border))
                     .when(with_facts, |menu| {
                         menu.child(details.render(cx))
                             .child(div().h(px(1.0)).w_full().bg(border))
@@ -889,7 +968,7 @@ impl ChatPage {
                         menu.child(details.render_problems(cx))
                     })
                     .children(renamable.then(|| {
-                        menu_item("chat-rename", labels::RENAME_SESSION, None, cx).on_click(move |_, _, cx| {
+                        menu_item("chat-rename", labels::RENAME_SESSION, PENCIL_SIMPLE, cx).on_click(move |_, _, cx| {
                             let _ = rename.update(cx, |this, cx| {
                                 this.conversation_menu_open = false;
                                 this.rename_open = true;
@@ -899,12 +978,14 @@ impl ChatPage {
                         })
                     }))
                     .child(
-                        menu_item("chat-reset", labels::RESET_SESSION, None, cx).on_click(move |_, _, cx| {
-                            let _ = reset.update(cx, |this, cx| this.reset_session(id, cx));
-                        }),
+                        menu_item("chat-reset", labels::RESET_SESSION, ARROW_COUNTER_CLOCKWISE, cx).on_click(
+                            move |_, _, cx| {
+                                let _ = reset.update(cx, |this, cx| this.reset_session(id, cx));
+                            },
+                        ),
                     )
                     .children(removable.then(|| {
-                        menu_item("chat-remove", labels::REMOVE_SESSION, None, cx)
+                        menu_item("chat-remove", labels::REMOVE_SESSION, TRASH, cx)
                             .text_color(danger)
                             .on_click(move |_, window, cx| {
                                 let _ = remove.update(cx, |this, cx| this.open_remove_confirmation(id, window, cx));

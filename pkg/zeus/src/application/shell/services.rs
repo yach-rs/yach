@@ -9,7 +9,7 @@ use aves::bus::BusRpcContext;
 use aves::config::{GetConfigSectionInput, dispatch_get_config_section};
 use aves_utils::SubscriptionSudoService;
 use corv::{
-    DiscussConfigOption, DiscussProviderConfigSudoService, DiscussStreamingService,
+    DebateOperatorService, DiscussConfigOption, DiscussProviderConfigSudoService, DiscussStreamingService,
     discuss_operation_descriptors_with_root_error,
 };
 use gpui::{App, AppContext as _, Context, Entity, Task, Window};
@@ -640,6 +640,7 @@ pub(crate) struct DomainServices {
     pub(crate) project: Arc<dyn ProjectSudoService>,
     pub(crate) ticket: Arc<dyn TicketSudoService>,
     pub(crate) gate: Arc<dyn GateSudoService>,
+    pub(crate) debate: Option<Arc<dyn DebateOperatorService>>,
     pub(crate) subscription: Option<Arc<dyn SubscriptionSudoService>>,
     pub(crate) reviews: Arc<dyn ReviewSudoService>,
     pub(crate) tasks: Arc<dyn TaskSudoService>,
@@ -686,6 +687,7 @@ impl DomainServices {
             project: hades::project::unavailable_test_service(),
             ticket: hades::ticket::unavailable_test_service(),
             gate: hades::gate::unavailable_test_service(),
+            debate: None,
             subscription: None,
             reviews: Arc::new(test_reviews::Unavailable),
             tasks: Arc::new(test_tasks::Unavailable),
@@ -765,6 +767,7 @@ impl UserInterfaceInputs {
             project: application.project_sudo_service(),
             ticket: application.ticket_sudo_service(),
             gate: application.gate_sudo_service(),
+            debate: Some(application.debate_sudo_service()),
             subscription: application.subscription_sudo_service(),
             reviews: application.reviews_sudo_service(),
             tasks: application.tasks_sudo_service(),

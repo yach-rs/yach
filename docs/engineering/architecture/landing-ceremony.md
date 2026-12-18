@@ -47,7 +47,7 @@ Landing turns a terminal Flow execution into a durable Project result. Terminal 
 
 | Step | Owned by | What it does |
 |---|---|---|
-| Gate | Gate domain (opening and decisions); Ticket reads it | Opens when the user opens it or a quorum votes yes. A "no" vote is a recorded decision, not a disposition, and never discards work. |
+| Gate | Gate domain (opening and decisions); Ticket reads it | Opens when the user opens it or a quorum's gate debate reaches consensus that satisfies its policy. A non-consensus or blocked debate is not a disposition and never discards work. |
 | Disposition | Ticket | Derives and freezes Accepted or Discarded from the gate and cancellation state, before asking Project to land. |
 | Ordinary landing | Project ceremony | For Accepted local legacy ticket-stage work, creates the create-only `yach/<ticket>/<stage>` ref. A Git-first stage commits its wrap-up on its generated phase branch instead. |
 | Optional merge-back | Ticket and Project | After a landed phase configured to return, returns the commit to the chosen branch. An eligible Git-first stage gets one direct Git merge first. Otherwise, or after a confirmed conflict, the user-configured recovery runs. It adds no gate. See the [merge-back guide](../guides/merge-back.md). |
@@ -58,7 +58,7 @@ Prepared commit messages affect only the snapshot message of an opted-in landing
 
 The Aves `landing(FlowAppLandingContext)` hook records first terminal status and correlations, checks repeated evidence for consistency, and begins the landing row; it does not itself archive or write a record. It also hands off ungated decisions and delegated terminal results. With no workspace intent it does nothing. A gate-review intent, a reviewer working in a borrowed root, is skipped entirely: it is not a landing of the stage's own work.
 
-For a ticket stage, Ticket evaluates the gate and freezes the disposition before asking Project to land. An **open gate** means Accepted even when the Flow was Aborted; a **canceled** stage means Discarded. A "no" vote never discards work; the stage stays open for reconciliation. A ticket publication and a project task are ungated: Succeeded means Accepted, other terminal outcomes Discarded. Ticket waits for its landing handoff to succeed before advancing. Project serializes landing requests in an off-actor worker; failed handoffs remain retryable.
+For a ticket stage, Ticket evaluates the gate and freezes the disposition before asking Project to land. An **open gate** means Accepted even when the Flow was Aborted; a **canceled** stage means Discarded. A non-consensus or blocked debate never discards work; the stage stays open for reconciliation. A ticket publication and a project task are ungated: Succeeded means Accepted, other terminal outcomes Discarded. Ticket waits for its landing handoff to succeed before advancing. Project serializes landing requests in an off-actor worker; failed handoffs remain retryable.
 
 Before the ceremony disposes the workspace, Ticket quiesces the stage's writers: reviewer flows are stopped, pending Sonya reconciliation briefs are removed, reviewer attempt rows are closed, and commit-message preparation is fenced so later readiness writes are refused. A preparation that starts after the fence receives an abort request. That request is not proof that every process has stopped before the snapshot.
 

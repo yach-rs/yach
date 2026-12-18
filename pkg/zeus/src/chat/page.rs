@@ -36,6 +36,8 @@ use {
 
 mod agent_menu;
 mod approve_moment;
+mod debate_room;
+mod debate_sidebar;
 pub(super) mod header;
 mod input_area;
 mod lifecycle;
@@ -322,12 +324,17 @@ impl ChatPage {
 
     /// The session shown, or the one still loading after a request to open it.
     pub(crate) fn current_session(&self) -> Option<DiscussSessionId> {
-        self.session_id.or(self.requested_session)
+        if self.tabs.selected_debate.is_some() {
+            None
+        } else {
+            self.session_id.or(self.requested_session)
+        }
     }
 
     /// Focuses the selected input only when it is part of the displayed session.
     pub(crate) fn focus_selected_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.surface.fullscreen.is_some()
+        if self.tabs.selected_debate.is_some()
+            || self.surface.fullscreen.is_some()
             || self.selecting_provider
             || self.requested_session.is_some()
             || self.requested_session_missing
@@ -362,6 +369,9 @@ impl ChatPage {
 
     /// The shown conversation's harness, ID and connection, for the application status bar.
     pub(crate) fn shown_session(&self) -> Option<ShownSession> {
+        if self.tabs.selected_debate.is_some() {
+            return None;
+        }
         let id = self.session_id.filter(|_| {
             !self.selecting_provider && self.requested_session.is_none() && !self.requested_session_missing
         })?;
@@ -743,7 +753,10 @@ impl Render for ChatPage {
         }
         let providers_for_render = self.providers_for_render();
         let shown_session = self.session_id.filter(|_| {
-            !self.selecting_provider && self.requested_session.is_none() && !self.requested_session_missing
+            self.tabs.selected_debate.is_none()
+                && !self.selecting_provider
+                && self.requested_session.is_none()
+                && !self.requested_session_missing
         });
         let title = shown_session
             .and_then(|id| self.session_info(id))
@@ -751,7 +764,12 @@ impl Render for ChatPage {
             .to_owned();
         let title_element = self.render_title(shown_session, title, window, cx);
         // With no chat open the Resume column lists the saved sessions, so there is no about bar.
-        let info_bar = shown_session.map(|id| info_bar(self.render_info_bar(id, window, cx), cx));
+        let info_bar = if let Some(room_id) = self.tabs.selected_debate {
+            let bar = self.render_debate_view_bar(room_id, window, cx);
+            Some(info_bar(bar, cx))
+        } else {
+            shown_session.map(|id| info_bar(self.render_info_bar(id, window, cx), cx))
+        };
         let reading = shown_session.map(|_| self.render_reading_toggle(cx));
         // The tab bar: the conversation tabs (right-click or the session menu renames in place), then reading.
         let renaming = self.rename_open && shown_session.is_some();
@@ -809,7 +827,9 @@ impl Render for ChatPage {
             page = page.child(crate::labels::just_do_it::PROVIDER_SAVE_FAILED);
         }
 
-        if self.requested_session_missing {
+        if let Some(room_id) = self.tabs.selected_debate {
+            page = page.child(self.render_debate_room(room_id, window, cx));
+        } else if self.requested_session_missing {
             page = page.child(crate::labels::tickets_ui::SESSION_NOT_FOUND);
         } else if self.requested_session.is_some() {
             page = page.child(labels::SESSIONS_LOADING);

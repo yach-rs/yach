@@ -1,6 +1,7 @@
 mod builds_rail;
 mod commands;
 mod composer;
+mod debate_setup;
 mod embedded;
 mod fullscreen;
 mod indicator;

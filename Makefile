@@ -145,3 +145,7 @@ qa-capture:
 
 qa-showcase:
 	$(DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/desktop/qa-showcase.sh
+
+.PHONY: marketing_strategy_pdf
+marketing_strategy_pdf:
+	$(DESKTOP_ENV) node docs/marketing/strategy/builder/build.mjs

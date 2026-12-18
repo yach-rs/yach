@@ -7,7 +7,7 @@ use aves::flow::FlowBroadcast;
 use aves::machine::MachineBroadcast;
 use aves::tasks::TasksBroadcast;
 use aves_utils::SubscriptionBroadcast;
-use corv::DiscussBroadcast;
+use corv::{DebateBroadcast, DiscussBroadcast};
 use kea::KnowledgeBroadcast;
 use tyto::MessagingBroadcast;
 
@@ -87,6 +87,23 @@ impl From<ConfigBroadcast> for YachBroadcast {
 impl From<DiscussBroadcast> for YachBroadcast {
     fn from(event: DiscussBroadcast) -> Self {
         Self::Discuss(event)
+    }
+}
+
+impl TryFrom<YachBroadcast> for DiscussBroadcast {
+    type Error = ();
+
+    fn try_from(event: YachBroadcast) -> Result<Self, Self::Error> {
+        match event {
+            YachBroadcast::Discuss(event) => Ok(event),
+            _ => Err(()),
+        }
+    }
+}
+
+impl From<DebateBroadcast> for YachBroadcast {
+    fn from(event: DebateBroadcast) -> Self {
+        match event {}
     }
 }
 

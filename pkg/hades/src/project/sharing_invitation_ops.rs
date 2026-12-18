@@ -7,10 +7,17 @@ use super::sharing_recovery::{
     SET_SHARING_DECISION_SQL,
 };
 use super::sharing_work::{
-    SharingDecisionWork, SharingWork, approved_sharing_operations, coordination_id_hex, sharing_submission_is_absent,
+    SharingDecisionWork, SharingWork, approved_sharing_operations, coordination_error, coordination_id_hex,
+    sharing_submission_is_absent,
 };
 use super::types::{ProjectError, SharingReceipt, SharingReceiptPhase, SharingReceiptResponseState, created_at};
 use super::types::{SharingAcceptanceEvidence, SharingIdentityProof, SharingInvitationReceipt};
+use crate::coordination::{
+    Invitation, ListInvitationsForUserInput, MembershipDecision, SharingDecision, SharingNotice, SharingNoticeKey,
+    SharingNoticeState, SignMachineRecordTypedInput, SignableMachineRecord, SubmitAcceptanceInput,
+    SubmitSharingNoticeInput, dispatch_list_invitations_for_user, dispatch_submit_acceptance,
+    dispatch_submit_sharing_notice,
+};
 use crate::enclave::ReadCertificateHistoryInput;
 use crate::user::{
     GetUserPublicIdentityInput, PersonalChainState, ReadPersonalChainStateInput, dispatch_get_user_public_identity,
@@ -22,18 +29,11 @@ use aves::auth::{
     AuthSudoService, MachineIssuerId, NativeProtocol, OperationGrants, PeerGrants, QualifiedOperation, RelationshipKey,
 };
 use aves::bus::BusRpcContext;
-use aves::coordination::messages::{
-    GetSubmissionStatusInput, ListInvitationsForUserInput, SignMachineRecordInput, SubmissionStatus,
-    dispatch_get_submission_status, dispatch_list_invitations_for_user,
-};
+use aves::coordination::messages::{GetSubmissionStatusInput, SubmissionStatus, dispatch_get_submission_status};
 use aves::coordination::messages::{JoinChainInput, dispatch_join_chain};
-use aves::coordination::messages::{SubmitAcceptanceInput, dispatch_submit_acceptance};
-use aves::coordination::messages::{SubmitSharingNoticeInput, dispatch_submit_sharing_notice};
 use aves::coordination::{
-    ChainKind, DomainId, GenesisDescriptor, GenesisFingerprint, Invitation, InvitationId, MembershipDecision,
-    PublicKey, SharingNoticeKey, SignableMachineRecord, SignedBody, UserId,
+    ChainKind, DomainId, GenesisDescriptor, GenesisFingerprint, InvitationId, PublicKey, RecordHash, SignedBody, UserId,
 };
-use aves::coordination::{RecordHash, SharingDecision, SharingNotice, SharingNoticeState};
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
@@ -198,12 +198,12 @@ impl Actor {
             .and_then(ServiceReader::get)
             .ok_or(ProjectError::SharingPending)?;
         let signed = signer
-            .sign_machine_record(SignMachineRecordInput {
+            .sign_machine_record(SignMachineRecordTypedInput {
                 domain: personal_domain,
                 record: SignableMachineRecord::SharingNotice(Box::new(notice)),
             })
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+            .map_err(coordination_error)?;
         let event_id = serde_json::to_string(&signed.event_id)?;
         let personal_domain_text = serde_json::to_string(&personal_domain)?;
         connection
@@ -243,7 +243,7 @@ impl Actor {
                 },
             )
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+            .map_err(coordination_error)?;
         }
         if decision_state == SharingDecision::Approved {
             Self::apply_recipient_approval(config_dir, context, auth, descriptors, broadcasts, owner_peer, key).await?;
@@ -410,7 +410,7 @@ impl Actor {
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+        .map_err(coordination_error)?;
         Ok(())
     }
 
@@ -493,12 +493,12 @@ impl Actor {
             .and_then(ServiceReader::get)
             .ok_or(ProjectError::SharingPending)?;
         let signed = signer
-            .sign_machine_record(SignMachineRecordInput {
+            .sign_machine_record(SignMachineRecordTypedInput {
                 domain: personal_domain,
                 record: SignableMachineRecord::SharingNotice(Box::new(notice)),
             })
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+            .map_err(coordination_error)?;
         let key = receipt.key;
         let source_proof = serde_json::to_vec(&receipt.source_proof)?;
         let bootstrap_descriptor = serde_json::to_vec(&receipt.bootstrap.descriptor)?;
@@ -568,7 +568,7 @@ impl Actor {
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .status;
         if sharing_submission_is_absent(&status) {
             let signed_notice = serde_json::from_slice(&signed.signed_bytes)?;
@@ -580,7 +580,7 @@ impl Actor {
                 },
             )
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+            .map_err(coordination_error)?;
         }
         if matches!(status, SubmissionStatus::Rejected { .. }) {
             return Err(ProjectError::SharingRejected);
@@ -622,7 +622,7 @@ impl Actor {
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+        .map_err(coordination_error)?;
         let pinned = invitations.records.iter().any(|record| {
             record.invitation.invitation == body.invitation
                 && record.invitation.revision == body.revision
@@ -639,7 +639,7 @@ impl Actor {
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+        .map_err(coordination_error)?;
         Ok(ProjectResponse::SharingAcceptanceSubmitted)
     }
 
@@ -653,7 +653,7 @@ impl Actor {
         let invitations =
             dispatch_list_invitations_for_user(&self.context, ListInvitationsForUserInput { domain, target_user })
                 .await
-                .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+                .map_err(coordination_error)?;
         let status = invitations.records.into_iter().find(|record| {
             record.invitation.invitation == invitation_id
                 && record.invitation.proof.certificate.body.user == target_user
@@ -775,7 +775,7 @@ impl Actor {
                 },
             )
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+            .map_err(coordination_error)?
             .records;
             acceptances.extend(
                 records

@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use aves::auth::MachineIssuerId;
-use aves::coordination::{ChangeRecord, InvitationRecord};
 use aves::flow::{FlowExecutionId, FlowId};
 use aves::machine::ContentEnvelope;
 use corv::DiscussSessionId;
@@ -10,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::coordination::{ChangeRecord, InvitationRecord};
 use crate::enclave::certificates::PairingBundle;
 use crate::project::transfer::PublishedRepositoryPack;
 use crate::project::workspace::{ProjectDirtyCount, ProjectGitHistory, ProjectRefComparison, RecordColumns};
@@ -21,7 +21,8 @@ use super::delegation::DelegationRecord;
 use super::doc_inspector::DocInspection;
 use super::instructions::{InstructionInventory, ProjectText};
 use super::messages::{
-    DirectMergeLocation, DirectMergeResult, ExecutorDelegation, LandedReleaseStatus, SignedEffect, SonyaScopeSession,
+    DirectMergeLocation, DirectMergeResult, ExecutorDelegation, LandedReleaseStatus, ResearcherSession, SignedEffect,
+    SonyaScopeSession,
 };
 use super::profile_transfer::ProfileImportSummary;
 use super::received_changes::ReceivedChange;
@@ -83,6 +84,9 @@ pub enum ProjectResponse {
     },
     SonyaScopeSessionsListed {
         sessions: Vec<SonyaScopeSession>,
+    },
+    ResearcherSessionsListed {
+        sessions: Vec<ResearcherSession>,
     },
     SonyaScopeForSessionFound {
         scope: Option<SonyaScope>,

@@ -6,8 +6,8 @@ use aves::bus::BusRpcContext;
 use corv::{DiscussSessionId, NewSessionInput};
 use gpui::{Context, Entity, PathPromptOptions, Render, Subscription, WeakEntity, Window, div, prelude::*, px};
 use gpui_kit::component::{
-    Disableable as _,
-    button::ButtonVariants as _,
+    Disableable as _, Selectable as _,
+    button::{ButtonGroup, ButtonVariants as _},
     input::{Input, InputState},
     select::{SearchableVec, Select, SelectEvent, SelectState},
 };
@@ -26,6 +26,7 @@ use super::{ChatPage, OptionChoice};
 use crate::application::shell::services::{ProviderConfig, provider_config, stored_discuss_query};
 use crate::components::{Button, WindowExt as _};
 use crate::labels::chat as labels;
+use crate::labels::debate as debate_labels;
 
 type Choices = SearchableVec<OptionChoice>;
 
@@ -436,6 +437,26 @@ impl Render for NewChat {
             .gap_3()
             .w_full()
             .min_w_0()
+            .child(
+                ButtonGroup::new("new-chat-kind")
+                    .child(
+                        Button::new("new-chat-kind-chat")
+                            .label(debate_labels::CHAT)
+                            .selected(true)
+                            .primary(),
+                    )
+                    .child(
+                        Button::new("new-chat-kind-debate")
+                            .label(debate_labels::DEBATE)
+                            .outline()
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let page = this.page.clone();
+                                window.close_dialog(cx);
+                                crate::chat::debate_setup::open_debate_setup(page, None, window, cx);
+                            })),
+                    ),
+            )
             .child(labels::NEW_CHAT_CHOOSE)
             .children(self.team.as_ref().map(|team| {
                 Select::new(&team.state)

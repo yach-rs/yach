@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use aves::bus::BusRpcContext;
 use aves::config::{GetConfigSectionInput, dispatch_get_config_section};
-use tokio::sync::{Mutex as AsyncMutex, broadcast, broadcast::error::RecvError, mpsc, watch};
+use tokio::sync::{Mutex as AsyncMutex, broadcast, broadcast::error::RecvError, mpsc, oneshot, watch};
 use tokio::time::timeout;
 
 use corv::{
@@ -15,9 +15,10 @@ use corv::{
     DiscussElicitationAnswer, DiscussError, DiscussImageAttachment, DiscussResourceLink, DiscussSessionId,
     DiscussSessionInfo, DiscussSessionModes, DiscussSettings, DiscussStreamEvent, DiscussStreamingService,
     DisposeInspectorInput, GetConfigOptionsInput, GetSessionModesInput, InspectorBinding, InstallTeamInput,
-    ListProvidersInput, ListSessionsInput, NewSessionInput, ProviderRuntimeState, ReserveInspectorInput, SendUserTurnInput,
-    SessionLaunchConfig, StartInspectorInput, dispatch_get_config_options, dispatch_get_session_modes,
-    dispatch_install_team, dispatch_list_providers, dispatch_list_sessions, send_new_session,
+    ListProvidersInput, ListSessionsInput, NewSessionInput, ProviderRuntimeState, ReserveInspectorInput,
+    SendUserTurnInput, SessionLaunchConfig, StartInspectorInput, dispatch_get_config_options,
+    dispatch_get_session_modes, dispatch_install_team, dispatch_list_providers, dispatch_list_sessions,
+    send_new_session,
 };
 
 use hades::project::{
@@ -41,11 +42,13 @@ const DISCUSS_SECTION: &str = "discuss";
 use super::state::{SessionIssue, SessionRevision, SessionSnapshot, Snapshot, SnapshotRef, State, session_id};
 
 type CaptureQueue = Arc<AsyncMutex<VecDeque<(DiscussSessionId, uuid::Uuid, Arc<AsyncMutex<Option<CaptureResult>>>)>>>;
+type DebateReconnects = Arc<Mutex<HashMap<DiscussSessionId, Option<oneshot::Sender<Result<(), DiscussError>>>>>>;
 
 #[derive(Clone)]
 pub struct DiscussBridge {
     state: Arc<Mutex<State>>,
     send_locks: Arc<Mutex<HashMap<DiscussSessionId, Arc<AsyncMutex<()>>>>>,
+    debate_reconnects: DebateReconnects,
     turn_queues: Arc<Mutex<HashMap<DiscussSessionId, Arc<Mutex<PendingTurnQueue>>>>>,
     queue_events: broadcast::Sender<(DiscussSessionId, QueueEvent)>,
     queue_wake: watch::Sender<()>,
@@ -62,6 +65,45 @@ pub struct DiscussBridge {
 }
 
 impl DiscussBridge {
+    /// Reconnect a debate participant without replacing its saved conversation on failure.
+    pub async fn reconnect_debate_participant(&self, id: DiscussSessionId) -> Result<(), BridgeError> {
+        let bus = self
+            .bus_requests
+            .as_ref()
+            .ok_or(BridgeError::ServiceUnavailable)?;
+        let sessions = dispatch_list_sessions(bus, ListSessionsInput {}).await?;
+        let saved = sessions
+            .sessions
+            .iter()
+            .find(|session| session.discuss_session_id == id)
+            .ok_or(BridgeError::StateUnavailable)?;
+        let (sender, receiver) = oneshot::channel();
+        {
+            let mut reconnects = self.debate_reconnects.lock()?;
+            if reconnects.contains_key(&id) {
+                return Err(BridgeError::StateUnavailable);
+            }
+            reconnects.insert(id, Some(sender));
+        }
+        let (generation, error) = self.reconnect_saved_session(bus, id, saved).await;
+        if let Some(error) = error {
+            self.debate_reconnects.lock()?.remove(&id);
+            return Err(Arc::try_unwrap(error).unwrap_or(BridgeError::StateUnavailable));
+        }
+        if generation.is_none() {
+            self.debate_reconnects.lock()?.remove(&id);
+            return if self.session_live(id) {
+                Ok(())
+            } else {
+                Err(BridgeError::StateUnavailable)
+            };
+        }
+        match timeout(Duration::from_secs(15), receiver).await {
+            Ok(Ok(result)) => result.map_err(BridgeError::from),
+            _ => Err(BridgeError::ServiceUnavailable),
+        }
+    }
+
     /// Restore an existing provider connection without changing its durable session identity.
     pub async fn reconnect_saved_session(
         &self,
@@ -232,6 +274,7 @@ impl DiscussBridge {
         Self {
             state: Arc::new(Mutex::new(State::default())),
             send_locks: Arc::new(Mutex::new(HashMap::new())),
+            debate_reconnects: Arc::new(Mutex::new(HashMap::new())),
             turn_queues: Arc::new(Mutex::new(HashMap::new())),
             queue_events: broadcast::channel(128).0,
             queue_wake: watch::channel(()).0,
@@ -497,7 +540,7 @@ impl DiscussBridge {
                         if eligibility_changed { self.notify_recipient_eligibility(); }
                         self.changed.send_modify(|generation| *generation = generation.wrapping_add(1));
                         if wake_queue { self.queue_wake.send_replace(()); }
-                        if let Some(failure) = failure { self.relay_session_failure(failure).await; }
+                        if let Some(failure) = failure && !self.finish_debate_reconnect(failure.session_id, Err(failure.error.clone())) { self.relay_session_failure(failure).await; }
                         if let Some(id) = overflow && self.cancel_session(id).await.is_err() {
                             tracing::error!("Could not cancel Discuss session after pending-request overflow");
                         }
@@ -509,7 +552,12 @@ impl DiscussBridge {
                 },
                 event = broadcasts.recv(), if broadcasts_open => match event {
                     Ok(YachBroadcast::Discuss(event)) => {
+                        let ready = match &event {
+                            DiscussBroadcast::SessionReady { discuss_session_id } => Some(*discuss_session_id),
+                            _ => None,
+                        };
                         if self.update(|state| state.broadcast(event)).is_err() { break; }
+                        if let Some(id) = ready { self.finish_debate_reconnect(id, Ok(())); }
                     }
                     Ok(_) => {},
                     Err(RecvError::Lagged(skipped)) => {
@@ -550,11 +598,26 @@ impl DiscussBridge {
                 self.notify_recipient_eligibility();
             }
             self.notify_queue_change();
-            if let Some(failure) = failure {
+            if let Some(failure) = failure
+                && !self.finish_debate_reconnect(failure.session_id, Err(failure.error.clone()))
+            {
                 self.relay_session_failure(failure).await;
             }
         }
         let _ = self.update(|state| state.broadcast(DiscussBroadcast::ServerStopped));
+    }
+
+    fn finish_debate_reconnect(&self, id: DiscussSessionId, result: Result<(), DiscussError>) -> bool {
+        let Ok(mut reconnects) = self.debate_reconnects.lock() else {
+            return false;
+        };
+        let Some(sender) = reconnects.remove(&id) else {
+            return false;
+        };
+        if let Some(sender) = sender {
+            let _ = sender.send(result);
+        }
+        true
     }
 
     /// Lists the installed providers once, at start and after missed broadcasts; broadcasts keep them current.
@@ -1405,6 +1468,33 @@ impl DiscussBridge {
         })
         .await?;
         self.update(|state| state.close(id, true))
+    }
+}
+
+#[cfg(test)]
+mod debate_reconnect_tests {
+    use corv::{DiscussError, DiscussSessionId};
+    use tokio::sync::oneshot;
+
+    use super::DiscussBridge;
+
+    #[tokio::test]
+    async fn missing_debate_session_failure_is_consumed_instead_of_relayed() {
+        let bridge = DiscussBridge::new(None, None);
+        let id = DiscussSessionId::new();
+        let (sender, receiver) = oneshot::channel();
+        bridge
+            .debate_reconnects
+            .lock()
+            .unwrap()
+            .insert(id, Some(sender));
+
+        assert!(bridge.finish_debate_reconnect(id, Err(DiscussError::ProviderSessionNotFound)));
+        assert!(matches!(
+            receiver.await.unwrap(),
+            Err(DiscussError::ProviderSessionNotFound)
+        ));
+        assert!(!bridge.finish_debate_reconnect(id, Err(DiscussError::ProviderSessionNotFound)));
     }
 }
 

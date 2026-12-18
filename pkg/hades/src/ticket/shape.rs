@@ -14,7 +14,7 @@ use parquet::arrow::ArrowWriter;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
-use crate::gate::{GatePolicySelection, ValidatePolicySelectionInput, dispatch_validate_policy_selection};
+use crate::gate::{GateError, GatePolicySelection, RoleScope};
 use crate::project::{
     ProjectLandingState, ProjectTicketCommit, ReadLandingColumnsInput, ReadStageLandingInput, ResolveTicketCommitInput,
 };
@@ -29,8 +29,8 @@ use super::messages::{
     LaunchCurrentStageInput, TicketBroadcast, TicketRequest, TicketRequestPayload, TicketResponse, UpcomingStageEntry,
 };
 use super::types::{
-    ChildSource, EntryStatus, InteractiveSessionState, ProjectId, ReopenReason, ReopenSource, SequenceDefinition,
-    SequenceState, Ticket, TicketEntry, TicketError, TicketId, TicketState,
+    EntryStatus, InteractiveSessionState, ProjectId, ReopenReason, ReopenSource, SequenceDefinition, SequenceState,
+    Ticket, TicketEntry, TicketError, TicketId, TicketState,
 };
 use super::{launch, messages, record_levels, shape};
 
@@ -166,7 +166,9 @@ pub(super) async fn replace(
     )?;
     validate_policies(context, &original.project_id.0, &definitions).await?;
     if preserve_reopen
-        && !matches!(definitions.first(), Some(SequenceDefinition::Stage { stage }) if matches!(stage.child, ChildSource::Interactive { .. }))
+        && !definitions
+            .first()
+            .is_some_and(super::compose::is_reopen_stage)
     {
         return Err(TicketError::ReopenInteractiveRequired);
     }
@@ -584,9 +586,9 @@ async fn rewrite_suffix(
     Ok(())
 }
 
-/// Validate selected quorum policies against the ticket's project using Gate's registry.
+/// Validate embedded quorum policies against the ticket's project.
 pub(super) async fn validate_policies(
-    context: &BusRpcContext,
+    _context: &BusRpcContext,
     project_id: &str,
     definitions: &[SequenceDefinition],
 ) -> Result<(), TicketError> {
@@ -594,15 +596,26 @@ pub(super) async fn validate_policies(
         if let SequenceDefinition::Stage { stage } = definition
             && matches!(stage.gate, GatePolicySelection::Quorum { .. })
         {
-            dispatch_validate_policy_selection(
-                context,
-                ValidatePolicySelectionInput {
-                    project_id: project_id.to_owned(),
-                    selection: stage.gate.clone(),
-                },
-            )
-            .await
-            .map_err(TicketError::Gate)?;
+            if let GatePolicySelection::Quorum {
+                policy_id,
+                question,
+                policy: Some(policy),
+            } = &stage.gate
+            {
+                if policy.id != *policy_id
+                    || policy.rules.is_empty()
+                    || question
+                        .as_deref()
+                        .is_none_or(|value| value.trim().is_empty())
+                {
+                    return Err(TicketError::Gate(GateError::InvalidPolicyInput));
+                }
+                if matches!(&policy.scope, RoleScope::Project { project_id: owner } if owner != project_id) {
+                    return Err(TicketError::Gate(GateError::ScopeMismatch));
+                }
+                continue;
+            }
+            return Err(TicketError::Gate(GateError::InvalidPolicyInput));
         }
     }
     Ok(())
@@ -636,7 +649,9 @@ fn validate_replacement(
             return Err(TicketError::LandingRequired);
         }
         if from_stage != next
-            || !matches!(definitions.first(), Some(SequenceDefinition::Stage { stage }) if matches!(stage.child, ChildSource::Interactive { .. }))
+            || !definitions
+                .first()
+                .is_some_and(super::compose::is_reopen_stage)
         {
             return Err(TicketError::ReopenInteractiveRequired);
         }

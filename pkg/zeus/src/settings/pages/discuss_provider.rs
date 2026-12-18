@@ -7,7 +7,7 @@ use agent_client_protocol::v1::schema::{EnvVariable, McpServer, McpServerStdio};
 use gpui::prelude::*;
 use gpui::{App, Context, Div, Entity, EventEmitter, IntoElement, PathPromptOptions, Render, Window, div};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _,
+    ActiveTheme as _, Disableable as _, Icon, IconName,
     button::ButtonVariants as _,
     input::{Input, InputContentType, InputEvent, InputState, Textarea, TextareaState},
     switch::Switch,
@@ -28,6 +28,7 @@ mod defaults;
 mod managed;
 mod mcp;
 
+use crate::application::theme::{mono_text, section_heading};
 use crate::labels::harness_panel as panel;
 use defaults::SessionDefaults;
 use managed::ManagedConfig;
@@ -266,7 +267,7 @@ impl ProviderEditor {
         let kind = self.draft["type"].as_str().unwrap_or_default();
         let stdio = kind == "stdio" || (kind.is_empty() && self.draft.get("command").is_some());
         let http = kind == "http" || kind == "sse";
-        let mut root = div().w_full().flex().flex_col().gap_3();
+        let mut root = div().w_full().flex().flex_col().gap_2();
         if let Some(error) = &self.start_failure {
             let mut line = div().text_color(cx.theme().danger).child(error.clone());
             if let Some(retry) = self.start_retry.clone() {
@@ -283,28 +284,41 @@ impl ProviderEditor {
             let name = self.input("providerName", self.provider_name.clone(), window, cx);
             root = root.child(field(labels::PROVIDER_IDENTIFIER, Input::new(&name), cx));
         }
-        root = root
-            .children(self.defaults.clone())
-            .child(
-                Switch::new("provider-application-tools")
-                    .label(panel::YACH_TOOLS)
-                    .checked(
-                        self.draft
-                            .get("application_mcp_enabled")
-                            .or_else(|| self.draft.get("sluice_mcp_enabled"))
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false),
-                    )
-                    .disabled(self.saving)
-                    .on_change(cx.listener(|this, enabled: &bool, _, cx| {
-                        if let Some(object) = this.draft.as_object_mut() {
-                            object.remove("sluice_mcp_enabled");
-                        }
-                        this.draft["application_mcp_enabled"] = Value::Bool(*enabled);
-                        cx.notify();
-                    })),
+        let tools = Switch::new("provider-application-tools")
+            .accessibility_label(panel::YACH_TOOLS)
+            .checked(
+                self.draft
+                    .get("application_mcp_enabled")
+                    .or_else(|| self.draft.get("sluice_mcp_enabled"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
             )
-            .child(panel::YACH_TOOLS_HINT);
+            .disabled(self.saving)
+            .on_change(cx.listener(|this, enabled: &bool, _, cx| {
+                if let Some(object) = this.draft.as_object_mut() {
+                    object.remove("sluice_mcp_enabled");
+                }
+                this.draft["application_mcp_enabled"] = Value::Bool(*enabled);
+                cx.notify();
+            }));
+        root = root.children(self.defaults.clone()).child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .pt_3()
+                .child(tools)
+                .child(
+                    div().flex().flex_col().child(panel::YACH_TOOLS).child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(panel::YACH_TOOLS_HINT),
+                    ),
+                ),
+        );
         let command_text = self.draft[if stdio { "command" } else { "url" }]
             .as_str()
             .unwrap_or_default()
@@ -321,17 +335,19 @@ impl ProviderEditor {
         let count = self.draft[if stdio { "env" } else { "headers" }]
             .as_array()
             .map_or(0, Vec::len);
-        root = root
-            .child(
-                Button::new("launch-toggle")
-                    .ghost()
-                    .label(panel::LAUNCH_COMMAND)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.launch_open = !this.launch_open;
-                        cx.notify();
-                    })),
+        root = root.child(
+            disclosure(
+                "launch-toggle",
+                panel::LAUNCH_COMMAND,
+                Some(mono_text(panel::launch_summary(&command_text, &arguments, count))),
+                self.launch_open,
+                cx,
             )
-            .child(panel::launch_summary(&command_text, &arguments, count));
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.launch_open = !this.launch_open;
+                cx.notify();
+            })),
+        );
         if self.launch_open {
             if stdio {
                 let command = self.input("command", command_text, window, cx);
@@ -818,21 +834,74 @@ fn field(label: &'static str, control: Input, cx: &App) -> Div {
     labeled(label, control.aria_label(label).w_full(), cx)
 }
 
+/// A harness detail section: left-aligned title and summary, with one full-width disclosure control.
+fn disclosure(
+    id: &'static str,
+    title: &'static str,
+    summary: Option<impl IntoElement>,
+    open: bool,
+    cx: &App,
+) -> Button {
+    Button::new(id)
+        .ghost()
+        .w_full()
+        .h_auto()
+        .px_0()
+        .py_2()
+        .rounded_none()
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .accessibility_label(title)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(section_heading(title))
+                        .children(summary.map(|text| {
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .truncate()
+                                .child(text)
+                        })),
+                )
+                .child(Icon::new(if open {
+                    IconName::ChevronUp
+                } else {
+                    IconName::ChevronDown
+                })),
+        )
+}
+
 impl ProviderEditor {
     fn render_panel_tail(&mut self, mut root: Div, _window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let toggle = Button::new("image-toggle")
-            .ghost()
-            .label(panel::IMAGE_FOLDER)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.image_open = !this.image_open;
-                cx.notify();
-            }));
-        root = root.child(toggle).child(
-            self.image_dir
-                .clone()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| panel::NOT_SET.to_owned()),
-        );
+        let image_path = self.image_dir.clone().filter(|path| !path.is_empty());
+        let toggle = disclosure(
+            "image-toggle",
+            panel::IMAGE_FOLDER,
+            (!self.image_open).then(|| {
+                mono_text(
+                    image_path
+                        .clone()
+                        .unwrap_or_else(|| panel::NOT_SET.to_owned()),
+                )
+            }),
+            self.image_open,
+            cx,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.image_open = !this.image_open;
+            cx.notify();
+        }));
+        root = root.child(toggle);
         if self.image_open {
             let choose = Button::new("image-choose")
                 .outline()
@@ -863,7 +932,26 @@ impl ProviderEditor {
                     this.image_dir = Some(String::new());
                     cx.notify();
                 }));
-            root = root.child(div().flex().gap_2().child(choose).child(clear));
+            root = root.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .rounded_sm()
+                            .px_2()
+                            .py_1()
+                            .child(mono_text(image_path.unwrap_or_else(|| panel::NOT_SET.to_owned()))),
+                    )
+                    .child(choose)
+                    .child(clear),
+            );
         }
         if let Some(error) = &self.image_error {
             let retry = Button::new("image-retry")
@@ -925,7 +1013,17 @@ impl ProviderEditor {
             .label(panel::SAVE)
             .disabled(self.saving || self.pending_confirmation.is_some())
             .on_click(cx.listener(|this, _, _, cx| this.save(cx)));
-        root.child(div().flex().justify_end().gap_2().child(cancel).child(save))
+        root.child(
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .pt_3()
+                .child(cancel)
+                .child(save),
+        )
     }
 
     fn restore(&mut self, cx: &mut Context<Self>) {

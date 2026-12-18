@@ -1470,7 +1470,7 @@ mod tests {
     use aves::bus::BusRpcContext;
     use aves::coordination::{
         BlobHash, CoordinationEventId, CoordinationExecutionId, CoordinationFlowId, DomainId, MachineId, SignedBody,
-        UserId, VerificationReport,
+        UserId,
     };
     use aves::flow::{FlowExecutionId, FlowExecutionStatus, FlowId};
     use aves::machine::ContentRoot;
@@ -1484,6 +1484,7 @@ mod tests {
         JobRecordStore, LandingCapture, RecordColumns, RecordReadContext, VerificationReportRecord, WorkIdentity,
         read_scratch_columns, validate_record_identity,
     };
+    use crate::coordination::VerificationReport;
     use crate::project::workspace::WorkspaceError;
     use crate::project::workspace::landing;
     use crate::project::workspace::publish::PublishedRecord;

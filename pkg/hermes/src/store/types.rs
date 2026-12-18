@@ -68,6 +68,11 @@ pub enum StoreChange {
         ticket_id: TicketId,
         project_id: Option<String>,
     },
+    /// One ticket's ancillary queries changed, but its ticket view did not.
+    TicketQueries {
+        ticket_id: TicketId,
+        project_id: Option<String>,
+    },
     /// The set of tickets was loaded again.
     Tickets,
     /// The chat sessions: their list, their Sonya associations or the archived ones.
@@ -191,6 +196,7 @@ pub(super) struct Inner {
 
 #[derive(Default)]
 pub(super) struct State {
+    pub(super) debates: super::debates::Debates,
     pub(super) running_builds: Option<Stored<RunningBuilds>>,
     pub(super) models: Option<Arc<ModelCatalog>>,
     pub(super) model_logos: HashMap<String, Logo>,

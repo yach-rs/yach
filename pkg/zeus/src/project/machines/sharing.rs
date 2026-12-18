@@ -1,12 +1,5 @@
-use aves::coordination::messages::{
-    GetEffectiveRosterInput, GetMemberAuthorityInput, GetMemberPowerInput, ListShareGrantsInput,
-    dispatch_get_effective_roster, dispatch_get_member_authority, dispatch_get_member_power,
-    dispatch_list_share_grants,
-};
-use aves::coordination::{
-    AUTHORITY_RULES_VERSION, DomainId, InvitationRecord, MachineId, MemberRecord, MemberStatus, ShareGrantChanged,
-    ShareScope, UserId,
-};
+use aves::coordination::messages::{GetEffectiveRosterInput, dispatch_get_effective_roster};
+use aves::coordination::{AUTHORITY_RULES_VERSION, DomainId, MachineId, UserId};
 use gpui::{
     AppContext as _, Context, Div, ElementId, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
@@ -15,6 +8,11 @@ use gpui_kit::component::{Disableable as _, button::ButtonVariants as _};
 
 use crate::application::shell::services::DomainServices;
 use crate::components::layout;
+use hades::coordination::{
+    GetMemberAuthorityInput, GetMemberPowerInput, InvitationRecord, ListShareGrantsInput, MemberRecord, MemberStatus,
+    ShareGrantChanged, ShareScope, dispatch_get_member_authority, dispatch_get_member_power,
+    dispatch_list_share_grants,
+};
 use hades::project::{
     DecideSharingMemberInput, EnableProjectSharingInput, InviteSharingMemberInput, ListSharingAcceptancesInput,
     MemberMachineCertificationState, MemberParticipationStatus, ProjectMyCollectiveParticipation, ProjectSharingState,

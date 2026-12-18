@@ -8,7 +8,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-use corv::DiscussStreamEvent;
+use corv::{DebateStreamEvent, DiscussStreamEvent};
 
 use hades::app::YachBackend;
 use hades::utils::config::PluginSettings;
@@ -25,6 +25,7 @@ pub(super) struct Bridges {
     /// The one Hermes store, shared by the notifier and every window.
     store: Store,
     discuss_stream: JoinHandle<()>,
+    debate_stream: JoinHandle<()>,
     notifications: JoinHandle<()>,
     shutdown: watch::Sender<bool>,
 }
@@ -36,6 +37,7 @@ impl Bridges {
         notifications: NotificationWatches,
         plugins: watch::Receiver<PluginSettings>,
         discuss_stream: mpsc::Receiver<DiscussStreamEvent>,
+        debate_stream: mpsc::Receiver<DebateStreamEvent>,
     ) -> Self {
         let connection = app.harness_connection();
         let broadcasts = connection.bus_broadcasts;
@@ -45,6 +47,8 @@ impl Bridges {
             app.subscribe_broadcasts(),
             Some(app.ticket_sudo_service()),
         );
+        store.bind_debate_source(app.debate_sudo_service());
+        let debate_stream = hermes::start_debate_feed(debate_stream, store.clone(), executor.clone());
 
         let requests = connection.bus_requests.clone();
         let discuss_bridge = DiscussBridge::new(Some(app.discuss_streaming_service()), Some(connection.bus_requests))
@@ -86,6 +90,7 @@ impl Bridges {
             plugins,
             store,
             discuss_stream,
+            debate_stream,
             notifications,
             shutdown,
         }
@@ -103,6 +108,9 @@ impl Bridges {
         let _ = self.shutdown.send(true);
         self.plugins.stop().await;
         let _ = self.discuss_stream.await;
+        // Backend construction retains sender clones, so stream closure is not a shutdown signal.
+        self.debate_stream.abort();
+        let _ = self.debate_stream.await;
         self.notifications.abort();
     }
 }

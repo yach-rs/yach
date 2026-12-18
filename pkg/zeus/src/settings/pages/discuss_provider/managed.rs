@@ -9,7 +9,6 @@ use gpui::prelude::*;
 use gpui::{App, Context, Entity, IntoElement, Render, SharedString, Subscription, Task, WeakEntity, Window, div, px};
 use gpui_kit::component::{
     ActiveTheme as _,
-    button::ButtonVariants as _,
     input::{Editor, EditorState},
 };
 use tokio::runtime::Handle;
@@ -236,18 +235,17 @@ impl Render for ManagedConfig {
             .flex_col()
             .gap_2()
             .child(
-                Button::new("managed-config-toggle")
-                    .ghost()
-                    .label(labels::MANAGED_CONFIG)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.expanded = !this.expanded;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(self.summary()),
+                super::disclosure(
+                    "managed-config-toggle",
+                    labels::MANAGED_CONFIG,
+                    Some(super::mono_text(self.summary())),
+                    self.expanded,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.expanded = !this.expanded;
+                    cx.notify();
+                })),
             )
             .children(self.expanded.then_some(body))
     }

@@ -2,10 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::coordination::{MemberAuthority, MemberRecord, MemberStatus, ShareGrantChanged, ShareScope};
 use aves::auth::MachineIssuerId;
-use aves::coordination::{
-    DomainId, MachineId, MemberAuthority, MemberRecord, MemberStatus, ShareGrantChanged, ShareScope, UserId,
-};
+use aves::coordination::{DomainId, MachineId, UserId};
 
 use super::types::ProjectError;
 
@@ -86,10 +85,10 @@ pub(crate) fn covered_users(
 
 #[cfg(test)]
 mod tests {
-    use aves::coordination::{
-        DomainId, EncKey, MachineBound, MachineId, MemberAuthority, MemberIdentityProof, MemberRecord, MemberStatus,
-        PublicKey, ShareGrantChanged, ShareScope, SignedBody, UserId,
+    use crate::coordination::{
+        MachineBound, MemberAuthority, MemberIdentityProof, MemberRecord, MemberStatus, ShareGrantChanged, ShareScope,
     };
+    use aves::coordination::{DomainId, EncKey, MachineId, PublicKey, SignedBody, UserId};
     use std::collections::BTreeMap;
 
     use super::covered_machines;

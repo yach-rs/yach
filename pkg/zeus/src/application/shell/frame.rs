@@ -1,9 +1,9 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AppContext as _, Context, InteractiveElement as _, IntoElement, KeyDownEvent, MouseMoveEvent, ParentElement as _,
-    Render, Styled as _, Window, div,
+    Render, Styled as _, Window, div, px,
 };
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, button::ButtonVariants as _};
 
 use super::view::{DomainStreamStatus, FirstTouchScreen, YachUserInterface};
 use super::workspace::Workspace;
@@ -14,6 +14,8 @@ use crate::application::overlays::{
 use crate::chat::ChatPageEvent;
 use crate::commands::keyboard::workspace_key_context;
 use crate::commands::{COMMANDS, CommandContext, dispatch_registered_command};
+use crate::components::Button;
+use crate::components::layout::PAGE_PADDING;
 use crate::components::workbook_gallery::OpenGalleryImage;
 use crate::dashboard::DashboardEvent;
 use crate::labels::diagnostics as labels;
@@ -238,11 +240,36 @@ impl Render for YachUserInterface {
                     root.child(div().absolute().top_0().right_0().child(message))
                 },
             )
-            .when_some(self.gate_command_message, |root, message| {
-                root.child(div().absolute().top_0().left_0().child(message))
-            })
             .when(self.first_touch == FirstTouchScreen::Finished, |root| {
                 root.child(self.overlays.clone())
+            })
+            .when_some(self.gate_command_message, |root, message| {
+                root.child(
+                    div()
+                        .absolute()
+                        .bottom(px(PAGE_PADDING))
+                        .left_4()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .p_2()
+                        .occlude()
+                        .bg(cx.theme().popover)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .child(message)
+                        .child(
+                            Button::new("dismiss-gate-command-message")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Close)
+                                .accessibility_label(labels::DISMISS_COMMAND_ERROR)
+                                .on_click(cx.listener(|shell, _, _, cx| {
+                                    shell.gate_command_message = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
             })
             .children(self.gallery.as_ref().map(|gallery| {
                 div()

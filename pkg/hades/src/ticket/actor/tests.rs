@@ -1,5 +1,183 @@
 use super::TicketRequestPayload;
 
+mod debate_terminal {
+    use crate::gate::{DebateBindingState, DebateBindingView, DebateOutcomeKind, FrozenRoster, GateError};
+    use crate::ticket::debate_outcome::{DebateGate, route};
+    use aves::flow::{
+        FlowExecutionId, FlowExecutionSnapshot, FlowExecutionStatus, FlowId, FlowInvocationKind, FlowTimestamp,
+    };
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use uuid::Uuid;
+
+    struct Stub {
+        binding: Option<DebateBindingView>,
+        fail_read: bool,
+        fail_verify_once: AtomicBool,
+        calls: Mutex<Vec<(&'static str, String, u32, FlowExecutionId)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl DebateGate for Stub {
+        async fn binding(&self, flow_id: FlowId) -> Result<Option<DebateBindingView>, GateError> {
+            if self.fail_read {
+                return Err(GateError::ChannelReceive);
+            }
+            Ok(self
+                .binding
+                .clone()
+                .filter(|binding| binding.flow_id == flow_id))
+        }
+        async fn verify(&self, binding: &DebateBindingView) -> Result<(), GateError> {
+            if self.fail_verify_once.swap(false, Ordering::SeqCst) {
+                return Err(GateError::ChannelReceive);
+            }
+            self.calls.lock().unwrap().push((
+                "verify",
+                binding.ticket_id.clone(),
+                binding.stage_number,
+                binding.execution_id,
+            ));
+            Ok(())
+        }
+        async fn block(&self, binding: &DebateBindingView) -> Result<(), GateError> {
+            self.calls.lock().unwrap().push((
+                "block",
+                binding.ticket_id.clone(),
+                binding.stage_number,
+                binding.execution_id,
+            ));
+            Ok(())
+        }
+    }
+
+    fn fixture(
+        state: DebateBindingState,
+        evidence: bool,
+        status: FlowExecutionStatus,
+    ) -> (Stub, FlowExecutionSnapshot) {
+        let flow_id = FlowId(Uuid::new_v4());
+        let binding = DebateBindingView {
+            ticket_id: "ticket".into(),
+            stage_number: 7,
+            execution_id: FlowExecutionId(Uuid::new_v4()),
+            state,
+            block_reason: None,
+            flow_id,
+            node_id: "node".into(),
+            room_id: None,
+            participants: vec![],
+            outcome_kind: None,
+            evidence_stored: evidence,
+            roster: FrozenRoster {
+                roles: vec![],
+                members: vec![],
+            },
+        };
+        let snapshot = FlowExecutionSnapshot {
+            execution_id: FlowExecutionId(Uuid::new_v4()),
+            flow_id,
+            revision: 1,
+            invocation_kind: FlowInvocationKind::Manual,
+            status,
+            started_at: serde_json::from_str::<FlowTimestamp>("\"2026-11-09T12:00:00Z\"").unwrap(),
+            completed_at: None,
+            error: None,
+        };
+        (
+            Stub {
+                binding: Some(binding),
+                fail_read: false,
+                fail_verify_once: AtomicBool::new(false),
+                calls: Mutex::new(vec![]),
+            },
+            snapshot,
+        )
+    }
+
+    #[tokio::test]
+    async fn stored_evidence_verifies_once_using_parent_correlation() {
+        let (stub, snapshot) = fixture(DebateBindingState::Terminal, true, FlowExecutionStatus::Succeeded);
+        let parent = stub.binding.as_ref().unwrap().execution_id;
+        assert!(route(&stub, &snapshot).await.unwrap());
+        assert_eq!(
+            *stub.calls.lock().unwrap(),
+            vec![("verify", "ticket".into(), 7, parent)]
+        );
+    }
+
+    #[tokio::test]
+    async fn terminal_verification_can_be_redriven_after_transient_failure() {
+        let (stub, snapshot) = fixture(DebateBindingState::Terminal, true, FlowExecutionStatus::Succeeded);
+        stub.fail_verify_once.store(true, Ordering::SeqCst);
+        assert!(route(&stub, &snapshot).await.is_err());
+        assert!(stub.calls.lock().unwrap().is_empty());
+        assert!(route(&stub, &snapshot).await.unwrap());
+        assert_eq!(stub.calls.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn no_consensus_terminal_is_verified_not_interpreted_by_ticket() {
+        let (mut stub, snapshot) = fixture(DebateBindingState::Terminal, true, FlowExecutionStatus::Succeeded);
+        stub.binding.as_mut().unwrap().outcome_kind = Some(DebateOutcomeKind::NoConsensus);
+        let parent = stub.binding.as_ref().unwrap().execution_id;
+        assert!(route(&stub, &snapshot).await.unwrap());
+        assert_eq!(
+            *stub.calls.lock().unwrap(),
+            vec![("verify", "ticket".into(), 7, parent)]
+        );
+    }
+
+    #[tokio::test]
+    async fn unbound_flow_falls_through_without_effects() {
+        let (mut stub, snapshot) = fixture(DebateBindingState::Terminal, true, FlowExecutionStatus::Succeeded);
+        stub.binding = None;
+        assert!(!route(&stub, &snapshot).await.unwrap());
+        assert!(stub.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_or_aborted_bound_flow_records_only_a_hold() {
+        for status in [FlowExecutionStatus::Failed, FlowExecutionStatus::Aborted] {
+            let (stub, snapshot) = fixture(DebateBindingState::Bound, false, status);
+            let parent = stub.binding.as_ref().unwrap().execution_id;
+            assert!(route(&stub, &snapshot).await.unwrap());
+            assert_eq!(*stub.calls.lock().unwrap(), vec![("block", "ticket".into(), 7, parent)]);
+        }
+    }
+
+    #[tokio::test]
+    async fn uncertain_states_and_read_errors_cause_no_writes() {
+        for state in [DebateBindingState::Reserved, DebateBindingState::LaunchUnknown] {
+            let (stub, snapshot) = fixture(state, false, FlowExecutionStatus::Failed);
+            assert!(route(&stub, &snapshot).await.unwrap());
+            assert!(stub.calls.lock().unwrap().is_empty());
+        }
+        let (mut stub, snapshot) = fixture(DebateBindingState::Bound, false, FlowExecutionStatus::Failed);
+        stub.fail_read = true;
+        assert!(route(&stub, &snapshot).await.is_err());
+        assert!(stub.calls.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn debate_terminal_requires_evidence_or_definitive_failure() {
+    use crate::gate::DebateBindingState::{Blocked, Bound, LaunchUnknown, Reserved, Started, Terminal};
+    use crate::ticket::debate_outcome::{Action, action};
+    use aves::flow::FlowExecutionStatus::{Aborted, Active, Failed, Succeeded};
+
+    assert_eq!(action(Terminal, true, &Succeeded), Action::Verify);
+    assert_eq!(action(Terminal, true, &Failed), Action::Verify);
+    assert_eq!(action(Bound, false, &Failed), Action::Block);
+    assert_eq!(action(Started, false, &Aborted), Action::Block);
+    assert_eq!(action(Reserved, false, &Failed), Action::Wait);
+    assert_eq!(action(LaunchUnknown, false, &Aborted), Action::Wait);
+    assert_eq!(action(Bound, false, &Succeeded), Action::Wait);
+    assert_eq!(action(Bound, false, &Active), Action::Wait);
+    assert_eq!(action(Terminal, true, &Active), Action::Wait);
+    assert_eq!(action(Blocked, false, &Failed), Action::Wait);
+}
+
 #[tokio::test]
 async fn export_history_paginates_closed_records_without_execution_identities() {
     use crate::ticket::{
@@ -1750,6 +1928,35 @@ fn task_stage(name: &str) -> crate::ticket::types::SequenceDefinition {
             workspace: Default::default(),
         }),
     }
+}
+
+#[test]
+fn reopen_accepts_pinned_just_do_it_stage() {
+    use crate::ticket::compose::{interactive_child, is_reopen_stage};
+    use crate::ticket::types::{ChildSource, InteractiveConfig, SequenceDefinition, StageWorkspace};
+
+    let mut entry = task_stage("Just do it");
+    assert!(!is_reopen_stage(&entry));
+    let SequenceDefinition::Stage { stage } = &mut entry else {
+        panic!("expected a stage");
+    };
+    stage.workspace = StageWorkspace::User;
+    stage.task = StageTaskSetup::Unconfigured;
+    stage.child = ChildSource::Pinned {
+        definition: interactive_child(
+            "Just do it",
+            &InteractiveConfig {
+                provider: "provider".into(),
+                new_chat: None,
+                subject: None,
+                tooling: Default::default(),
+                response_id: None,
+            },
+        )
+        .unwrap(),
+        provenance: None,
+    };
+    assert!(is_reopen_stage(&entry));
 }
 
 #[tokio::test]

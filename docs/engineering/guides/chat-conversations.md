@@ -1,7 +1,7 @@
 ---
 title: Chat Conversations Guide
 type: guide
-updated: 2026-12-04
+updated: 2026-12-18
 references:
   - pkg/zeus/src/chat/page/tabs.rs
   - pkg/zeus/src/chat/page/lifecycle.rs
@@ -147,3 +147,4 @@ Compare with @README.md [path=docs/README.md] and @Plan [workbookId=<workbook-id
 - [Bridge rules](../../../pkg/poseidon/src/desktop/bridges/AGENTS.md)
 - [Assistant reading preferences](../concepts/assistant-reading-preferences.md)
 - [Bounded chat images](../concepts/bounded-chat-images.md)
+- [Debate rooms](../../../pkg/zeus/src/chat/AGENTS.md#debate-rooms-desktop-only) — desktop-only setup, room states and delete rules.

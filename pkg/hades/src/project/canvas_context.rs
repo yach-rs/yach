@@ -136,7 +136,7 @@ impl Actor {
                 && Self::landing_matches(config_dir, project, execution_id, &landing.commit_id).await
             {
                 landing.evidence = ProjectHistoryEvidence::MatchedOpening {
-                    opening,
+                    opening: Box::new(opening),
                     counted_votes: output.counted_votes,
                 };
                 continue;

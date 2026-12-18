@@ -1966,6 +1966,17 @@ impl Actor {
     }
 
     async fn handle_sequence_event(&mut self, event: SequenceEvent, work: &mut SequenceWork) {
+        if let SequenceEvent::Terminal { snapshot, .. } = &event {
+            let Some(gate) = self.gate.get() else { return };
+            match super::debate_outcome::handle(gate.as_ref(), snapshot).await {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "Could not process debate terminal");
+                    return;
+                }
+            }
+        }
         let event = if let SequenceEvent::Terminal { snapshot, .. } = &event {
             match self.human_review_event(snapshot.flow_id).await {
                 Ok(Some(event)) => event,

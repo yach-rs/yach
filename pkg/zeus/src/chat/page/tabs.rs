@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use corv::{DiscussError, DiscussMcpStatus, DiscussSessionId};
+use corv::{DebateRoomId, DebateRoomSummary, DiscussError, DiscussMcpStatus, DiscussSessionId};
 use gpui::{
     AppContext as _, Context, IntoElement, MouseButton, ParentElement as _, Render, Styled as _, Window, div,
     prelude::*, px, svg,
@@ -32,11 +32,46 @@ pub(super) struct TabState {
     error: Option<Arc<YachError>>,
     task_failed: bool,
     pending_open: Option<DiscussSessionId>,
+    pending_debates: Vec<DebateRoomId>,
+    pending_supervised: Vec<DebateRoomId>,
+    observations: std::collections::HashMap<DebateRoomId, Box<dyn std::any::Any>>,
+    pub(super) selected_debate: Option<DebateRoomId>,
+    pub(super) debate_inputs: std::collections::HashMap<DebateRoomId, gpui::Entity<super::InputState>>,
+    pub(super) debate_sending: bool,
+    pub(super) debate_error: bool,
+    pub(super) debate_menu_open: bool,
+    pub(super) debate_sidebars: std::collections::HashMap<DebateRoomId, super::debate_sidebar::DebateSidebarState>,
+    pub(super) debate_evidence: std::collections::HashMap<DebateRoomId, bool>,
+    pub(super) debate_evidence_generation: u64,
 }
 
 struct TabDrag {
     id: DiscussSessionId,
     title: String,
+}
+
+fn hide_debate_tab(
+    settings: &mut ChatProviderSettings,
+    pending: &mut Vec<DebateRoomId>,
+    selected: &mut Option<DebateRoomId>,
+    id: DebateRoomId,
+) -> bool {
+    settings.close_debate_tab(id);
+    pending.retain(|pending| *pending != id);
+    if *selected == Some(id) {
+        *selected = None;
+        true
+    } else {
+        false
+    }
+}
+
+fn unarchived_debates(rooms: &[DebateRoomSummary]) -> Vec<DebateRoomSummary> {
+    rooms
+        .iter()
+        .filter(|room| !room.archived)
+        .cloned()
+        .collect()
 }
 
 impl Render for TabDrag {
@@ -63,6 +98,29 @@ impl ChatPage {
                         this.tabs.loaded = true;
                         this.tabs.error = None;
                         this.tabs.task_failed = false;
+                        if let Some(domains) = &this.workshop_domains {
+                            for id in &this.tabs.settings.debate_tabs {
+                                this.tabs
+                                    .observations
+                                    .entry(*id)
+                                    .or_insert_with(|| Box::new(domains.store.observe_debate_room(*id)));
+                            }
+                        }
+                        let pending_debates = std::mem::take(&mut this.tabs.pending_debates);
+                        let pending_supervised = std::mem::take(&mut this.tabs.pending_supervised);
+                        let has_pending_debates = !pending_debates.is_empty() || !pending_supervised.is_empty();
+                        for id in pending_debates {
+                            this.tabs.settings.open_debate_tab(id);
+                        }
+                        if let Some(id) = this.tabs.selected_debate {
+                            this.tabs.settings.open_debate_tab(id);
+                        }
+                        for id in pending_supervised {
+                            this.tabs.settings.record_supervised_debate(id);
+                        }
+                        if has_pending_debates {
+                            this.persist_tabs(cx);
+                        }
                         if let Some(id) = this.tabs.pending_open.take()
                             && !this.workshop_owns_session(id)
                         {
@@ -85,11 +143,14 @@ impl ChatPage {
         if !self.tabs.loaded
             || self.embedded_session.is_some()
             || self.requested_session.is_some()
-            || self.session_id.is_some()
+            || self.tabs.selected_debate.is_some()
         {
             return;
         }
-        if let Some(id) = self.tabs.settings.selected_tab
+        if let Some(id) = self.tabs.settings.selected_debate {
+            self.open_debate_tab_for(id, cx);
+        } else if self.session_id.is_none()
+            && let Some(id) = self.tabs.settings.selected_tab
             && let Some(session) = self.session_info(id).cloned()
         {
             self.select_session(session, cx);
@@ -191,6 +252,7 @@ impl ChatPage {
     }
 
     pub(super) fn open_tab(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
+        let changed = self.tabs.selected_debate.take().is_some();
         if self.embedded_session.is_some() {
             return;
         }
@@ -198,11 +260,70 @@ impl ChatPage {
             self.tabs.pending_open = Some(id);
             return;
         }
-        if self.tabs.settings.selected_tab == Some(id) && self.tabs.settings.open_tabs.contains(&id) {
+        if !changed && self.tabs.settings.selected_tab == Some(id) && self.tabs.settings.open_tabs.contains(&id) {
             return;
         }
         self.tabs.settings.open_tab(id);
         self.persist_tabs(cx);
+    }
+
+    /// Opens a room tab and requests a fresh authoritative snapshot.
+    pub(crate) fn open_debate_room(&mut self, room_id: DebateRoomId, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs.debate_inputs.entry(room_id).or_insert_with(|| {
+            cx.new(|cx| super::InputState::new(window, cx).placeholder(crate::labels::debate::COMMENT))
+        });
+        self.open_debate_tab_for(room_id, cx);
+    }
+
+    /// Selects an open room independently of the Discuss session tab set.
+    pub(crate) fn open_debate_tab_for(&mut self, room_id: DebateRoomId, cx: &mut Context<Self>) {
+        self.tabs.selected_debate = Some(room_id);
+        if self.tabs.loaded {
+            self.tabs.settings.open_debate_tab(room_id);
+            self.persist_tabs(cx);
+        } else if !self.tabs.pending_debates.contains(&room_id) {
+            self.tabs.pending_debates.push(room_id);
+        }
+        if let Some(domains) = &self.workshop_domains {
+            self.tabs
+                .observations
+                .entry(room_id)
+                .or_insert_with(|| Box::new(domains.store.observe_debate_room(room_id)));
+            domains.store.invalidate_debate_room(room_id);
+        }
+        self.refresh_debate_evidence(room_id, cx);
+        cx.notify();
+    }
+
+    pub(super) fn debate_is_supervised(&self, id: DebateRoomId) -> bool {
+        self.tabs.loaded
+            && !self.tabs.writing
+            && !self.tabs.dirty
+            && self.tabs.settings.supervised_debates.contains(&id)
+    }
+
+    /// Records authoritative supervised provenance before opening the room.
+    pub(crate) fn open_supervised_debate_room(
+        &mut self,
+        room_id: DebateRoomId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tabs.loaded {
+            self.tabs.settings.record_supervised_debate(room_id);
+        } else if !self.tabs.pending_supervised.contains(&room_id) {
+            self.tabs.pending_supervised.push(room_id);
+        }
+        self.open_debate_room(room_id, window, cx);
+    }
+
+    /// All unarchived rooms, including rooms owned by flows.
+    pub(crate) fn debate_rooms_for_listing(&self) -> Vec<DebateRoomSummary> {
+        self.workshop_domains
+            .as_ref()
+            .and_then(|domains| domains.store.debate_rooms())
+            .map(|rooms| unarchived_debates(&rooms))
+            .unwrap_or_default()
     }
 
     pub(super) fn remove_tab(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
@@ -213,7 +334,9 @@ impl ChatPage {
             return;
         }
         self.tabs.settings.close_tab(&id);
-        self.sync_tab_selection(cx);
+        if self.tabs.selected_debate.is_none() {
+            self.sync_tab_selection(cx);
+        }
         self.persist_tabs(cx);
     }
 
@@ -242,16 +365,39 @@ impl ChatPage {
 
     pub(super) fn close_tab(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
         self.tabs.settings.close_tab(&id);
-        self.sync_tab_selection(cx);
+        if self.tabs.selected_debate.is_none() {
+            self.sync_tab_selection(cx);
+        }
         self.persist_tabs(cx);
         cx.notify();
     }
 
     /// Ctrl+W: closes the shown conversation's tab; the conversation itself stays open with its provider.
     pub(crate) fn close_current_tab(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.tabs.selected_debate {
+            self.close_debate_tab(id, cx);
+            return;
+        }
         if let Some(id) = self.tabs.settings.selected_tab.or(self.session_id) {
             self.close_tab(id, cx);
         }
+    }
+
+    fn close_debate_tab(&mut self, id: DebateRoomId, cx: &mut Context<Self>) {
+        let was_selected = hide_debate_tab(
+            &mut self.tabs.settings,
+            &mut self.tabs.pending_debates,
+            &mut self.tabs.selected_debate,
+            id,
+        );
+        self.tabs.debate_sidebars.remove(&id);
+        self.tabs.observations.remove(&id);
+        self.tabs.debate_inputs.remove(&id);
+        if was_selected {
+            self.sync_tab_selection(cx);
+        }
+        self.persist_tabs(cx);
+        cx.notify();
     }
 
     /// Puts `new` in `old`'s place and shows it, as if `old` were closed and `new` opened from the ticket.
@@ -270,6 +416,7 @@ impl ChatPage {
     }
 
     fn cycle_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let rooms = self.tabs.settings.debate_tabs.clone();
         let tabs = self
             .tabs
             .settings
@@ -278,21 +425,32 @@ impl ChatPage {
             .copied()
             .filter(|id| !self.workshop_owns_session(*id))
             .collect::<Vec<_>>();
-        if tabs.is_empty() {
+        if tabs.is_empty() && rooms.is_empty() {
             return;
         }
-        let index = self
+        let total = tabs.len() + rooms.len();
+        let selected = self
             .tabs
-            .settings
-            .selected_tab
-            .and_then(|id| tabs.iter().position(|tab| *tab == id))
+            .selected_debate
+            .and_then(|id| rooms.iter().position(|room| *room == id))
+            .map(|index| tabs.len() + index)
+            .or_else(|| {
+                self.tabs
+                    .settings
+                    .selected_tab
+                    .and_then(|id| tabs.iter().position(|tab| *tab == id))
+            })
             .unwrap_or(0);
-        let index = if forward {
-            (index + 1) % tabs.len()
+        let next = if forward {
+            (selected + 1) % total
         } else {
-            (index + tabs.len() - 1) % tabs.len()
+            (selected + total - 1) % total
         };
-        if let Some(session) = self.session_info(tabs[index]).cloned() {
+        if next >= tabs.len() {
+            self.open_debate_tab_for(rooms[next - tabs.len()], cx);
+            return;
+        }
+        if let Some(session) = self.session_info(tabs[next]).cloned() {
             self.select_session(session, cx);
         }
     }
@@ -328,7 +486,7 @@ impl ChatPage {
                 .map(session_title)
                 .unwrap_or(labels::DEFAULT_SESSION_NAME)
                 .to_owned();
-            let selected = self.tabs.settings.selected_tab == Some(id);
+            let selected = self.tabs.selected_debate.is_none() && self.tabs.settings.selected_tab == Some(id);
             let live = self.session_facts.get(&id);
             let working = live.map_or_else(
                 || session.is_some_and(|session| session.active_turn),
@@ -437,6 +595,78 @@ impl ChatPage {
                 .child(close);
             tabs = tabs.child(tab);
         }
+        for (index, id) in self
+            .tabs
+            .settings
+            .debate_tabs
+            .clone()
+            .into_iter()
+            .enumerate()
+        {
+            let title = self
+                .workshop_domains
+                .as_ref()
+                .and_then(|domains| domains.store.debate_room(id))
+                .map(|room| room.question.clone())
+                .unwrap_or_else(|| crate::labels::debate::ROOM.to_owned());
+            let selected = self.tabs.selected_debate == Some(id);
+            let close = Button::new(("debate-tab-close", index))
+                .ghost()
+                .xsmall()
+                .icon(IconName::Close)
+                .tooltip(labels::CLOSE_TAB)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.close_debate_tab(id, cx);
+                }));
+            tabs = tabs.child(
+                div()
+                    .id(("debate-tab", index))
+                    .h_full()
+                    .w(px(TAB_WIDTH))
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_2()
+                    .pl_3()
+                    .pr_1()
+                    .border_r_1()
+                    .border_color(border)
+                    .cursor_pointer()
+                    .when(selected, |tab| tab.bg(cx.theme().secondary))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_debate_room(id, window, cx)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .size(px(9.0))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(cx.theme().primary),
+                            )
+                            .child(
+                                div()
+                                    .ml(px(-3.0))
+                                    .size(px(9.0))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(cx.theme().primary),
+                            )
+                            .child(
+                                div()
+                                    .ml(px(-3.0))
+                                    .size(px(9.0))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(cx.theme().primary),
+                            ),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    .child(close),
+            );
+        }
         // Dashboard, then All conversations, with no rule between them; the tabs start after a rule.
         tabs = tabs.child(
             div()
@@ -489,5 +719,38 @@ impl ChatPage {
             row = row.child(labels::SESSIONS_LOADING);
         }
         row
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use corv::{DebateRoomId, DebateRoomStatus, DebateRoomSummary};
+    use hades::utils::config::ChatProviderSettings;
+
+    use super::{hide_debate_tab, unarchived_debates};
+
+    #[test]
+    fn closing_a_room_only_hides_navigation_and_room_can_be_reopened_from_listing() {
+        let id = DebateRoomId::new();
+        let room = DebateRoomSummary {
+            id,
+            question: "shared question".into(),
+            status: DebateRoomStatus::Active,
+            archived: false,
+            created_at: 1,
+        };
+        let mut settings = ChatProviderSettings::default();
+        settings.open_debate_tab(id);
+        let mut selected = Some(id);
+        let mut pending = vec![id];
+        assert!(hide_debate_tab(&mut settings, &mut pending, &mut selected, id));
+        assert!(settings.debate_tabs.is_empty());
+        assert!(pending.is_empty());
+        assert_eq!(selected, None);
+        let listed = unarchived_debates(&[room]);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, id);
+        settings.open_debate_tab(listed[0].id);
+        assert_eq!(settings.debate_tabs, vec![id]);
     }
 }

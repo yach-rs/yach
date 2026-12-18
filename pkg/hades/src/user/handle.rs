@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 
 use aves::bus::{BusRpcContext, EventBus};
-use aves::coordination::CoordinationSigningService;
 use aves::runtime::{ServicePublisher, ServiceReader};
 use aves::utils::buffers::DEFAULT_BUFFER_SIZE;
 use tokio::sync::mpsc;
@@ -10,6 +9,7 @@ use super::actor::{Actor, run_actor};
 use super::domain::{UserDomain, UserGeneratedHandler, UserSudoService, UserSudoServiceImpl};
 use super::messages::{UserBroadcast, UserRequest, UserRequestPayload};
 use super::types::UserError;
+use crate::coordination::YachCoordinationSudoService;
 use crate::enclave::{EnclaveManagementService, EnclaveRootSigningService};
 use crate::gate::{GateBroadcast, GateSudoService};
 use crate::project::{SonyaScope, scope_for_session};
@@ -22,7 +22,7 @@ pub(super) struct ServiceReaders {
     pub(super) ticket: ServiceReader<dyn TicketSudoService>,
     pub(super) enclave: ServiceReader<dyn EnclaveManagementService>,
     pub(super) root_signing: ServiceReader<dyn EnclaveRootSigningService>,
-    pub(super) machine_signing: ServiceReader<dyn CoordinationSigningService>,
+    pub(super) machine_signing: ServiceReader<dyn YachCoordinationSudoService>,
     pub(super) discuss_identity: ServiceReader<dyn corv::DiscussIdentityService>,
 }
 

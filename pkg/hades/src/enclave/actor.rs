@@ -4,7 +4,7 @@ use aves::BroadcastAdapter;
 use aves::bus::BusRpcContext;
 use aves::coordination::{
     AUTHORITY_RULES_VERSION, ChainKind, DomainId, GenesisDescriptor, PublicKey, RegisteredTransaction, SignedBody,
-    UserId, UserRootRotated,
+    UserId,
 };
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use ed25519_dalek::{Signer, SigningKey};
@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::coordination::UserRootRotated;
 use crate::utils::events::YachBroadcast;
 
 use super::certificates::{Anchor, CreatorDescriptorState};

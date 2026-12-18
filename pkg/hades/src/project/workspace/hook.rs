@@ -4,10 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use aves::bus::BusRpcContext;
-use aves::coordination::CoordinationSigningService;
-use aves::coordination::{
-    CoordinationExecutionId, CoordinationFlowId, ExecutionCreated, MachineId, SignableMachineRecord,
-};
+use aves::coordination::{CoordinationExecutionId, CoordinationFlowId, MachineId};
 use aves::flow::{
     FlowAppCheckpointContext, FlowAppCheckpointFuture, FlowAppCheckpointResult, FlowAppHookContext, FlowAppHookError,
     FlowAppHookFuture, FlowAppLandingContext, FlowAppRestoreContext, FlowAppRestoreFuture, FlowAppTakeoffContext,
@@ -39,6 +36,7 @@ use super::{
     JobRecordStore, LOAD_CHECKPOINT_SQL, LOAD_EXECUTION_ROOT_SQL, RootAssemblyRecord, RootStore, SAVE_CHECKPOINT_SQL,
     WorkspaceError, WorkspaceIntent, WorkspaceIntentSource, WorkspaceSource, checkpoint_jj, takeoff_jj,
 };
+use crate::coordination::{ExecutionCreated, SignableMachineRecord, YachCoordinationSudoService};
 use crate::enclave::EnclaveManagementService;
 use crate::project::{GET_PROJECT_SQL, ProjectBroadcast};
 use crate::ticket::{CaptureLandingInput, ReadWorkbookMessageInput, TicketSudoService};
@@ -60,7 +58,7 @@ pub(crate) struct YachWorkspaceHook {
     project_broadcasts: OnceLock<mpsc::Sender<ProjectBroadcast>>,
     landing_handoff: OnceLock<mpsc::UnboundedSender<LandingWork>>,
     task_fence: OnceLock<(BusRpcContext, mpsc::Sender<(FlowId, String)>)>,
-    execution_chain: OnceLock<(BusRpcContext, Option<ServiceReader<dyn CoordinationSigningService>>)>,
+    execution_chain: OnceLock<(BusRpcContext, Option<ServiceReader<dyn YachCoordinationSudoService>>)>,
     certificate_anchor: OnceLock<ServiceReader<dyn EnclaveManagementService>>,
 }
 
@@ -196,7 +194,7 @@ impl YachWorkspaceHook {
 
     pub(super) fn execution_chain(
         &self,
-    ) -> &OnceLock<(BusRpcContext, Option<ServiceReader<dyn CoordinationSigningService>>)> {
+    ) -> &OnceLock<(BusRpcContext, Option<ServiceReader<dyn YachCoordinationSudoService>>)> {
         &self.execution_chain
     }
 
@@ -416,7 +414,7 @@ impl YachWorkspaceHook {
     pub(crate) fn set_execution_chain(
         &self,
         bus: BusRpcContext,
-        signer: ServiceReader<dyn CoordinationSigningService>,
+        signer: ServiceReader<dyn YachCoordinationSudoService>,
         anchor: ServiceReader<dyn EnclaveManagementService>,
     ) {
         let _ = self.execution_chain.set((bus, Some(signer)));

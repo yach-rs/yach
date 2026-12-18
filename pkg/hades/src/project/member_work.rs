@@ -4,20 +4,20 @@ use std::sync::Arc;
 use aves::auth::{AuthSudoService, QualifiedOperation};
 use aves::bus::BusRpcContext;
 use aves::coordination::messages::{
-    GetEffectiveRosterInput, GetMemberAuthorityInput, GetMemberPowerInput, GetSubmissionStatusInput, ListMembersInput,
-    SignMachineRecordInput, SubmissionStatus, SubmitMemberMachineCertUpdateInput,
-    SubmitMemberValidatorSplitChangedInput, dispatch_get_effective_roster, dispatch_get_member_authority,
-    dispatch_get_member_power, dispatch_get_submission_status, dispatch_list_members,
-    dispatch_submit_member_machine_cert_update, dispatch_submit_member_validator_split_changed,
+    GetEffectiveRosterInput, GetSubmissionStatusInput, SubmissionStatus, dispatch_get_effective_roster,
+    dispatch_get_submission_status,
 };
-use aves::coordination::{
-    ChainHalted, CoordinationSigningService, DomainId, EffectiveValidator, MachineId, MemberIdentityProof,
-    MemberMachineCertUpdate, MemberMachineSelfRegistration, MemberPowerRecord, MemberRecord, MemberStatus,
-    MemberValidatorSplitChanged, MemberValidatorSplitRecord, PublicKey, SignableMachineRecord, SignedBody, SourceProof,
-    UserId, ValidatorSplitPart,
-};
+use aves::coordination::{ChainHalted, DomainId, EffectiveValidator, MachineId, PublicKey, SignedBody, UserId};
 use aves::runtime::ServiceReader;
 
+use crate::coordination::{
+    GetMemberAuthorityInput, GetMemberPowerInput, ListMembersInput, MemberIdentityProof, MemberMachineCertUpdate,
+    MemberMachineSelfRegistration, MemberPowerRecord, MemberRecord, MemberStatus, MemberValidatorSplitChanged,
+    MemberValidatorSplitRecord, SignMachineRecordTypedInput, SignableMachineRecord, SourceProof,
+    SubmitMemberMachineCertUpdateInput, SubmitMemberValidatorSplitChangedInput, ValidatorSplitPart,
+    YachCoordinationError, YachCoordinationSudoService, dispatch_get_member_authority, dispatch_get_member_power,
+    dispatch_list_members, dispatch_submit_member_machine_cert_update, dispatch_submit_member_validator_split_changed,
+};
 use crate::enclave::{
     EnclaveError, EnclaveManagementService, EnclaveRootSigningService, ReadCertificateHistoryInput, ReadRootStateInput,
     RootRecord, RootStatus, SignRootRecordInput,
@@ -34,11 +34,17 @@ use super::types::{
 pub(super) struct MemberWork {
     pub(super) config_dir: PathBuf,
     pub(super) context: BusRpcContext,
-    pub(super) machine_signer: Option<ServiceReader<dyn CoordinationSigningService>>,
+    pub(super) machine_signer: Option<ServiceReader<dyn YachCoordinationSudoService>>,
     pub(super) root_signer: Option<Arc<dyn EnclaveRootSigningService>>,
     pub(super) enclave: Option<Arc<dyn EnclaveManagementService>>,
     pub(super) auth: Option<Arc<dyn AuthSudoService>>,
     pub(super) sharing_bootstrap_descriptors: Option<Vec<QualifiedOperation>>,
+}
+
+fn coordination_error(error: YachCoordinationError) -> ProjectError {
+    match error {
+        YachCoordinationError::Coordination(error) => ProjectError::SharingCoordination(Box::new(error)),
+    }
 }
 
 impl MemberWork {
@@ -70,7 +76,7 @@ impl MemberWork {
     async fn member(&self, domain: DomainId, member: UserId) -> Result<MemberRecord, ProjectError> {
         dispatch_list_members(&self.context, ListMembersInput { domain })
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+            .map_err(coordination_error)?
             .records
             .into_iter()
             .find(|record| record.member == member && record.status == MemberStatus::Active)
@@ -105,7 +111,7 @@ impl MemberWork {
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .authority;
         if authority.as_ref().is_some_and(|authority| {
             authority
@@ -184,7 +190,7 @@ impl MemberWork {
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+        .map_err(coordination_error)?;
         let status = dispatch_get_submission_status(
             &self.context,
             GetSubmissionStatusInput {
@@ -234,12 +240,12 @@ impl MemberWork {
             .and_then(ServiceReader::get)
             .ok_or(ProjectError::SharingPending)?;
         let output = signer
-            .sign_machine_record(SignMachineRecordInput {
+            .sign_machine_record(SignMachineRecordTypedInput {
                 domain,
                 record: SignableMachineRecord::MachineSelfRegistration(registration),
             })
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+            .map_err(coordination_error)?;
         serde_json::from_slice(&output.signed_bytes).map_err(ProjectError::SharingSerialization)
     }
 
@@ -251,7 +257,7 @@ impl MemberWork {
     ) -> Result<ProjectMyCollectiveParticipation, ProjectError> {
         let power = dispatch_get_member_power(&self.context, GetMemberPowerInput { domain, member })
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+            .map_err(coordination_error)?;
         let roster = dispatch_get_effective_roster(&self.context, GetEffectiveRosterInput { domain, height: None })
             .await
             .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
@@ -321,7 +327,7 @@ impl MemberWork {
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+        .map_err(coordination_error)?;
         let authority = dispatch_get_member_authority(
             &self.context,
             GetMemberAuthorityInput {
@@ -330,7 +336,7 @@ impl MemberWork {
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .authority
         .ok_or(ProjectError::SharingPending)?;
         if parts.is_empty()
@@ -397,12 +403,12 @@ impl MemberWork {
                 .and_then(ServiceReader::get)
                 .ok_or(ProjectError::SharingPending)?;
             machine
-                .sign_machine_record(SignMachineRecordInput {
+                .sign_machine_record(SignMachineRecordTypedInput {
                     domain: binding.domain,
                     record: SignableMachineRecord::MemberValidatorSplitChanged(body),
                 })
                 .await
-                .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+                .map_err(coordination_error)?
                 .signed_bytes
         };
         let record = serde_json::from_slice(&signed_bytes).map_err(ProjectError::SharingSerialization)?;
@@ -414,7 +420,7 @@ impl MemberWork {
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+        .map_err(coordination_error)?;
         let status = dispatch_get_submission_status(
             &self.context,
             GetSubmissionStatusInput {

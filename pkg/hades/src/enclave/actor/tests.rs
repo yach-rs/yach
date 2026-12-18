@@ -4,8 +4,7 @@ use aves::BroadcastAdapter;
 use aves::auth::Jwt;
 use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
-use aves::coordination::{DomainId, EncKey, MachineBound, MachineId, MachineUnbound, PublicKey, SignedBody, UserId};
-use aves::coordination::{OwnerRegistration, RegisteredTransaction};
+use aves::coordination::{DomainId, EncKey, MachineId, PublicKey, RegisteredTransaction, SignedBody, UserId};
 use aves::machine::MachineDomain;
 use aves::machine::messages::{MachineRequest, MachineRequestPayload, MachineResponse};
 use aves::machine::types::{MachineInventory, MachineRecord, MachineStatus, OnlineState, PeerAvailability};
@@ -22,6 +21,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::coordination::{MachineBound, MachineUnbound, OwnerRegistration};
 use crate::utils::events::YachBroadcast;
 
 use super::super::cryptography::{EncryptedKeyBlob, decrypt_root_seed};
@@ -2279,7 +2279,7 @@ async fn rotation_recovers_after_each_durable_step() {
 
 #[tokio::test]
 async fn rotation_proof_is_signed_by_old_root_and_survives_reload() {
-    use aves::coordination::UserRootRotated;
+    use crate::coordination::UserRootRotated;
     let store = store();
     let (mut original, _) = actor(&store);
     let (old, id) = create_wrapped(&mut original, "old password").await;
@@ -2354,7 +2354,7 @@ async fn rotation_without_descriptor_has_no_root_proof() {
 
 #[tokio::test]
 async fn interrupted_rotation_promotes_the_journaled_proof_unchanged() {
-    use aves::coordination::UserRootRotated;
+    use crate::coordination::UserRootRotated;
     let store = store();
     let (mut original, _) = actor(&store);
     let (old, old_id) = create_wrapped(&mut original, "old password").await;

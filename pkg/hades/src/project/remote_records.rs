@@ -3,18 +3,19 @@
 use std::future::Future;
 use std::path::Path;
 
-use crate::publishing::{PublishingSharedRecordsService, ReadSharedEnvelopeInput, SharedEnvelopeLookup};
-use aves::auth::MachineIssuerId;
-use aves::bus::BusRpcContext;
-use aves::coordination::messages::{
+use crate::coordination::{
     GetMemberAuthorityInput, GetPublicationInput, ListEnvelopeAdditionsInput, ListMembersInput, ListPublicationsInput,
     ListShareGrantsInput, dispatch_get_member_authority, dispatch_get_publication, dispatch_list_envelope_additions,
     dispatch_list_members, dispatch_list_publications, dispatch_list_share_grants,
 };
-use aves::coordination::{
-    BlobHash, DomainId, MachineId, MemberAuthority, MemberStatus, PublicationEnvelopeRef, PublicationRecord,
-    ScopedPublicationKey, ShareGrantChanged, ShareScope, UserId,
+use crate::coordination::{
+    MemberAuthority, MemberStatus, PublicationEnvelopeRef, PublicationRecord, ScopedPublicationKey, ShareGrantChanged,
+    ShareScope,
 };
+use crate::publishing::{PublishingSharedRecordsService, ReadSharedEnvelopeInput, SharedEnvelopeLookup};
+use aves::auth::MachineIssuerId;
+use aves::bus::BusRpcContext;
+use aves::coordination::{BlobHash, DomainId, MachineId, UserId};
 use aves::flow::{FlowExecutionId, FlowId};
 use aves::machine::messages::{
     FetchContentFromPeerInput, ReadMachineStatusInput, UnpinContentInput, dispatch_fetch_content_from_peer,
@@ -33,6 +34,7 @@ use super::messages::{
 use super::records::{
     DelegatedExecutionRecord, DelegatedRecordDescriptor, ExecutionDisposition, SharedStory, SharedStoryDescriptor,
 };
+use super::sharing_work::coordination_error;
 use super::types::ProjectError;
 use super::workspace::{JobRecordStore, PublishedRecord, RecordColumns, RecordReadContext, WorkspaceError};
 use crate::utils::database::open_local_db;
@@ -71,7 +73,7 @@ pub(super) async fn authorize_shared_record_reader(
 ) -> Result<SharedRecordAuthority, ProjectError> {
     let members = dispatch_list_members(context, ListMembersInput { domain })
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .records;
     let machine_bytes =
         gix::ObjectId::from_hex(requester.to_string().as_bytes()).map_err(|_| ProjectError::PeerIdentityMismatch)?;
@@ -83,7 +85,7 @@ pub(super) async fn authorize_shared_record_reader(
     );
     let publication = dispatch_get_publication(context, GetPublicationInput { domain, key })
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .record;
     if publication
         .as_ref()
@@ -96,7 +98,7 @@ pub(super) async fn authorize_shared_record_reader(
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .authority
         && authority
             .certified_machines
@@ -123,7 +125,7 @@ pub(super) async fn authorize_shared_record_reader(
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .authority;
         let Some(authority) = authority else { continue };
         let Some(certificate_revision) = current_machine_revision(&authority, machine)? else {
@@ -138,7 +140,7 @@ pub(super) async fn authorize_shared_record_reader(
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .records;
         if grants.iter().any(|grant: &ShareGrantChanged| {
             grant.active
@@ -177,7 +179,7 @@ pub(super) async fn list_shared_stories(
 ) -> Result<Vec<SharedStory>, ProjectError> {
     let publications = dispatch_list_publications(context, ListPublicationsInput { domain })
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .records;
     let mut stories = Vec::new();
     for publication in publications {
@@ -202,7 +204,7 @@ pub(super) async fn committed_recipient_envelope(
     let authority = authorize_shared_record_reader(context, domain, key, requester).await?;
     let publication = dispatch_get_publication(context, GetPublicationInput { domain, key })
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .record
         .ok_or(ProjectError::SharedRecordPending)?;
     let selected_record = publication
@@ -231,7 +233,7 @@ pub(super) async fn committed_recipient_envelope(
     }
     let additions = dispatch_list_envelope_additions(context, ListEnvelopeAdditionsInput { domain, key })
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .records;
     additions
         .into_iter()
@@ -262,7 +264,7 @@ pub(super) async fn open_shared_story(
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .record,
     )?;
     if record.publication.key != key {
@@ -276,7 +278,7 @@ pub(super) async fn open_shared_story(
         },
     )
     .await
-    .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+    .map_err(coordination_error)?
     .records;
     let envelope_additions = additions
         .into_iter()
@@ -377,9 +379,10 @@ mod shared_serving_tests {
     use super::{
         current_machine_revision, require_committed_publication, validate_prepared_envelope, validate_shared_binding,
     };
+    use crate::coordination::PublicationEnvelopeRef;
     use crate::publishing::SharedEnvelopeLookup;
     use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
-    use aves::coordination::{DomainId, MachineId, PublicationEnvelopeRef, RecordHash, UserId};
+    use aves::coordination::{DomainId, MachineId, RecordHash, UserId};
     use aves::utils::database::connect_database;
 
     #[tokio::test]
@@ -424,7 +427,8 @@ mod shared_serving_tests {
 
     #[test]
     fn serving_uses_authority_proof_revision_not_encryption_epoch() {
-        use aves::coordination::{EncKey, MachineBound, MemberAuthority, PublicKey};
+        use crate::coordination::{MachineBound, MemberAuthority};
+        use aves::coordination::{EncKey, PublicKey};
 
         let machine = MachineId([3; 32]);
         let key = PublicKey([4; 32]);

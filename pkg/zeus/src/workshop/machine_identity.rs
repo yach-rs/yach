@@ -1,7 +1,8 @@
 mod personal_validators;
 
-use aves::coordination::{MachineBound, SignedBody};
+use aves::coordination::SignedBody;
 use gpui::{Context, Render, Subscription, Task, Window};
+use hades::coordination::MachineBound;
 use hades::enclave::RootStatus;
 use hermes::{GlobalUnit, UserUnit};
 

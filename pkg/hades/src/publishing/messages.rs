@@ -1,11 +1,12 @@
 use aves::bus::BusRpcContext;
-use aves::coordination::{MachineId, ScopedPublicationKey};
+use aves::coordination::MachineId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::domain::PublishingDomain;
 use super::types::{OperationRecord, OperationStatus, PublishingError};
+use crate::coordination::ScopedPublicationKey;
 use crate::ticket::TicketId;
 
 /// A request to the publishing actor.

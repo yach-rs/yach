@@ -2,9 +2,10 @@
 
 use std::path::Path;
 
+use super::sharing_work::coordination_error;
+use crate::coordination::{ChangeRecord, ListChangesInput, dispatch_list_changes};
 use aves::bus::BusRpcContext;
-use aves::coordination::messages::{ListChangesInput, dispatch_list_changes};
-use aves::coordination::{ChangeRecord, DomainId};
+use aves::coordination::DomainId;
 use aves::machine::messages::{
     DecryptContentInput, ReadContentInput, ReadMachineStatusInput, UnpinContentInput, dispatch_decrypt_content,
     dispatch_read_content, dispatch_read_machine_status, dispatch_unpin_content,
@@ -275,7 +276,7 @@ pub(super) async fn open(
     }
     let committed = dispatch_list_changes(context, ListChangesInput { domain })
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .records;
     if !committed
         .iter()

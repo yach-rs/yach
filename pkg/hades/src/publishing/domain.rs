@@ -1,6 +1,5 @@
 use aves::bus::{BusRpcContext, EventBus};
 use aves::config::BootDirectories;
-use aves::coordination::CoordinationSigningService;
 use aves::flow::NodeRegistrationSupply;
 use aves::runtime::{
     ConstructionFacade, DomainCallbacks, DomainDescriptorFactory, DomainFuture, ServicePublisher, ServiceReader,
@@ -13,6 +12,7 @@ use super::messages::{
     PublishingResponse, PublishingSudoServicePrivilegeMapping, ReadSharedEnvelopeInput, SharedEnvelopeReadOutput,
 };
 use super::types::PublishingError;
+use crate::coordination::YachCoordinationSudoService;
 use crate::project::ProjectSudoService;
 use crate::ticket::TicketSudoService;
 use crate::utils::events::YachBroadcast;
@@ -24,7 +24,7 @@ pub(super) struct PublishingServices {
     pub(super) bus: BusRpcContext,
     pub(super) ticket: ServiceReader<dyn TicketSudoService>,
     pub(super) project: ServiceReader<dyn ProjectSudoService>,
-    pub(super) signing: ServiceReader<dyn CoordinationSigningService>,
+    pub(super) signing: ServiceReader<dyn YachCoordinationSudoService>,
 }
 
 aves::domain! {
@@ -75,7 +75,7 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for PublishingDomain {
                 bus: facade.root_context().clone(),
                 ticket: facade.reader::<dyn TicketSudoService>(),
                 project: facade.reader::<dyn ProjectSudoService>(),
-                signing: facade.reader::<dyn CoordinationSigningService>(),
+                signing: facade.reader::<dyn YachCoordinationSudoService>(),
             };
             let future = handle::new(facade.bus_mut(), config_dir, shared_records, services, registrations);
             Box::pin(async move {

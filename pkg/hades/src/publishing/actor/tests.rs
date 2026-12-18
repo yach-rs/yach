@@ -8,6 +8,10 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::{Actor, ActorParams};
+use crate::coordination::{
+    CoordinationSigned, ScopedPublicationKey, SignMachineRecordTypedInput, YachCoordinationError,
+    YachCoordinationSudoService,
+};
 use crate::publishing::domain::PublishingServices;
 use crate::publishing::flow_nodes::PublishingNodeHandle;
 use crate::publishing::providers::{PUBLISHING_PROVIDERS, PublishingProvider};
@@ -47,7 +51,7 @@ impl PublishingProvider for FakeProvider {
 #[tokio::test]
 async fn shared_intent_compare_and_set_rejects_stale_revision() {
     use crate::publishing::types::SharedIntentPhase;
-    use aves::coordination::{DomainId, ScopedPublicationKey, UserId};
+    use aves::coordination::{DomainId, UserId};
     let directory = tempfile::tempdir().unwrap();
     let actor = test_actor(&directory).await;
     let id = Uuid::new_v4();
@@ -93,7 +97,7 @@ async fn shared_envelope_lookup_tracks_intent_and_slot() {
     use crate::publishing::messages::{PublishingRequestPayload, PublishingResponse, SharedEnvelopeLookup};
     use crate::publishing::operations::{IntentStore, SharedWrap, SharedWrapKey};
     use crate::publishing::types::SharedIntentPhase;
-    use aves::coordination::{CoordinationEventId, DomainId, MachineId, ScopedPublicationKey, UserId};
+    use aves::coordination::{CoordinationEventId, DomainId, MachineId, UserId};
     let directory = tempfile::tempdir().unwrap();
     let mut actor = test_actor(&directory).await;
     let id = Uuid::new_v4();
@@ -173,7 +177,7 @@ async fn shared_envelope_lookup_tracks_intent_and_slot() {
 
 #[tokio::test]
 async fn cancellation_fences_late_intent_insert() {
-    use aves::coordination::{DomainId, ScopedPublicationKey, UserId};
+    use aves::coordination::{DomainId, UserId};
     let directory = tempfile::tempdir().unwrap();
     let mut actor = test_actor(&directory).await;
     let correlation = node_correlation();
@@ -199,7 +203,7 @@ async fn cancellation_fences_late_intent_insert() {
 #[tokio::test]
 async fn shared_cancellation_respects_submission_boundary() {
     use crate::publishing::types::SharedIntentPhase;
-    use aves::coordination::{CoordinationEventId, DomainId, ScopedPublicationKey, UserId};
+    use aves::coordination::{CoordinationEventId, DomainId, UserId};
     use aves::flow::NodeExecutionId;
     let directory = tempfile::tempdir().unwrap();
     let actor = test_actor(&directory).await;
@@ -267,11 +271,11 @@ async fn shared_cancellation_respects_submission_boundary() {
 struct UnusedMachineSigner;
 
 #[async_trait::async_trait]
-impl aves::coordination::CoordinationSigningService for UnusedMachineSigner {
+impl YachCoordinationSudoService for UnusedMachineSigner {
     async fn sign_machine_record(
         &self,
-        _input: aves::coordination::messages::SignMachineRecordInput,
-    ) -> Result<aves::coordination::messages::SignedMachineRecordOutput, aves::coordination::CoordinationError> {
+        _input: SignMachineRecordTypedInput,
+    ) -> Result<CoordinationSigned, YachCoordinationError> {
         panic!("publishing actor tests do not sign machine records")
     }
 }

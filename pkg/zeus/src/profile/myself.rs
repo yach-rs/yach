@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aves::coordination::{MachineBound, SignedBody};
+use aves::coordination::SignedBody;
 use aves::machine::MachineStatus;
 use gpui::prelude::*;
 use gpui::{
@@ -20,6 +20,7 @@ use crate::labels::profile as labels;
 use crate::labels::profile::full_hex;
 use crate::profile::all_bills::AllBills;
 use crate::profile::rotation::{RotationCompleted, open_rotation_dialog, rotation_availability};
+use hades::coordination::MachineBound;
 use hades::enclave::{RootMechanism, RootMechanismKind, RootStatus};
 use hades::user::{Bill, SetLocalAvatarInput, UserState};
 use hermes::{GlobalUnit, UserUnit};

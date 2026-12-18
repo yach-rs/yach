@@ -5,27 +5,31 @@ use super::messages::{
 };
 use super::sharing_recovery::{INSERT_SHARING_INVITATION_SQL, SET_SHARING_DECISION_SQL};
 use super::sharing_work::{
-    SharingBinding, SharingOwnerSubmission, SharingWork, approved_sharing_operations, coordination_id_hex,
+    SharingBinding, SharingOwnerSubmission, SharingWork, approved_sharing_operations, coordination_error,
+    coordination_id_hex,
 };
 use super::types::{ProjectError, ProjectSharingNotice, SharingDecisionEvidence, SharingInvitationReceipt};
+use crate::coordination::{
+    ChainPolicyChanged, GetChainPolicyInput, GetMemberAuthorityInput, GetMemberPowerInput, Invitation,
+    InvitationRecord, ListInvitationsForUserInput, MemberIdentityProof, MemberPowerChanged, MemberRemoved,
+    MemberStatus, MembershipDecision, SharingBootstrap, SharingNoticeKey, SubmitChainPolicyChangedInput,
+    SubmitInvitationInput, SubmitMemberPowerChangedInput, SubmitMemberRemovedInput, SubmitMembershipDecisionInput,
+    dispatch_get_chain_policy, dispatch_get_member_authority, dispatch_get_member_power,
+    dispatch_list_invitations_for_user, dispatch_submit_chain_policy_changed, dispatch_submit_invitation,
+    dispatch_submit_member_power_changed, dispatch_submit_member_removed, dispatch_submit_membership_decision,
+};
 use crate::enclave::RootRecord;
 use crate::user::{GetUserPublicIdentityInput, UserPublicIdentity, dispatch_get_user_public_identity};
 use crate::utils::database::open_local_db;
 use aves::auth::messages::{ReadPeerGrantsInput, SetPeerRelationshipInput};
 use aves::auth::{AvesAuthError, MachineIssuerId, NativeProtocol, OperationGrants, PeerGrants, RelationshipKey};
 use aves::coordination::messages::{
-    ExportSnapshotInput, GetChainPolicyInput, GetMemberAuthorityInput, GetMemberPowerInput, GetSubmissionStatusInput,
-    ListInvitationsForUserInput, SubmissionStatus, SubmitChainPolicyChangedInput, SubmitInvitationInput,
-    SubmitMemberPowerChangedInput, SubmitMemberRemovedInput, SubmitMembershipDecisionInput, dispatch_export_snapshot,
-    dispatch_get_chain_policy, dispatch_get_member_authority, dispatch_get_member_power,
-    dispatch_get_submission_status, dispatch_list_invitations_for_user, dispatch_submit_chain_policy_changed,
-    dispatch_submit_invitation, dispatch_submit_member_power_changed, dispatch_submit_member_removed,
-    dispatch_submit_membership_decision,
+    ExportSnapshotInput, GetSubmissionStatusInput, SubmissionStatus, dispatch_export_snapshot,
+    dispatch_get_submission_status,
 };
 use aves::coordination::{
-    AUTHORITY_RULES_VERSION, BlobHash, ChainKind, ChainPolicyChanged, CoordinationEventId, DomainId, GenesisDescriptor,
-    GenesisFingerprint, Invitation, InvitationId, InvitationRecord, MemberIdentityProof, MemberPowerChanged,
-    MemberRemoved, MemberStatus, MembershipDecision, PublicKey, SharingBootstrap, SharingNoticeKey, SignedBody, UserId,
+    AUTHORITY_RULES_VERSION, BlobHash, ChainKind, CoordinationEventId, DomainId, GenesisDescriptor, GenesisFingerprint,
+    InvitationId, PublicKey, SignedBody, UserId,
 };
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use aves::runtime::ServiceReader;
@@ -113,7 +117,7 @@ impl Actor {
         }
         let snapshot = dispatch_export_snapshot(&self.context, ExportSnapshotInput { domain: binding.domain })
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+            .map_err(coordination_error)?
             .snapshot;
         let descriptor_bytes = serde_json::to_vec(&descriptor)?;
         let descriptor_ref = BlobHash(SharingWork::digest(&descriptor_bytes)?);
@@ -250,7 +254,7 @@ impl Actor {
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .status;
         if status == SubmissionStatus::Absent {
             let submitted = dispatch_submit_invitation(
@@ -261,7 +265,7 @@ impl Actor {
                 },
             )
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+            .map_err(coordination_error)?;
             if submitted.event_id != event_id {
                 return Err(ProjectError::SharingGenesisInputsChanged);
             }
@@ -273,7 +277,7 @@ impl Actor {
                 },
             )
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+            .map_err(coordination_error)?
             .status;
         }
         match status {
@@ -346,7 +350,7 @@ impl Actor {
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .records;
         let record = records
             .into_iter()
@@ -397,7 +401,7 @@ impl Actor {
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .status;
         if status == SubmissionStatus::Absent {
             let submitted = dispatch_submit_membership_decision(
@@ -408,7 +412,7 @@ impl Actor {
                 },
             )
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+            .map_err(coordination_error)?;
             if submitted.event_id != event_id {
                 return Err(ProjectError::SharingGenesisInputsChanged);
             }
@@ -420,7 +424,7 @@ impl Actor {
                 },
             )
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+            .map_err(coordination_error)?
             .status;
         }
         let recipient = invitation
@@ -480,7 +484,7 @@ impl Actor {
     ) -> Result<(), ProjectError> {
         let authority = dispatch_get_member_authority(&self.context, GetMemberAuthorityInput { domain, member })
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+            .map_err(coordination_error)?
             .authority
             .ok_or(ProjectError::SharingPending)?;
         let peers = authority
@@ -611,7 +615,7 @@ impl Actor {
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .authority
         .ok_or(ProjectError::SharingPending)?;
         let member_peers = authority
@@ -650,7 +654,7 @@ impl Actor {
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .status;
         if status == SubmissionStatus::Absent {
             let submitted = dispatch_submit_member_removed(
@@ -661,7 +665,7 @@ impl Actor {
                 },
             )
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+            .map_err(coordination_error)?;
             if submitted.event_id != event_id {
                 return Err(ProjectError::SharingGenesisInputsChanged);
             }
@@ -673,7 +677,7 @@ impl Actor {
                 },
             )
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+            .map_err(coordination_error)?
             .status;
         }
         let height = finish_member_removal(status, || async {
@@ -722,7 +726,7 @@ impl Actor {
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .power;
         let previous_revision = current.map_or(0, |record| record.revision);
         let revision = previous_revision
@@ -751,7 +755,7 @@ impl Actor {
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .status;
         if status == SubmissionStatus::Absent {
             let submitted = dispatch_submit_member_power_changed(
@@ -762,7 +766,7 @@ impl Actor {
                 },
             )
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+            .map_err(coordination_error)?;
             if submitted.event_id != event_id {
                 return Err(ProjectError::SharingGenesisInputsChanged);
             }
@@ -774,7 +778,7 @@ impl Actor {
                 },
             )
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+            .map_err(coordination_error)?
             .status;
         }
         match status {
@@ -817,7 +821,7 @@ impl Actor {
         }
         let previous = dispatch_get_chain_policy(&self.context, GetChainPolicyInput { domain: binding.domain })
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+            .map_err(coordination_error)?
             .policy;
         let previous_version = previous.map_or(0, |record| record.version);
         let version = previous_version
@@ -845,7 +849,7 @@ impl Actor {
             },
         )
         .await
-        .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+        .map_err(coordination_error)?
         .status;
         if status == SubmissionStatus::Absent {
             let submitted = dispatch_submit_chain_policy_changed(
@@ -856,7 +860,7 @@ impl Actor {
                 },
             )
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?;
+            .map_err(coordination_error)?;
             if submitted.event_id != event_id {
                 return Err(ProjectError::SharingGenesisInputsChanged);
             }
@@ -868,7 +872,7 @@ impl Actor {
                 },
             )
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+            .map_err(coordination_error)?
             .status;
         }
         match status {

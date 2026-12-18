@@ -7,18 +7,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use aves::bus::BusRpcContext;
 use aves::coordination::messages::{
-    BindMachineInput, GenesisInput, GetMachineInput, GetMemberPowerInput, GetSubmissionStatusInput, JoinChainInput,
-    RegisterMachineInput, RegisterUserInput, SignMachineRecordInput, StartServerInput, StopServerInput,
-    SubmissionStatus, SubmitMemberPowerChangedInput, SubmitMemberValidatorSplitChangedInput, UnbindMachineInput,
-    dispatch_bind_machine, dispatch_genesis, dispatch_get_machine, dispatch_get_member_power,
-    dispatch_get_submission_status, dispatch_join_chain, dispatch_register_machine, dispatch_register_user,
-    dispatch_start_server, dispatch_stop_server, dispatch_submit_member_power_changed,
-    dispatch_submit_member_validator_split_changed, dispatch_unbind_machine,
+    GenesisInput, GetSubmissionStatusInput, JoinChainInput, StartServerInput, StopServerInput, SubmissionStatus,
+    dispatch_genesis, dispatch_get_submission_status, dispatch_join_chain, dispatch_start_server, dispatch_stop_server,
 };
 use aves::coordination::{
-    CoordinationEventId, CoordinationSigningService, DomainId, EncKey, GenesisDescriptor, MachineBound, MachineId,
-    MachineRegistered, MachineUnbound, MemberPowerChanged, MemberValidatorSplitChanged, PublicKey,
-    SignableMachineRecord, SignedBody, UserId, UserRegistered, ValidatorSplitPart,
+    CoordinationEventId, DomainId, EncKey, GenesisDescriptor, MachineId, PublicKey, SignedBody, UserId,
 };
 use aves::machine::MachineStatus;
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
@@ -43,6 +36,15 @@ use super::{
     DELETE_RESPONSE_SQL, DELETE_STICKY_NOTE_SQL, INSERT_RESPONSE_SQL, INSERT_STICKY_NOTE_SQL, LIST_RESPONSES_SQL,
     LIST_STICKY_NOTES_SQL, READ_SQL, UPDATE_RESPONSE_SQL, UPDATE_STICKY_NOTE_SQL, WRITE_SQL,
 };
+use crate::coordination::{
+    BindMachineInput, GetMachineInput, GetMemberPowerInput, MachineBound, MachineRegistered, MachineUnbound,
+    MemberPowerChanged, MemberValidatorSplitChanged, RegisterMachineInput, RegisterUserInput,
+    SignMachineRecordTypedInput, SignableMachineRecord, SubmitMemberPowerChangedInput,
+    SubmitMemberValidatorSplitChangedInput, UnbindMachineInput, UserRegistered, ValidatorSplitPart,
+    YachCoordinationSudoService, dispatch_bind_machine, dispatch_get_machine, dispatch_get_member_power,
+    dispatch_register_machine, dispatch_register_user, dispatch_submit_member_power_changed,
+    dispatch_submit_member_validator_split_changed, dispatch_unbind_machine,
+};
 use crate::enclave::certificates::CreatorDescriptorState;
 use crate::enclave::{
     EnclaveManagementService, EnclaveRootSigningService, ImportMachineCertificatesInput, MintPersonalDescriptorInput,
@@ -66,7 +68,7 @@ pub(super) struct Actor {
     ticket: Option<ServiceReader<dyn TicketSudoService>>,
     enclave: Option<ServiceReader<dyn EnclaveManagementService>>,
     root_signing: Option<ServiceReader<dyn EnclaveRootSigningService>>,
-    machine_signing: Option<ServiceReader<dyn CoordinationSigningService>>,
+    machine_signing: Option<ServiceReader<dyn YachCoordinationSudoService>>,
     chain_state: watch::Receiver<PersonalChainState>,
     chain_state_sender: watch::Sender<PersonalChainState>,
     context: BusRpcContext,
@@ -124,7 +126,7 @@ impl Actor {
     pub(super) fn with_chain_signers(
         mut self,
         root: ServiceReader<dyn EnclaveRootSigningService>,
-        machine: ServiceReader<dyn CoordinationSigningService>,
+        machine: ServiceReader<dyn YachCoordinationSudoService>,
     ) -> Self {
         self.root_signing = Some(root);
         self.machine_signing = Some(machine);
@@ -1134,7 +1136,7 @@ struct PersonalChainWork {
     context: BusRpcContext,
     enclave: ServiceReader<dyn EnclaveManagementService>,
     root_signing: ServiceReader<dyn EnclaveRootSigningService>,
-    machine_signing: ServiceReader<dyn CoordinationSigningService>,
+    machine_signing: ServiceReader<dyn YachCoordinationSudoService>,
     state: watch::Sender<PersonalChainState>,
     sonya: Option<ProjectId>,
 }
@@ -1384,7 +1386,7 @@ impl PersonalChainWork {
 
     async fn register_machine(
         &self,
-        signer: &dyn CoordinationSigningService,
+        signer: &dyn YachCoordinationSudoService,
         domain: DomainId,
         machine: MachineStatus,
         key: [u8; 32],
@@ -1398,7 +1400,7 @@ impl PersonalChainWork {
             enc_key: EncKey(key),
         };
         let Ok(signed) = signer
-            .sign_machine_record(SignMachineRecordInput {
+            .sign_machine_record(SignMachineRecordTypedInput {
                 domain,
                 record: SignableMachineRecord::MachineRegistered(registration),
             })

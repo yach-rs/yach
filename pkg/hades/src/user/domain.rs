@@ -1,9 +1,9 @@
 use aves::bus::EventBus;
 use aves::config::BootDirectories;
-use aves::coordination::CoordinationSigningService;
 use aves::runtime::{ConstructionFacade, DomainCallbacks, DomainDescriptorFactory, DomainFuture, ServicePublisher};
 use aves::utils::errors::SharedInfraError;
 
+use crate::coordination::YachCoordinationSudoService;
 use crate::enclave::{EnclaveManagementService, EnclaveRootSigningService};
 use crate::gate::GateSudoService;
 use crate::ticket::{ProjectId, TicketSudoService};
@@ -90,7 +90,7 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for UserDomain {
             let ticket = facade.reader::<dyn TicketSudoService>();
             let enclave = facade.reader::<dyn EnclaveManagementService>();
             let root_signing = facade.reader::<dyn EnclaveRootSigningService>();
-            let machine_signing = facade.reader::<dyn CoordinationSigningService>();
+            let machine_signing = facade.reader::<dyn YachCoordinationSudoService>();
             let discuss_identity = facade.reader::<dyn corv::DiscussIdentityService>();
             let context = facade.root_context().clone();
             let sonya = facade.input::<LocalSonyaProjectId>().map(|id| id.0.clone());

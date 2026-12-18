@@ -5,12 +5,12 @@ use std::path::Path;
 
 use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
-use aves::coordination::CoordinationSigningService;
-use aves::coordination::{SignedBody, SourceProof, UserRootRotated};
+use aves::coordination::SignedBody;
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
 use serde_json::Value;
 
+use crate::coordination::{SourceProof, UserRootRotated, YachCoordinationSudoService};
 use crate::enclave::certificates::RotationBundle;
 use crate::utils::database::open_local_db;
 
@@ -99,7 +99,7 @@ pub(crate) async fn mark_delivered(config: &Path, rotation_id: &str, peer: &str)
 pub(crate) async fn retry_pending(
     config: &Path,
     bus: &BusRpcContext,
-    machine_signing: &ServiceReader<dyn CoordinationSigningService>,
+    machine_signing: &ServiceReader<dyn YachCoordinationSudoService>,
     peer: Option<&DelegationPeer>,
 ) -> Result<(), ProjectError> {
     let machine_signing = machine_signing.clone();
@@ -203,9 +203,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::{enqueue, enqueue_bundle, pending, retry_with, rotation_authority_proofs};
+    use crate::coordination::{SourceProof, UserRootRotated};
     use crate::enclave::certificates::{Anchor, RotationBundle, RotationLink};
     use crate::utils::migrations::apply_all_migrations;
-    use aves::coordination::{DomainId, PublicKey, SignedBody, UserId, UserRootRotated};
+    use aves::coordination::{DomainId, PublicKey, SignedBody, UserId};
 
     #[test]
     fn staged_root_rotation_proof_is_included_in_the_relay_batch() {
@@ -245,10 +246,7 @@ mod tests {
         };
         let (resolved_user, proofs) = rotation_authority_proofs(&bundle).unwrap().unwrap();
         assert_eq!(resolved_user, user);
-        assert!(matches!(
-            proofs.as_slice(),
-            [aves::coordination::SourceProof::UserRootRotated(_)]
-        ));
+        assert!(matches!(proofs.as_slice(), [SourceProof::UserRootRotated(_)]));
     }
 
     #[tokio::test]

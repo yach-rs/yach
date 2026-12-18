@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use aves::auth::MachineIssuerId;
-use aves::coordination::{ChangeRecord, InvitationRecord};
 use aves::flow::{FlowExecutionId, FlowId};
 use aves::machine::ContentEnvelope;
 use corv::DiscussSessionId;
@@ -10,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::coordination::{ChangeRecord, InvitationRecord};
 use crate::enclave::certificates::PairingBundle;
 use crate::project::transfer::PublishedRepositoryPack;
 use crate::project::workspace::{ProjectDirtyCount, ProjectGitHistory, ProjectRefComparison, RecordColumns};

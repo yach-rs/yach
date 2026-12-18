@@ -1,12 +1,13 @@
 use std::collections::BTreeSet;
 
 use aves::coordination::{
-    AUTHORITY_RULES_VERSION, ChainKind, DomainId, GenesisDescriptor, GenesisFingerprint, MachineBound, MachineId,
-    MachineUnbound, PublicKey, RegisteredTransaction, SignedBody, UserId, UserRootRotated,
+    AUTHORITY_RULES_VERSION, ChainKind, DomainId, GenesisDescriptor, GenesisFingerprint, MachineId, PublicKey,
+    RegisteredTransaction, SignedBody, UserId,
 };
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
+use crate::coordination::{MachineBound, MachineUnbound, UserRootRotated};
 use crate::ticket::ProjectId;
 use crate::user::BillNumber;
 

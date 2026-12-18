@@ -1,12 +1,14 @@
 use aves::bus::BusRpcContext;
-use aves::coordination::{
-    ChainPolicyChanged, DomainId, GenesisDescriptor, Invitation, MachineBound, MachineId, MachineUnbound,
-    MemberMachineCertUpdate, MemberPowerChanged, MemberRemoved, MemberValidatorSplitChanged, MembershipDecision,
-    OwnerRegistration, PublicKey, SchemaActivated, ShareGrantChanged, SignedBody, UserId, UserRegistered,
-};
+use aves::coordination::{DomainId, GenesisDescriptor, MachineId, PublicKey, SignedBody, UserId};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use uuid::Uuid;
+
+use crate::coordination::{
+    ChainPolicyChanged, Invitation, MachineBound, MachineUnbound, MemberMachineCertUpdate, MemberPowerChanged,
+    MemberRemoved, MemberValidatorSplitChanged, MembershipDecision, OwnerRegistration, SchemaActivated,
+    ShareGrantChanged, UserRegistered,
+};
 
 use super::certificates::{Anchor, RotationLink};
 use super::types::{EnclaveError, RotationDecision, SecretString};
@@ -180,8 +182,9 @@ pub enum EnclaveRequestPayload {
 )]
 mod responses {
     use super::super::types::{RootMechanism, RootStatus, SecurityKeyStatus};
+    use crate::coordination::{MachineBound, MachineUnbound};
     use crate::enclave::certificates::{CreatorDescriptorState, PairingBundle, RotationBundle};
-    use aves::coordination::{DomainId, MachineBound, MachineUnbound, PublicKey, SignedBody};
+    use aves::coordination::{DomainId, PublicKey, SignedBody};
     use serde::{Deserialize, Serialize};
 
     /// Responses to root-custody requests.

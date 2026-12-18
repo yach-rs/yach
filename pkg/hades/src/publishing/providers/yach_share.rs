@@ -2,18 +2,10 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
 use aves::auth::MachineIssuerId;
-use aves::coordination::messages::{
-    GetMemberAuthorityInput, GetSubmissionStatusInput, ListEnvelopeAdditionsInput, ListMembersInput,
-    ListPublicationsInput, ListShareGrantsInput, SignMachineRecordInput, SubmissionStatus, SubmitEnvelopeAdditionInput,
-    SubmitStoryPublishedInput, dispatch_get_member_authority, dispatch_get_submission_status,
-    dispatch_list_envelope_additions, dispatch_list_members, dispatch_list_publications, dispatch_list_share_grants,
-    dispatch_submit_envelope_addition, dispatch_submit_story_published,
-};
+use aves::coordination::messages::{GetSubmissionStatusInput, SubmissionStatus, dispatch_get_submission_status};
 use aves::coordination::{
-    BlobHash, CoordinationEventId, CoordinationExecutionId, CoordinationFlowId, DomainId, EnvelopeAddition,
-    EnvelopeRef, MachineBound, MachineId, MemberAuthority, MemberRecord, MemberStatus, PublicationEnvelopeRef,
-    PublishedRecordRef, RecordAttestation, RecordHash, ScopedPublicationKey, ShareGrantChanged, ShareScope,
-    SignableMachineRecord, SignedBody, StoryPublished, UserId, VerificationReport,
+    BlobHash, CoordinationEventId, CoordinationExecutionId, CoordinationFlowId, DomainId, MachineId, RecordHash,
+    SignedBody, UserId,
 };
 use aves::flow::{FlowRegistrationError, NodeExecutionId, NodeKindRegistration};
 use aves::machine::messages::{
@@ -27,6 +19,15 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use uuid::Uuid;
 
+use crate::coordination::{
+    EnvelopeAddition, EnvelopeRef, GetMemberAuthorityInput, ListEnvelopeAdditionsInput, ListMembersInput,
+    ListPublicationsInput, ListShareGrantsInput, MachineBound, MemberAuthority, MemberRecord, MemberStatus,
+    PublicationEnvelopeRef, PublishedRecordRef, RecordAttestation, ScopedPublicationKey, ShareGrantChanged, ShareScope,
+    SignMachineRecordTypedInput, SignableMachineRecord, StoryPublished, SubmitEnvelopeAdditionInput,
+    SubmitStoryPublishedInput, VerificationReport, dispatch_get_member_authority, dispatch_list_envelope_additions,
+    dispatch_list_members, dispatch_list_publications, dispatch_list_share_grants, dispatch_submit_envelope_addition,
+    dispatch_submit_story_published,
+};
 use crate::project::{
     ProjectSharingState, PublicationAttestation, PublicationSnapshot, ReadProjectSharingInput,
     ReadPublicationRecordsInput, dispatch_read_project_sharing,
@@ -331,7 +332,7 @@ impl PublishingProvider for YachShare {
                     return CoverageResult::Pending;
                 };
                 let signed = match signing
-                    .sign_machine_record(SignMachineRecordInput {
+                    .sign_machine_record(SignMachineRecordTypedInput {
                         domain: input.domain,
                         record: SignableMachineRecord::EnvelopeAddition(addition),
                     })
@@ -857,7 +858,7 @@ async fn submit_story(context: &PushContext, frozen: FrozenStory, config: &YachS
                 return uncertain_outcome();
             };
             let signed = match signing
-                .sign_machine_record(SignMachineRecordInput {
+                .sign_machine_record(SignMachineRecordTypedInput {
                     domain: frozen.key.domain,
                     record: SignableMachineRecord::StoryPublished(story),
                 })
@@ -1527,9 +1528,9 @@ mod tests {
         Vec<MemberRecord>,
         BTreeMap<UserId, MemberAuthority>,
     ) {
+        use crate::coordination::{MachineBound, MemberIdentityProof};
         use aves::coordination::{
-            BlobHash, CoordinationExecutionId, CoordinationFlowId, EncKey, MachineBound, MemberIdentityProof,
-            PublicKey, SignedBody,
+            BlobHash, CoordinationExecutionId, CoordinationFlowId, EncKey, PublicKey, SignedBody,
         };
         use aves::flow::{FlowExecutionId, FlowId};
 
@@ -1621,7 +1622,7 @@ mod tests {
 
     #[test]
     fn newly_certified_machine_creates_a_coverage_target() {
-        use aves::coordination::EnvelopeRef;
+        use crate::coordination::EnvelopeRef;
         let (mut story, grants, members, authorities) = coverage_fixture(&[[11; 32], [12; 32]]);
         let current = &authorities[&grants[0].recipient];
         let existing = &current.certified_machines[0];
@@ -1649,7 +1650,7 @@ mod tests {
 
     #[test]
     fn committed_envelope_creates_no_coverage_target() {
-        use aves::coordination::EnvelopeRef;
+        use crate::coordination::EnvelopeRef;
         let (mut story, grants, members, authorities) = coverage_fixture(&[[11; 32]]);
         let cert = &authorities[&grants[0].recipient].certified_machines[0];
         story.records[0].envelopes.push(EnvelopeRef {

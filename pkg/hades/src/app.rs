@@ -10,7 +10,7 @@ use aves::bus::{
 use aves::config::{
     BootDirectories, ConfigDomain, ConfigRegistrationSudoService, config_operation_descriptors_with_root_error,
 };
-use aves::coordination::CoordinationDomain;
+use aves::coordination::{CoordinationAppInput, CoordinationDomain};
 use aves::flow::{
     FlowAppWorkspaceHook, FlowBootOptions, FlowDomain, FlowWorkspaceHookFactory, NodeRegistrationSupply,
     TriggerRegistrationError, flow_operation_descriptors_with_root_error,
@@ -35,6 +35,7 @@ use tyto::{
     messaging_trigger_registry,
 };
 
+use crate::coordination::{CoordinationRegistry, YachCoordinationDomain, yach_coordination_factory};
 use crate::documents::{DocumentsDomain, documents_operation_descriptors_with_root_error};
 use crate::enclave::{EnclaveDomain, EnclaveManagementService, LoadRootInput};
 use crate::gate::{GateDomain, GateSudoService, gate_operation_descriptors_with_root_error};
@@ -368,6 +369,7 @@ fn domains() -> Vec<DomainDescriptor<EventBus<YachBroadcast>>> {
         DomainDescriptor::for_domain::<MessagingDomain>("messaging"),
         DomainDescriptor::for_domain::<SubscriptionDomain>("subscription"),
         // Yach's bus domains are constructed before Flow, which drains registrations.
+        DomainDescriptor::for_domain::<YachCoordinationDomain>("yach_coordination"),
         DomainDescriptor::for_domain::<ProjectDomain>("project"),
         DomainDescriptor::for_domain::<TicketDomain>("ticket"),
         DomainDescriptor::for_domain::<GateDomain>("gate"),
@@ -485,6 +487,8 @@ impl YachBackend {
         let jj_settings =
             UserSettings::from_config_and_home_dir(jj_config, None).expect("app-owned default jj settings are valid");
         let workspace_hook = Arc::new(YachWorkspaceHook::new(data_dir.clone(), jj_settings.clone()));
+        let coordination_registry = Arc::new(CoordinationRegistry::new());
+        let coordination_factory = yach_coordination_factory(coordination_registry.clone());
         let session_enqueue = SessionEnqueueHandle::default();
         let peer_inputs = PeerInputsSlot::default();
         let flow_workspace_hook = workspace_hook.clone();
@@ -545,6 +549,8 @@ impl YachBackend {
                 harness: harness.clone(),
             })
             .with(flow_options)
+            .with(CoordinationAppInput::new(coordination_factory))
+            .with(coordination_registry)
             .with(node_registration_supply)
             .with(stage_node_kinds)
             .with(trigger_registry)

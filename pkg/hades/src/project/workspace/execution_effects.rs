@@ -1,13 +1,6 @@
 use aves::bus::BusRpcContext;
-use aves::coordination::messages::{
-    CancelExecutionInput, CreateExecutionInput, GetSubmissionStatusInput, LandExecutionInput, SignMachineRecordInput,
-    SubmissionStatus, SubmitVerificationReportInput, dispatch_cancel_execution, dispatch_create_execution,
-    dispatch_get_submission_status, dispatch_land_execution, dispatch_submit_verification_report,
-};
-use aves::coordination::{
-    BlobHash, CoordinationExecutionId, CoordinationFlowId, DomainId, ExecutionCancelled, ExecutionCreated,
-    ExecutionLanded, RecordHash, SignableMachineRecord, SignedBody, VerificationReport,
-};
+use aves::coordination::messages::{GetSubmissionStatusInput, SubmissionStatus, dispatch_get_submission_status};
+use aves::coordination::{BlobHash, CoordinationExecutionId, CoordinationFlowId, DomainId, RecordHash, SignedBody};
 use aves::flow::{FlowExecutionId, FlowId};
 use aves::machine::ContentRoot;
 use aves::runtime::ServiceReader;
@@ -17,6 +10,12 @@ use super::record::{
     ExecutionChainEffect, ExecutionEffectKind, ExecutionEffectSubmissionState, VerificationReportRecord,
 };
 use super::{JobRecord, JobRecordStore, PublishedRecord, WorkspaceError, canonical_execution_blob_uri, landing};
+use crate::coordination::{
+    CancelExecutionInput, CreateExecutionInput, ExecutionCancelled, ExecutionCreated, ExecutionLanded,
+    LandExecutionInput, SignMachineRecordTypedInput, SignableMachineRecord, SubmitVerificationReportInput,
+    VerificationReport, dispatch_cancel_execution, dispatch_create_execution, dispatch_land_execution,
+    dispatch_submit_verification_report,
+};
 use crate::enclave::{ReadCertificateAnchorInput, ReadMachineBindingInput};
 use crate::project::LandingOutcome;
 use crate::project::messages::SignedEffect;
@@ -244,7 +243,7 @@ impl YachWorkspaceHook {
                 return Ok(());
             };
             let signed = service
-                .sign_machine_record(SignMachineRecordInput {
+                .sign_machine_record(SignMachineRecordTypedInput {
                     domain,
                     record: record.clone(),
                 })
@@ -432,7 +431,7 @@ impl YachWorkspaceHook {
                     .and_then(ServiceReader::get)
                     .ok_or(WorkspaceError::LandingHandoffUnavailable)?;
                 let signed = service
-                    .sign_machine_record(SignMachineRecordInput {
+                    .sign_machine_record(SignMachineRecordTypedInput {
                         domain,
                         record: SignableMachineRecord::VerificationReport(body),
                     })
@@ -689,14 +688,13 @@ mod tests {
     #[tokio::test]
     async fn unhosted_personal_chain_defers_effect_without_failing_hook_work() {
         use super::super::record::{ExecutionChainEffect, ExecutionEffectSubmissionState, JobRecordStore};
+        use crate::coordination::{ExecutionCreated, SignableMachineRecord};
         use crate::user::{
             PersonalChainPendingReason, PersonalChainState, UserRequest, UserRequestPayload, UserResponse,
         };
         use aves::auth::Jwt;
         use aves::bus::BusRpcContext;
-        use aves::coordination::{
-            CoordinationExecutionId, CoordinationFlowId, DomainId, ExecutionCreated, MachineId, SignableMachineRecord,
-        };
+        use aves::coordination::{CoordinationExecutionId, CoordinationFlowId, DomainId, MachineId};
         use aves::runtime::ServiceReader;
         use aves::utils::test_support::MockBus;
 
@@ -762,10 +760,8 @@ mod tests {
         use super::super::record::{
             ExecutionChainEffect, ExecutionEffectKind, ExecutionEffectSubmissionState, JobRecordStore,
         };
-        use aves::coordination::{
-            CoordinationEventId, CoordinationExecutionId, DomainId, ExecutionLanded, PublicKey, SignableMachineRecord,
-            SignedBody,
-        };
+        use crate::coordination::{ExecutionLanded, SignableMachineRecord};
+        use aves::coordination::{CoordinationEventId, CoordinationExecutionId, DomainId, PublicKey, SignedBody};
         use aves::runtime::ServiceReader;
 
         let directory = TempDir::new().unwrap();
@@ -819,10 +815,8 @@ mod tests {
         use super::super::record::{
             ExecutionChainEffect, ExecutionEffectKind, ExecutionEffectSubmissionState, JobRecordStore,
         };
-        use aves::coordination::{
-            CoordinationEventId, CoordinationExecutionId, DomainId, ExecutionLanded, PublicKey, SignableMachineRecord,
-            SignedBody,
-        };
+        use crate::coordination::{ExecutionLanded, SignableMachineRecord};
+        use aves::coordination::{CoordinationEventId, CoordinationExecutionId, DomainId, PublicKey, SignedBody};
         use aves::runtime::ServiceReader;
 
         let directory = TempDir::new().unwrap();
@@ -877,7 +871,8 @@ mod tests {
     #[tokio::test]
     async fn unavailable_executor_leaves_pending_signing_without_signed_bytes() {
         use super::super::record::{ExecutionEffectKind, ExecutionEffectSubmissionState, JobRecordStore};
-        use aves::coordination::{CoordinationExecutionId, DomainId, ExecutionLanded, SignableMachineRecord};
+        use crate::coordination::{ExecutionLanded, SignableMachineRecord};
+        use aves::coordination::{CoordinationExecutionId, DomainId};
         use aves::runtime::ServiceReader;
 
         let directory = TempDir::new().unwrap();

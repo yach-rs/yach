@@ -2,24 +2,26 @@
 title: Sharing Trust Model
 description: Which grant or admission lets whom do what in project sharing — membership, validators, grants, transport and attestations kept separate.
 type: concept
-updated: 2026-11-20
+updated: 2026-12-18
 references:
   - pkg/hades/src/project/remote_records.rs
   - pkg/hades/src/project/shared_records.rs
   - pkg/hades/src/publishing/providers/yach_share.rs
   - pkg/migrations/0076_sharing_pairing.sql
+  - pkg/hades/src/coordination/abci.rs
   - ../aves/crates/aves/src/coordination/roster.rs
   - ../aves/crates/aves/src/coordination/signing.rs
 ---
 
-Five separate things decide access in sharing. Keep them apart.
+Several separate things decide access in sharing. Keep them apart.
 
-## The five things
+## The separate things
 
 - **Membership** — the owner's committed decision that a user belongs to the collective chain. Membership carries no voting power.
 - **Validator participation** — weight in the current height's roster. Set by the owner's total and the member's own machine split (`roster.rs`). Joining never makes a machine a validator.
 - **Grants** — read rights to stories. Keyed by chain, grantor, recipient and scope (ticket or project). Membership alone grants nothing (`grant_covers`, `remote_records.rs`).
 - **Transport admission** — whether a machine may open a native connection at all. Set by pairing, separate from chain membership.
+- **Chain peer admission** — which machines the collective chain accepts as peers. Derived from committed membership and the owner's bound, unrevoked machines (`admits_peer`, `abci.rs`). Admission to the chain grants no read right and no validator power.
 - **Attestations** — signed evidence about work. Evidence only; never a gate or publication requirement.
 
 ## Pairing intent

@@ -4,7 +4,6 @@ use std::time::Instant;
 
 use aves::auth::{AuthSudoService, QualifiedOperation};
 use aves::bus::BusRpcContext;
-use aves::coordination::CoordinationSigningService;
 use aves::flow::FlowExecutionId;
 use aves::machine::MachinePeerServices;
 use aves::runtime::ServiceReader;
@@ -14,6 +13,7 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::JoinSet;
 
 use crate::app::ProfileRoots;
+use crate::coordination::YachCoordinationSudoService;
 use crate::enclave::{EnclaveManagementService, EnclaveRootSigningService};
 use crate::gate::GateSudoService;
 use crate::publishing::PublishingSharedRecordsService;
@@ -107,7 +107,7 @@ pub(super) struct Actor {
     pub(super) gate: Option<ServiceReader<dyn GateSudoService>>,
     pub(super) enclave: Option<ServiceReader<dyn EnclaveManagementService>>,
     pub(super) root_signing: Option<ServiceReader<dyn EnclaveRootSigningService>>,
-    pub(super) machine_signing: Option<ServiceReader<dyn CoordinationSigningService>>,
+    pub(super) machine_signing: Option<ServiceReader<dyn YachCoordinationSudoService>>,
     pub(super) sharing_lock: Arc<Mutex<()>>,
     pub(super) auth: Option<ServiceReader<dyn AuthSudoService>>,
     pub(super) delegation_peer: Option<DelegationPeer>,
@@ -210,7 +210,7 @@ impl Actor {
         self
     }
 
-    pub(super) fn with_machine_signing(mut self, reader: ServiceReader<dyn CoordinationSigningService>) -> Self {
+    pub(super) fn with_machine_signing(mut self, reader: ServiceReader<dyn YachCoordinationSudoService>) -> Self {
         self.machine_signing = Some(reader);
         self
     }

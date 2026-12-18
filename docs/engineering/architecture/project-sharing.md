@@ -2,7 +2,7 @@
 title: Project Sharing
 description: End-to-end architecture of opt-in project sharing between Yach users over personal and per-project Coordination chains.
 type: architecture
-updated: 2026-12-09
+updated: 2026-12-18
 references:
   - pkg/hades/src/publishing/providers/yach_share.rs
   - pkg/hades/src/publishing/providers.rs
@@ -12,6 +12,8 @@ references:
   - pkg/hades/src/project/shared_records.rs
   - pkg/hades/src/user/actor.rs
   - pkg/hades/src/enclave/actor.rs
+  - pkg/hades/src/coordination/abci.rs
+  - pkg/hades/src/coordination/machine_policy.rs
   - pkg/migrations/0076_sharing_pairing.sql
   - pkg/migrations/0077_project_collective_bindings.sql
   - pkg/migrations/0078_sharing_invitations.sql
@@ -26,7 +28,7 @@ references:
   - ../aves/crates/aves/src/coordination/roster.rs
 ---
 
-Project sharing lets a project owner publish deliberately chosen ticket stories to teammates who are Yach users. Stories travel as encrypted Parquet over the users' own Iroh machine network. Their blob identities and envelope references are committed on a chain. Aves Coordination is the chain authority. Yach consumes it.
+Project sharing lets a project owner publish deliberately chosen ticket stories to teammates who are Yach users. Stories travel as encrypted Parquet over the users' own Iroh machine network. Their blob identities and envelope references are committed on a chain. The chain is split between two owners. Aves Coordination hosts it: ordering, commits, durable recovery, submission status, and signing with the machine key. Yach's coordination application supplies the typed rules and policy answers: which signed records are valid, who may be a peer or participant, and what the projection shows. Committed Coordination state decides access. Yach's projection only reflects it.
 
 Related: [Coordination chains](coordination-chains.md), [Sharing trust model](../concepts/sharing-trust-model.md), [Publishing domain](publishing-domain.md), [Project domain](project-domain.md), [User domain](user-domain.md).
 
@@ -40,18 +42,19 @@ Related: [Coordination chains](coordination-chains.md), [Sharing trust model](..
 
 | Owner | Responsibility |
 |---|---|
-| Aves Coordination | Authoritative chain state, admission, commits, submission status (`GetSubmissionStatus`, `ChainAdvanced`) |
+| Aves Coordination | Chain hosting, commits, durable recovery, submission status (`GetSubmissionStatus`, `ChainAdvanced`), and private machine-key signing |
+| Yach coordination application | Typed transactions, signing policy, admission and participant answers, the committed projection and live reads (`pkg/hades/src/coordination/`). Internal: Yach does not publish it to agents, MCP or remote peers |
 | Enclave | Root-authorized record signing (`pkg/hades/src/enclave/actor.rs`) |
 | User | Personal-chain initialization across custody states |
 | Project | Collective binding, projected membership and grants, received-story store (`shared_records.rs`) |
 | Publishing / YachShare | Freeze, wrap, submit and reconcile a story publication (`yach_share.rs`) |
 
-Project's projection is never a second authorization source; committed Coordination state decides.
+Project's projection is never a second authorization source; committed Coordination state decides. Yach's application answers peer and participant questions from committed state (`admits_peer`, `participant_keys`). Aves applies those answers; Yach does not open connections.
 
 ## Join: three steps
 
 1. **Invite.** The owner invites one of the recipient's machines, only to establish the connection. Pairing intent is SameUser or Sharing (`0076_sharing_pairing.sql`, `0078_sharing_invitations.sql`).
-2. **Accept.** The recipient's machine signs an `Acceptance` against the owner-signed invitation. Coordination signs it without hosting the collective chain. `sign_machine_record_with_signer` (`coordination/signing.rs`) performs the signing, and `ensure_acceptance_invitation` is its pre-check against the stored invitation.
+2. **Accept.** The recipient's machine asks for an `Acceptance` through the privileged machine-signing path. Yach's policy (`machine_policy.rs`) first checks the owner-signed invitation (`ensure_acceptance_invitation`). The proof is the owner-signed invitation plus a certificate binding the machine key, and the signer must be that certificate's machine key. Only then does Aves sign. An unhosted collective chain signs only this record. Typed callers receive signed bytes, never key material.
 3. **Decide.** The owner commits a membership decision. Joining the chain follows the committed approval. Membership carries no validator power.
 
 ## Publication lifecycle

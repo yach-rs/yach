@@ -5,7 +5,7 @@ use std::path::Path;
 
 use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
-use aves::coordination::{CoordinationSigningService, MachineUnbound, SignedBody};
+use aves::coordination::SignedBody;
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,7 @@ use super::messages::{
     ApplyMachineUnbindingInput, MachineUnbindingAppliedOutput, ProjectBroadcast, dispatch_apply_machine_unbinding,
 };
 use super::types::ProjectError;
+use crate::coordination::{MachineUnbound, SourceProof, YachCoordinationSudoService};
 use crate::enclave::{EnclaveManagementService, ReadCertificateAnchorInput, SignMachineUnbindingInput};
 use crate::utils::database::open_local_db;
 
@@ -39,7 +40,7 @@ pub struct RemovalStatus {
 #[derive(Clone)]
 pub(crate) struct RemovalWorker {
     pub(crate) enclave: ServiceReader<dyn EnclaveManagementService>,
-    pub(crate) machine_signing: ServiceReader<dyn CoordinationSigningService>,
+    pub(crate) machine_signing: ServiceReader<dyn YachCoordinationSudoService>,
     pub(crate) peer: Option<DelegationPeer>,
     pub(crate) broadcasts: mpsc::Sender<ProjectBroadcast>,
 }
@@ -93,7 +94,7 @@ pub(crate) async fn recover(
     config: &Path,
     bus: &BusRpcContext,
     enclave: &ServiceReader<dyn EnclaveManagementService>,
-    machine_signing: &ServiceReader<dyn CoordinationSigningService>,
+    machine_signing: &ServiceReader<dyn YachCoordinationSudoService>,
     peer: Option<&DelegationPeer>,
     broadcasts: &mpsc::Sender<ProjectBroadcast>,
 ) -> Result<(), ProjectError> {
@@ -169,7 +170,7 @@ pub(crate) async fn recover(
             Some(machine_signing.clone()),
             anchor.domain,
             signed.body.user,
-            vec![aves::coordination::SourceProof::MachineUnbound(signed.clone())],
+            vec![SourceProof::MachineUnbound(signed.clone())],
         )
         .await?;
         deliver_pending(config, &machine, broadcasts, |target| {
@@ -254,11 +255,12 @@ where
 
 #[cfg(test)]
 mod tests {
-    use aves::coordination::{MachineId, MachineUnbound, PublicKey, SignedBody, UserId};
+    use aves::coordination::{MachineId, PublicKey, SignedBody, UserId};
     use aves::utils::database::connect_database;
     use tokio::sync::mpsc;
 
     use super::{APPLIED, DELIVERED, FINISH, SIGNED, create_intent, deliver_pending, sign_pending, statuses};
+    use crate::coordination::MachineUnbound;
     use crate::project::ProjectBroadcast;
     use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
 

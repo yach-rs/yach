@@ -2,16 +2,14 @@
 
 use std::path::Path;
 
-use aves::auth::MachineIssuerId;
-use aves::bus::BusRpcContext;
-use aves::coordination::messages::{
+use crate::coordination::{
     GetMemberAuthorityInput, ListPublicationsInput, ListShareGrantsInput, dispatch_get_member_authority,
     dispatch_list_publications, dispatch_list_share_grants,
 };
-use aves::coordination::{
-    DomainId, MachineId, PublishedRecordRef, RecordAttestation, RegisteredTransaction, ScopedPublicationKey,
-    ShareScope, SignedBody, UserId,
-};
+use crate::coordination::{PublishedRecordRef, RecordAttestation, ScopedPublicationKey, ShareScope};
+use aves::auth::MachineIssuerId;
+use aves::bus::BusRpcContext;
+use aves::coordination::{DomainId, MachineId, RegisteredTransaction, SignedBody, UserId};
 use aves::flow::{FlowExecutionId, FlowId};
 use aves::machine::messages::{
     FetchContentFromPeerInput, PinContentInput, ReadContentInput, ReadMachineStatusInput, UnpinContentInput,
@@ -25,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use super::sharing_work::coordination_error;
 use crate::project::delegation::client::DelegationPeer;
 use crate::project::messages::{
     ListSharedStoriesInput, OpenSharedStoryInput, ProjectBroadcast, ReadSharedRecipientEnvelopeInput,
@@ -258,11 +257,11 @@ pub(super) async fn discover_received(
                 },
             )
             .await
-            .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+            .map_err(coordination_error)?
             .records;
             let publications = dispatch_list_publications(context, ListPublicationsInput { domain })
                 .await
-                .map_err(|error| ProjectError::SharingCoordination(Box::new(error)))?
+                .map_err(coordination_error)?
                 .records;
             for publication in publications {
                 let key = publication.publication.key;
@@ -1010,9 +1009,10 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::coordination::RecordAttestation;
     use crate::utils::migrations::apply_all_migrations;
     use aves::auth::Jwt;
-    use aves::coordination::{BlobHash, CoordinationExecutionId, CoordinationFlowId, RecordAttestation, UserId};
+    use aves::coordination::{BlobHash, CoordinationExecutionId, CoordinationFlowId, UserId};
     use aves::machine::messages::{MachineRequest, MachineRequestPayload, MachineResponse};
     use aves::machine::{MachineDomain, MachineError};
     use aves::utils::test_support::MockBus;
@@ -1101,7 +1101,8 @@ mod tests {
 
     #[tokio::test]
     async fn addition_only_machine_selects_current_revision() {
-        use aves::coordination::{Height, PublicationEnvelopeRef, RecordHash, StoryPublished};
+        use crate::coordination::{PublicationEnvelopeRef, StoryPublished};
+        use aves::coordination::{Height, RecordHash};
 
         let (_directory, key, stored, _pin) = fixture().await;
         let machine = MachineId([10; 32]);

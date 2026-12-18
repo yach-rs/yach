@@ -252,10 +252,11 @@ async fn recover_with_keyring(
 mod tests {
     use super::*;
     use crate::app::ProfileRoots;
+    use crate::coordination::MachineUnbound;
     use crate::enclave::certificates::{Anchor, PairingBill, PairingProfile};
     use crate::ticket::ProjectId;
     use crate::user::{BillNumber, UserState, ViewKey};
-    use aves::coordination::{MachineId, MachineUnbound, PublicKey};
+    use aves::coordination::{MachineId, PublicKey};
     use ed25519_dalek::{Signer, SigningKey};
     use keyring_core::api::CredentialStoreApi;
     use keyring_core::mock::Store;

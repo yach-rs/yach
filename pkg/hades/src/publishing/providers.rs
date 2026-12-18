@@ -3,13 +3,13 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use aves::bus::BusRpcContext;
-use aves::coordination::CoordinationSigningService;
 use aves::coordination::{CoordinationEventId, DomainId};
 use aves::flow::{FlowExecutionId, FlowId, NodeExecutionId, NodeKindRegistration};
 use aves::runtime::ServiceReader;
 use linkme::distributed_slice;
 use tokio::sync::watch;
 
+use crate::coordination::YachCoordinationSudoService;
 use crate::project::ProjectSudoService;
 use crate::ticket::{ProjectId, TicketId};
 
@@ -60,7 +60,7 @@ pub(super) struct CoverageInput {
     pub(super) intents: Vec<CommittedSharedIntent>,
     pub(super) config_dir: PathBuf,
     pub(super) bus: BusRpcContext,
-    pub(super) signing: Option<ServiceReader<dyn CoordinationSigningService>>,
+    pub(super) signing: Option<ServiceReader<dyn YachCoordinationSudoService>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,7 +94,7 @@ pub(super) struct PushContext {
     pub(super) intent: IntentStore,
     pub(super) query: QueryContext,
     pub(super) cancel: watch::Receiver<bool>,
-    pub(super) signing: Option<ServiceReader<dyn CoordinationSigningService>>,
+    pub(super) signing: Option<ServiceReader<dyn YachCoordinationSudoService>>,
 }
 
 pub(super) struct PublicationContext {

@@ -4,10 +4,11 @@ use super::messages::{PublishingRequest, PublishingRequestPayload, PublishingRes
 use super::operations::{CommittedSharedIntent, IntentStore, SharedIntent, SharedWrapKey, reconcile_shared};
 use super::providers::{self, FrozenIntent, PushOutcome};
 use super::types::{OperationStatus, PublishingError, SharedIntentPhase};
+use crate::coordination::YachCoordinationSudoService;
 use crate::project::ProjectSudoService;
 use crate::ticket::TicketSudoService;
 use aves::bus::BusRpcContext;
-use aves::coordination::{CoordinationSigningService, DomainId};
+use aves::coordination::DomainId;
 use aves::flow::NodeExecutionId;
 use aves::runtime::ServiceReader;
 use std::collections::HashMap;
@@ -27,7 +28,7 @@ pub(super) struct Actor {
     pub(super) broadcasts: mpsc::Sender<PublishingResponse>,
     pub(super) ticket: ServiceReader<dyn TicketSudoService>,
     pub(super) project: ServiceReader<dyn ProjectSudoService>,
-    pub(super) signing: ServiceReader<dyn CoordinationSigningService>,
+    pub(super) signing: ServiceReader<dyn YachCoordinationSudoService>,
     pub(super) bus: BusRpcContext,
     nodes: mpsc::Receiver<NodeEvent>,
     pub(super) node_sender: mpsc::Sender<NodeEvent>,

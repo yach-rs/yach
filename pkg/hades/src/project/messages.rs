@@ -1,8 +1,7 @@
 use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
 use aves::coordination::{
-    BlobHash, ChangeRegistered, CoordinationEventId, DomainId, InvitationId, MachineBound, MachineId, MachineUnbound,
-    PublicKey, ScopedPublicationKey, ShareScope, SharingNoticeKey, SignedBody, UserId,
+    BlobHash, CoordinationEventId, DomainId, InvitationId, MachineId, PublicKey, SignedBody, UserId,
 };
 use aves::flow::{FlowDefinition, FlowExecutionId, FlowId, FlowTimestamp};
 use corv::{DiscussSessionId, SessionLaunchConfig};
@@ -25,6 +24,9 @@ use super::types::{
     SharingInvitationResponse,
 };
 use super::workbooks::{WorkbookFileRef, WorkbookFileRole, WorkbookLevel};
+use crate::coordination::{
+    ChangeRegistered, MachineBound, MachineUnbound, ScopedPublicationKey, ShareScope, SharingNoticeKey,
+};
 use crate::utils::broadcast_selector::BroadcastSelector;
 
 use crate::enclave::certificates::{Anchor, RotationLink};

@@ -2,11 +2,12 @@ use aves::auth::messages::{PairPeerInput, ReadPeerGrantsInput, RevokePeerInput, 
 use aves::auth::{
     AvesAuthError, MachineIssuerId, NativeProtocol, OperationGrants, PeerGrants, QualifiedOperation, RelationshipKey,
 };
-use aves::coordination::{EncKey, MachineBound, MachineId, MachineUnbound, PublicKey, SignedBody};
+use aves::coordination::{EncKey, MachineId, PublicKey, SignedBody};
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
 
+use crate::coordination::{MachineBound, MachineUnbound, SourceProof};
 use crate::enclave::certificates::{PairingBill, PairingProfile};
 use crate::enclave::{
     EnclaveManagementService, ImportMachineCertificatesInput, ReadCertificateAnchorInput, ReadCertificateHistoryInput,
@@ -378,7 +379,7 @@ impl Actor {
                 self.machine_signing.clone(),
                 anchor.domain,
                 user_id,
-                vec![aves::coordination::SourceProof::MachineBound(binding.clone())],
+                vec![SourceProof::MachineBound(binding.clone())],
             )
             .await?;
         }

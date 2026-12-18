@@ -2,6 +2,7 @@
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::fs::OpenOptions;
+use std::future::Future;
 use std::io::ErrorKind;
 use std::path::Path;
 use std::rc::Rc;
@@ -14,12 +15,14 @@ use aves::config::{
     ConfigError, GetConfigSectionInput, SaveConfigSectionInput, dispatch_get_config_section,
     dispatch_save_config_section,
 };
+use aves::machine::MachinePeerService;
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
+use hades::app::YachBackend;
 use hades::utils::pair::{read_paired_host, write_paired_host};
 use hermes::PipeBridge;
 use slint::{Rgba8Pixel, SharedPixelBuffer, Weak};
 use tokio::runtime::Handle;
-use tokio::sync::mpsc;
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio::task::{JoinError, JoinHandle, JoinSet};
 use uranus::{
     ComponentHandle, Interaction, MobileApp, MobilePreferences, PickFailed, PickedImage, Platform, Screen,
@@ -181,6 +184,7 @@ pub(super) fn start(app: &MobileApp, session: MobileSession, runtime: &Handle) -
         },
     );
     super::notifications::bind_open(app, interaction.clone());
+    let network = super::network::bind();
     let send = tx.clone();
     app.on_scan(move || {
         let _ = send.send(Action::Scan);
@@ -201,7 +205,41 @@ pub(super) fn start(app: &MobileApp, session: MobileSession, runtime: &Handle) -
     app.on_me_switch_host(move |host| {
         let _ = send.send(Action::SwitchHost(host.to_string()));
     });
-    runtime.spawn(run(session, app.as_weak(), rx, tx, interaction))
+    runtime.spawn(run(session, app.as_weak(), rx, tx, interaction, network))
+}
+
+trait NetworkTarget {
+    fn connectivity_enabled(&self) -> bool;
+    fn notify_network_change(&self) -> impl Future<Output = ()> + Send;
+}
+
+macro_rules! prioritized_select {
+    ($($branches:tt)*) => {
+        tokio::select! { biased; $($branches)* }
+    };
+}
+
+impl NetworkTarget for YachBackend {
+    fn connectivity_enabled(&self) -> bool {
+        self.machine_peer_services()
+            .is_some_and(|machine| machine.connectivity.is_enabled())
+    }
+
+    async fn notify_network_change(&self) {
+        if let Some(machine) = self.machine_peer_services() {
+            let (endpoint, _) = machine.transport().await;
+            endpoint.network_change().await;
+        }
+    }
+}
+
+async fn dispatch_network_change<T: NetworkTarget>(slot: &AsyncMutex<Option<Arc<T>>>) {
+    let backend = slot.lock().await;
+    if let Some(backend) = backend.as_ref()
+        && backend.connectivity_enabled()
+    {
+        backend.notify_network_change().await;
+    }
 }
 
 fn attachment_thumbnail(bytes: &[u8]) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
@@ -514,6 +552,7 @@ async fn run(
     mut rx: mpsc::UnboundedReceiver<Action>,
     tx: mpsc::UnboundedSender<Action>,
     interaction: Interaction,
+    mut network: mpsc::Receiver<()>,
 ) {
     let state = interaction.state().clone();
     let mut tasks = JoinSet::new();
@@ -532,8 +571,7 @@ async fn run(
     .await;
     interaction.set_client(pipe.as_ref().and_then(|(_, client)| client.clone()));
     loop {
-        let action = tokio::select! {
-            biased;
+        let action = prioritized_select! {
             action = rx.recv() => match action { Some(action) => action, None => break },
             result = async { pairing.step.as_mut().expect("step exists").await }, if pairing.step.is_some() => {
                 match pairing.settled(result) {
@@ -573,6 +611,10 @@ async fn run(
                             .map_or_else(|| labels::PAIRING_FAILED.to_owned(), PairingFailure::message),
                     ),
                 }
+                continue;
+            }
+            Some(()) = network.recv() => {
+                dispatch_network_change(&session.backend).await;
                 continue;
             }
         };
@@ -741,6 +783,116 @@ mod tests {
     use std::io::Error;
     use std::sync::Mutex;
     use tokio::sync::oneshot;
+
+    struct FakeNetwork {
+        enabled: AtomicBool,
+        calls: Mutex<usize>,
+        started: Mutex<Option<oneshot::Sender<()>>>,
+        release: Mutex<Option<oneshot::Receiver<()>>>,
+    }
+
+    impl FakeNetwork {
+        fn new(enabled: bool) -> Self {
+            Self {
+                enabled: AtomicBool::new(enabled),
+                calls: Mutex::new(0),
+                started: Mutex::new(None),
+                release: Mutex::new(None),
+            }
+        }
+    }
+
+    impl NetworkTarget for FakeNetwork {
+        fn connectivity_enabled(&self) -> bool {
+            self.enabled.load(Ordering::SeqCst)
+        }
+
+        async fn notify_network_change(&self) {
+            *self.calls.lock().unwrap() += 1;
+            let started = self.started.lock().unwrap().take();
+            let release = self.release.lock().unwrap().take();
+            if let Some(started) = started {
+                let _ = started.send(());
+            }
+            if let Some(release) = release {
+                release.await.unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn network_dispatch_observes_disabled_connectivity_and_empty_slot() {
+        let target = Arc::new(FakeNetwork::new(false));
+        let slot = AsyncMutex::new(Some(Arc::clone(&target)));
+        for _ in 0..3 {
+            dispatch_network_change(&slot).await;
+        }
+        assert_eq!(*target.calls.lock().unwrap(), 0);
+        target.enabled.store(true, Ordering::SeqCst);
+        dispatch_network_change(&slot).await;
+        assert_eq!(*target.calls.lock().unwrap(), 1);
+        *slot.lock().await = None;
+        dispatch_network_change(&slot).await;
+        assert_eq!(*target.calls.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn stop_waits_for_network_dispatch_to_release_backend() {
+        let target = Arc::new(FakeNetwork::new(true));
+        let (started_tx, started_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        *target.started.lock().unwrap() = Some(started_tx);
+        *target.release.lock().unwrap() = Some(release_rx);
+        let slot = Arc::new(AsyncMutex::new(Some(Arc::clone(&target))));
+        let dispatch_slot = Arc::clone(&slot);
+        let dispatch = tokio::spawn(async move { dispatch_network_change(&dispatch_slot).await });
+        started_rx.await.unwrap();
+        let stop_slot = Arc::clone(&slot);
+        let (attempt_tx, attempt_rx) = oneshot::channel();
+        let stop = tokio::spawn(async move {
+            let _ = attempt_tx.send(());
+            *stop_slot.lock().await = None;
+        });
+        attempt_rx.await.unwrap();
+        assert!(slot.try_lock().is_err());
+        assert!(!stop.is_finished());
+        release_tx.send(()).unwrap();
+        dispatch.await.unwrap();
+        stop.await.unwrap();
+        assert!(slot.lock().await.is_none());
+        assert_eq!(*target.calls.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn pending_and_later_signals_use_replacement_backend() {
+        let old = Arc::new(FakeNetwork::new(true));
+        let new = Arc::new(FakeNetwork::new(true));
+        let slot = AsyncMutex::new(Some(Arc::clone(&old)));
+        let (sender, mut receiver) = mpsc::channel(1);
+        sender.try_send(()).unwrap();
+        *slot.lock().await = Some(Arc::clone(&new));
+        assert_eq!(receiver.recv().await, Some(()));
+        dispatch_network_change(&slot).await;
+        sender.try_send(()).unwrap();
+        assert_eq!(receiver.recv().await, Some(()));
+        dispatch_network_change(&slot).await;
+        assert_eq!(*old.calls.lock().unwrap(), 0);
+        assert_eq!(*new.calls.lock().unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn ready_control_action_precedes_network_signal() {
+        let (control_tx, mut control_rx) = mpsc::unbounded_channel();
+        let (network_tx, mut network_rx) = mpsc::channel(1);
+        control_tx.send(()).unwrap();
+        network_tx.try_send(()).unwrap();
+        let selected = prioritized_select! {
+            Some(()) = control_rx.recv() => "control",
+            Some(()) = network_rx.recv() => "network",
+        };
+        assert_eq!(selected, "control");
+        assert_eq!(network_rx.try_recv(), Ok(()));
+    }
 
     fn host() -> MachineIssuerId {
         "0000000000000000000000000000000000000000000000000000000000000000"

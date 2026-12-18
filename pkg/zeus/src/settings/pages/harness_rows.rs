@@ -139,19 +139,27 @@ pub(super) fn render_harness_row(
             div()
                 .id(id("toggle-slot"))
                 .on_click(|_, _, cx| cx.stop_propagation())
-                .child(Switch::new(id("toggle")).checked(running).on_change(move |checked, window, cx| {
-                    if !*checked && working > 0 {
-                        confirm_toggle(Some(RowConfirm::Stop), window, cx);
-                    } else {
-                        toggle(*checked, window, cx);
-                    }
-                })),
+                .child(
+                    Switch::new(id("toggle"))
+                        .checked(running)
+                        .on_change(move |checked, window, cx| {
+                            if !*checked && working > 0 {
+                                confirm_toggle(Some(RowConfirm::Stop), window, cx);
+                            } else {
+                                toggle(*checked, window, cx);
+                            }
+                        }),
+                ),
         )
         .child(menu)
         .child(
             Button::new(id("disclosure"))
                 .ghost()
-                .icon(if props.expanded { IconName::ChevronDown } else { IconName::ChevronRight })
+                .icon(if props.expanded {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
                 .accessibility_label(labels::DETAILS)
                 .on_click(move |_, window, cx| expand(window, cx)),
         );

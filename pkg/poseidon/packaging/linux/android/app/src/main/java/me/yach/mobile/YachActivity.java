@@ -9,7 +9,11 @@ import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
 import android.os.Build;
+import android.os.Bundle;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
@@ -19,6 +23,7 @@ public final class YachActivity extends NativeActivity {
     }
 
     private static native void navigateBack();
+    private static native void networkChanged();
     private static native boolean openNotification(String host, String target);
     private static final String NOTIFICATION_CHANNEL = "connected-host";
     private static final String NOTIFICATION_TARGET = "me.yach.mobile.NOTIFICATION_TARGET";
@@ -28,6 +33,50 @@ public final class YachActivity extends NativeActivity {
     private boolean canNavigateBack;
     private boolean requestedLocalNetwork;
     private OnBackInvokedCallback backCallback;
+    private ConnectivityManager.NetworkCallback networkCallback;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        if (Build.VERSION.SDK_INT >= 24) {
+            ConnectivityManager manager = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (manager != null) {
+                networkCallback = new ConnectivityManager.NetworkCallback() {
+                    @Override
+                    public void onAvailable(Network network) {
+                        networkChanged();
+                    }
+
+                    @Override
+                    public void onLinkPropertiesChanged(Network network, LinkProperties linkProperties) {
+                        networkChanged();
+                    }
+
+                    @Override
+                    public void onLost(Network network) {
+                        networkChanged();
+                    }
+                };
+                manager.registerDefaultNetworkCallback(networkCallback);
+            }
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (networkCallback != null) {
+            ConnectivityManager manager = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (manager != null) {
+                try {
+                    manager.unregisterNetworkCallback(networkCallback);
+                } catch (IllegalArgumentException ignored) {
+                    // The callback may already have been unregistered.
+                }
+            }
+            networkCallback = null;
+        }
+        super.onDestroy();
+    }
 
     @Override
     protected void onResume() {
@@ -37,6 +86,7 @@ public final class YachActivity extends NativeActivity {
             requestedLocalNetwork = true;
             requestPermissions(new String[] { Manifest.permission.ACCESS_LOCAL_NETWORK }, LOCAL_NETWORK_REQUEST);
         }
+        networkChanged();
     }
 
     public void setCanNavigateBack(boolean enabled) {

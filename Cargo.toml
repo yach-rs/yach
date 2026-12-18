@@ -22,11 +22,11 @@ zeus = { path = "pkg/zeus" }
 uranus = { path = "pkg/uranus" }
 
 # framework
-aves = { package = "aves", version = "=0.46.3" }
-corv = { package = "aves-corv", version = "=0.46.3" }
-kea = { package = "aves-kea", version = "=0.46.3" }
-tyto = { package = "aves-tyto", version = "=0.46.3" }
-aves-utils = { git = "https://github.com/aves-rs/aves", tag = "v0.46.3" }
+aves = { package = "aves", version = "=0.47.0" }
+corv = { package = "aves-corv", version = "=0.47.0" }
+kea = { package = "aves-kea", version = "=0.47.0" }
+tyto = { package = "aves-tyto", version = "=0.47.0" }
+aves-utils = { git = "https://github.com/aves-rs/aves", tag = "v0.47.0" }
 
 # external
 agent-client-protocol = { version = "=5.9.0", features = ["process", "schemars", "unstable_mcp_over_acp"] }
@@ -91,7 +91,7 @@ reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"]
 resvg = { version = "=0.51.0", default-features = false, features = ["fontdb", "text"] }
 rhai = { version = "=1.27.0", features = ["internals"] }
 rio-vt = { version = "=0.5.32" }
-rmcp = { version = "=3.13.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest"] }
+rmcp = { version = "=3.15.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest"] }
 roxmltree = { version = "=0.21.3" }
 semver = { version = "=1.0.28" }
 schemars = { version = "=1.2.3", features = ["uuid1"] }
@@ -106,7 +106,7 @@ thiserror = { version = "=2.0.21" }
 tempfile = { version = "=3.27.0" }
 tokio = { version = "=1.54.2", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 toml = { version = "=1.2.3" }
-tracing = { version = "=0.1.44" }
+tracing = { version = "=0.1.45" }
 tracing-subscriber = { version = "=0.3.23" }
 tracing-appender = { version = "=0.2.5" }
 tray-icon = { version = "=0.28.0", default-features = false, features = ["ksni"] }
@@ -130,7 +130,7 @@ tree-sitter-typescript = "=0.23.2"
 tree-sitter-xml = "=0.7.0"
 tree-sitter-yaml = "=0.7.2"
 turso = { version = "=0.8.4", default-features = false }
-turbovault-core = { version = "=4.2.1" }
+turbovault-core = { version = "=5.0.0" }
 url = { version = "=2.5.9" }
 uuid = { version = "=1.29.3", features = ["v4", "serde"] }
 vergen-gitcl = { version = "=10.1.0" }

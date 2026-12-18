@@ -9,7 +9,6 @@ use gpui::prelude::*;
 use gpui::{App, Context, Entity, IntoElement, Render, SharedString, Subscription, Task, WeakEntity, Window, div, px};
 use gpui_kit::component::{
     ActiveTheme as _,
-    button::ButtonVariants as _,
     input::{Editor, EditorState},
 };
 use tokio::runtime::Handle;
@@ -243,10 +242,10 @@ impl Render for ManagedConfig {
                     self.expanded,
                     cx,
                 )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.expanded = !this.expanded;
-                        cx.notify();
-                    })),
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.expanded = !this.expanded;
+                    cx.notify();
+                })),
             )
             .children(self.expanded.then_some(body))
     }

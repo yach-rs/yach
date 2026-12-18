@@ -206,7 +206,12 @@ impl Render for SessionDefaults {
                             .flex()
                             .flex_col()
                             .child(section_heading(labels::SESSION_DEFAULTS))
-                            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(labels::SESSION_DEFAULTS_HINT)),
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(labels::SESSION_DEFAULTS_HINT),
+                            ),
                     )
                     .child(
                         Button::new("session-defaults-reset")

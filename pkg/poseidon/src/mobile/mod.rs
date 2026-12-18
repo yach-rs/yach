@@ -7,6 +7,7 @@ mod controller;
     reason = "User-facing text formatting is centralized in the label catalogs"
 )]
 mod labels;
+mod network;
 mod notifications;
 mod pairing;
 mod platform;

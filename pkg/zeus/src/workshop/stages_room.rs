@@ -241,6 +241,12 @@ struct MergeBackInputs {
     _prompt_events: Subscription,
 }
 
+struct GateQuestionInput {
+    key: (Examined, i64, usize, usize, bool),
+    input: Entity<InputState>,
+    _events: Subscription,
+}
+
 struct PreparationSelects {
     provider: String,
     agent: String,
@@ -287,6 +293,7 @@ pub(super) struct StagesRoom {
     agent_menu_open: Option<usize>,
     response_menu_open: Option<usize>,
     merge_back_inputs: Option<MergeBackInputs>,
+    gate_question: Option<GateQuestionInput>,
     preparation_menu: Option<String>,
     merge_back_open: bool,
     recovery_tab: bool,
@@ -312,7 +319,7 @@ fn edit_stages(payload: &StagePayload) -> (String, Vec<EditStage>) {
         .iter()
         .map(|step| EditStage {
             quorum: match &step.gate {
-                GatePolicySelection::Quorum { policy_id } => Some(policy_id.clone()),
+                GatePolicySelection::Quorum { policy_id, .. } => Some(policy_id.clone()),
                 GatePolicySelection::UserOpen => None,
             },
             step: step.clone(),
@@ -515,6 +522,7 @@ impl WorkshopPage {
         };
         self.sync_stages_edit(&data);
         self.sync_stages_name(window, cx);
+        self.sync_gate_question(window, cx);
         self.sync_merge_back_inputs(window, cx);
         self.sync_preparation_selects(&data, window, cx);
         let input = self
@@ -549,6 +557,60 @@ impl WorkshopPage {
             .flex()
             .flex_col()
             .child(library::frame(sidebar, self.stages_examined(&data, actions, cx), cx))
+    }
+
+    fn sync_gate_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = &self.stages.edit else {
+            self.stages.gate_question = None;
+            return;
+        };
+        let Some(stage) = edit
+            .shapes
+            .get(edit.shape)
+            .and_then(|(_, stages)| stages.get(edit.stage))
+        else {
+            self.stages.gate_question = None;
+            return;
+        };
+        let question = match &stage.step.gate {
+            GatePolicySelection::Quorum { question, .. } => question.clone(),
+            GatePolicySelection::UserOpen => None,
+        };
+        let key = (
+            edit.source.clone(),
+            edit.stamp,
+            edit.shape,
+            edit.stage,
+            matches!(stage.step.gate, GatePolicySelection::Quorum { .. }),
+        );
+        if self
+            .stages
+            .gate_question
+            .as_ref()
+            .is_some_and(|input| input.key == key)
+        {
+            return;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(labels::STAGES_GATE_QUESTION_HINT));
+        input.update(cx, |state, cx| {
+            state.set_value(question.unwrap_or_default(), window, cx)
+        });
+        let index = edit.stage;
+        let events = cx.subscribe(&input, move |page: &mut Self, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let value = state.read(cx).value().to_string();
+                page.edit_stage(index, cx, |stage| {
+                    if let GatePolicySelection::Quorum { question, .. } = &mut stage.step.gate {
+                        *question = Some(value);
+                    }
+                });
+            }
+        });
+        self.stages.gate_question = Some(GateQuestionInput {
+            key,
+            input,
+            _events: events,
+        });
     }
 
     fn sync_merge_back_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1681,7 +1743,15 @@ impl WorkshopPage {
         rows.push((
             PhaseSetting::Gate,
             labels::STAGES_GATE,
-            gate_label(&stage.step.gate).to_owned(),
+            match &stage.step.gate {
+                GatePolicySelection::Quorum {
+                    question: Some(question),
+                    ..
+                } if !question.trim().is_empty() => {
+                    [gate_label(&stage.step.gate), labels::LIST_SEPARATOR, question].concat()
+                }
+                gate => gate_label(gate).to_owned(),
+            },
         ));
         let mut list = div()
             .flex()
@@ -1961,8 +2031,7 @@ impl WorkshopPage {
                 })),
         );
         for (option, policy_id) in policies.into_iter().enumerate() {
-            let selected =
-                matches!(&stage.step.gate, GatePolicySelection::Quorum { policy_id: current } if *current == policy_id);
+            let selected = matches!(&stage.step.gate, GatePolicySelection::Quorum { policy_id: current, .. } if *current == policy_id);
             options = options.child(
                 Button::new(("stage-gate-quorum", option))
                     .label(labels::stage_quorum_policy(&policy_id))
@@ -1973,14 +2042,35 @@ impl WorkshopPage {
                         let policy_id = policy_id.clone();
                         page.edit_stage(index, cx, |stage| {
                             stage.quorum = Some(policy_id.clone());
-                            stage.step.gate = GatePolicySelection::Quorum { policy_id };
+                            let question = match &stage.step.gate {
+                                GatePolicySelection::Quorum { question, .. } => question.clone(),
+                                GatePolicySelection::UserOpen => None,
+                            };
+                            stage.step.gate = GatePolicySelection::Quorum {
+                                policy_id,
+                                question,
+                                policy: None,
+                            };
                         });
                     })),
             );
         }
         let empty = (!matches!(&data.quorum_policies, Ok(list) if !list.is_empty()) && stage.quorum.is_none())
             .then(|| labels::STAGES_NO_POLICIES.to_owned());
-        setting_body(labels::STAGES_GATE_NOTE, [choice_group(None, options, empty, cx)], cx)
+        let mut body = setting_body(labels::STAGES_GATE_NOTE, [choice_group(None, options, empty, cx)], cx);
+        if matches!(stage.step.gate, GatePolicySelection::Quorum { .. })
+            && let Some(question) = &self.stages.gate_question
+        {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(labels::STAGES_GATE_QUESTION)
+                    .child(Input::new(&question.input).disabled(self.stages.busy)),
+            );
+        }
+        body
     }
 
     /// Where the selected phase's flow runs: a separate agent workspace, or the user's own project folder.
@@ -2178,6 +2268,7 @@ impl WorkshopPage {
     /// Move a stage to `to`, or remove it when `to == usize::MAX`.
     fn move_stage(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
         self.stages.merge_back_inputs = None;
+        self.stages.gate_question = None;
         if let Some(edit) = &mut self.stages.edit
             && let Some((_, stages)) = edit.shapes.get_mut(edit.shape)
             && from < stages.len()
@@ -2202,7 +2293,11 @@ impl WorkshopPage {
         let Some((name, stages)) = edit.shapes.get(edit.shape) else {
             return library::DetailFooter::disabled();
         };
-        let complete = !name.trim().is_empty() && !stages.is_empty();
+        let missing_question = stages.iter().any(|stage| {
+            matches!(&stage.step.gate, GatePolicySelection::Quorum { question, .. }
+                if question.as_deref().is_none_or(|value| value.trim().is_empty()))
+        });
+        let complete = !name.trim().is_empty() && !stages.is_empty() && !missing_question;
         let can_save = complete && !self.stages.busy && (edit.dirty || matches!(edit.source, Examined::Draft(_)));
         let mut footer = library::DetailFooter::new(
             library::cancel_button("stages-cancel")
@@ -2211,6 +2306,7 @@ impl WorkshopPage {
                     // Dropping the working copy rebuilds it from what is stored on the next render.
                     page.stages.edit = None;
                     page.stages.merge_back_inputs = None;
+                    page.stages.gate_question = None;
                     page.stages.error = None;
                     cx.notify();
                 })),
@@ -2220,6 +2316,8 @@ impl WorkshopPage {
         );
         if let Some(error) = self.stages.error.clone().filter(|_| !self.stages.busy) {
             footer = footer.error(error);
+        } else if missing_question {
+            footer = footer.error(labels::STAGES_GATE_QUESTION_REQUIRED.to_owned());
         }
         let busy = self.stages.busy || !complete || matches!(&edit.source, Examined::Set(_) if edit.dirty);
         let choices = self.phase_project_choices(data, &edit, cx);

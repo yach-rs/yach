@@ -9,6 +9,7 @@ use crate::commands::{
     COMMANDS, Command, CommandContext, CommandScope, MenuPlacement, MenuSection, MenuSubsection, install_handler,
 };
 use crate::labels::chat as labels;
+use crate::labels::debate as debate_labels;
 use crate::labels::{reviews, tasks, workshop};
 use crate::settings::store::Workspace;
 
@@ -52,6 +53,55 @@ impl Command for StartNewSession {
         cx: &mut Context<YachUserInterface>,
     ) {
         shell.start_new_session(window, cx);
+    }
+
+    fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
+        install_handler::<Self>(root, cx)
+    }
+}
+
+#[distributed_slice(COMMANDS)]
+static LOOP_IN: &dyn Command = &LoopIn;
+
+#[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+#[action(namespace = yach, no_json)]
+struct LoopIn;
+
+impl Command for LoopIn {
+    fn id(&self) -> &'static str {
+        "yach.chat.loop-in"
+    }
+
+    fn label(&self) -> &'static str {
+        debate_labels::LOOP_IN
+    }
+
+    fn scope(&self) -> CommandScope {
+        CommandScope::Workspaces(&[Workspace::Chat])
+    }
+
+    fn default_shortcut(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn menu(&self) -> Option<MenuPlacement> {
+        None
+    }
+
+    fn execute(
+        &self,
+        shell: &mut YachUserInterface,
+        _: CommandContext,
+        window: &mut Window,
+        cx: &mut Context<YachUserInterface>,
+    ) {
+        if let Some(chat) = &shell.chat {
+            chat.update(cx, |page, cx| {
+                if let Some(session) = page.current_session() {
+                    page.open_loop_in(session, window, cx);
+                }
+            });
+        }
     }
 
     fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {

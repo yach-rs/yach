@@ -4,11 +4,12 @@ use tokio::sync::oneshot;
 use aves::bus::BusRpcContext;
 use aves::flow::FlowExecutionId;
 
+use super::debate::{DebateBindingLookup, DebateBindingView, DebateBindingWrite};
 use super::domain::GateDomain;
 use super::policy::{CombinationMode, GatePolicySelection, QuorumPolicy, QuorumRule, RoleScope};
 use super::types::{
-    ApprovalBasis, GateDecision, GateError, GateEvaluation, GateOpening, GateProgress, GateRole, GateVote,
-    StageOutcomeEvidence, VoteAttribution, VoteDecision,
+    ApprovalBasis, DebateRoomEvidence, GateDecision, GateError, GateEvaluation, GateOpening, GateProgress, GateRole,
+    GateVote, StageOutcomeEvidence, VoteAttribution, VoteDecision,
 };
 
 /// Gate actor request routed over the application bus.
@@ -26,6 +27,29 @@ pub struct GateRequest {
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum GateRequestPayload {
+    /// Verify only the durable evidence bound to this execution.
+    #[privileged(reason = "Debate verification is internal gate authority")]
+    #[serde(skip)]
+    VerifyDebate {
+        ticket_id: String,
+        stage_number: u32,
+        execution_id: FlowExecutionId,
+    },
+    /// Read the binding status for a room.
+    #[privileged(reason = "Debate binding status is internal gate state")]
+    #[serde(skip)]
+    ReadDebateBindingForRoom { room_id: String },
+    #[privileged(reason = "Debate bindings are internal gate authority")]
+    #[serde(skip)]
+    RecordDebateBinding {
+        ticket_id: String,
+        stage_number: u32,
+        execution_id: FlowExecutionId,
+        write: DebateBindingWrite,
+    },
+    #[privileged(reason = "Debate bindings are internal gate state")]
+    #[serde(skip)]
+    ReadDebateBinding { by: DebateBindingLookup },
     #[operation(name = "castAgentVote", kind = "mutation", response = GateVoteRecordedOutput, response_variant = "GateVoteRecorded")]
     CastAgentVote {
         ticket_id: String,
@@ -139,13 +163,28 @@ pub enum GateRequestPayload {
 )]
 mod responses {
     use super::super::types::DecisionKind;
-    use super::{GateDecision, GateEvaluation, GateOpening, GateProgress, GateRole, GateVote, QuorumPolicy};
+    use super::DebateBindingView;
+    use super::{
+        DebateRoomEvidence, GateDecision, GateEvaluation, GateOpening, GateProgress, GateRole, GateVote, QuorumPolicy,
+    };
     use serde::{Deserialize, Serialize};
 
     /// Responses to Gate actor requests.
     #[aves::bus_responses]
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub enum GateResponse {
+        DebateVerified {
+            evaluation: GateEvaluation,
+        },
+        DebateBindingForRoomRead {
+            binding: Option<DebateRoomEvidence>,
+        },
+        DebateBindingRecorded {
+            binding: DebateBindingView,
+        },
+        DebateBindingRead {
+            binding: Option<DebateBindingView>,
+        },
         GateEvaluated {
             evaluation: GateEvaluation,
         },
@@ -199,6 +238,7 @@ mod responses {
 }
 
 pub use responses::{
+    DebateBindingForRoomReadOutput, DebateBindingReadOutput, DebateBindingRecordedOutput, DebateVerifiedOutput,
     GateDecisionRecordedOutput, GateDecisionsListedOutput, GateEvaluatedOutput, GatePoliciesListedOutput,
     GatePolicyDeletedOutput, GatePolicyUpsertedOutput, GateProgressReadOutput, GateResponse, GateRoleAssignedOutput,
     GateRoleDeletedOutput, GateRoleUnassignedOutput, GateRoleUpsertedOutput, GateRolesListedOutput,

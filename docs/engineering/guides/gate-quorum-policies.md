@@ -1,149 +1,109 @@
 ---
 title: Gate Quorum Policies
-description: Configure reviewer roles, quorum policies and the votes that open a ticket stage's gate.
+description: Configure reviewer roles and quorum policies, select them for a ticket stage, and understand how the stage's gate debate opens its gate.
 type: guide
-updated: 2026-11-17
+updated: 2026-12-18
 references:
   - pkg/hades/src/gate/policy.rs
   - pkg/hades/src/gate/messages.rs
   - pkg/hades/src/gate/actor.rs
   - pkg/hades/src/gate/types.rs
-  - pkg/hades/src/gate/mod.rs
+  - pkg/hades/src/gate/debate.rs
+  - pkg/hades/src/gate/debate_verify.rs
   - pkg/hades/src/gate/queries/load_roles.sql
   - pkg/hades/src/gate/queries/upsert_policy.sql
   - pkg/hades/src/gate/queries/is_open.sql
-  - pkg/hades/src/gate/queries/user_open_decision.sql
-  - pkg/hades/src/gate/queries/latest_user_vote.sql
-  - pkg/hades/src/gate/queries/agent_decision_target.sql
-  - pkg/hades/src/gate/queries/agent_vote_role.sql
-  - pkg/hades/src/gate/queries/role_in_use.sql
-  - pkg/hades/src/gate/queries/policy_in_use.sql
-  - pkg/migrations/0067_gate_quorum.sql
+  - pkg/hades/src/ticket/debate.rs
+  - pkg/hades/src/ticket/debate_node.rs
+  - pkg/hades/src/workshop/drafts.rs
+  - pkg/zeus/src/workshop/stages_room.rs
   - pkg/hades/src/app.rs
+  - pkg/migrations/0067_gate_quorum.sql
+  - pkg/migrations/0141_gate_debate_bindings.sql
 ---
 
 # Gate Quorum Policies
 
-A stage's gate is a **policy selection**: a configured quorum of reviewer roles, or a gate the user opens. This guide covers the quorum side — roles, membership, the policy, and the votes that open the gate.
+A stage's gate is a **policy selection**: a configured quorum of reviewer roles, or a gate the user opens. This guide covers the quorum side: roles, membership, the policy, and the gate debate that opens the gate.
 
 ## The pieces
 
 - **Scope** — `Global` or `Project { project_id }`. A role and its policy live in exactly one scope.
-- **Role** — a named set of agents, plus the built-in human role of the scope. A **rule** is `role_id` plus `required_approvals`: how many live members of that role must vote yes.
-- **Policy** — a flat list of rules over the roles of its own scope, combined with `And` or `Or`.
+- **Role** — a named set of agents, plus the built-in human role of the scope. A **rule** is `role_id` plus `required_approvals`, the number of seats the role must back in the debate.
+- **Policy** — a flat list of rules over roles of its own scope, combined with `And` or `Or`.
 
-The human role id is `human:global` for the global scope and `human:project:<project_id>` for a project scope — ask `RoleScope::human_role_id()` for a scope's id. It always has exactly one member — the user — and it cannot be created, renamed or deleted.
+The human role id is `human:global` or `human:project:<project_id>`. It always has one member, the user. The seat exists only when a policy references the human role. The user then takes it as a `User` backer in the room, not as a participant session. The human role cannot be created or deleted.
 
-Roles do not inherit: a project role never picks up global members, and a policy only ever references roles of its own scope.
+Roles do not inherit: a project role never picks up global members, and a policy only references roles of its own scope.
 
-## 1. Create the roles — typed sudo, not public MCP
+## 1. Roles and policies — privileged
 
-Role and policy management is user-only authority. It is served by the generated `GateSudoService` (`UpsertRole`, `DeleteRole`, `AssignRole`, `UnassignRole`, `UpsertPolicy`, `DeletePolicy`) and is **absent from the public operation descriptors**, so no agent can create a role or a policy over MCP — the `yach gate` MCP server carries only the read and vote operations below.
+Role and policy management is user-only. It is served by the privileged `GateSudoService` (`UpsertRole`, `DeleteRole`, `AssignRole`, `UnassignRole`, `UpsertPolicy`, `DeletePolicy`). It is not public MCP, and no Yach UI edits roles in this revision.
 
-The management input types (`super::messages::UpsertRoleInput` and its siblings) live in the gate module's private `messages` module and are not re-exported from `crate::gate`; no consumer outside `pkg/hades/src/gate` calls these operations today.
+`UpsertPolicy` refuses an empty id or a rule with zero `required_approvals` (`InvalidPolicyInput`), a rule naming a role of another scope (`ScopeMismatch`), an unknown role (`UnknownRole`), and a scope change on an existing policy (`ScopeMismatch`). Every accepted update bumps `revision` and re-evaluates the stages that reference the policy.
 
-```rust
-// pkg/hades/src/gate — the management path lives inside the gate module; gate: &dyn GateSudoService.
-let scope = RoleScope::Project { project_id: project_id.clone() };
-gate.upsert_role(UpsertRoleInput {
-    scope: scope.clone(),
-    role_id: "reviewers".to_owned(),
-    name: "Reviewers".to_owned(),
-})
-.await?;
-gate.assign_role(AssignRoleInput {
-    role_id: "reviewers".to_owned(),
-    agent_provider: "opencode".to_owned(),
-    agent_name: "reviewer".to_owned(),
-})
-.await?;
-gate.upsert_policy(UpsertPolicyInput {
-    policy_id: "review-policy".to_owned(),
-    scope: scope.clone(),
-    mode: CombinationMode::And,
-    rules: vec![
-        QuorumRule { role_id: "reviewers".to_owned(), required_approvals: 1 },
-        QuorumRule { role_id: scope.human_role_id(), required_approvals: 1 },
-    ],
-})
-.await?;
-```
-
-`UpsertRole` refuses an empty id, name or project id (`InvalidRoleInput`) and refuses a scope change on an existing role (`ScopeMismatch`); deleting a role or policy that is still referenced is refused with `InUse`.
-
-## 2. Read the roles and policies back — public MCP
+## 2. Read the roles and policies — public MCP
 
 ```json
 // MCP: yach gate / listRoles
 { "scope": { "project": { "projectId": "<project id>" } } }
 ```
 
-The reply lists the scope's built-in human role first, then the configured roles with their members. `listPolicies` takes the same scope argument and returns the policies of that scope. A rule may only name a role of the policy's own scope; otherwise `ScopeMismatch`. Naming the scope's human role creates that role automatically if it is missing. `required_approvals` must be at least one, otherwise `InvalidPolicyInput`. Every policy update increments its `revision` and re-evaluates the stages that use it.
+The reply lists the scope's human role first, then configured roles and their members. `listPolicies` takes the same scope argument. `readGateProgress` (`{ "ticketId", "stageNumber" }`) reports the selection, the evaluation, the per-rule evidence, the votes and, once open, the opening.
 
-## 3. Point a stage at the policy
+## 3. Select the policy for a stage — Workshop
 
-A stage's gate is a `GatePolicySelection` stored with the stage definition. Check it against its project first:
+Open **Workshop → Phases**, choose a step's gate, pick a quorum policy from the offered list, and enter the question the debate will answer. **Save** embeds the question and a copy of the policy in the stage selection. A blank question, an unknown policy id or a policy with no rules refuses the save (`stages_room.rs`, `drafts.rs`).
+
+Check a selection against its project before saving it when you need to:
 
 ```json
 // MCP: yach gate / validatePolicySelection
 { "projectId": "<project id>",
-  "selection": { "quorum": { "policyId": "review-policy" } } }
+  "selection": { "quorum": { "policyId": "review-policy", "question": "Is the change ready?" } } }
 ```
 
-A project-scoped policy may only be used by its own project; a global policy may be used by any project.
+A project-scoped policy may only be used by its own project; a global policy may be used by any project. Editing a policy changes only later Workshop saves. Existing stage snapshots keep the copy they embedded, and verification never reads the live policy. Re-saving a stage does not repair a run that is already blocked; only an override opens it.
 
-## 4. Cast the votes and read the progress
+## 4. The gate debate and progress
 
-The agent vote is public MCP and carries no identity — Gate resolves the caller itself:
+Agents do not vote on a quorum stage. Once the stage's flow completes, Ticket launches the stage's gate debate. Its roster is frozen at that moment: the user's seat when the policy references the human role, plus each spawned agent participant whose label maps to a frozen member with the same roles. Consensus that Gate verifies against the embedded policy opens the gate.
 
-```json
-// MCP: yach gate / castAgentVote
-{ "ticketId": "<ticket id>", "stageNumber": 2,
-  "executionId": "<flow execution uuid>", "decision": "yes" }
-```
+Direct votes are refused on a quorum stage. `castAgentVote` is not published over MCP. A user or review vote returns `QuorumVoteRefused` and writes nothing. A user approval (`Approve`) records its ledger decision but does not open a quorum gate.
 
-Gate resolves the caller through Corv's session-identity binding and attributes the vote to the agent that actually ran. A user votes through the sudo service:
+## How a debate becomes an opening
 
-```rust
-gate.cast_user_vote(CastUserVoteInput {
-    ticket_id: ticket_id.to_owned(),
-    stage_number: 2,
-    execution_id,
-    decision: VoteDecision::Yes,
-    reason: None,
-})
-.await?;
-```
+- The roster is **frozen at reservation**. Each roster label maps to exactly one participant with the same roles; a mismatch blocks the stage as `mapping_mismatch`.
+- Only a **consensus** can open a quorum. Gate checks the backers against the frozen roster and re-runs the policy: an `And` policy needs every rule satisfied, an `Or` policy any one rule.
+- Nothing in the debate opens a blocked stage. A debate without consensus holds the stage as `blocked`, and a run that cannot reach its debate stays blocked; only a user override opens it. A user **override** opens the gate unconditionally and is stored separately from quorum evidence.
+- The first opening of a stage is the only one. Later attempts never replace it.
 
-An agent vote is refused unless the stage is the running stage of an active ticket, its flow reached a terminal completion, the execution matches, the selection is a quorum, and the agent is assigned to a role the policy references.
+### Worked example
 
-```json
-// MCP: yach gate / readGateProgress
-{ "ticketId": "<ticket id>", "stageNumber": 2 }
-```
+Policy `review-policy` (`And`): role `reviewers` requires 1, and the human role requires 1. `reviewers` has agents `A` and `B`.
 
-The reply carries the selection, the execution, the evaluation (`open`, `waitingForWork`, `waitingForApproval`, `blocked`), the per-rule evidence, the votes of that execution, and the opening once the gate is open.
+1. Reservation freezes the roster: `A` and `B` in `reviewers`, and the user in the human role.
+2. The debate seats `A` and `B` and the user. Consensus names the backers `[A, User]`.
+3. Gate maps both backers to distinct frozen identities. `reviewers` has one backer and the human role has one, so both rules pass.
+4. The gate opens with basis `quorum`. The opening stores the policy copy, roster, participants, room, answer and backers.
 
-## How a vote becomes an opening
-
-- Only the **latest** vote of an identity counts, and identities are session-independent: one agent voting from two sessions is one member with one vote.
-- A member that voted `no` withdraws its possible approval — it counts as neither a yes nor an undecided member. Only a policy that can no longer be satisfied holds the stage (`blocked`) for the chief of staff to reconcile; a no never closes the ticket by itself.
-- The gate opens when every rule of an `And` policy passes, or one rule of an `Or` policy passes. The opening freezes the policy id, revision, mode and the counted vote ids, and openings are monotonic: the first opening of a stage is the only one, and later votes are refused with `GateAlreadyOpen`.
-- A user can open a gate with no quorum at all: with a `UserOpen` selection, a user approval or a user vote of `yes` opens it.
-- The user can also overrule at any time: an override opens the gate unconditionally, before the policy is resolved, and is stored separately from the quorum evidence.
-- A gate never opens because a check passed. Gate runs no checks; it only consults the policy after Ticket reports the stage's flow completed.
+If the debate ends without consensus, step 4 does not happen and the stage waits as `blocked`.
 
 ## Known pitfalls
 
 | Issue | Fix |
 |---|---|
-| `AgentNotAuthorized` on an agent vote | The agent is not assigned to a role the selected policy references, or the stage is not the running stage of an active ticket, or its flow has not reached a terminal completion. |
-| `GateAlreadyOpen` | The stage's gate is already open; votes are accepted only before the opening. |
+| `QuorumVoteRefused` ("Quorum gates do not accept votes.") | Quorum stages take no votes. Seat the agent in the debate instead. |
+| `AgentNotAuthorized` on an agent vote | The stage is `UserOpen`. Agents vote only as debate participants on quorum stages. |
+| `no_focusing_question` block | The selection has no question or policy. Save the Workshop stage again so both are embedded. |
+| `roster_unsatisfiable` block | The frozen roster cannot satisfy the policy, or the policy has no rules. Adjust the role membership or the policy and re-save the stage. |
+| `mapping_mismatch` or `room_missing` block | A roster label did not map to exactly one participant, or the room no longer exists. Reconcile the stage. |
+| `GateAlreadyOpen` | The stage's gate is already open. |
 | The gate stays `waitingForWork` | Ticket has not reported the stage's flow as completed. |
-| A direct vote never qualifies the first-touch check | Unlock candidates come from the legacy decision ledger — a user approval or an override — not from `gate_votes`. |
+| A user approval does not open the quorum gate | Approval records the ledger decision only. Use the debate, or an override. |
 
 ## Related
 
-- [Gate domain](../architecture/gate-domain.md) — the domain's rules, evaluation order and persistence.
-- [Ticket domain](../architecture/ticket-domain.md) — stage sequencing and review dispatch.
+- [Gate domain](../architecture/gate-domain.md) — the domain's rules, evaluation order, debate binding and persistence.
+- [Ticket domain](../architecture/ticket-domain.md) — stage sequencing and the gate debate launch.
 - [Project domain](../architecture/project-domain.md) — the review workspaces Ticket prepares.

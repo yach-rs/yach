@@ -6,7 +6,13 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum GatePolicySelection {
-    Quorum { policy_id: String },
+    Quorum {
+        policy_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        question: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        policy: Option<Box<QuorumPolicy>>,
+    },
     UserOpen,
 }
 

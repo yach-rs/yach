@@ -438,7 +438,9 @@ impl TicketDetail {
                                     .clone()
                                     .unwrap_or_else(|| match &gate.rule {
                                         GatePolicySelection::UserOpen => "user_open".to_owned(),
-                                        GatePolicySelection::Quorum { policy_id } => ["quorum:", policy_id].concat(),
+                                        GatePolicySelection::Quorum { policy_id, .. } => {
+                                            ["quorum:", policy_id].concat()
+                                        }
                                     }),
                                 state,
                                 history: gate
@@ -454,7 +456,7 @@ impl TicketDetail {
                                     .collect(),
                                 policy: gate.historical_rule.is_none().then(|| match &gate.rule {
                                     GatePolicySelection::UserOpen => "user_open".to_owned(),
-                                    GatePolicySelection::Quorum { policy_id } => policy_id.clone(),
+                                    GatePolicySelection::Quorum { policy_id, .. } => policy_id.clone(),
                                 }),
                                 rules: gate
                                     .progress

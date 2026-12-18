@@ -10,7 +10,33 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::policy::{GateIdentity, GatePolicySelection, PolicyEvidence, RoleScope, RuleEvidence};
+use super::debate::{DebateBackerRecord, DebateBindingState, DebateChildCorrelation, DebateParticipantBinding};
+use super::policy::{GateIdentity, GatePolicySelection, PolicyEvidence, QuorumPolicy, RoleScope, RuleEvidence};
+
+/// The identities and role scopes frozen for a gate debate.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FrozenRoster {
+    pub members: Vec<FrozenMember>,
+    pub roles: Vec<FrozenRole>,
+}
+
+/// One participant and the roles it held when the debate was reserved.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FrozenMember {
+    pub identity: GateIdentity,
+    pub role_ids: Vec<String>,
+    pub label: String,
+}
+
+/// The scope of a role at debate reservation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FrozenRole {
+    pub role_id: String,
+    pub scope: RoleScope,
+}
 
 /// A configured role and its current members.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
@@ -164,10 +190,37 @@ pub enum OpeningBasis {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum OpeningEvidence {
-    Quorum { policy: PolicyEvidence },
-    UserOpen { decision_id: String },
-    Override { decision_id: String },
-    Historical { provenance: String },
+    Quorum {
+        policy: PolicyEvidence,
+    },
+    /// The bound room's accepted proposal and its frozen authority.
+    Debate {
+        policy: Box<QuorumPolicy>,
+        roster: FrozenRoster,
+        participants: Vec<DebateParticipantBinding>,
+        correlation: DebateChildCorrelation,
+        room_id: String,
+        proposal_id: String,
+        answer: String,
+        backers: Vec<DebateBackerRecord>,
+    },
+    UserOpen {
+        decision_id: String,
+    },
+    Override {
+        decision_id: String,
+    },
+    Historical {
+        provenance: String,
+    },
+}
+
+/// Whether terminal evidence is stored for a bound room.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DebateRoomEvidence {
+    pub evidence_stored: bool,
+    pub state: DebateBindingState,
 }
 
 /// The first durable opening of a ticket stage gate.
@@ -220,6 +273,9 @@ pub enum GateError {
     /// An opened gate no longer accepts votes.
     #[error("This gate is already open.")]
     GateAlreadyOpen,
+    /// Quorum decisions are made in their debate, not the legacy vote ledger.
+    #[error("{}", crate::labels::GATE_QUORUM_VOTE_REFUSED)]
+    QuorumVoteRefused,
     #[error("The agent is not authorized to decide this gate.")]
     AgentNotAuthorized,
     /// The requested role does not exist.
@@ -271,6 +327,7 @@ impl GateError {
             Self::StoredDecisionInvalid => "gate_stored_decision_invalid",
             Self::StoredSignerInvalid => "gate_stored_signer_invalid",
             Self::GateAlreadyOpen => "gate_already_open",
+            Self::QuorumVoteRefused => "gate_quorum_vote_refused",
             Self::AgentNotAuthorized => "gate_agent_not_authorized",
             Self::UnknownRole => "gate_unknown_role",
             Self::BuiltInRole => "gate_built_in_role",

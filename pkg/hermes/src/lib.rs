@@ -2,6 +2,7 @@
 //! the Discuss stream) and the shared store of projects, tickets and the user's own state, fed by the bus
 //! broadcasts.
 
+mod debate_feed;
 mod discuss;
 mod errors;
 mod labels;
@@ -14,6 +15,7 @@ pub use corv::{
     DiscussElicitationClassification, DiscussRestrictedFormField, DiscussRestrictedFormFieldType,
     DiscussRestrictedFormOption, DiscussRestrictedFormSchema,
 };
+pub use debate_feed::start_debate_feed;
 pub use discuss::{
     DiscussBridge, PendingTurnQueue, QueueEvent, QueueOutcome, QueuedAttachment, SessionIssue, SessionPhase,
     SessionRevision, SessionSnapshot, SnapshotRef, is_accepted_turn, split_session_message,
@@ -40,9 +42,10 @@ pub use poll::{
     PollReading, Poller, current_allowance_key, current_allowance_read, discuss_read,
 };
 pub use store::{
-    Approval, Avatar, BuildLogs, BuildRunFeed, CanvasContext, FLOWS_KEY, GlobalUnit, Held, Landings, MessageRecipient,
-    MessageRecipientAddress, ModelCatalog, Operations, ProjectFacts, ProjectList, RemoteHost, RunningBuilds, Scope,
-    Store, StoreChange, Stored, StoredTicket, TicketAction, UserUnit, WorkbookCandidate, approvable, approval,
-    file_reference_token, merge_ticket_order, rank_mention_matches, shared, stage_run, stage_session, ticket_actions,
-    workbook_candidates, workbook_reference_token,
+    Approval, Avatar, BuildLogs, BuildRunFeed, CanvasContext, DebateAvailability, DebateCandidate, DebateCandidateKind,
+    FLOWS_KEY, GlobalUnit, Held, Landings, MessageRecipient, MessageRecipientAddress, ModelCatalog, Operations,
+    ProjectFacts, ProjectList, RemoteHost, RunningBuilds, Scope, Store, StoreChange, Stored, StoredTicket,
+    TicketAction, UserUnit, WorkbookCandidate, approvable, approval, file_reference_token, merge_ticket_order,
+    rank_mention_matches, shared, stage_run, stage_session, ticket_actions, workbook_candidates,
+    workbook_reference_token,
 };

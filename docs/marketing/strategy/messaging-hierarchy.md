@@ -1,61 +1,62 @@
 ---
 title: Messaging Hierarchy
-description: Operational messaging hierarchy and channel adaptation matrix for Yach, aligned to strategy.md.
+description: Operational messaging hierarchy, three value pillars, and channel adaptation matrix for Yach, aligned to strategy.md and audience.md.
 type: reference
 status: active
 updated: 2026-12-18
 references:
   - README.md
   - docs/site/index.html
+  - docs/product/overview/01.system/about.md
+  - docs/engineering/guides/founders-note.md
+  - docs/pages/privacy.md
   - docs/engineering/guides/chat-conversations.md
+  - docs/engineering/concepts/reports.md
+  - docs/engineering/architecture/gate-domain.md
+  - docs/engineering/architecture/ticket-domain.md
+  - docs/engineering/architecture/workshop-domain.md
   - docs/marketing/strategy/strategy.md
-  - docs/marketing/strategy/pain.md
+  - docs/marketing/strategy/audience.md
 ---
 
 # Messaging Hierarchy
 
-Operational messaging spine for [strategy.md](strategy.md), grounded in [pain.md](pain.md).
+Operational messaging spine for [strategy.md](strategy.md), built from the product's core thesis across [yach.fun](../../site/index.html), [README.md](../../../README.md), [about.md](../../product/overview/01.system/about.md), and [founders-note.md](../../engineering/guides/founders-note.md).
 
 ## 1. Master Anchor (Owned Surfaces and Catalogs)
 
-- **Category:** Loop orchestrator (above your coding harness—not a model, not a replacement harness).
+- **Category:** Loop orchestrator (the runtime for your software engineering loop above any ACP coding harness—not a model, not a replacement harness).
 - **Primary line:** *The loop orchestrator for those who craft code.*
 - **Outcome line:** *Build the right thing. The right way.*
-- **One-sentence mechanical definition:** Keep any coding harness that speaks ACP (Claude Code, Codex, OpenCode, Goose, Pi); Yach runs the loop around it—isolated workspaces, managed builds, structured reviews, explicit gates, and cross-harness agent coordination.
+- **Product definition:** Agents write code fast, but without structure around the loop you still run the process in your head. Keep Claude Code, Codex, OpenCode, Antigravity, Goose, Pi, or any other ACP harness and its plugins—Yach turns your engineering process into reusable templates and a personal **Workshop**, coordinates multi-stage tickets across fresh sessions, harnesses, and your own paired `iroh` P2P machines, and scales structure from a quick chat to dependency-mapped features with full receipts—locally, with zero cloud, zero accounts, and zero telemetry.
 
-## 2. Value Pillars (Ordered by Strategy WHYs)
+## 2. Three Value Pillars
 
-### Pillar 1 — Nothing ships on "the agent said done" *(WHY #1: Trust over "done")*
+### Pillar 1 — Compounding Process (*Your process is an asset, not a prompt*)
 
-- **Lead pain:** Agents delete failing tests, write tautological checks, or dump 1,000-line plausible diffs with no record of why.
-- **Core message:** Agents propose; the gate disposes.
-- **Deployed proof:** Ordered task plans + commit per task, Yach-managed build definitions, independent review stages with structured findings, reviewer quorum or human gates, and content-addressed Parquet ticket archives.
+- **Why it matters:** Prompts have too much entropy to hold process. Re-explaining standards and build commands every morning—only for an agent to improvise a command into `/tmp` three turns later while rules splinter across `.claude/` and `.codex/`—wastes time and tokens without ever making tomorrow faster.
+- **Core message:** Describe how you build once. Every ticket follows it, and every fix you make to your workflow upgrades every future ticket across every harness you use.
+- **Product proof:** Reusable `(flow, gate)` **phase sets**, **Yach-managed project builds**, **task and review schemas**, **permission sets**, **teams/agents/skills/commands**, and scheduled or event-driven **Routines** layered `Global → Project → Ticket` (`Projects · N` linking); **the Workshop** (`Work`, `Context`, `Machines`, `App`) where room researcher agents inspect finished tickets and test process improvements in **disposable trial runs** before anything changes; and five live **Reports** (*Usage by Work*, *Usage by Provider*, *Allowance Burn*, *Allowance Pace* + in-chat pace ring, and *Velocity*) showing where tokens and hours actually go.
 
-### Pillar 2 — Know which session needs you, across every harness *(WHY #2: Attention recovery)*
+### Pillar 2 — Zero-Glue Orchestration (*Stop being the message queue between terminals*)
 
-- **Lead pain:** 20–40 minute silent stalls in background `tmux` panes, tabbing across harnesses to see what stopped, and brittle wrapper-script burnout.
-- **Core message:** One live view of what's running, what's waiting on you, and what landed—without terminal tetris.
-- **Deployed proof:** Project-led delivery dashboard (`Needs you` / `In flight` / `Recently landed`), distinct visual states, streaming build rail, subagent inspector, desktop notifications, Slack/Telegram approvals, and Android P2P companion.
+- **Why it matters:** A single harness runs one session, leaving the engineer as the human router across 4–10 panes—tabbing around to catch 40-minute silent stalls, pasting errors from terminal A into B, writing `/tmp` handoff files across compaction or rate limits, relaying messages when agents touch connected code, and throttling their laptop on parallel builds.
+- **Core message:** Yach runs the coordination across sessions, harnesses, and your own machines—interrupting you only when a real decision needs your judgment.
+- **Product proof:** Runs **any ACP harness** plus native **Harness Plugins** with per-stage provider/model selection; **one fresh session per stage** fed curated context via **Ticket Workbooks, structured Tasks, and indexed MCP Vaults**; isolated Git execution worktrees with warm cache mappings and automatic Merger conflict recovery (leaving your checkout untouched); direct **cross-harness `@` agent cross-talk**; multi-project **Delivery Dashboard** (`Needs you` / `In flight` / `Recently landed`), streaming `stdout`/`stderr` build rail, and **My Day**; and encrypted `iroh` P2P pairing to offload heavy stages to your own **build box** and steer or approve from your **phone**—with zero vendor cloud.
 
-### Pillar 3 — Cross-harness agent cross-talk and continuity across limits *(WHY #3: Continuity across harnesses and compaction)*
+### Pillar 3 — Craft at Scale (*Delegate big jobs without the 2am diff—and keep the receipts*)
 
-- **Lead pain:** Carrying messages manually between sessions, hitting a rate limit and handing off via a scratch file, compaction dropping unfinished tasks, and `CLAUDE.md`/`AGENTS.md`/MCP drift across tools.
-- **Core message:** Your agents talk directly to each other—even across completely different harnesses—while durable ticket state outlives any single session, compaction, or plan cap.
-- **Deployed proof:** Cross-session `@` messaging between tickets/sessions on different harnesses (e.g., Claude Code, Codex, OpenCode, Goose, Pi, Gemini CLI, Antigravity), durable Ticket Workbooks, task/review records and build logs outside chat history, and unified teams/skills/MCPs across ACP harnesses.
-
-### Pillar 4 — Your harness, your checkout, your machines *(WHY #4: Zero-risk local sovereignty)*
-
-- **Lead pain:** Cloud lock-in, rogue `git reset --hard`, laptops pinned by parallel builds, and tools that force whole-team migration.
-- **Core message:** Keep your harness, keep your checkout untouched, offload heavy builds to your own box over P2P, and adopt solo—upstream and teammates never have to install Yach.
-- **Deployed proof:** Any ACP harness, isolated execution workspaces + automatic merge-back, encrypted `iroh` P2P machine pairing and remote stage placement, and `YachShare` only when teammates opt in.
+- **Why it matters:** Pushing lots of code isn't shipping faster when a focused change turns into an unreviewable 1,500-line rewrite, a failing test quietly disappears, and closed terminals erase *why* 74 files changed. Structure around the loop is what lets you hand off complex work with confidence instead of babysitting one prompt at a time.
+- **Core message:** Start as lightly as *Just do it* and scale structure with the ambition of the work—getting reviewable, verified changes with the full story permanently attached.
+- **Product proof:** Proportional tickets (*Just do it* → *Build and watch* → multi-stage delivery); **visual Task dependency DAGs** with embedded **`jj` task-linked blame** over clean Git history; build-until-green loops; structured **Review findings** and **live multi-agent Debate rooms** (competing proposals, role quorum, human steering); human or reviewer-quorum **Gates** and credential-isolated **Publication** pushers; and compressed **Parquet ticket archives** (plans, workbook versions, `git am` task patches, reviews, build logs, and chats—loadable by teammates over encrypted `YachShare`).
 
 ## 3. Channel Adaptation
 
 | Channel | Lead with | Never lead with |
 |---|---|---|
-| **Package catalogs & OS metadata** (`deb`, `rpm`, `AUR`, `winget`, `choco`, `.desktop`) | Master anchor + 1-line harness-agnostic summary | Long pain narratives |
-| **`yach.fun` & `README.md`** | Master anchor → 3-layer stack → 4 Pillars (with cross-harness cross-talk + failure-mode receipts) | Unsourced telemetry claims or unshipped automation |
-| **Show HN / Lobste.rs / Engineering essays** | Specific failure mode (Pillar 1–3) + real run / architecture receipt | Abstract "what is a loop orchestrator?" category pitch |
-| **Reddit / X / Bluesky pain threads** | Single matching pain + 30–45s uncut clip (e.g., cross-harness cross-talk, gate rejecting a bad plan, build rail) | Generic product links or feature lists |
-| **Comparison pages & GEO (`yach.fun`)** | Pillars 1–4 contrasted cleanly against `tmux`+worktrees, unattended loops, IDE-only agents, and peer multi-session wrappers (`Conductor`, `claude-squad`, `Vibe Kanban`, `Superset` — which wrap panes/worktrees without enforced stages, independent review/quorum gates, managed builds, durable archives, or cross-harness cross-talk) | Competitor bashing |
-| **Co-builds & colleague shares** | Real run on readable code + `YachShare` story between existing installs | Mandated repo configs or PR badges |
+| **Package catalogs & OS metadata** (`deb`, `rpm`, `AUR`, `winget`, `choco`, `.desktop`) | Master anchor + 1-line harness-agnostic summary | Long pain narratives or compliance jargon |
+| **`yach.fun` & `README.md`** | Master anchor → 3-layer stack → 3 Value Pillars (*Compounding Process*, *Zero-Glue Orchestration*, *Craft at Scale*) | Bureaucratic "governance" framing, "project manager for robots", or generic pains already solved in modern harnesses |
+| **Show HN / Lobste.rs / Engineering essays** | One concrete builder loop (fixing a build/process once in the Workshop, cutting out terminal glue across harnesses, or shipping a 20-task feature without a 2am diff) + real receipt | Abstract "what is a loop orchestrator?" category pitch |
+| **Reddit / X / Bluesky pain threads & developer eye candy** | Matching daily friction + 30–45s uncut clip (Workshop researcher trial, cross-harness `@` cross-talk, live Debate room, Task DAG + `jj` blame) or weekly *Usage by Work* / *Allowance Pace* / *Velocity* chart | Generic product links or feature lists |
+| **Comparison pages & GEO (`yach.fun`)** | Pillars 1–3 contrasted against DIY `tmux`+worktrees, parallel session launchers (`Conductor`, `claude-squad`, `Vibe Kanban`, `Superset`), cloud background agents (`Cursor` / `Codex` Cloud), and unattended loops | Competitor bashing |
+| **Co-builds & colleague shares** | Real run on readable code + loadable Parquet ticket story over `YachShare` between existing installs | Mandated repo configs or PR badges |

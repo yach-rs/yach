@@ -2,7 +2,7 @@
 title: Ticket Domain
 description: Bus domain owning the durable ordered ticket sequence, its per-run child Flow identity, stage launch, gate review dispatch, and the settle/landing chain that hands finished work to Project.
 type: architecture
-updated: 2026-12-12
+updated: 2026-12-18
 references:
   - pkg/hades/src/ticket/domain.rs
   - pkg/hades/src/ticket/tags.rs
@@ -32,6 +32,10 @@ references:
   - pkg/hades/src/ticket/read_model.rs
   - pkg/hades/src/ticket/placement.rs
   - pkg/hades/src/gate/policy.rs
+  - pkg/hades/src/ticket/debate.rs
+  - pkg/hades/src/ticket/debate_node.rs
+  - pkg/hades/src/ticket/debate_outcome.rs
+  - pkg/migrations/0141_gate_debate_bindings.sql
   - pkg/hades/src/project/stage_review.rs
   - pkg/migrations/0067_gate_quorum.sql
   - pkg/hades/src/ticket/arrangement.rs
@@ -77,13 +81,13 @@ The stage list is replaceable only via `SetUpcomingStages` while stages are unst
 
 ## Who owns what
 
-Gate owns **policy, votes, and opening** only: the selected policy, the vote ledger, and the persisted opening with its evidence. Ticket owns everything that turns a policy into work: automatic reviewer `AgentNode` flows, on-demand Tyto `PermissionNode` requests, Sonya reconciliation, retry, quiescing, and settlement. Project owns the borrowed roots, the materialization of a returned execution, and the landing ceremony. The three never overlap: Gate never runs work, Ticket never writes a workspace, Project never evaluates a gate.
+Gate owns **policy, the debate binding and its frozen roster, the user-open ledger, and the opening** with its evidence. Ticket owns everything that turns a policy into work: the launch of a quorum stage's gate debate (a Ticket-launched `GateDebate` child Flow, `ticket/debate.rs`), on-demand Tyto `PermissionNode` requests, Sonya reconciliation, quiescing, and settlement. Project owns the borrowed roots, the materialization of a returned execution, and the landing ceremony. The three never overlap: Gate never launches a flow, Ticket never writes a workspace, Project never evaluates a gate.
 
 ## Gate semantics
 
-- A **quorum** opens when the policy's rules are satisfied by live membership and the execution's vote ledger. The opening freezes the policy revision, per-rule counts, and the counted vote ids.
-- A **"no" vote** withdraws that reviewer's possible approval; it does not discard work and does not close the ticket. Only a policy that can no longer be satisfied becomes `Blocked`, and a blocked stage waits for reconciliation.
-- An **agent's vote** is authorized by its assignment to a role of the selected policy — not by a general Sonya grant — and it is only counted for that execution.
+- A **quorum** opens only when its gate debate reaches consensus that satisfies the policy (`ticket/debate_outcome.rs` routes the terminal; Gate verifies it). The opening freezes the policy revision and the debate evidence: roster, participants, room, answer and backers. No vote ledger is consulted.
+- A debate that ends without consensus, or a binding that is blocked, is `Blocked`. It does not discard work and does not close the ticket; the stage waits for reconciliation.
+- A quorum's roster is frozen at debate reservation: the user's human-role seat and the role-matched debate participants. Direct user, review or agent votes on a quorum stage are refused with `QuorumVoteRefused`.
 - **`UserOpen` never auto-opens** when the flow finishes: it opens only on a user approval decision matching the current execution, or a user "yes" vote for it.
 - An **override** opens the gate at any time and settles the stage as overridden.
 - There is **no live writer of a decline decision**. The user-facing decline command records a user "no" **vote**; a decline *decision* has no producer. Historical decline rows stay readable in the decision history and in the stage strip, but they never open, discard, or advance a stage.
@@ -91,15 +95,16 @@ Gate owns **policy, votes, and opening** only: the selected policy, the vote led
 
 ## Current fact and failure detection
 
-`read_model::fact` turns the ticket and its gates into one current fact. A **"no" vote or a blocked gate is a decision, not a failure**: the fact becomes `DecisionDue` ("approval" or "review blocked") so the user's attention is requested. It becomes a failure only with real failure evidence — a launch failure, a failed flow without a decline or override, a pending landing handoff, or a landing that is `NotLanded` **while the stored gate state is already `Open`**. Before the gate opens, a `NotLanded` landing is the expected state of unsettled work, so it must not be reported as a landing failure or mask the decision-due fact.
+`read_model::fact` turns the ticket and its gates into one current fact. A **blocked gate is a decision, not a failure**: the fact becomes `DecisionDue` ("approval" or "review blocked") so the user's attention is requested. It becomes a failure only with real failure evidence — a launch failure, a failed flow without a decline or override, a pending landing handoff, or a landing that is `NotLanded` **while the stored gate state is already `Open`**. Before the gate opens, a `NotLanded` landing is the expected state of unsettled work, so it must not be reported as a landing failure or mask the decision-due fact.
 
-## Review attempts
+## Review attempts (historical per-agent path)
+
+`dispatch_agents` returns for non-quorum stages and hands quorum stages to the gate debate adapter, and `RetryReview` refuses quorum stages (`ReviewRetryNotAllowed`). No current producer creates a per-agent reviewer for a quorum stage. The rules below are the attempt-table contract only; this document does not describe a live per-agent retry or re-add.
 
 `ticket_review_attempts` holds one row per attempt, keyed by (ticket, stage, execution, purpose, member key) with an incrementing attempt number; at most one attempt is live per key, so attempts append history instead of replacing it.
 
 - Identities are **unioned per member across roles**: a member present in two roles of the same policy yields one review, keyed by `GateIdentity::member_key` — `"user"`, or `"agent:"` followed by the JSON-encoded provider/name pair, decoded only by `GateIdentity::from_member_key`.
-- A **failed or completed-without-vote** attempt is retried explicitly through `RetryReview`; it is never retried silently.
-- **Removal closes an attempt only after its writer stopped**: the reviewer flow is aborted and marked quiescing first, and the row is closed only once the flow is terminal or absent. A member re-added later can be launched again.
+- **Removal closes an attempt only after its writer stopped**: the reviewer flow is aborted and marked quiescing first, and the row is closed only once the flow is terminal or absent.
 - An **unknown start** is reconciled against the durable flow record (active, terminal, or absent) and the attempt is marked accordingly; it is never blindly started again.
 
 ## Launch and reconcile
@@ -114,13 +119,13 @@ Gate owns **policy, votes, and opening** only: the selected policy, the vote led
 
 ## Completion, decisions, and launch failures
 
-`completion::listen` subscribes to `YachBroadcast` independently of the actor. Only terminal snapshots (`Succeeded` / `Failed` / `Aborted`) persist via `record_snapshot`, which writes to `flow_completions` before emitting `SequenceEvent::Terminal`. A lagged broadcast triggers `reconcile_terminals` to recover missed events. `decisions::listen` turns Gate's `DecisionRecorded`, `VoteRecorded`, and `EvaluationChanged` broadcasts into `SequenceEvent::Decision`; lag becomes `SequenceEvent::Reconcile`.
+`completion::listen` subscribes to `YachBroadcast` independently of the actor. Only terminal snapshots (`Succeeded` / `Failed` / `Aborted`) persist via `record_snapshot`, which writes to `flow_completions` before emitting `SequenceEvent::Terminal`. A lagged broadcast triggers `reconcile_terminals` to recover missed events. `decisions::listen` turns Gate's `DecisionRecorded`, `VoteRecorded`, and `EvaluationChanged` broadcasts into `SequenceEvent::Decision`; lag becomes `SequenceEvent::Reconcile`. A terminal snapshot of a gate debate child is routed to Gate by `debate_outcome::handle`.
 
 When Flow rejects start and reconciliation confirms no execution, the entry persists `EntryStatus::LaunchFailed` and `launch_failure: Option<LaunchFailure>`. Categories: `StartRejected`, `FlowOperation`, `Workspace`, `LandingUnavailable`, `Storage`, `InvalidStage`, `SettleExecutionMissing`. This is a ticket-local preservation of the cause — the typed `TicketError` boundary is the real shared failure surface.
 
 ## Settlement
 
-The sequence evaluator reads the stage's durable completion, evaluates the gate, dispatches reviewers for a quorum stage, and freezes a disposition:
+The sequence evaluator reads the stage's durable completion, evaluates the gate, launches the gate debate for a quorum stage, and freezes a disposition:
 
 | Disposition | Basis | Landing outcome |
 |---|---|---|
@@ -130,7 +135,7 @@ The sequence evaluator reads the stage's durable completion, evaluates the gate,
 | Publication failed | `publication` | Discarded |
 | Cancellation | `cancellation` | Discarded |
 
-A **"no" vote produces no disposition**: the stage stays open for reconciliation. Before an Accepted or Discarded landing, Ticket **quiesces the writers** — reviewer flows are aborted and their attempts closed, pending Sonya reconciliation briefs are removed — so nothing writes into the workspace while it is disposed.
+A **non-consensus or blocked debate produces no disposition**: the stage stays open for reconciliation. Before an Accepted or Discarded landing, Ticket **quiesces the writers** — reviewer flows are aborted and their attempts closed, pending Sonya reconciliation briefs are removed — so nothing writes into the workspace while it is disposed.
 
 The disposition is recorded in `ticket_landing_dispositions` (`accepted` or `discarded`, with `landing_effect` `pending` or `landed`) and handed to Project's `landExecution` (or `landDelegatedStage` for a remote stage). Ticket advances or closes only after the handoff is durably `landed`; a failed or unavailable handoff stays `pending` and is retried through `SequenceEvent::LandingRetry`.
 
@@ -142,7 +147,7 @@ Terminal is not landed. The completion listener observes **Flow execution** term
 
 A remote stage records the controller's original workspace intent **before** the remote dispatch, through Project's `SaveWorkspaceIntent` with `if_absent: true`; the atomic insert never replaces an existing intent, and a mismatch in project, owner, controller, or review parent is refused. A stage whose intent is missing is repaired by the same helper during reconciliation.
 
-The returned execution is reconciled through Project's `prepare_stage_review_workspace`: ids and correlations are validated, the result commit is imported as objects (no ref) into the bound project or kept in the transfer store, and the existing delegation columns carry the `prepared`/`ready` materialization phase. A `ready` root is reused as it is, so reviewer edits are never reset. Ticket then records the scalar completion evidence, wakes the sequence worker, evaluates the gate, dispatches reviewers, quiesces the writers, and lands the corrected work **on the controller** under the original stage execution. No local Flow snapshot or success is ever fabricated, and the executor's own result is never landed as if it were the stage's.
+The returned execution is reconciled through Project's `prepare_stage_review_workspace`: ids and correlations are validated, the result commit is imported as objects (no ref) into the bound project or kept in the transfer store, and the existing delegation columns carry the `prepared`/`ready` materialization phase. A `ready` root is reused as it is, so reviewer edits are never reset. Ticket then records the scalar completion evidence, wakes the sequence worker, evaluates the gate, launches the gate debate for a quorum stage, quiesces the writers, and lands the corrected work **on the controller** under the original stage execution. No local Flow snapshot or success is ever fabricated, and the executor's own result is never landed as if it were the stage's.
 
 ## Capabilities, sessions, and values
 

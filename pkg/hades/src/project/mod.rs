@@ -91,14 +91,15 @@ pub(crate) use messages::PublishCollaboratorChangeInput;
 pub(crate) use messages::PurgePreservedSourceInput;
 pub(crate) use messages::RegisterPrivateArchiveInput;
 pub use messages::{
-    EnsureSonyaScopeSessionInput, GetSonyaScopeForSessionInput, ListSonyaScopeSessionsInput, SonyaScopeSession,
-    dispatch_ensure_sonya_scope_session, dispatch_get_sonya_scope_for_session, dispatch_list_sonya_scope_sessions,
+    EnsureSonyaScopeSessionInput, GetSonyaScopeForSessionInput, ListResearcherSessionsInput,
+    ListSonyaScopeSessionsInput, ResearcherSession, SonyaScopeSession, dispatch_ensure_sonya_scope_session,
+    dispatch_get_sonya_scope_for_session, dispatch_list_researcher_sessions, dispatch_list_sonya_scope_sessions,
 };
 pub use messages::{HelloWorldPreparedOutput, PrepareHelloWorldInput, dispatch_prepare_hello_world};
 pub use messages::{
     ListProjectTicketsInput, ProjectFoundOutput, ProjectTasksListedOutput, ProjectTicketsListedOutput,
-    ProjectsListedOutput, SonyaScopeForSessionFoundOutput, SonyaScopeSessionEnsuredOutput,
-    SonyaScopeSessionsListedOutput, WorkbooksListedOutput,
+    ProjectsListedOutput, ResearcherSessionsListedOutput, SonyaScopeForSessionFoundOutput,
+    SonyaScopeSessionEnsuredOutput, SonyaScopeSessionsListedOutput, WorkbooksListedOutput,
 };
 pub use messages::{ReadPublicationContextInput, ReadPublicationRecordsInput};
 pub use profile_history_transfer::{

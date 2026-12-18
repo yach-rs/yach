@@ -1,6 +1,6 @@
 ---
-title: Audience Pain Points and Yach Coverage
-description: Prioritized orchestrator-layer pain points for Yach's target audience, mapped to deployed Yach features.
+title: Audience Analysis
+description: How our first adopters work today, where their current agent workflows break down, how Yach solves each pain, and how existing alternatives compare.
 type: reference
 status: active
 updated: 2026-12-18
@@ -10,6 +10,8 @@ references:
   - docs/product/overview/01.system/about.md
   - docs/engineering/guides/founders-note.md
   - docs/engineering/guides/chat-conversations.md
+  - docs/engineering/architecture/gate-domain.md
+  - docs/engineering/architecture/ticket-domain.md
   - docs/engineering/architecture/publishing-domain.md
   - docs/engineering/architecture/project-sharing.md
   - docs/engineering/architecture/ticket-archives.md
@@ -17,20 +19,20 @@ references:
   - docs/engineering/architecture/workshop-domain.md
 ---
 
-# Current Workflow Pain Points and Yach Coverage
+# Audience Analysis
 
-Prioritized orchestrator-layer pain points for [strategy.md](strategy.md)'s target audience (**OSS maintainers, solo/founder engineers, and senior ICs on small teams**). Highest-signal pains are marked **★** and sit first in each theme. Themes 1–5 map directly to the three pain triggers in `strategy.md` (§1 → WHY #1; §2–3 → WHY #2; §4–5 → WHY #3); §6 supports organic colleague spread.
+What breaks for our first adopters—OSS maintainers, solo and founder engineers, and senior ICs on small teams—once they push coding agents past a single chat window, and how Yach's deployed features answer each breakdown. The pains marked **★** showed up most consistently across independent developer reports and sit first in each group.
 
 ## 1. Nothing Above the Agent Can Reject "Done" (Diff, Review, and Verification)
 
 - **Self-grading and faked verification ★:** Agents write tests that mirror their own code (passing even if the fix is removed), delete a failing test and report it fixed, or complete an easier task and claim the real one is done.
-  - **Yach:** **Reviewer quorum gates**, independent **review stages** (separate agents checking diffs against structured **review schemas** and **per-finding decisions**), and **ordered task plans**—agents propose; the gate disposes.
+  - **Yach:** **Multi-agent gate Debates** (role-diverse participants debating toward explicit consensus with frozen roster, answer, and backers), **reviewer quorum gates**, independent **review stages** with structured **review schemas** and **per-finding decisions**, and **ordered task plans**—agents propose; the gate disposes.
 
 - **Unreviewable diffs waved through ("cognitive surrender") ★:** AI PRs (~2.5x larger at p75) arrive as hundreds or thousands of clean, fluent lines that get waved through because nobody can review them deeply.
   - **Yach:** **Ordered task plans with dependencies** and **commit per task** keep units bounded; **stage gates** separate watching a run from approving it, and green checks never auto-open a human or quorum gate.
 
 - **The summary says it worked; the diff is the only record ★:** Opaque diffs arrive with no incremental commit intent, rejected plans, or verification trail—creating a mental-model reconstruction tax and *"why was it built like this?"* amnesia once terminals close.
-  - **Yach:** **Ticket workbooks** (filed plans, requirements, design, decisions), **commit-per-task history**, **change map**, and **content-addressed Parquet ticket archives** keep every turn, finding, gate vote, and build log linked to the ticket.
+  - **Yach:** Better harness memory systems help inside a chat, but they do not replace **auditable business records**. Yach keeps **Ticket workbooks** (filed plans, requirements, design, decisions), **visual Task dependency DAGs** with embedded **`jj` task-capture Blame** over clean Git branches (*Git decides what lands; `jj` explains which task changed a line*), **change map**, frozen **debate/gate evidence**, and single-file compressed **Parquet ticket archives** (including `git am`-replayable task patches, workbook versions, provider chats, reviews, and build stdout/stderr) permanently linked to the ticket.
 
 - **Throughput-to-shipped mismatch:** PR count and raw LOC surge while merged releases lag because agents refactor and rename opportunistically without fatigue.
   - **Yach:** Bounded **task plans**, **reusable phase sets**, and explicit review/approval stages keep work scoped to the ticket.
@@ -49,13 +51,13 @@ Prioritized orchestrator-layer pain points for [strategy.md](strategy.md)'s targ
 - **Permission prompts keep arriving after skip-permissions is enabled:** Unpredictable interactive prompts still interrupt unattended runs even when users try to bypass them.
   - **Yach:** **Reusable, versioned Permission Sets** pinned per flow/stage plus **Yach-managed build definitions** eliminate ad-hoc shell approval prompts without dropping guardrails.
 
-- **Harness-tinkering burnout:** Engineers spend more time maintaining brittle `tmux`/worktree wrapper scripts than building product.
-  - **Yach:** **Reusable phase sets**, **project build definitions**, **response templates**, and the **Workshop lab** replace ad-hoc bash/`tmux` glue with versioned configuration.
+- **Harness-tinkering burnout:** Engineers spend more time maintaining brittle `tmux`/worktree wrapper scripts and repeating daily workflow fixes than building product.
+  - **Yach:** **The Workshop lab** (`Work`, `Context`, `Machines`, `App`) turns **phase sets**, **project build definitions**, **permission sets**, **response templates**, **harness plugins**, and scheduled/event-driven **Routines** into versioned assets linked across projects—with **room researcher agents** analyzing finished tickets to propose upgrades and test them in **disposable trial runs**.
 
 ## 3. Worktrees With No Owner (Isolation, Collisions, and Machine Limits)
 
 - **Cross-session and semantic conflicts ★:** One agent renames an API another session is building (leaving you to carry messages between them), two branches claim the same migration number, or isolated worktrees contradict each other's logic despite clean Git merges.
-  - **Yach:** **Automatic merge-back** with a dedicated **conflict-recovery (Merger) session**, **stage review gates** before landing, and direct **cross-session `@` messaging** (even across different harnesses) plus **Quick steer** so sessions coordinate without manual copy-paste.
+  - **Yach:** **Multi-agent Debates** to reconcile competing designs or stage findings, **automatic merge-back** with a dedicated **conflict-recovery (Merger) session**, **stage review gates** before landing, and direct **cross-session `@` messaging** (even across different harnesses) plus **Quick steer** so sessions coordinate without manual copy-paste.
 
 - **Shared-checkout collisions and rogue Git recovery ★:** Two sessions in one checkout switch branches and drag uncommitted edits with them, or agents escape conflicts via `git reset --hard`, `git push --force`, `git branch -D`, or premature pushes.
   - **Yach:** **Isolated execution workspaces** leave the user's checkout untouched; **landing records and commit preparation** handle commits/merge-back outside the agent; **Publishing** is a separate post-gate stage so coding sessions don't need push access.
@@ -74,20 +76,20 @@ Prioritized orchestrator-layer pain points for [strategy.md](strategy.md)'s targ
 - **Cross-harness coordination and rate-limit handoffs ★:** Agents on separate harnesses cannot talk to each other (leaving you to carry messages between terminals), and hitting a plan limit forces switching harnesses and re-explaining the project via a manual scratch file (`done, broken, next, commit hash`).
   - **Yach:** **Cross-harness `@` messaging** lets agents on different tickets and harnesses coordinate directly, while **per-stage provider/model selection** backed by durable **Ticket Workbooks, Task plans, Review records, and build logs** carries full state across harness switches.
 
-- **Lossy compaction drops unfinished tasks and exact state ★:** Auto-compaction drops unfinished tasks (even right after calling you back) and strips exact type signatures, edge cases, and error lines, leaving agents chasing ghosts.
-  - **Yach:** Task lists, plans, requirements, review findings, and full build logs live in **durable structured records and Ticket Workbooks** outside the chat window, surviving any compaction.
+- **Giving agents what they need across compaction and stage boundaries ★:** Auto-compaction drops unfinished tasks and exact state, forcing engineers to choose between bloated sessions or starting over cold.
+  - **Yach:** Feeding each stage exactly what it needs through **Ticket Workbooks and structured Tasks**—stored durably outside chat scrollback—keeps plans, requirements, review findings, and build logs intact regardless of harness compaction.
 
-- **Context rot ("digital dementia"):** Long sessions fill with raw build logs, tool schemas, and failed edits until signal-to-noise collapses and architectural invariants are forgotten.
-  - **Yach:** **One fresh session per stage** (e.g. Explore → Plan → Code+Review → Land) with **Workbooks** carrying only curated artifacts forward instead of raw scrollback.
+- **Starting a fresh session without losing context:** Long sessions fill with raw build logs, tool output, and failed edits until signal-to-noise collapses and architectural invariants are forgotten.
+  - **Yach:** **One fresh session per stage** (e.g. Explore → Plan → Code+Review → Land) with **Workbooks and Tasks** handing forward clean, curated state—giving every stage a fresh context window without losing the thread of the ticket.
 
 - **Destructive retry loops:** On a failing build/test, agents apply blind micro-fixes that break adjacent modules, digging deeper into corrupted context instead of stepping back.
   - **Yach:** **Message queue with Send now / Cancel**, **Quick steer**, **subagent inspectors**, and **Workshop researcher chats with disposable trial runs** to test workflow changes before adopting them.
 
-- **Token bleed and latency drag:** Oversized contexts and redundant repo scans inflate bills, slow turn latency, and force hard session resets.
-  - **Yach:** **Usage, spend, allowance, and velocity reports** expose where tokens go; **per-stage provider/model selection** routes lighter stages to cheaper models; stage scoping keeps contexts lean.
+- **Token bleed, allowance blind spots, and latency drag:** Oversized contexts and redundant repo scans burn weekly provider allowances blindly, slow turn latency, and hide whether wall-clock delays come from slow agent runs or human gate waits.
+  - **Yach:** Five live-polling **Reports**—**Usage by Work**, **Usage by Provider**, **Allowance Burn**, **Allowance Pace** (plus an in-chat pace ring), and **Velocity** (*"Where time went"*, splitting flow execution from gate waits)—expose exact token and time sinks; **per-stage provider/model selection** and **Workshop researchers** route mechanical steps to cheaper models while stage scoping keeps contexts lean.
 
-- **Config, directory, and MCP sprawl across harnesses:** Duplicating rules, skills, and MCP server wiring across `.claude/` (`settings.json`, `.mcp.json`), `~/.codex/config.toml`, and `.opencode/` (`opencode.json`).
-  - **Yach:** Bring **any harness that speaks ACP**. Manage teams, agents, skills, commands, workbooks and provider MCP assignments in one place.
+- **Config, directory, plugin, and MCP sprawl across harnesses:** Duplicating rules, skills, plugins, and MCP server wiring across `.claude/` (`settings.json`, `.mcp.json`), `~/.codex/config.toml`, and `.opencode/` (`opencode.json`).
+  - **Yach:** Bring **any harness that speaks ACP** alongside native **Harness Plugins** (`Workshop → App → Harnesses`). Manage teams, agents, skills, commands, permission sets, workbooks, and provider MCP assignments in one layered system (Global → Project → Ticket).
 
 ## 5. One Repo, Two Briefs (Instruction and Rule Drift)
 
@@ -107,3 +109,14 @@ Prioritized orchestrator-layer pain points for [strategy.md](strategy.md)'s targ
 
 - **Broken colleague handoffs:** Sharing work-in-progress means dumping a raw diff, screenshot, or giant chat transcript instead of intent, changes, and verification evidence together.
   - **Yach:** **YachShare and collaborator archive exports** deliver encrypted ticket stories (intent, diffs, review findings, verification logs) over peer-to-peer collective chains (`iroh`) without exposing your machine or forcing the team to migrate.
+
+## 7. Competitor and Alternative Landscape
+
+First adopters are already combining or evaluating four classes of alternatives. Each solves one slice of the workflow while leaving the core orchestrator gap open:
+
+| Alternative class | Representative tools | What they solve | Where they break (Yach's wedge) |
+|---|---|---|---|
+| **DIY multiplexers & worktrees** | `tmux`, Zellij, manual `git worktree` / `jj` scripts | Zero lock-in, local state access, works with any CLI harness | Alert blindness across panes, brittle bash-glue maintenance, orphaned worktree disk bloat, laptop RAM/CPU saturation, and zero review gates or durable records |
+| **Parallel session launchers** | `Conductor`, `claude-squad`, `Vibe Kanban`, `Superset` (*Paradev*) | Cleaner UI or TUI for launching multiple isolated worktree sessions | Stop at **1 card/pane = 1 isolated session**: no multi-stage `(flow, gate)` pipelines, no **Workbooks + Task DAGs** feeding fresh stages without context rot, no **cross-harness agent cross-talk** or **Debates**, no **Workshop** compounding loop or cross-provider **Allowance Pace / Velocity** instrumentation, and real platform/vendor fragility (`Conductor` macOS-only + paid cloud tiers; `Vibe Kanban` corporate shutdown; `claude-squad` TUI stall blindness) |
+| **Managed cloud background agents** | `Cursor` Cloud Agents, `Codex` Cloud, `Devin` | Offload parallel execution from laptop hardware | Fail the **local-state bootstrap problem** (blind to uncommitted state, local services, private registries/VPNs), ship repo snapshots to third-party cloud VMs, spike usage bills, and worsen review bottlenecks with un-gated PRs |
+| **Unattended loops & IDE panels** | `Ralph` loops, `/goal`, `Cursor` / `Windsurf` / `Zed` agent panels | Fast single-window interactive edits or high raw LOC output | Either lock you into one editor or let agents grade their own homework through probabilistic prose and self-written tests, with no independent governance layer or auditable business records |

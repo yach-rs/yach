@@ -21,9 +21,10 @@ use aves::runtime::{ConstructionInputs, DomainDescriptor, Runtime, RuntimeOption
 use aves::tasks::{TasksDomain as ScriptsDomain, generated_guest_rpc_factory};
 use aves_utils::{SubscriptionDomain, SubscriptionSudoService, subscription_operation_descriptors_with_root_error};
 use corv::{
-    DiscussBootOptions, DiscussDomain, DiscussProviderConfigSudoService, DiscussStreamEvent, DiscussStreamingService,
-    McpResourceDesignation, discuss_mcp_domains_with_resources, discuss_operation_descriptors_with_root_error,
-    run_mcp_with_resources,
+    DebateBootOptions, DebateDomain, DebateOperatorService, DebateStreamEvent, DiscussBootOptions, DiscussDomain,
+    DiscussProviderConfigSudoService, DiscussStreamEvent, DiscussStreamingService, McpResourceDesignation,
+    debate_operation_descriptors_with_root_error, discuss_mcp_domains_with_resources,
+    discuss_operation_descriptors_with_root_error, run_mcp_with_resources,
 };
 use jj_lib::config::{ConfigLayer, ConfigSource, StackedConfig};
 use jj_lib::settings::UserSettings;
@@ -67,6 +68,25 @@ use crate::workshop::{
 };
 
 const APPLICATION_NAME: &str = "yach";
+fn stage_node_kind_allowed(kind: &str) -> bool {
+    kind != "DebateNode" && kind != crate::ticket::debate_node::KIND
+}
+
+#[cfg(test)]
+pub(crate) fn test_stage_node_kind_allowed(kind: &str) -> bool {
+    stage_node_kind_allowed(kind)
+}
+
+#[cfg(test)]
+mod stage_node_catalog_tests {
+    #[test]
+    fn excludes_both_debate_kinds() {
+        assert!(!super::stage_node_kind_allowed("DebateNode"));
+        assert!(!super::stage_node_kind_allowed("GateDebate"));
+        assert!(super::stage_node_kind_allowed("AgentNode"));
+    }
+}
+
 const MCP_RESOURCES: &[McpResourceDesignation] = &[McpResourceDesignation {
     route_slug: "documents",
     list_operation: "listDocsResources",
@@ -138,6 +158,8 @@ pub struct YachStartOptions {
 pub struct YachHarnessPlug {
     /// Stream sender for Discuss session events.
     pub discuss_stream_tx: mpsc::Sender<DiscussStreamEvent>,
+    /// Stream sender for Debate room events.
+    pub debate_stream_tx: mpsc::Sender<DebateStreamEvent>,
 }
 
 /// Bus-only connection handed back to the native harness.
@@ -158,6 +180,22 @@ static FLOW_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, Y
     LazyLock::new(flow_operation_descriptors_with_root_error::<YachError>);
 static DISCUSS_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(discuss_operation_descriptors_with_root_error::<YachError>);
+const DEBATE_NAMES: &[&str] = &[
+    "listen",
+    "raiseHand",
+    "lowerHand",
+    "speak",
+    "propose",
+    "agree",
+    "disagree",
+    "getProposal",
+];
+static DEBATE_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> = LazyLock::new(|| {
+    debate_operation_descriptors_with_root_error::<YachError>()
+        .into_iter()
+        .filter(|operation| DEBATE_NAMES.contains(&operation.operation))
+        .collect()
+});
 static KNOWLEDGE_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(knowledge_operation_descriptors_with_root_error::<YachError>);
 const REMOTE_KNOWLEDGE_NAMES: [&str; 16] = [
@@ -297,8 +335,12 @@ static REMOTE_PROJECT_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpc
             .filter(|operation| REMOTE_PROJECT_NAMES.contains(&operation.operation))
             .collect()
     });
-static GATE_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
-    LazyLock::new(gate_operation_descriptors_with_root_error::<YachError>);
+static GATE_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> = LazyLock::new(|| {
+    gate_operation_descriptors_with_root_error::<YachError>()
+        .into_iter()
+        .filter(|operation| operation.operation != "castAgentVote")
+        .collect()
+});
 static PUBLISHING_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
     LazyLock::new(publishing_operation_descriptors_with_root_error::<YachError>);
 static TICKET_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> =
@@ -365,6 +407,7 @@ fn domains() -> Vec<DomainDescriptor<EventBus<YachBroadcast>>> {
         DomainDescriptor::for_domain::<ScriptsDomain>("scripts"),
         // aves supplemental domains
         DomainDescriptor::for_domain::<DiscussDomain>("discuss"),
+        DomainDescriptor::for_domain::<DebateDomain>("debate"),
         DomainDescriptor::for_domain::<KnowledgeDomain>("knowledge"),
         DomainDescriptor::for_domain::<MessagingDomain>("messaging"),
         DomainDescriptor::for_domain::<SubscriptionDomain>("subscription"),
@@ -389,6 +432,7 @@ fn agent_publications() -> Vec<DomainPublication<BusRpcContext, YachError>> {
     [
         ("yach_config", "config", CONFIG_OPERATIONS.as_slice()),
         ("yach_discuss", "discuss", DISCUSS_OPERATIONS.as_slice()),
+        ("yach_debate", "debate", DEBATE_OPERATIONS.as_slice()),
         ("yach_flow", "flow", FLOW_OPERATIONS.as_slice()),
         ("yach_knowledge", "knowledge", KNOWLEDGE_OPERATIONS.as_slice()),
         ("yach_machine", "machine", MACHINE_OPERATIONS.as_slice()),
@@ -418,7 +462,9 @@ fn remote_operations() -> Vec<&'static [RequestOperationDescriptor<BusRpcContext
     agent_publications()
         .into_iter()
         .map(|domain| {
-            if domain.route_slug == "project" {
+            if domain.route_slug == "debate" {
+                &[]
+            } else if domain.route_slug == "project" {
                 REMOTE_PROJECT_OPERATIONS.as_slice()
             } else if domain.route_slug == "knowledge" {
                 REMOTE_KNOWLEDGE_OPERATIONS.as_slice()
@@ -498,6 +544,7 @@ impl YachBackend {
             let mut kinds: Vec<_> = boot
                 .node_registry
                 .iter()
+                .filter(|registration| stage_node_kind_allowed(registration.descriptor.kind.as_str()))
                 .map(|registration| registration.descriptor.kind.as_str().to_owned())
                 .collect();
             kinds.sort_unstable();
@@ -567,6 +614,10 @@ impl YachBackend {
                     )
                 },
                 stream_tx: harness.discuss_stream_tx.clone(),
+            })
+            .with(DebateBootOptions {
+                config_dir: data_dir.clone(),
+                stream_tx: harness.debate_stream_tx.clone(),
             });
 
         let runtime = Runtime::new(
@@ -752,6 +803,14 @@ impl YachBackend {
             .expect("The Gate decision service is unavailable.")
     }
 
+    /// Returns the operator-only Debate service.
+    pub fn debate_sudo_service(&self) -> Arc<dyn DebateOperatorService> {
+        self.runtime
+            .service_reader::<dyn DebateOperatorService>()
+            .get()
+            .expect("Debate operator service must be published")
+    }
+
     /// Returns the user-only saved-reset service, if published.
     pub fn subscription_sudo_service(&self) -> Option<Arc<dyn SubscriptionSudoService>> {
         self.runtime
@@ -848,7 +907,56 @@ impl YachBackend {
 
 #[cfg(test)]
 mod tests {
-    use super::{agent_publications, remote_operations};
+    use super::{GATE_OPERATIONS, agent_publications, gate_operation_descriptors_with_root_error, remote_operations};
+    use crate::utils::error::YachError;
+
+    #[test]
+    fn debate_participant_tools_are_local_only_and_agent_gate_votes_are_unpublished() {
+        let publications = agent_publications();
+        let index = publications
+            .iter()
+            .position(|domain| domain.route_slug == "debate")
+            .unwrap();
+        let debate = &publications[index];
+        assert_eq!(debate.server_name, "yach_debate");
+        let mut names: Vec<_> = debate
+            .operations
+            .iter()
+            .map(|operation| operation.operation)
+            .collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "agree",
+                "disagree",
+                "getProposal",
+                "listen",
+                "lowerHand",
+                "propose",
+                "raiseHand",
+                "speak"
+            ]
+        );
+        let remote = remote_operations();
+        assert!(remote[index].is_empty());
+        assert!(
+            remote
+                .iter()
+                .flat_map(|ops| ops.iter())
+                .all(|op| op.qualified_operation != "gate.castAgentVote")
+        );
+        let expected: Vec<_> = gate_operation_descriptors_with_root_error::<YachError>()
+            .into_iter()
+            .filter(|op| op.operation != "castAgentVote")
+            .map(|op| op.qualified_operation)
+            .collect();
+        let actual: Vec<_> = GATE_OPERATIONS
+            .iter()
+            .map(|op| op.qualified_operation)
+            .collect();
+        assert_eq!(actual, expected);
+    }
 
     #[test]
     fn ticket_history_import_is_not_published() {

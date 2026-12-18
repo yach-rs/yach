@@ -1598,6 +1598,93 @@ fn takeoff_context(context: &FlowAppHookContext) -> FlowAppTakeoffContext {
     }
 }
 
+#[tokio::test]
+async fn takeoff_refuses_standard_debate_before_workspace_preparation() {
+    use serde_json::json;
+
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let hook = YachWorkspaceHook::new(temp.path().to_path_buf(), settings());
+    for nested in [false, true] {
+        for with_intent in [false, true] {
+            let execution = FlowAppHookContext {
+                flow_id: FlowId(Uuid::new_v4()),
+                execution_id: FlowExecutionId(Uuid::new_v4()),
+                definition_revision: 1,
+                execution_root: temp.path().join("execution"),
+                invocation_kind: FlowInvocationKind::Manual,
+            };
+            if with_intent {
+                WorkspaceIntent::save(
+                    temp.path(),
+                    WorkspaceIntent {
+                        flow_id: execution.flow_id,
+                        project_id: None,
+                        source: WorkspaceIntentSource::Project {
+                            root: HandedOverProjectRoot::new(temp.path()).unwrap(),
+                        },
+                        scope: None,
+                        agent_identity: None,
+                        team: None,
+                        cancel_mode: WorkspaceCancelMode::Discard,
+                        owner: None,
+                        controller: None,
+                        review_parent: None,
+                        phase_branch: None,
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            let leaf = json!({"type":"Leaf", "node": {
+                "node_kind":"DebateNode", "id":Uuid::new_v4(), "label":"debate",
+                "constraints":{"runtime":{},"capabilities":[]},
+                "data_space":{"code_paths":[],"state_paths":[]},
+                "configuration":{}, "inputs":[], "outputs":[]
+            }});
+            let root = if nested {
+                json!({"type":"Sequence", "children":[{"type":"AlwaysSucceed", "child":leaf}]})
+            } else {
+                leaf
+            };
+            let mut request = takeoff_context(&execution);
+            request.definition.graph = serde_json::from_value(json!({"version":1,"root":root})).unwrap();
+            assert!(hook.takeoff(request).await.is_err());
+            assert!(!execution.execution_root.exists());
+        }
+    }
+}
+
+#[tokio::test]
+async fn takeoff_allows_gate_debate_without_a_workspace_intent() {
+    use serde_json::json;
+
+    let temp = TempDir::new().unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let hook = YachWorkspaceHook::new(temp.path().to_path_buf(), settings());
+    let execution = FlowAppHookContext {
+        flow_id: FlowId(Uuid::new_v4()),
+        execution_id: FlowExecutionId(Uuid::new_v4()),
+        definition_revision: 1,
+        execution_root: temp.path().join("execution"),
+        invocation_kind: FlowInvocationKind::Manual,
+    };
+    let mut request = takeoff_context(&execution);
+    request.definition.graph = serde_json::from_value(json!({"version":1, "root": {
+        "type":"Leaf", "node": {
+            "node_kind":"GateDebate", "id":Uuid::new_v4(), "label":"gate debate",
+            "constraints":{"runtime":{},"capabilities":[]},
+            "data_space":{"code_paths":[],"state_paths":[]},
+            "configuration":{}, "inputs":[], "outputs":[]
+        }
+    }}))
+    .unwrap();
+    assert_eq!(
+        hook.takeoff(request).await.unwrap().execution_root,
+        execution.execution_root
+    );
+}
+
 fn checkpoint_context(context: &FlowAppHookContext) -> FlowAppCheckpointContext {
     FlowAppCheckpointContext {
         execution: context.clone(),

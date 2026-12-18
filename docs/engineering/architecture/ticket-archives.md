@@ -72,7 +72,7 @@ A failed destructive step sets `destructive_failed` and stops before finalize; t
 
 Removed after the index row is committed:
 
-- Owned Discuss sessions through `dispatch_remove_session`. Gate-vote sessions are only marked cancelled.
+- Owned Discuss sessions through `dispatch_remove_session`. Sessions recorded on legacy `gate_votes` rows are only marked cancelled; no current path records an attributed agent vote.
 - Ticket values, shape history and `ticket_shapes/` files, reopen sources, landing dispositions, interactive sessions, stage launches, merge-back and interrupted-run links, join outcomes, reconciliation briefs, delegated session links (`queries/archive_purge_*.sql`).
 - Task rows and stage plans, workbook documents, reviews, finished build rows and their logs, and preserved staging for the ticket's executions.
 

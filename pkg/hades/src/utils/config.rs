@@ -10,7 +10,7 @@ use aves::config::{
     ConfigError, GetConfigSectionInput, SaveConfigSectionInput, dispatch_get_config_section,
     dispatch_save_config_section,
 };
-use corv::DiscussSessionId;
+use corv::{DebateRoomId, DiscussSessionId};
 
 use crate::utils::error::YachError;
 
@@ -106,6 +106,14 @@ pub struct ChatProviderSettings {
     /// Per provider, the folder its sessions save images in; chat shows images from there as thumbnails.
     provider_image_dirs: BTreeMap<String, PathBuf>,
     pub open_tabs: Vec<DiscussSessionId>,
+    /// Open debate room tabs, independent of the Discuss session inventory.
+    #[serde(default)]
+    pub debate_tabs: Vec<DebateRoomId>,
+    /// The selected room, separate from the last selected conversation.
+    pub selected_debate: Option<DebateRoomId>,
+    /// Rooms created by the user through supervised debate setup.
+    #[serde(default)]
+    pub supervised_debates: Vec<DebateRoomId>,
     /// Retired tab pinning: an older saved value is read and dropped on the next write.
     #[serde(rename = "pinned_tabs", skip_serializing)]
     retired_pinned_tabs: serde::de::IgnoredAny,
@@ -131,6 +139,29 @@ pub async fn load_chat_provider_settings(context: &BusRpcContext) -> Result<Chat
 }
 
 impl ChatProviderSettings {
+    /// Opens a room without treating its identity as a Discuss session.
+    pub fn open_debate_tab(&mut self, id: DebateRoomId) {
+        if !self.debate_tabs.contains(&id) {
+            self.debate_tabs.push(id);
+        }
+        self.selected_debate = Some(id);
+    }
+
+    /// Hides a room tab without changing its provenance or the room itself.
+    pub fn close_debate_tab(&mut self, id: DebateRoomId) {
+        self.debate_tabs.retain(|open| *open != id);
+        if self.selected_debate == Some(id) {
+            self.selected_debate = None;
+        }
+    }
+
+    /// Records a room created by supervised setup, preserving existing provenance.
+    pub fn record_supervised_debate(&mut self, id: DebateRoomId) {
+        if !self.supervised_debates.contains(&id) {
+            self.supervised_debates.push(id);
+        }
+    }
+
     fn validate_tabs(&self) -> Result<(), ConfigError> {
         let duplicate = |ids: &[DiscussSessionId]| {
             ids.iter()
@@ -150,6 +181,7 @@ impl ChatProviderSettings {
 
     /// Opens or selects a conversation without changing any other tab's order.
     pub fn open_tab(&mut self, id: DiscussSessionId) {
+        self.selected_debate = None;
         if !self.open_tabs.contains(&id) {
             let index = self
                 .selected_tab
@@ -211,6 +243,9 @@ pub async fn save_chat_tabs(
         }
         current.open_tabs = tabs.open_tabs;
         current.selected_tab = tabs.selected_tab;
+        current.debate_tabs = tabs.debate_tabs;
+        current.selected_debate = tabs.selected_debate;
+        current.supervised_debates = tabs.supervised_debates;
         Ok::<(), YachError>(())
     })
     .await
@@ -410,4 +445,48 @@ pub async fn load_record_retention(context: &BusRpcContext) -> Result<RecordRete
     )
     .await?;
     Ok(serde_json::from_value(result.value)?)
+}
+
+#[cfg(test)]
+mod debate_tab_tests {
+    use corv::DebateRoomId;
+
+    use super::ChatProviderSettings;
+
+    #[test]
+    fn closing_a_room_tab_preserves_supervised_provenance_and_allows_reopening() {
+        let room = DebateRoomId::new();
+        let mut settings = ChatProviderSettings::default();
+        settings.record_supervised_debate(room);
+        settings.open_debate_tab(room);
+        settings.open_debate_tab(room);
+        settings.close_debate_tab(room);
+        assert!(settings.debate_tabs.is_empty());
+        assert_eq!(settings.supervised_debates, vec![room]);
+        settings.open_debate_tab(room);
+        assert_eq!(settings.debate_tabs, vec![room]);
+    }
+
+    #[test]
+    fn old_settings_default_to_no_rooms_or_provenance() {
+        let settings: ChatProviderSettings = serde_json::from_str("{}").unwrap();
+        assert!(settings.debate_tabs.is_empty());
+        assert!(settings.supervised_debates.is_empty());
+        assert!(settings.selected_debate.is_none());
+    }
+
+    #[test]
+    fn selected_room_round_trips_and_conversation_overrides_it() {
+        let room = DebateRoomId::new();
+        let mut settings = ChatProviderSettings::default();
+        settings.open_debate_tab(room);
+        let encoded = serde_json::to_string(&settings).unwrap();
+        let mut restored: ChatProviderSettings = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(restored.selected_debate, Some(room));
+        restored.open_tab(corv::DiscussSessionId::new());
+        assert_eq!(restored.selected_debate, None);
+        restored.open_debate_tab(room);
+        restored.close_debate_tab(room);
+        assert_eq!(restored.selected_debate, None);
+    }
 }

@@ -1,0 +1,20 @@
+CREATE TABLE gate_debate_bindings (
+    ticket_id TEXT NOT NULL,
+    stage_number INTEGER NOT NULL,
+    execution_id TEXT NOT NULL,
+    flow_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    definition_json TEXT NOT NULL,
+    roster_json TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('reserved', 'launch_unknown', 'started', 'bound', 'terminal', 'blocked', 'closed')),
+    block_reason TEXT CHECK (block_reason IN ('no_focusing_question', 'roster_unsatisfiable', 'room_missing', 'mapping_mismatch', 'flow_failed_without_evidence')),
+    child_flow_execution_id TEXT,
+    child_node_execution_id TEXT,
+    room_id TEXT,
+    participants_json TEXT,
+    outcome_kind TEXT CHECK (outcome_kind IN ('consensus', 'no_consensus', 'cancelled', 'failed')),
+    outcome_json TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (ticket_id, stage_number, execution_id)
+);

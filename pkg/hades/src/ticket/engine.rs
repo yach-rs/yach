@@ -150,7 +150,7 @@ pub(super) trait StageEffects: Send + Sync {
         ticket: &Ticket,
         run: StageRun,
     ) -> Result<super::review::WritersState, TicketError> {
-        super::review::quiesce_writers(config_dir, context, None, ticket, run).await
+        super::review::quiesce_writers(config_dir, context, None, None, ticket, run).await
     }
     async fn reconcile_blocked(&self, _config_dir: &Path, _context: &BusRpcContext, _ticket: &Ticket, _run: StageRun) {}
     async fn dispatch_reviews(
@@ -248,7 +248,7 @@ impl StageEffects for SudoEffects<'_> {
         ticket: &Ticket,
         run: StageRun,
     ) -> Result<super::review::WritersState, TicketError> {
-        super::review::quiesce_writers(config_dir, context, self.discuss, ticket, run).await
+        super::review::quiesce_writers(config_dir, context, Some(self.gate), self.discuss, ticket, run).await
     }
     async fn reconcile_blocked(&self, config_dir: &Path, context: &BusRpcContext, ticket: &Ticket, run: StageRun) {
         if let Err(error) = ensure_reconciliation(config_dir, context, self.project, self.discuss, ticket, run).await {

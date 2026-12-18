@@ -7,16 +7,19 @@ use crate::utils::events::YachBroadcast;
 
 use super::handle;
 use super::messages::{
-    ApproveInput, AssignRoleInput, CastUserVoteInput, DeletePolicyInput, DeleteRoleInput, EvaluateGateInput,
+    ApproveInput, AssignRoleInput, CastUserVoteInput, DebateBindingForRoomReadOutput, DebateBindingReadOutput,
+    DebateBindingRecordedOutput, DebateVerifiedOutput, DeletePolicyInput, DeleteRoleInput, EvaluateGateInput,
     GateBroadcast, GateDecisionRecordedOutput, GateDecisionsListedOutput, GateEvaluatedOutput, GatePolicyDeletedOutput,
     GatePolicyUpsertedOutput, GatePrivilegedApprove, GatePrivilegedAssignRole, GatePrivilegedCastUserVote,
     GatePrivilegedDeletePolicy, GatePrivilegedDeleteRole, GatePrivilegedEvaluateGate, GatePrivilegedListDecisions,
-    GatePrivilegedListUnlockCandidates, GatePrivilegedOverrideGate, GatePrivilegedRecordReviewVote,
-    GatePrivilegedUnassignRole, GatePrivilegedUpsertPolicy, GatePrivilegedUpsertRole, GateRequest, GateRequestPayload,
-    GateRoleAssignedOutput, GateRoleDeletedOutput, GateRoleUnassignedOutput, GateRoleUpsertedOutput,
-    GateSudoServicePrivilegeMapping, GateVoteRecordedOutput, ListDecisionsInput, ListUnlockCandidatesInput,
-    OverrideGateInput, RecordReviewVoteInput, UnassignRoleInput, UnlockCandidatesListedOutput, UpsertPolicyInput,
-    UpsertRoleInput,
+    GatePrivilegedListUnlockCandidates, GatePrivilegedOverrideGate, GatePrivilegedReadDebateBinding,
+    GatePrivilegedReadDebateBindingForRoom, GatePrivilegedRecordDebateBinding, GatePrivilegedRecordReviewVote,
+    GatePrivilegedUnassignRole, GatePrivilegedUpsertPolicy, GatePrivilegedUpsertRole, GatePrivilegedVerifyDebate,
+    GateRequest, GateRequestPayload, GateRoleAssignedOutput, GateRoleDeletedOutput, GateRoleUnassignedOutput,
+    GateRoleUpsertedOutput, GateSudoServicePrivilegeMapping, GateVoteRecordedOutput, ListDecisionsInput,
+    ListUnlockCandidatesInput, OverrideGateInput, ReadDebateBindingForRoomInput, ReadDebateBindingInput,
+    RecordDebateBindingInput, RecordReviewVoteInput, UnassignRoleInput, UnlockCandidatesListedOutput,
+    UpsertPolicyInput, UpsertRoleInput, VerifyDebateInput,
 };
 use super::types::GateError;
 
@@ -33,6 +36,10 @@ aves::domain! {
     target = "gate";
 
     pub service GateSudoService {
+        VerifyDebate => DebateVerified,
+        ReadDebateBindingForRoom => DebateBindingForRoomRead,
+        RecordDebateBinding => DebateBindingRecorded,
+        ReadDebateBinding => DebateBindingRead,
         EvaluateGate => GateEvaluated,
         ListDecisions => GateDecisionsListed,
         ListUnlockCandidates => UnlockCandidatesListed,

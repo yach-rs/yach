@@ -25,7 +25,7 @@ use aves::machine::MachineError;
 use aves::tasks::TasksError;
 use aves::utils::database::DatabaseError;
 use aves_utils::SubscriptionError;
-use corv::DiscussError;
+use corv::{DebateError, DiscussError};
 use kea::KnowledgeError;
 use tyto::MessagingError;
 
@@ -68,6 +68,9 @@ pub enum YachError {
     /// A Discuss operation failed.
     #[error(transparent)]
     Discuss(#[from] DiscussError),
+    /// A Debate operation failed.
+    #[error(transparent)]
+    Debate(#[from] DebateError),
     /// A Knowledge operation failed.
     #[error(transparent)]
     Knowledge(#[from] KnowledgeError),
@@ -182,6 +185,7 @@ pub(crate) fn client_error_details(error: &YachError) -> Value {
         YachError::Flow(error) => ("flow", error.rpc_code()),
         YachError::Scripts(error) => ("scripts", error.rpc_code()),
         YachError::Discuss(error) => ("discuss", error.rpc_code()),
+        YachError::Debate(error) => ("debate", error.rpc_code()),
         YachError::Knowledge(_) => ("knowledge", "operation_failed"),
         YachError::Messaging(error) => ("messaging", error.rpc_code()),
         YachError::Subscription(error) => ("subscription", error.rpc_code()),

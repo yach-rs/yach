@@ -21,7 +21,8 @@ use super::delegation::DelegationRecord;
 use super::doc_inspector::DocInspection;
 use super::instructions::{InstructionInventory, ProjectText};
 use super::messages::{
-    DirectMergeLocation, DirectMergeResult, ExecutorDelegation, LandedReleaseStatus, SignedEffect, SonyaScopeSession,
+    DirectMergeLocation, DirectMergeResult, ExecutorDelegation, LandedReleaseStatus, ResearcherSession, SignedEffect,
+    SonyaScopeSession,
 };
 use super::profile_transfer::ProfileImportSummary;
 use super::received_changes::ReceivedChange;
@@ -83,6 +84,9 @@ pub enum ProjectResponse {
     },
     SonyaScopeSessionsListed {
         sessions: Vec<SonyaScopeSession>,
+    },
+    ResearcherSessionsListed {
+        sessions: Vec<ResearcherSession>,
     },
     SonyaScopeForSessionFound {
         scope: Option<SonyaScope>,

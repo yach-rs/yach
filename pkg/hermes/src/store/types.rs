@@ -196,6 +196,7 @@ pub(super) struct Inner {
 
 #[derive(Default)]
 pub(super) struct State {
+    pub(super) debates: super::debates::Debates,
     pub(super) running_builds: Option<Stored<RunningBuilds>>,
     pub(super) models: Option<Arc<ModelCatalog>>,
     pub(super) model_logos: HashMap<String, Logo>,

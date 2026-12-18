@@ -174,13 +174,19 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for TicketDomain {
             let identity = facade.reader::<dyn DiscussIdentityService>();
             let project = facade.reader::<dyn crate::project::ProjectSudoService>();
             let documents = facade.reader::<dyn crate::documents::DocumentsSudoService>();
+            let debate_lifecycle = facade.reader::<dyn corv::DebateNodeLifecycleService>();
+            let debate_operator = facade.reader::<dyn corv::DebateOperatorService>();
             let future = handle::new(
                 facade.bus_mut(),
                 roots,
                 bus_context,
                 service,
                 registrations,
-                identity,
+                handle::DiscussServices {
+                    identity,
+                    debate_lifecycle,
+                    debate_operator,
+                },
                 handle::ServiceReaders {
                     gate,
                     discuss,

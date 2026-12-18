@@ -1582,6 +1582,29 @@ async fn stage_building_blocks_show_registered_nodes_and_gate_kinds() {
 }
 
 #[tokio::test]
+async fn stage_building_blocks_exclude_both_debate_registrations() {
+    use crate::workshop::types::StageNodeKinds;
+
+    let dir = tempdir().unwrap();
+    let catalog = StageNodeKinds::default();
+    let kinds = ["AgentNode", "DebateNode", "GateDebate"]
+        .into_iter()
+        .filter(|kind| crate::app::test_stage_node_kind_allowed(kind))
+        .map(str::to_owned)
+        .collect();
+    catalog.set(kinds).unwrap();
+    let actor = actor(dir.path()).with_stage_node_kinds(catalog);
+    let WorkshopResponse::StageBuildingBlocksListed { flow_node_kinds, .. } = actor
+        .handle_message(WorkshopRequestPayload::ListStageBuildingBlocks)
+        .await
+        .unwrap()
+    else {
+        panic!("wrong response");
+    };
+    assert_eq!(flow_node_kinds, ["AgentNode"]);
+}
+
+#[tokio::test]
 async fn stage_building_blocks_fail_until_flow_supplies_its_registry() {
     let dir = tempdir().unwrap();
     let result = actor(dir.path())
@@ -1832,6 +1855,8 @@ async fn linked_stage_read_pins_last_applied_and_excludes_detached() {
     };
     stage.stages[0].gate = GatePolicySelection::Quorum {
         policy_id: "missing".into(),
+        question: None,
+        policy: None,
     };
     let missing = Reads {
         gate_ok: false,
@@ -1883,6 +1908,8 @@ async fn linked_stage_read_pins_last_applied_and_excludes_detached() {
     };
     stage.stages[0].gate = GatePolicySelection::Quorum {
         policy_id: "missing".into(),
+        question: None,
+        policy: None,
     };
     connection
         .execute(

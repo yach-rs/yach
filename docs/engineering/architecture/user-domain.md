@@ -59,7 +59,7 @@ The predicate: the earliest durable gate decision whose kind is `Approval`, or `
 
 - `Actor::qualifying_decision` pages `GateSudoService::list_unlock_candidates` (`gate_decisions WHERE signer = 'user' AND kind IN ('approval','override')`, cursor-advancing).
 - `Override` narrows through `TicketSudoService::is_just_do_it_stage`.
-- Votes are not decisions. `gate_votes` holds YES/NO votes that quorum policies count; a vote is never a qualifying approval.
+- Votes are not decisions. `gate_votes` holds direct user votes on `UserOpen` stages; quorum stages refuse votes, and their evidence is the gate debate. Only the legacy decision ledger supplies unlock candidates, so a vote never qualifies the first-touch check.
 
 On `GetUserState`, the actor runs `qualifying_decision` before opening the database, then loads state in a transaction. A qualifying decision calls `grant_first_approval`, which is idempotent and sets `celebration_shown` when views were already unlocked. It writes only on change, commits, then sends `UnlockChanged { views, bills: [bill02Approval] }` only if the approval Bill was newly granted; other changes send `StateChanged`.
 

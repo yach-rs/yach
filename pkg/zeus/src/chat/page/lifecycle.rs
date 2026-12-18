@@ -152,8 +152,14 @@ impl ChatPage {
             page.reconcile_allowance(cx);
             page.advance_moment(cx);
         });
-        let project_store =
-            ProjectStore::global(cx).map(|store| cx.observe(&store, |page: &mut Self, _, cx| page.read_sessions(cx)));
+        let project_store = ProjectStore::global(cx).map(|store| {
+            cx.observe(&store, |page: &mut Self, _, cx| {
+                page.read_sessions(cx);
+                if let Some(room_id) = page.tabs.selected_debate {
+                    page.refresh_debate_evidence(room_id, cx);
+                }
+            })
+        });
         let tickets_unit = ProjectStore::watch_tickets(cx, |page: &mut Self, cx| {
             page.sync_ticket_links(cx);
             page.reconcile_allowance(cx);

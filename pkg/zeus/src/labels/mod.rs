@@ -12,6 +12,7 @@ pub(crate) mod chat;
 pub(crate) mod context;
 pub(crate) mod continue_in;
 pub(crate) mod dashboard;
+pub(crate) mod debate;
 pub mod diagnostics;
 pub(crate) mod discuss_settings;
 pub mod errors;

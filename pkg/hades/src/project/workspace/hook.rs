@@ -8,8 +8,8 @@ use aves::coordination::{CoordinationExecutionId, CoordinationFlowId, MachineId}
 use aves::flow::{
     FlowAppCheckpointContext, FlowAppCheckpointFuture, FlowAppCheckpointResult, FlowAppHookContext, FlowAppHookError,
     FlowAppHookFuture, FlowAppLandingContext, FlowAppRestoreContext, FlowAppRestoreFuture, FlowAppTakeoffContext,
-    FlowAppTakeoffFuture, FlowAppTakeoffResult, FlowAppWorkspaceHook, FlowError, FlowExecutionId, FlowId,
-    FlowWorkspaceFuture,
+    FlowAppTakeoffFuture, FlowAppTakeoffResult, FlowAppWorkspaceHook, FlowDefinition, FlowError, FlowExecutionId,
+    FlowId, FlowRegistrationError, FlowWorkspaceFuture, GraphNode,
 };
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use aves::runtime::ServiceReader;
@@ -38,6 +38,7 @@ use super::{
 };
 use crate::coordination::{ExecutionCreated, SignableMachineRecord, YachCoordinationSudoService};
 use crate::enclave::EnclaveManagementService;
+use crate::labels::project as labels;
 use crate::project::{GET_PROJECT_SQL, ProjectBroadcast};
 use crate::ticket::{CaptureLandingInput, ReadWorkbookMessageInput, TicketSudoService};
 use crate::utils::database::open_local_db;
@@ -914,6 +915,7 @@ impl FlowAppWorkspaceHook for YachWorkspaceHook {
     }
     fn restore(&self, context: FlowAppRestoreContext) -> FlowAppRestoreFuture<'_> {
         Box::pin(async move {
+            refuse_standard_debate(&context.definition)?;
             self.restore_inner(context.execution)
                 .await
                 .map_err(hook_error)
@@ -921,6 +923,7 @@ impl FlowAppWorkspaceHook for YachWorkspaceHook {
     }
     fn takeoff(&self, context: FlowAppTakeoffContext) -> FlowAppTakeoffFuture<'_> {
         Box::pin(async move {
+            refuse_standard_debate(&context.definition)?;
             self.takeoff_inner(context.execution)
                 .await
                 .map(|execution_root| FlowAppTakeoffResult {
@@ -936,6 +939,26 @@ impl FlowAppWorkspaceHook for YachWorkspaceHook {
     fn release_artifacts(&self, context: FlowAppHookContext) -> FlowAppHookFuture<'_> {
         Box::pin(async move { self.release_inner(context).await.map_err(hook_error) })
     }
+}
+
+fn refuse_standard_debate(definition: &FlowDefinition) -> Result<(), FlowAppHookError> {
+    let mut pending = vec![&definition.graph.root];
+    while let Some(node) = pending.pop() {
+        match node {
+            GraphNode::AlwaysSucceed { child } => pending.push(child),
+            GraphNode::Sequence { children }
+            | GraphNode::Selector { children }
+            | GraphNode::Fallback { children }
+            | GraphNode::Parallel { children, .. } => pending.extend(children),
+            GraphNode::Leaf { node } if node.node_kind.as_str() == "DebateNode" => {
+                return Err(Box::new(FlowRegistrationError::Configuration {
+                    message: labels::STANDARD_DEBATE_FORBIDDEN.into(),
+                }));
+            }
+            GraphNode::Leaf { .. } => {}
+        }
+    }
+    Ok(())
 }
 
 impl YachWorkspaceHook {

@@ -68,12 +68,14 @@ docs/*
 !docs/design/
 docs/design/*
 !docs/design/shipped/
-docs/design/shipped/*
-!docs/design/shipped/brand/
-!docs/design/shipped/marketing/
-!docs/design/shipped/mobile/
+!docs/design/shipped/*
+docs/design/shipped/product
 !docs/engineering
 !docs/product
+!docs/marketing/
+docs/marketing/campaigns/
+docs/marketing/strategy/*
+!docs/marketing/strategy/*.md
 !docs/site
 !docs/pages
 

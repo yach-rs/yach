@@ -2,7 +2,7 @@
 
 pub(crate) const HARNESSES_TITLE: &str = "Harnesses";
 pub(crate) const HARNESSES_DESCRIPTION: &str = "Coding agents Yach runs on this machine.";
-pub(crate) const ADD_HARNESS: &str = "+ Add harness";
+pub(crate) const ADD_HARNESS: &str = "Add harness";
 pub(crate) const NEW_HARNESS: &str = "New harness";
 pub(crate) const REMOVE_HARNESS: &str = "Remove harness";
 pub(crate) const RETRY: &str = "Retry";

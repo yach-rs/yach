@@ -342,15 +342,12 @@ impl Render for CustomMcps {
             .flex_col()
             .gap_2()
             .child(
-                Button::new("mcp-expand")
-                    .ghost()
-                    .label(labels::CUSTOM_MCP)
+                super::disclosure("mcp-expand", labels::CUSTOM_MCP, Some(self.summary()), self.expanded, cx)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.expanded = !this.expanded;
                         cx.notify();
                     })),
-            )
-            .child(self.summary());
+            );
         if !self.expanded {
             return root;
         }

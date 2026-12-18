@@ -236,18 +236,17 @@ impl Render for ManagedConfig {
             .flex_col()
             .gap_2()
             .child(
-                Button::new("managed-config-toggle")
-                    .ghost()
-                    .label(labels::MANAGED_CONFIG)
+                super::disclosure(
+                    "managed-config-toggle",
+                    labels::MANAGED_CONFIG,
+                    Some(super::mono_text(self.summary())),
+                    self.expanded,
+                    cx,
+                )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.expanded = !this.expanded;
                         cx.notify();
                     })),
-            )
-            .child(
-                div()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(self.summary()),
             )
             .children(self.expanded.then_some(body))
     }

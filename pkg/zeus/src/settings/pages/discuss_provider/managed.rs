@@ -243,10 +243,10 @@ impl Render for ManagedConfig {
                     self.expanded,
                     cx,
                 )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.expanded = !this.expanded;
-                        cx.notify();
-                    })),
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.expanded = !this.expanded;
+                    cx.notify();
+                })),
             )
             .children(self.expanded.then_some(body))
     }

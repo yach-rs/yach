@@ -305,7 +305,10 @@ impl ChatPage {
         let Some(link) = self.session_links.get(&session) else {
             return;
         };
-        let view = link.view();
+        let detail = self.held_stage_ticket(link);
+        let view = detail
+            .as_ref()
+            .map_or_else(|| link.view(), |detail| &detail.view);
         let ticket = view.ticket.id.clone();
         let project = view.ticket.project_id.0.clone();
         if let Rail::Builds = rail {
@@ -321,7 +324,10 @@ impl ChatPage {
             }
             return;
         }
-        let Some(entry) = link.here().and_then(|index| view.ticket.entries.get(index)) else {
+        let Some(entry) = link
+            .here_in(view)
+            .and_then(|index| view.ticket.entries.get(index))
+        else {
             return;
         };
         let SequenceDefinition::Stage { stage } = &entry.definition else {

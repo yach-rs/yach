@@ -337,17 +337,19 @@ impl Render for CustomMcps {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let disabled = self.busy || self.loading;
         let assignment_failed = matches!(self.error.as_ref(), Some((_, Retry::Assignment(_, _))));
-        let mut root = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                super::disclosure("mcp-expand", labels::CUSTOM_MCP, Some(self.summary()), self.expanded, cx)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.expanded = !this.expanded;
-                        cx.notify();
-                    })),
-            );
+        let mut root = div().flex().flex_col().gap_2().child(
+            super::disclosure(
+                "mcp-expand",
+                labels::CUSTOM_MCP,
+                Some(self.summary()),
+                self.expanded,
+                cx,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.expanded = !this.expanded;
+                cx.notify();
+            })),
+        );
         if !self.expanded {
             return root;
         }

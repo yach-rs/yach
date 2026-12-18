@@ -312,7 +312,10 @@ impl ProviderEditor {
                 .child(tools)
                 .child(
                     div().flex().flex_col().child(panel::YACH_TOOLS).child(
-                        div().text_sm().text_color(cx.theme().muted_foreground).child(panel::YACH_TOOLS_HINT),
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(panel::YACH_TOOLS_HINT),
                     ),
                 ),
         );
@@ -863,10 +866,18 @@ fn disclosure(
                         .flex_col()
                         .child(section_heading(title))
                         .children(summary.map(|text| {
-                            div().text_sm().text_color(cx.theme().muted_foreground).truncate().child(text)
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .truncate()
+                                .child(text)
                         })),
                 )
-                .child(Icon::new(if open { IconName::ChevronUp } else { IconName::ChevronDown })),
+                .child(Icon::new(if open {
+                    IconName::ChevronUp
+                } else {
+                    IconName::ChevronDown
+                })),
         )
 }
 
@@ -876,7 +887,13 @@ impl ProviderEditor {
         let toggle = disclosure(
             "image-toggle",
             panel::IMAGE_FOLDER,
-            (!self.image_open).then(|| mono_text(image_path.clone().unwrap_or_else(|| panel::NOT_SET.to_owned()))),
+            (!self.image_open).then(|| {
+                mono_text(
+                    image_path
+                        .clone()
+                        .unwrap_or_else(|| panel::NOT_SET.to_owned()),
+                )
+            }),
             self.image_open,
             cx,
         )
@@ -916,10 +933,24 @@ impl ProviderEditor {
                     cx.notify();
                 }));
             root = root.child(
-                div().flex().items_center().gap_2().child(
-                    div().flex_1().min_w_0().truncate().border_1().border_color(cx.theme().border)
-                        .rounded_sm().px_2().py_1().child(mono_text(image_path.unwrap_or_else(|| panel::NOT_SET.to_owned()))),
-                ).child(choose).child(clear),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .rounded_sm()
+                            .px_2()
+                            .py_1()
+                            .child(mono_text(image_path.unwrap_or_else(|| panel::NOT_SET.to_owned()))),
+                    )
+                    .child(choose)
+                    .child(clear),
             );
         }
         if let Some(error) = &self.image_error {
@@ -982,7 +1013,17 @@ impl ProviderEditor {
             .label(panel::SAVE)
             .disabled(self.saving || self.pending_confirmation.is_some())
             .on_click(cx.listener(|this, _, _, cx| this.save(cx)));
-        root.child(div().flex().justify_end().gap_2().border_t_1().border_color(cx.theme().border).pt_3().child(cancel).child(save))
+        root.child(
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .pt_3()
+                .child(cancel)
+                .child(save),
+        )
     }
 
     fn restore(&mut self, cx: &mut Context<Self>) {

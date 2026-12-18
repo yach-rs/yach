@@ -85,9 +85,10 @@ impl GateReadView {
     pub fn unresolved_flow_failure(&self) -> bool {
         self.flow_failed
             && self.state != Some(GateEvaluation::Open)
-            && !self.history.iter().any(|decision| {
-                matches!(decision.kind, DecisionKind::Decline | DecisionKind::Override)
-            })
+            && !self
+                .history
+                .iter()
+                .any(|decision| matches!(decision.kind, DecisionKind::Decline | DecisionKind::Override))
     }
 }
 

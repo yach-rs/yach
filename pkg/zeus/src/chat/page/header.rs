@@ -75,27 +75,26 @@ impl SessionLink {
 
     /// Where this session sits on the ticket's track: its own entry, else the ticket's current stage.
     pub(in crate::chat) fn here(&self) -> Option<usize> {
-        self.entry.or_else(|| {
-            self.view
-                .ticket
-                .entries
-                .iter()
-                .position(|entry| entry.stage_number == self.view.ticket.current_stage)
-        })
+        self.here_in(&self.view)
+    }
+
+    /// Resolves the link's stage by number in the current ticket rather than reusing a snapshot index.
+    pub(in crate::chat) fn here_in(&self, view: &TicketReadView) -> Option<usize> {
+        let stage = match self.entry {
+            Some(index) => self.view.ticket.entries.get(index)?.stage_number,
+            None => view.ticket.current_stage,
+        };
+        view.ticket
+            .entries
+            .iter()
+            .position(|entry| entry.stage_number == stage)
     }
 
     /// The entry index whose gate this session's Approve opens: its own stage, when that is the ticket's
     /// current stage, or the current stage for the ticket's Sonya conversation.
-    pub(in crate::chat) fn approvable_entry(&self) -> Option<usize> {
-        let current = self
-            .view
-            .ticket
-            .entries
-            .iter()
-            .position(|entry| entry.stage_number == self.view.ticket.current_stage)?;
-        self.entry
-            .is_none_or(|entry| entry == current)
-            .then_some(current)
+    pub(in crate::chat) fn approvable_entry(&self, view: &TicketReadView) -> Option<usize> {
+        let index = self.here_in(view)?;
+        (view.ticket.entries[index].stage_number == view.ticket.current_stage).then_some(index)
     }
 }
 

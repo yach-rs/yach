@@ -196,10 +196,17 @@ impl TaskGraph {
             };
             return Some(section.into_any_element());
         }
-        let graph = self
-            .placed
-            .as_ref()
-            .map(|placement| graph(stage, placement, self.selected, &self.unmet, &self.workbooks, on_select, cx));
+        let graph = self.placed.as_ref().map(|placement| {
+            graph(
+                stage,
+                placement,
+                self.selected,
+                &self.unmet,
+                &self.workbooks,
+                on_select,
+                cx,
+            )
+        });
         Some(
             div()
                 .flex()
@@ -493,7 +500,10 @@ fn unmet_dependencies(stage: &StageTasks) -> HashMap<TaskId, Vec<String>> {
     let mut unmet: HashMap<_, Vec<_>> = HashMap::new();
     for edge in &stage.dependencies {
         if let Some(&(number, title)) = incomplete.get(&edge.depends_on) {
-            unmet.entry(edge.task_id).or_default().push(number.unwrap_or(title).to_owned());
+            unmet
+                .entry(edge.task_id)
+                .or_default()
+                .push(number.unwrap_or(title).to_owned());
         }
     }
     unmet

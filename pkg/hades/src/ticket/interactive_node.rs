@@ -22,8 +22,8 @@ use uuid::Uuid;
 
 use crate::app::ProfileRoots;
 use crate::gate::{
-    DecisionKind, DecisionSigner, GateError, GateEvaluation, GateSudoService, ListDecisionsInput, ReadGateProgressInput,
-    dispatch_read_gate_progress,
+    DecisionKind, DecisionSigner, GateError, GateEvaluation, GateSudoService, ListDecisionsInput,
+    ReadGateProgressInput, dispatch_read_gate_progress,
 };
 use crate::project::delegation::{DelegationManifest, DelegationRecord};
 use crate::project::{

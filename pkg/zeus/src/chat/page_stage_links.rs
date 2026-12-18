@@ -12,8 +12,11 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt as _,
     button::ButtonVariants as _, popover::Popover,
 };
-use hades::ticket::{ApproveStageInput, ProjectId, SequenceDefinition, TicketId, TicketReadView, TicketState};
+use hades::ticket::{
+    ApproveStageInput, ProjectId, SequenceDefinition, TicketDetail, TicketId, TicketReadView, TicketState,
+};
 use hermes::stage_run;
+use std::sync::Arc;
 
 impl ChatPage {
     /// The session's project and ticket for the about bar: plain link-back icons, always present and
@@ -140,20 +143,32 @@ impl ChatPage {
         SessionLinks { back, details }
     }
 
+    /// The current detail for a retained session link. The link is for identity, not live stage state.
+    pub(super) fn held_stage_ticket(&self, link: &header::SessionLink) -> Option<Arc<TicketDetail>> {
+        self.workshop_domains
+            .as_ref()?
+            .store
+            .held_ticket_detail(&link.ticket().id)
+    }
+
     /// The ticket's track from the flow before this session's phase to the flow after it, then Approve when this
     /// session's stage is the current one and a gate follows it.
     fn render_stage_overview(&self, link: &header::SessionLink, cx: &mut Context<Self>) -> AnyElement {
-        let view = link.view();
+        let detail = self.held_stage_ticket(link);
+        let view = detail
+            .as_ref()
+            .map_or_else(|| link.view(), |detail| &detail.view);
+        let here = link.here_in(view);
         let mut overview = div()
             .flex()
             .flex_none()
             .items_center()
             .gap_3()
             .child(crate::components::frame::rule(cx));
-        if let Some(here) = link.here() {
+        if let Some(here) = here {
             overview = overview.child(self.render_track(view, here, cx));
         }
-        let approvable = link.approvable_entry().and_then(|index| {
+        let approvable = link.approvable_entry(view).and_then(|index| {
             let entry = view.ticket.entries.get(index)?;
             (view.ticket.state == TicketState::Active && matches!(entry.definition, SequenceDefinition::Stage { .. }))
                 .then_some(entry.stage_number)
@@ -197,8 +212,7 @@ impl ChatPage {
                 }));
         }
         if let Some(session) = self.session_id
-            && link
-                .here()
+            && here
                 .and_then(|index| view.ticket.entries.get(index))
                 .is_some_and(|entry| matches!(entry.definition, SequenceDefinition::Stage { .. }))
         {

@@ -85,6 +85,8 @@ pub(super) enum HostMessage {
     AttachSession {
         session: String,
         harness: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        acp_session_id: Option<String>,
     },
     DetachSession {
         session: String,
@@ -166,6 +168,9 @@ pub struct CommandDescriptor {
     pub label: String,
     pub slash: String,
     pub choice: Option<ChoiceLayer>,
+    /// Theme color for the command's sidebar icon, when shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_color: Option<PluginColor>,
 }
 
 /// One layer of a plugin command's choices.
@@ -198,6 +203,10 @@ pub struct ChoiceOption {
 pub enum SpaceNode {
     Section {
         title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<PluginColor>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon_color: Option<PluginColor>,
         collapsible: bool,
         collapsed: bool,
         children: Vec<SpaceNode>,
@@ -205,15 +214,40 @@ pub enum SpaceNode {
     Text {
         text: String,
         tone: Tone,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<PluginColor>,
     },
     Row {
         label: String,
         detail: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<PluginColor>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail_color: Option<PluginColor>,
     },
     Action {
         id: String,
         label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<PluginColor>,
     },
+}
+
+/// A named palette color resolved by the client against its active theme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PluginColor {
+    Cyan,
+    Violet,
+    Yellow,
+    Blue,
+    Orange,
+    Magenta,
+    Red,
+    Sky,
+    Text,
+    Muted,
+    Green,
 }
 
 /// Semantic text tone, not a plugin-selected color.
@@ -227,7 +261,23 @@ pub enum Tone {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_LINE, WireError, decode_line, encode_line};
+    use super::{HostMessage, MAX_LINE, PluginColor, SpaceNode, WireError, decode_line, encode_line};
+
+    #[test]
+    fn attach_session_keeps_native_id_separate_from_routing_id() {
+        let json = r#"{"type":"attachSession","session":"chat","harness":"opencode","acpSessionId":"ses_native"}"#;
+        let message = HostMessage::AttachSession {
+            session: "chat".into(),
+            harness: "opencode".into(),
+            acp_session_id: Some("ses_native".into()),
+        };
+        assert_eq!(encode_line(&message).unwrap().trim_end(), json);
+        assert_eq!(decode_line::<HostMessage>(json).unwrap(), message);
+        let legacy = r#"{"type":"attachSession","session":"chat","harness":"opencode"}"#;
+        let message = decode_line::<HostMessage>(legacy).unwrap();
+        assert!(matches!(message, HostMessage::AttachSession { acp_session_id: None, .. }));
+        assert_eq!(encode_line(&message).unwrap().trim_end(), legacy);
+    }
 
     #[test]
     fn wire_limit_includes_newline() {
@@ -248,5 +298,20 @@ mod tests {
     #[test]
     fn malformed_json_is_invalid() {
         assert!(matches!(decode_line::<String>("{\n"), Err(WireError::Invalid)));
+    }
+
+    #[test]
+    fn sidebar_colors_use_named_roles_and_old_rows_keep_their_defaults() {
+        let row = r#"{"type":"row","label":"Planner","detail":"Fast","color":"violet","detailColor":"muted"}"#;
+        let decoded = decode_line::<SpaceNode>(row).unwrap();
+        assert!(matches!(decoded, SpaceNode::Row {
+            color: Some(PluginColor::Violet), detail_color: Some(PluginColor::Muted), ..
+        }));
+        assert_eq!(encode_line(&decoded).unwrap().trim_end(), row);
+
+        let old_row = r#"{"type":"row","label":"Planner","detail":"Fast"}"#;
+        let decoded = decode_line::<SpaceNode>(old_row).unwrap();
+        assert_eq!(encode_line(&decoded).unwrap().trim_end(), old_row);
+        assert!(decode_line::<SpaceNode>(&row.replace("violet", "#abc123")).is_err());
     }
 }

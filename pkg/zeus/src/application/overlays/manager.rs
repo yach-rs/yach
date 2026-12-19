@@ -619,7 +619,7 @@ impl OverlayManager {
                     if transition.phase == Some(TransitionPhase::Exiting) {
                         palette.clear_layers();
                     } else if let Some(request) = self.pending_layers.take() {
-                        palette.prepare_layers(request, cx);
+                        palette.prepare_layers(request, window, cx);
                     }
                     if transition.phase != Some(TransitionPhase::Exiting) && self.pending_plugin_error {
                         self.pending_plugin_error = false;

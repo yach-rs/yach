@@ -2440,14 +2440,17 @@ impl WorkshopPage {
         };
         self.run_stages_action(cx, move |service| {
             Box::pin(async move {
-                service
+                match service
                     .link_work(LinkWorkInput {
                         work_item_id,
                         project_id,
                         revision,
                     })
                     .await
-                    .map(|_| None)
+                {
+                    Ok(_) | Err(WorkshopError::AlreadyLinked) => Ok(None),
+                    Err(error) => Err(error),
+                }
             })
         });
     }

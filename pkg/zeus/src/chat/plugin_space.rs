@@ -4,11 +4,28 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui::{App, Div, ParentElement as _, Styled as _, div};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::ButtonVariants as _};
-use hermes::plugins::{PluginSpace, SpaceNode, Tone};
+use gpui::{AnyElement, App, Div, ParentElement as _, Styled as _, div, prelude::FluentBuilder as _};
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, button::ButtonVariants as _};
+use hermes::plugins::{PluginColor, PluginSpace, SpaceNode, Tone};
 
-use crate::components::{Button, rail::RailRow};
+use crate::components::{Button, library::IconTone};
+
+pub(super) fn palette_tone(color: PluginColor) -> IconTone {
+    match color {
+        PluginColor::Cyan => IconTone::Cyan,
+        PluginColor::Violet => IconTone::Violet,
+        PluginColor::Yellow => IconTone::Yellow,
+        PluginColor::Blue => IconTone::Blue,
+        PluginColor::Orange => IconTone::Orange,
+        PluginColor::Magenta => IconTone::Magenta,
+        PluginColor::Red => IconTone::Red,
+        PluginColor::Sky => IconTone::Sky,
+        PluginColor::Text => IconTone::Text,
+        PluginColor::Muted => IconTone::Muted,
+        PluginColor::Green => IconTone::Green,
+    }
+}
 
 /// Local disclosure choices, scoped to a plugin and a structural section path.
 #[derive(Default)]
@@ -78,14 +95,30 @@ fn seed_sections(nodes: &[SpaceNode], parent: &str, choices: &mut HashMap<String
 pub(super) fn render_space(
     space: &PluginSpace,
     state: &mut SpaceState,
+    mut command_buttons: Vec<AnyElement>,
     on_action: impl Fn(&str, &str) + 'static,
     cx: &mut App,
 ) -> Div {
     let plugin = space.plugin_id.clone();
+    let wrapper;
+    let nodes = match space.nodes.as_slice() {
+        nodes @ [SpaceNode::Section { collapsible: true, .. }] => nodes,
+        nodes => {
+            wrapper = [SpaceNode::Section {
+                title: space.name.clone(),
+                color: None,
+                icon_color: None,
+                collapsible: true,
+                collapsed: false,
+                children: nodes.to_vec(),
+            }];
+            &wrapper
+        }
+    };
     let collapsed = {
         let mut all = state.collapsed.borrow_mut();
         let choices = all.entry(plugin.clone()).or_default();
-        seed_sections(&space.nodes, "", choices);
+        seed_sections(nodes, "", choices);
         choices
             .iter()
             .filter(|(_, value)| **value)
@@ -94,11 +127,11 @@ pub(super) fn render_space(
     };
     let action = Rc::new(on_action);
     let mut content = div().flex().flex_col();
-    for row in flatten(&space.nodes, &collapsed) {
+    for row in flatten(nodes, &collapsed) {
         let id = ["plugin-space:", &plugin, ":", &row.path].concat();
         let line = div().flex().flex_col();
         let mut line = match row.node {
-            SpaceNode::Section { title, collapsible, .. } if collapsible => {
+            SpaceNode::Section { title, color, icon_color, collapsible: true, .. } => {
                 let is_collapsed = collapsed.contains(&row.path);
                 let choices = state.collapsed.clone();
                 let plugin_id = plugin.clone();
@@ -112,53 +145,60 @@ pub(super) fn render_space(
                         .or_default();
                     *value = !*value;
                 });
-                let title = if is_collapsed {
-                    ["▸ ", &title].concat()
-                } else {
-                    ["▾ ", &title].concat()
-                };
-                line.child(
+                let icon = Icon::new(if is_collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
+                    .when_some(icon_color, |icon, color| icon.text_color(palette_tone(color).color(cx)));
+                let header = div().flex().items_center().child(
                     Button::new(id)
                         .ghost()
                         .small()
-                        .label(title)
+                        .flex_1()
+                        .icon(icon)
+                        .accessibility_label(title.clone())
+                        .child(div().w_full().when_some(color, |title, color| title.text_color(palette_tone(color).color(cx))).child(title))
                         .on_click(move |_, window, _| {
                             toggle();
                             window.refresh();
                         }),
-                )
+                );
+                line.child(if row.depth == 0 {
+                    header.children(std::mem::take(&mut command_buttons))
+                } else {
+                    header
+                })
             }
-            SpaceNode::Section { title, .. } => line.child(title),
-            SpaceNode::Text { text, tone } => {
-                let color = match tone {
+            SpaceNode::Section { title, color, .. } => line.child(div().mt_2().mb_1().font_semibold()
+                .when_some(color, |title, color| title.text_color(palette_tone(color).color(cx))).child(title)),
+            SpaceNode::Text { text, tone, color } => {
+                let color = color.map_or_else(|| match tone {
                     Tone::Normal => cx.theme().foreground,
                     Tone::Muted => cx.theme().muted_foreground,
                     Tone::Error => cx.theme().danger,
-                };
+                }, |color| palette_tone(color).color(cx));
                 line.child(div().text_color(color).child(text))
             }
-            SpaceNode::Row { label, detail } => {
-                let mut item = RailRow::new(id, label);
-                if let Some(detail) = detail {
-                    item = item.meta(detail);
-                }
-                line.child(item.render(cx))
+            SpaceNode::Row { label, detail, color, detail_color } => {
+                line.child(
+                    div().flex().items_center().justify_between().gap_2().py(gpui::px(2.0)).text_sm()
+                        .child(div().min_w_0().truncate().when_some(color, |label, color| label.text_color(palette_tone(color).color(cx))).child(label))
+                        .children(detail.map(|detail| div().flex_none().text_color(palette_tone(detail_color.unwrap_or(PluginColor::Muted)).color(cx)).child(detail))),
+                )
             }
-            SpaceNode::Action { id: action_id, label } => {
+            SpaceNode::Action { id: action_id, label, color } => {
                 let action = action.clone();
                 let plugin = plugin.clone();
                 line.child(
                     Button::new(id)
                         .outline()
                         .small()
-                        .label(label)
+                        .accessibility_label(label.clone())
+                        .child(div().when_some(color, |label, color| label.text_color(palette_tone(color).color(cx))).child(label))
                         .on_click(move |_, _, _| {
                             action(&plugin, &action_id);
                         }),
                 )
             }
         };
-        for _ in 0..row.depth {
+        if row.depth > 0 {
             line = div().pl_4().child(line);
         }
         content = content.child(line);
@@ -175,20 +215,27 @@ mod tests {
         let nodes = vec![
             SpaceNode::Section {
                 title: "Outer".into(),
+                color: None,
+                icon_color: None,
                 collapsible: true,
                 collapsed: false,
                 children: vec![
                     SpaceNode::Text {
                         text: "Text".into(),
                         tone: Tone::Muted,
+                        color: None,
                     },
                     SpaceNode::Section {
                         title: "Inner".into(),
+                        color: None,
+                        icon_color: None,
                         collapsible: true,
                         collapsed: false,
                         children: vec![SpaceNode::Row {
                             label: "Row".into(),
                             detail: None,
+                            color: None,
+                            detail_color: None,
                         }],
                     },
                 ],
@@ -196,6 +243,7 @@ mod tests {
             SpaceNode::Action {
                 id: "go".into(),
                 label: "Go".into(),
+                color: None,
             },
         ];
         let paths = |collapsed: HashSet<String>| {

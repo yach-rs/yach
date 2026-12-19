@@ -4,14 +4,14 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use corv::DiscussSessionId;
-use hermes::plugins::{CaptureOutcome, ChoiceLayer, SessionPlugins, SpaceNode, Tone};
+use hermes::plugins::{CaptureOutcome, ChoiceLayer, PluginColor, SessionPlugins, SpaceNode, Tone};
 use hermes::{Call, CallSuccess, PipeClient};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::chat::OpenChat;
 use crate::common::{HostReason, HostStatus};
 use crate::shell::{Interaction, SCREENS, call_status};
-use crate::{MobileApp, PluginChoiceRow, PluginNodeRow};
+use crate::{MobileApp, PluginChoiceRow, PluginInk, PluginNodeRow};
 
 struct Sheet {
     session: DiscussSessionId,
@@ -175,6 +175,22 @@ impl ChatPlugins {
     }
 }
 
+fn palette_ink(color: PluginColor) -> PluginInk {
+    match color {
+        PluginColor::Cyan => PluginInk::Cyan,
+        PluginColor::Violet => PluginInk::Violet,
+        PluginColor::Yellow => PluginInk::Yellow,
+        PluginColor::Blue => PluginInk::Blue,
+        PluginColor::Orange => PluginInk::Orange,
+        PluginColor::Magenta => PluginInk::Magenta,
+        PluginColor::Red => PluginInk::Red,
+        PluginColor::Sky => PluginInk::Sky,
+        PluginColor::Text => PluginInk::Text,
+        PluginColor::Muted => PluginInk::Muted,
+        PluginColor::Green => PluginInk::Green,
+    }
+}
+
 fn flatten(
     nodes: &[SpaceNode],
     plugin: &str,
@@ -194,12 +210,16 @@ fn flatten(
         match node {
             SpaceNode::Section {
                 title,
+                color,
+                icon_color,
                 collapsible,
                 collapsed: default,
                 children,
             } => {
                 row.kind = "section".into();
                 row.label = title.clone().into();
+                row.ink = color.map_or(PluginInk::Inherit, palette_ink);
+                row.icon_ink = icon_color.map_or(PluginInk::Inherit, palette_ink);
                 row.collapsible = *collapsible;
                 row.collapsed = *default ^ collapsed.contains(&key);
                 let hidden = row.collapsed && *collapsible;
@@ -209,29 +229,31 @@ fn flatten(
                     flatten(children, plugin, path, collapsed, rows, keys);
                 }
             }
-            SpaceNode::Text { text, tone } => {
+            SpaceNode::Text { text, tone, color } => {
                 row.kind = "text".into();
                 row.label = text.clone().into();
-                row.tone = match tone {
-                    Tone::Normal => "",
-                    Tone::Muted => "muted",
-                    Tone::Error => "failed",
-                }
-                .into();
+                row.ink = color.map_or(match tone {
+                    Tone::Normal => PluginInk::Inherit,
+                    Tone::Muted => PluginInk::Muted,
+                    Tone::Error => PluginInk::Error,
+                }, palette_ink);
                 rows.push(row);
                 keys.push(key);
             }
-            SpaceNode::Row { label, detail } => {
+            SpaceNode::Row { label, detail, color, detail_color } => {
                 row.kind = "row".into();
                 row.label = label.clone().into();
                 row.detail = detail.clone().unwrap_or_default().into();
+                row.ink = color.map_or(PluginInk::Inherit, palette_ink);
+                row.detail_ink = detail_color.map_or(PluginInk::Inherit, palette_ink);
                 rows.push(row);
                 keys.push(key);
             }
-            SpaceNode::Action { id, label } => {
+            SpaceNode::Action { id, label, color } => {
                 row.kind = "action".into();
                 row.label = label.clone().into();
                 row.action_id = id.clone().into();
+                row.ink = color.map_or(PluginInk::Inherit, palette_ink);
                 rows.push(row);
                 keys.push(key);
             }

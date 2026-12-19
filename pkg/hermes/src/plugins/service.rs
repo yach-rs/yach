@@ -35,7 +35,7 @@ struct Running {
     state: PluginState,
     name: Option<String>,
     harnesses: Vec<String>,
-    attached: HashSet<String>,
+    attached: HashMap<String, Option<String>>,
     epoch: u64,
 }
 
@@ -88,7 +88,7 @@ impl State {
                 state: status,
                 name: None,
                 harnesses: Vec::new(),
-                attached: HashSet::new(),
+                attached: HashMap::new(),
                 epoch,
             },
         );
@@ -117,7 +117,7 @@ impl State {
         let usable = self
             .plugins
             .iter()
-            .filter(|(_, p)| matches!(p.state, PluginState::Running) && p.attached.contains(session))
+            .filter(|(_, p)| matches!(p.state, PluginState::Running) && p.attached.contains_key(session))
             .map(|(id, _)| id.clone())
             .collect();
         let names = self
@@ -221,7 +221,7 @@ impl PluginService {
                 if let Some(mut p) = state.plugins.remove(&id)
                     && let Some(process) = p.process.take()
                 {
-                    for session in &p.attached {
+                    for session in p.attached.keys() {
                         let _ = process.send(HostMessage::DetachSession {
                             session: session.clone(),
                         });
@@ -283,6 +283,7 @@ impl PluginService {
             .map(|s| SessionInventoryEntry {
                 session: s.discuss_session_id.to_string(),
                 harness: s.agent_name.clone(),
+                acp_session_id: s.acp_session_id.clone(),
                 available_commands_json: s.available_commands_json.clone(),
             })
             .collect();
@@ -305,8 +306,21 @@ impl PluginService {
                 .applicable(&state.inventory, &plugin.harnesses)
                 .into_iter()
                 .collect();
-            let added: Vec<_> = desired.difference(&plugin.attached).cloned().collect();
-            let removed: Vec<_> = plugin.attached.difference(&desired).cloned().collect();
+            let changed: Vec<_> = state
+                .inventory
+                .iter()
+                .filter(|entry| {
+                    desired.contains(&entry.session)
+                        && plugin.attached.get(&entry.session) != Some(&entry.acp_session_id)
+                })
+                .cloned()
+                .collect();
+            let removed: Vec<_> = plugin
+                .attached
+                .keys()
+                .filter(|session| !desired.contains(*session))
+                .cloned()
+                .collect();
             for session in removed {
                 if let Some(plugin) = state.plugins.get_mut(&id) {
                     plugin.attached.remove(&session);
@@ -321,14 +335,9 @@ impl PluginService {
                     .pending
                     .retain(|_, p| p.plugin != id || p.session.to_string() != session);
             }
-            for session in added {
-                let Some(entry) = state.inventory.iter().find(|e| e.session == session) else {
-                    continue;
-                };
-                let harness = entry.harness.clone();
-                let commands = entry.available_commands_json.clone();
+            for SessionInventoryEntry { session, harness, acp_session_id, available_commands_json } in changed {
                 if state.sessions.available(&session).is_none() {
-                    state.sessions.seed(&session, commands.as_deref());
+                    state.sessions.seed(&session, available_commands_json.as_deref());
                 }
                 if let Some(plugin) = state.plugins.get_mut(&id)
                     && let Some(process) = &plugin.process
@@ -336,10 +345,11 @@ impl PluginService {
                         .send(HostMessage::AttachSession {
                             session: session.clone(),
                             harness,
+                            acp_session_id: acp_session_id.clone(),
                         })
                         .is_ok()
                 {
-                    plugin.attached.insert(session);
+                    plugin.attached.insert(session, acp_session_id);
                 }
             }
         }
@@ -367,7 +377,7 @@ impl PluginService {
                     if state
                         .plugins
                         .get(id)
-                        .is_some_and(|p| p.attached.contains(&session))
+                        .is_some_and(|p| p.attached.contains_key(&session))
                     {
                         state.contributions.apply_space(id, &session, Some(nodes));
                     }
@@ -376,7 +386,7 @@ impl PluginService {
                     if state
                         .plugins
                         .get(id)
-                        .is_some_and(|p| p.attached.contains(&session))
+                        .is_some_and(|p| p.attached.contains_key(&session))
                     {
                         state.contributions.apply_commands(id, &session, commands);
                     }
@@ -385,7 +395,7 @@ impl PluginService {
                     if state
                         .plugins
                         .get(id)
-                        .is_some_and(|p| p.attached.contains(&session))
+                        .is_some_and(|p| p.attached.contains_key(&session))
                     {
                         state.contributions.apply_claims(id, &session, claims);
                     }
@@ -405,7 +415,7 @@ impl PluginService {
                         let pending = state.pending.remove(&request).unwrap();
                         let projection = state.projection(&pending.session.to_string());
                         let current = state.plugins.get(id).is_some_and(|p| {
-                            matches!(p.state, PluginState::Running) && p.attached.contains(&pending.session.to_string())
+                            matches!(p.state, PluginState::Running) && p.attached.contains_key(&pending.session.to_string())
                         });
                         if !ok || !current {
                             let _ = pending.reply.send(Err(PluginError::Failed(
@@ -475,7 +485,7 @@ impl PluginService {
                 .drain()
                 .filter_map(|(_, mut p)| {
                     if let Some(process) = &p.process {
-                        for session in &p.attached {
+                        for session in p.attached.keys() {
                             let _ = process.send(HostMessage::DetachSession {
                                 session: session.clone(),
                             });
@@ -566,7 +576,7 @@ impl PluginService {
         let available_by_session: HashMap<_, _> = state
             .plugins
             .values()
-            .flat_map(|p| p.attached.iter())
+            .flat_map(|p| p.attached.keys())
             .filter_map(|session| {
                 state
                     .sessions
@@ -583,7 +593,7 @@ impl PluginService {
                 let mut commands = Vec::new();
                 let mut has_space = false;
                 if let Some(plugin) = plugin {
-                    for session in &plugin.attached {
+                    for session in plugin.attached.keys() {
                         let projection = state.projection(session);
                         has_space |= projection
                             .spaces
@@ -660,7 +670,7 @@ impl PluginService {
                     return Err(PluginError::Stale);
                 }
                 if !state.plugins.get(plugin).is_some_and(|p| {
-                    matches!(p.state, PluginState::Running) && p.attached.contains(&session.to_string())
+                    matches!(p.state, PluginState::Running) && p.attached.contains_key(&session.to_string())
                 }) {
                     return Err(PluginError::Unavailable);
                 }
@@ -821,7 +831,7 @@ mod tests {
             state: PluginState::Running,
             name: None,
             harnesses: Vec::new(),
-            attached: HashSet::from([session.into()]),
+            attached: HashMap::from([(session.into(), None)]),
             epoch: 7,
         }
     }
@@ -832,6 +842,7 @@ mod tests {
             label: "C".into(),
             slash: "/c".into(),
             choice: None,
+            icon_color: None,
         }
     }
 
@@ -1044,7 +1055,7 @@ mod tests {
             .get_mut("p")
             .unwrap()
             .attached
-            .insert(session.to_string());
+            .insert(session.to_string(), None);
         let result = service
             .send_with_deadline(
                 session,
@@ -1108,7 +1119,7 @@ mod tests {
                     .get_mut("p")
                     .unwrap()
                     .attached
-                    .insert(session.to_string());
+                    .insert(session.to_string(), None);
                 state
                     .contributions
                     .apply_commands("p", &session.to_string(), vec![command()]);
@@ -1144,7 +1155,7 @@ mod tests {
                     state: PluginState::Running,
                     name: None,
                     harnesses: Vec::new(),
-                    attached: HashSet::from(["s".into()]),
+                    attached: HashMap::from([("s".into(), None)]),
                     epoch: 1,
                 },
             );
@@ -1156,6 +1167,7 @@ mod tests {
                     label: "C".into(),
                     slash: "/c".into(),
                     choice: None,
+                    icon_color: None,
                 }],
             );
             let (reply, mut receiver) = oneshot::channel();

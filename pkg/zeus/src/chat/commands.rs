@@ -10,7 +10,7 @@ use crate::commands::{
 };
 use crate::labels::chat as labels;
 use crate::labels::debate as debate_labels;
-use crate::labels::{reviews, tasks, workshop};
+use crate::labels::{plugin_chat, reviews, tasks, workshop};
 use crate::settings::store::Workspace;
 
 #[distributed_slice(COMMANDS)]
@@ -162,6 +162,7 @@ macro_rules! rail_command {
     };
 }
 
+rail_command!(ChatPlugins, CHAT_PLUGINS, "yach.chat.plugins", plugin_chat::PLUGINS, 19, Plugins);
 rail_command!(
     ChatWorkbooks,
     CHAT_WORKBOOKS,

@@ -113,33 +113,27 @@ impl ChatPage {
                 }))
                 .into_any_element()
         });
-        let stage = link.map(|link| self.render_stage_overview(link, cx));
         let plugins = self
             .bridge
             .plugins()
-            .map(|service| service.session(session))
-            .unwrap_or_default();
+            .is_some_and(|service| !service.session(session).spaces.is_empty())
+            .then(|| {
+                Button::new("chat-plugins-rail")
+                    .ghost()
+                    .small()
+                    .label(crate::labels::plugin_chat::PLUGINS)
+                    .selected(self.plugin_rail.is_open(session))
+                    .on_click(cx.listener(|page, _, _, cx| page.toggle_rail(Rail::Plugins, cx)))
+            });
         let mut details: Vec<AnyElement> = [project_details, ticket_details]
             .into_iter()
             .flatten()
             .collect();
-        for (index, space) in plugins.spaces.into_iter().enumerate() {
-            let plugin = space.plugin_id;
-            let selected = self.plugin_rail.is_open(session, &plugin);
-            details.push(
-                Button::new(("chat-plugin-space", index))
-                    .ghost()
-                    .small()
-                    .label(crate::labels::plugin_chat::space_button(&space.name))
-                    .selected(selected)
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        page.plugin_rail.toggle(session, plugin.clone());
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
+        if let Some(link) = link {
+            details.push(self.render_stage_overview(link, plugins, cx));
+        } else {
+            details.extend(plugins.map(IntoElement::into_any_element));
         }
-        details.extend(stage);
         SessionLinks { back, details }
     }
 
@@ -153,7 +147,12 @@ impl ChatPage {
 
     /// The ticket's track from the flow before this session's phase to the flow after it, then Approve when this
     /// session's stage is the current one and a gate follows it.
-    fn render_stage_overview(&self, link: &header::SessionLink, cx: &mut Context<Self>) -> AnyElement {
+    fn render_stage_overview(
+        &self,
+        link: &header::SessionLink,
+        plugins: Option<Button>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let detail = self.held_stage_ticket(link);
         let view = detail
             .as_ref()
@@ -211,13 +210,15 @@ impl ChatPage {
                         .child(reason)
                 }));
         }
-        if let Some(session) = self.session_id
-            && here
-                .and_then(|index| view.ticket.entries.get(index))
+        let phase_rail_session = self.session_id.filter(|_| {
+            here.and_then(|index| view.ticket.entries.get(index))
                 .is_some_and(|entry| matches!(entry.definition, SequenceDefinition::Stage { .. }))
-        {
+        });
+        if phase_rail_session.is_some() || plugins.is_some() {
+            overview = overview.child(crate::components::frame::rule(cx)).children(plugins);
+        }
+        if let Some(session) = phase_rail_session {
             overview = overview
-                .child(crate::components::frame::rule(cx))
                 .child(
                     Button::new("chat-workbook-rail")
                         .ghost()

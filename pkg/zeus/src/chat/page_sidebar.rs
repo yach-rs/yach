@@ -206,9 +206,6 @@ impl ChatPage {
             return false;
         }
         self.clear_sidebar_for_panel(cx);
-        if let Some(session) = self.session_id {
-            self.plugin_rail.close(session);
-        }
         self.sidebar_shown = false;
         cx.notify();
         true
@@ -287,6 +284,7 @@ impl ChatPage {
 
     pub(super) fn close_sidebar_panels(&mut self) {
         if let Some(id) = self.session_id {
+            self.plugin_rail.close(id);
             self.surface.builds.remove(&id);
             self.surface.tasks.remove(&id);
             self.surface.workbooks.remove(&id);
@@ -302,6 +300,16 @@ impl ChatPage {
 
     pub(super) fn toggle_rail(&mut self, rail: Rail, cx: &mut Context<Self>) {
         let Some(session) = self.session_id else { return };
+        if let Rail::Plugins = rail {
+            if self.plugin_rail.is_open(session) {
+                self.plugin_rail.close(session);
+            } else if self.bridge.plugins().is_some_and(|service| !service.session(session).spaces.is_empty()) {
+                self.clear_sidebar_for_panel(cx);
+                self.plugin_rail.open(session);
+            }
+            cx.notify();
+            return;
+        }
         let Some(link) = self.session_links.get(&session) else {
             return;
         };
@@ -380,7 +388,7 @@ impl ChatPage {
                     self.show_reviews(session, ticket, number, None, cx);
                 }
             }
-            Rail::Builds => return,
+            Rail::Builds | Rail::Plugins => return,
         }
         cx.notify();
     }
@@ -485,43 +493,21 @@ impl ChatPage {
         // Supplemental content (tool details, a subagent inspector, the save-response form, project details)
         // shares one sidebar.
         let mut sidebar: Vec<AnyElement> = Vec::new();
-        if let Some(service) = self.bridge.plugins() {
-            let projection = service.session(id);
-            let spaces: Vec<_> = projection
-                .spaces
-                .iter()
-                .filter(|space| self.plugin_rail.is_open(id, &space.plugin_id))
-                .collect();
-            if !spaces.is_empty() {
-                let mut stack = div().flex().flex_col();
-                let mut states = self.plugin_rail.spaces.borrow_mut();
-                let state = states.entry(id).or_default();
-                for space in spaces {
-                    let actions = self.plugin_rail.actions.clone();
-                    stack = stack.child(crate::chat::plugin_space::render_space(
-                        space,
-                        state,
-                        move |plugin, action| {
-                            let _ = actions.send((id, plugin.to_owned(), action.to_owned()));
-                        },
-                        cx,
-                    ));
-                    if self
-                        .plugin_rail
-                        .errors
-                        .get(&id)
-                        .is_some_and(|errors| errors.contains(&space.plugin_id))
-                    {
-                        use gpui_kit::component::ActiveTheme as _;
-                        stack = stack.child(
-                            div()
-                                .text_color(cx.theme().danger)
-                                .child(crate::labels::plugin_chat::INVOKE_FAILED),
-                        );
-                    }
-                }
-                sidebar.push(stack.into_any_element());
-            }
+        if let Some(body) = self.render_plugin_body(id, cx) {
+            let close: PanelClick = Box::new(cx.listener(move |page, _, _, cx| {
+                page.plugin_rail.close(id);
+                cx.notify();
+            }));
+            return vec![render_panel(
+                crate::labels::plugin_chat::PLUGINS,
+                PanelNav { full: self.full_toggle(cx), ..PanelNav::default() },
+                None,
+                None,
+                close,
+                body.into_any_element(),
+                window,
+                cx,
+            )];
         }
         if let Some(rail) = self.surface.builds.get(&id) {
             let weak = cx.weak_entity();

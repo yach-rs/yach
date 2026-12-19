@@ -49,6 +49,7 @@ use queue::QueuePresentation;
 #[derive(Clone, Debug)]
 pub(super) enum ComposerEvent {
     OpenPluginLayers(DiscussSessionId, hermes::plugins::CaptureOutcome),
+    PluginCommandFailed(DiscussSessionId, hermes::plugins::CaptureFailure),
     /// Routes child transcript expansion through the page's retained fullscreen owner.
     Expand(TranscriptExpansion),
     /// Removes a parent session after inspector disposal succeeds.

@@ -391,6 +391,7 @@ mod tests {
                 slash: slash.into(),
                 label: label.into(),
                 choice: None,
+                icon_color: None,
             },
         };
         let plugins = SessionPlugins {

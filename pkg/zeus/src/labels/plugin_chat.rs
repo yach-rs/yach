@@ -3,7 +3,6 @@
 pub(crate) const BACK: &str = "Back";
 pub(crate) const INVOKE_FAILED: &str = "The plugin command failed.";
 pub(crate) const STALE: &str = "The options changed. Choose again.";
-
-pub(crate) fn space_button(name: &str) -> String {
-    name.to_owned()
-}
+pub(crate) const PLUGINS: &str = "Plugins";
+pub(crate) const SELECT_HINT: &str = "Enter Select";
+pub(crate) const BACK_HINT: &str = "Esc Back";

@@ -55,6 +55,7 @@ use model_menu::ModelMenu;
 /// The supplemental rails that can be opened from the stage bar or a Chat command.
 #[derive(Clone, Copy)]
 pub(super) enum Rail {
+    Plugins,
     Workbooks,
     Tasks,
     Reviews,

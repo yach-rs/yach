@@ -180,10 +180,13 @@ impl Composer {
                             cx.emit(ComposerEvent::OpenPluginLayers(session, outcome));
                         }
                         failure => {
-                            this.capture_error = Some(match failure {
-                                Ok(hermes::plugins::CaptureResult::Failed(failure)) => failure.message,
-                                _ => crate::labels::chat::SESSION_ACTION_FAILED.to_owned(),
-                            });
+                            match failure {
+                                Ok(hermes::plugins::CaptureResult::Failed(failure)) if this.bridge.plugins().is_some_and(|service| {
+                                    service.session(session).spaces.iter().any(|space| space.plugin_id == failure.plugin_id)
+                                }) => cx.emit(ComposerEvent::PluginCommandFailed(session, failure)),
+                                Ok(hermes::plugins::CaptureResult::Failed(failure)) => this.capture_error = Some(failure.message),
+                                _ => this.capture_error = Some(crate::labels::chat::SESSION_ACTION_FAILED.to_owned()),
+                            }
                             let current = this.input.read(cx).value().to_string();
                             let restored = if current.is_empty() {
                                 raw

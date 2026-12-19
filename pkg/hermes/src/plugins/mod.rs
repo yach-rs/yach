@@ -14,4 +14,4 @@ pub use projection::{
     PluginError, PluginSpace, PluginState, PluginStatus, SessionPlugins,
 };
 pub use service::PluginService;
-pub use wire::{ChoiceLayer, ChoiceOption, CommandDescriptor, Origin, SpaceNode, Tone};
+pub use wire::{ChoiceLayer, ChoiceOption, CommandDescriptor, Origin, PluginColor, SpaceNode, Tone};

@@ -3,12 +3,16 @@ import { UInteractiveBase, UText } from "../../vendor/sleek-ui/widgets.slint";
 import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
 
+export enum PluginInk { inherit, cyan, violet, yellow, blue, orange, magenta, red, sky, text, muted, green, error }
+
 export struct PluginNodeRow {
     kind: string,
     depth: int,
     label: string,
     detail: string,
-    tone: string,
+    ink: PluginInk,
+    detail-ink: PluginInk,
+    icon-ink: PluginInk,
     action-id: string,
     plugin-id: string,
     collapsible: bool,
@@ -21,6 +25,20 @@ export component ChatPlugins inherits VerticalLayout {
     callback toggle-section(string, int);
     callback invoke-action(string, string);
     spacing: 8px;
+
+    pure function color(ink: PluginInk, fallback: color) -> color {
+        return ink == PluginInk.cyan || ink == PluginInk.sky ? MobileTheme.cyan
+            : ink == PluginInk.violet || ink == PluginInk.magenta ? MobileTheme.purple
+            : ink == PluginInk.yellow ? MobileTheme.yellow
+            : ink == PluginInk.blue ? MobileTheme.blue
+            : ink == PluginInk.orange ? MobileTheme.orange
+            : ink == PluginInk.red ? MobileTheme.red
+            : ink == PluginInk.text ? MobileTheme.foreground
+            : ink == PluginInk.muted ? MobileTheme.muted
+            : ink == PluginInk.green ? MobileTheme.green
+            : ink == PluginInk.error ? MobileTheme.failed
+            : fallback;
+    }
 
     if root.disconnected: UText {
         text: MobileLabels.plugins-unreachable;
@@ -46,7 +64,7 @@ export component ChatPlugins inherits VerticalLayout {
 
                 if row.kind == "section" && row.collapsible: UText {
                     text: row.collapsed ? "›" : "⌄";
-                    color: MobileTheme.muted;
+                    color: root.color(row.icon-ink, MobileTheme.muted);
                     vertical-alignment: center;
                 }
                 VerticalLayout {
@@ -57,14 +75,14 @@ export component ChatPlugins inherits VerticalLayout {
 
                     UText {
                         text: row.label;
-                        color: row.tone == "muted" ? MobileTheme.muted : row.tone == "failed" ? MobileTheme.failed : row.tone == "warning" ? MobileTheme.warning : row.tone == "active" ? MobileTheme.active : MobileTheme.foreground;
+                        color: root.color(row.ink, MobileTheme.foreground);
                         font-family: row.kind == "section" ? MobileTheme.default-heading : MobileTheme.default-interface;
                         wrap: word-wrap;
                     }
 
                     if row.detail != "": UText {
                         text: row.detail;
-                        color: MobileTheme.muted;
+                        color: root.color(row.detail-ink, MobileTheme.muted);
                         font-size: 12px;
                         wrap: word-wrap;
                     }

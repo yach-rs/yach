@@ -39,6 +39,7 @@ mod tests {
                 label: id.into(),
                 slash: slash.into(),
                 choice: None,
+                icon_color: None,
             },
         }
     }

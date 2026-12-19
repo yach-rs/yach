@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, IntoElement, ParentElement as _, Render, SharedString,
+    AnyElement, AppContext as _, Context, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use gpui_kit::component::button::ButtonVariants as _;
@@ -65,6 +65,8 @@ pub(super) struct BuildsRail {
     busy: bool,
     generation: u64,
     logs: BuildLogs,
+    list_scroll: ScrollHandle,
+    detail_scroll: ScrollHandle,
     follow: PanelFollow,
     log_updates: Option<Task<()>>,
     _watch: Option<Subscription>,
@@ -92,6 +94,8 @@ impl BuildsRail {
             busy: false,
             generation: 0,
             logs: BuildLogs::default(),
+            list_scroll: ScrollHandle::new(),
+            detail_scroll: ScrollHandle::new(),
             follow: PanelFollow::default(),
             log_updates: None,
             _watch: watch,
@@ -181,6 +185,7 @@ impl BuildsRail {
             return;
         }
         self.selected_run = Some(id);
+        self.detail_scroll = ScrollHandle::new();
         self.detail = None;
         self.detail_failed = false;
         self.log_tab = None;
@@ -614,6 +619,11 @@ impl BuildsRail {
 impl Render for BuildsRail {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = self.render_body(cx).into_any_element();
+        let (scroll_id, handle, follow) = if self.selected_run.is_some() {
+            ("build-run-scroll", &self.detail_scroll, Some(self.follow.clone()))
+        } else {
+            ("build-list-scroll", &self.list_scroll, None)
+        };
         div()
             .flex()
             .flex_col()
@@ -625,9 +635,10 @@ impl Render for BuildsRail {
                     .map(|controls| div().flex_shrink_0().pr(Scrollbar::width()).child(controls)),
             )
             .child(scroll_panel_follow(
-                labels::BUILDS,
+                scroll_id,
                 body,
-                Some(self.follow.clone()),
+                Some(handle),
+                follow,
                 window,
                 cx,
             ))

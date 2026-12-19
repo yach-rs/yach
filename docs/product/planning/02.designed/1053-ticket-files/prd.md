@@ -1,10 +1,11 @@
 ---
+title: 1053 Ticket Files
 references: []
 roadmap_row: null
 description: A collapsible file heatmap for ticket work.
 depends_on: []
-title: 1053 Ticket Files
 ---
+
 ## To be done
 
 * Add a Files view to tickets: a collapsible heatmap of files the ticket is going to touch, is touching, or has touched.

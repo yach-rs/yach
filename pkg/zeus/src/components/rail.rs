@@ -106,12 +106,13 @@ fn scroll_by_key(handle: &ScrollHandle, event: &KeyDownEvent, cx: &App) -> bool 
 
 /// Owns scrolling for supplemental content, including panels that supply their own header.
 pub(crate) fn scroll_panel(id: &'static str, body: AnyElement, window: &mut Window, cx: &mut App) -> AnyElement {
-    scroll_panel_follow(id, body, None, window, cx)
+    scroll_panel_follow(id, body, None, None, window, cx)
 }
 
 pub(crate) fn scroll_panel_follow(
     id: &'static str,
     body: AnyElement,
+    retained_handle: Option<&ScrollHandle>,
     follow: Option<PanelFollow>,
     window: &mut Window,
     cx: &mut App,
@@ -121,7 +122,8 @@ pub(crate) fn scroll_panel_follow(
         focus: cx.focus_handle().tab_stop(true),
     });
     let scroll = scroll.read(cx);
-    let (handle, focus) = (scroll.handle.clone(), scroll.focus.clone());
+    let handle = retained_handle.unwrap_or(&scroll.handle).clone();
+    let focus = scroll.focus.clone();
     if let Some(follow) = &follow {
         *follow.0.handle.borrow_mut() = Some(handle.clone());
     }

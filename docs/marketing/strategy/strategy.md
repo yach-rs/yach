@@ -1,6 +1,6 @@
 ---
-title: Distribution strategy
-description: Resolved distribution strategy. Product conception, first adopters, readiness and conversion, four audience WHYs, three operating HOWs, and metrics.
+title: Yach User Acquisition Strategy
+description: How Yach reaches engineers who craft code—product conception, first adopters, readiness and conversion, four audience WHYs, three operating HOWs, and metrics.
 type: concept
 status: resolved
 updated: 2026-12-18
@@ -21,7 +21,7 @@ references:
   - docs/engineering/architecture/ticket-archives.md
 ---
 
-# Distribution strategy
+# Yach User Acquisition Strategy
 
 Coding agents push lots of code, [not faster shipping](../../engineering/guides/founders-note.md)—because without structure within and around the loop, every session starts from zero, the developer becomes the human glue between terminals, and ambitious tasks drift into building the wrong thing (or the right thing the wrong way).
 

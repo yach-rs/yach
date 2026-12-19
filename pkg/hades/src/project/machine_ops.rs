@@ -64,11 +64,8 @@ impl Actor {
                 if binding.body.user != user {
                     return Err(ProjectError::MachineUnbindingFailed);
                 }
-                binding
-                    .body
-                    .machine_key
-                    .to_string()
-                    .parse::<MachineIssuerId>()
+                iroh::PublicKey::from_bytes(&binding.body.machine_key.0)
+                    .map(MachineIssuerId::from)
                     .map_err(ProjectError::UnbindingIssuer)
             })
             .transpose()?;
@@ -76,17 +73,7 @@ impl Actor {
             .await
             .map_err(|error| ProjectError::UnbindingJournal(Box::new(error)))?;
         if let Some(issuer) = issuer {
-            super::delegation::revoke_machine_readers(&self.config_dir, &issuer)
-                .await
-                .map_err(|error| ProjectError::UnbindingJournal(Box::new(error)))?;
-            let auth = self
-                .auth
-                .as_ref()
-                .and_then(ServiceReader::get)
-                .ok_or(ProjectError::MachineUnbindingFailed)?;
-            auth.revoke_peer(RevokePeerInput { peer: issuer })
-                .await
-                .map_err(ProjectError::UnbindingAuth)?;
+            self.revoke_local_machine(machine, issuer).await?;
         }
         if self.sharing_bootstrap_descriptors.is_some() {
             Actor::reconcile_owner_sharing_grants(
@@ -99,6 +86,25 @@ impl Actor {
             .await?;
         }
         Ok(ProjectResponse::MachineUnbindingApplied)
+    }
+
+    async fn revoke_local_machine(&self, machine: MachineId, issuer: MachineIssuerId) -> Result<(), ProjectError> {
+        let auth = self
+            .auth
+            .as_ref()
+            .and_then(ServiceReader::get)
+            .ok_or(ProjectError::MachineUnbindingFailed)?;
+        auth.revoke_peer(RevokePeerInput { peer: issuer.clone() })
+            .await
+            .map_err(ProjectError::UnbindingAuth)?;
+        super::delegation::revoke_machine_readers(&self.config_dir, &issuer)
+            .await
+            .map_err(|error| ProjectError::UnbindingJournal(Box::new(error)))?;
+        let _ = self
+            .broadcasts
+            .send(ProjectBroadcast::MachineRemovalCompleted { machine })
+            .await;
+        Ok(())
     }
 
     /// Resume only already-confirmed peers; a pending first contact still requires the user's confirmation.
@@ -258,12 +264,7 @@ impl Actor {
         {
             return Err(ProjectError::MachineUnbindingFailed);
         }
-        let key =
-            gix::ObjectId::from_hex(issuer.to_string().as_bytes()).map_err(|_| ProjectError::MachineUnbindingFailed)?;
-        let bytes: [u8; 32] = key
-            .as_bytes()
-            .try_into()
-            .map_err(|_| ProjectError::MachineUnbindingFailed)?;
+        let bytes = *issuer.public_key().as_bytes();
         let machine = MachineId(bytes);
         let enclave = self
             .enclave
@@ -297,6 +298,10 @@ impl Actor {
             .filter(|peer| peer != &issuer.to_string())
             .collect();
         super::removal::create_intent(&self.config_dir, &body, &peers).await?;
+        super::delegation::mark_machine_removed(&self.config_dir, machine, Some(&issuer))
+            .await
+            .map_err(|error| ProjectError::UnbindingJournal(Box::new(error)))?;
+        self.revoke_local_machine(machine, issuer).await?;
         Ok(ProjectResponse::MachineRemovalStarted)
     }
 

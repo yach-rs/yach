@@ -85,7 +85,6 @@ pub(crate) async fn run_landing_worker_with_results(
                         &worker.enclave,
                         &worker.machine_signing,
                         worker.peer.as_ref(),
-                        &worker.broadcasts,
                     ).await {
                         tracing::warn!(%error, cause = ?error, "machine removal recovery deferred");
                     }

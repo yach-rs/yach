@@ -65,10 +65,7 @@ pub(crate) const TRANSPORT_PAIRED: &str =
     "Transport trust established locally. The joining machine can now request identity certification.";
 pub(crate) const ACCEPT: &str = "Accept invitation";
 pub(crate) const REMOVE: &str = "Remove machine";
-pub(crate) const REMOVING: &str = "Removing — delivery pending";
-pub(crate) const REMOVED: &str = "Removed";
-pub(crate) const PENDING_PEERS: &str = "Awaiting delivery to:";
-pub(crate) const REMOVAL_STARTED: &str = "Machine removal recorded. Delivery will retry until complete.";
+pub(crate) const REMOVAL_STARTED: &str = "Machine removed.";
 pub(crate) const RETRY: &str = "Retry";
 pub(crate) const PLACE_TITLE: &str = "Move phase to";
 pub(crate) const PLACE_FAILED: &str = "The phase couldn't be moved. Try again.";

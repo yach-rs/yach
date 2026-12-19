@@ -1,6 +1,6 @@
 use aves::flow::FlowId;
-use gpui::{Context, Div, ElementId, IntoElement, ParentElement as _, Render, Styled as _, Task, Window, div, px};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, switch::Switch};
+use gpui::{Context, Div, ElementId, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, px};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, switch::Switch};
 use hades::ticket::{
     BuildGrant, ChildSource, ClearBuildGrantInput, ListBuildGrantsInput, ProjectId, SetBuildGrantInput,
     StageDefinition, dispatch_list_build_grants,
@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::application::shell::services::DomainServices;
 use crate::application::theme::mono_text;
 use crate::components::layout;
+use crate::components::library::{BUILDS_LIST, OrderState};
 use crate::components::rail::{rail_empty, rail_section};
 use crate::labels::project_view as labels;
 
@@ -36,10 +37,14 @@ pub(crate) struct View {
     busy: bool,
     error: Option<String>,
     _watch: Task<()>,
+    order: Entity<OrderState>,
+    _order_watch: Subscription,
 }
 
 impl View {
     pub(crate) fn new(project_id: ProjectId, domains: DomainServices, cx: &mut Context<Self>) -> Self {
+        let order = OrderState::workshop(Some(&domains), cx);
+        let order_watch = cx.observe(&order, |_, _, cx| cx.notify());
         let mut events = domains.subscribe();
         let watch = cx.spawn(async move |weak, cx| {
             loop {
@@ -74,6 +79,8 @@ impl View {
             busy: false,
             error: None,
             _watch: watch,
+            order,
+            _order_watch: order_watch,
         }
     }
 
@@ -232,6 +239,9 @@ impl View {
         if loaded.builds.is_empty() {
             return grids;
         }
+        let order = self.order.read(cx);
+        let mut builds = loaded.builds.iter().collect::<Vec<_>>();
+        order.sort(BUILDS_LIST, &mut builds, |build| &build.work_item_id);
         for set in &loaded.sets {
             let set_id = Uuid::parse_str(&set.work_item_id).ok();
             let mut header = div()
@@ -259,7 +269,7 @@ impl View {
                 .border_color(border)
                 .rounded(radius)
                 .child(header);
-            for build in &loaded.builds {
+            for build in &builds {
                 let build_id = Uuid::parse_str(&build.work_item_id).ok();
                 let mut row = div()
                     .flex()
@@ -271,9 +281,12 @@ impl View {
                         div()
                             .flex_1()
                             .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
                             .px_3()
-                            .truncate()
-                            .child(build.name.clone()),
+                            .child(order.build_icon(&build.work_item_id, cx).small())
+                            .child(div().min_w_0().truncate().child(build.name.clone())),
                     );
                 for (index, stage) in set.stages.iter().enumerate() {
                     let mut cell = div()

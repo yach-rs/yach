@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
+    AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use gpui_kit::component::button::ButtonVariants as _;
@@ -23,6 +23,7 @@ use uuid::Uuid;
 use crate::application::shell::services::DomainServices;
 use crate::application::theme::ansi_log_text;
 use crate::components::Button;
+use crate::components::library::{BUILDS_LIST, OrderState};
 use crate::components::marks::MarkState;
 use crate::components::project_store::ProjectStore;
 use crate::components::rail::{
@@ -71,12 +72,16 @@ pub(super) struct BuildsRail {
     log_updates: Option<Task<()>>,
     _watch: Option<Subscription>,
     _project_watch: Option<Subscription>,
+    order: Entity<OrderState>,
+    _order_watch: Subscription,
 }
 
 impl BuildsRail {
     pub(super) fn new(ticket: TicketId, project: String, domains: DomainServices, cx: &mut Context<Self>) -> Self {
         let watch = ProjectStore::watch_ticket(&ticket, cx, |rail: &mut Self, cx| rail.refresh(cx));
         let project_watch = ProjectStore::watch_project(&project, cx, |rail: &mut Self, cx| rail.refresh(cx));
+        let order = OrderState::workshop(Some(&domains), cx);
+        let order_watch = cx.observe(&order, |_, _, cx| cx.notify());
         let mut rail = Self {
             ticket,
             project,
@@ -100,6 +105,8 @@ impl BuildsRail {
             log_updates: None,
             _watch: watch,
             _project_watch: project_watch,
+            order,
+            _order_watch: order_watch,
         };
         rail.refresh(cx);
         rail
@@ -407,6 +414,9 @@ impl BuildsRail {
             None => return list.child(rail_empty(labels::BUILD_LOADING, cx)),
             Some(builds) if builds.is_empty() => return list.child(rail_empty(labels::BUILD_NONE, cx)),
             Some(builds) => {
+                let order = self.order.read(cx);
+                let mut builds = builds.iter().collect::<Vec<_>>();
+                order.sort(BUILDS_LIST, &mut builds, |build| &build.work_item_id);
                 for build in builds {
                     let Ok(id) = Uuid::parse_str(&build.work_item_id) else {
                         continue;
@@ -424,6 +434,7 @@ impl BuildsRail {
                         .on_click(cx.listener(move |rail, _, window, cx| rail.prompt_run(id, window, cx)));
                     list = list.child(
                         RailRow::new(["chat-build-", &build.work_item_id].concat(), build.name.clone())
+                            .mark_icon(order.build_icon(&build.work_item_id, cx))
                             .meta(meta)
                             .trailing(run)
                             .render(cx),

@@ -322,7 +322,6 @@ where
                 enclave: enclave.clone(),
                 machine_signing: machine_signing.clone(),
                 peer: peer.clone(),
-                broadcasts: actor_broadcast_tx.clone(),
             };
             after_start(
                 started.clone(),
@@ -343,13 +342,12 @@ where
             let enclave = enclave.clone();
             let machine_signing = machine_signing.clone();
             let peer = peer.clone();
-            let broadcasts = actor_broadcast_tx.clone();
             after_start(started.clone(), async move {
                 let mut retry = tokio::time::interval(std::time::Duration::from_secs(30));
                 loop {
                     retry.tick().await;
                     if let Err(error) =
-                        super::removal::recover(&config, &bus, &enclave, &machine_signing, peer.as_ref(), &broadcasts)
+                        super::removal::recover(&config, &bus, &enclave, &machine_signing, peer.as_ref())
                             .await
                     {
                         tracing::warn!(%error, cause = ?error, "machine removal recovery deferred");

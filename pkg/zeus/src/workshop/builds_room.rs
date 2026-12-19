@@ -500,7 +500,7 @@ pub(super) fn render(page: &WorkshopPage, cx: &mut Context<WorkshopPage>) -> Div
                         selected,
                         badge,
                         (
-                            library::CardIcon::Glyph(gpui_kit::component::IconName::SquareTerminal),
+                            library::CardIcon::Glyph(library::BUILD_ICON),
                             super::rooms::revision_date(item),
                         ),
                         cx,
@@ -648,7 +648,7 @@ fn build_header(
     actions: Option<library::ItemActions>,
     cx: &mut Context<WorkshopPage>,
 ) -> library::DetailHeader {
-    let icon = library::CardIcon::Glyph(gpui_kit::component::IconName::SquareTerminal);
+    let icon = library::CardIcon::Glyph(library::BUILD_ICON);
     let saved = form.id.and_then(|id| {
         let item = data
             .builds

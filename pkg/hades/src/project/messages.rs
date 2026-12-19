@@ -1203,7 +1203,7 @@ pub use super::message_responses::{
 pub enum ProjectBroadcast {
     /// Peer trust and its grants have been recorded locally.
     MachineTrustConfirmed,
-    /// A machine removal completed delivery to every remaining peer.
+    /// This machine revoked the peer locally; delivery to other peers is independent.
     MachineRemovalCompleted {
         machine: MachineId,
     },

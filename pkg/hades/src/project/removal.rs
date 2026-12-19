@@ -9,11 +9,10 @@ use aves::coordination::SignedBody;
 use aves::runtime::ServiceReader;
 use aves::utils::database::connect_database;
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
 
 use super::delegation::client::DelegationPeer;
 use super::messages::{
-    ApplyMachineUnbindingInput, MachineUnbindingAppliedOutput, ProjectBroadcast, dispatch_apply_machine_unbinding,
+    ApplyMachineUnbindingInput, MachineUnbindingAppliedOutput, dispatch_apply_machine_unbinding,
 };
 use super::types::ProjectError;
 use crate::coordination::{MachineUnbound, SourceProof, YachCoordinationSudoService};
@@ -42,7 +41,6 @@ pub(crate) struct RemovalWorker {
     pub(crate) enclave: ServiceReader<dyn EnclaveManagementService>,
     pub(crate) machine_signing: ServiceReader<dyn YachCoordinationSudoService>,
     pub(crate) peer: Option<DelegationPeer>,
-    pub(crate) broadcasts: mpsc::Sender<ProjectBroadcast>,
 }
 
 /// Records the body and the complete recipient snapshot before signing.
@@ -96,7 +94,6 @@ pub(crate) async fn recover(
     enclave: &ServiceReader<dyn EnclaveManagementService>,
     machine_signing: &ServiceReader<dyn YachCoordinationSudoService>,
     peer: Option<&DelegationPeer>,
-    broadcasts: &mpsc::Sender<ProjectBroadcast>,
 ) -> Result<(), ProjectError> {
     let db = open_local_db(config).await?;
     let connection = connect_database(&db).await?;
@@ -173,7 +170,7 @@ pub(crate) async fn recover(
             vec![SourceProof::MachineUnbound(signed.clone())],
         )
         .await?;
-        deliver_pending(config, &machine, broadcasts, |target| {
+        deliver_pending(config, &machine, |target| {
             let signed = signed.clone();
             async move {
                 let Some(peer) = peer else { return false };
@@ -221,7 +218,6 @@ where
 async fn deliver_pending<F, Fut>(
     config: &Path,
     machine: &str,
-    broadcasts: &mpsc::Sender<ProjectBroadcast>,
     mut deliver: F,
 ) -> Result<(), ProjectError>
 where
@@ -241,15 +237,7 @@ where
             connection.execute(DELIVERED, (machine, target)).await?;
         }
     }
-    let machine_id = serde_json::from_str(machine)?;
-    if connection.execute(FINISH, (machine,)).await? == 1
-        && broadcasts
-            .send(ProjectBroadcast::MachineRemovalCompleted { machine: machine_id })
-            .await
-            .is_err()
-    {
-        tracing::warn!("Machine removal completion broadcast dropped");
-    }
+    connection.execute(FINISH, (machine,)).await?;
     Ok(())
 }
 
@@ -257,11 +245,9 @@ where
 mod tests {
     use aves::coordination::{MachineId, PublicKey, SignedBody, UserId};
     use aves::utils::database::connect_database;
-    use tokio::sync::mpsc;
 
     use super::{APPLIED, DELIVERED, FINISH, SIGNED, create_intent, deliver_pending, sign_pending, statuses};
     use crate::coordination::MachineUnbound;
-    use crate::project::ProjectBroadcast;
     use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
 
     #[tokio::test]
@@ -334,30 +320,44 @@ mod tests {
             .execute(APPLIED, (machine.as_str(),))
             .await
             .unwrap();
-        let (sender, mut receiver) = mpsc::channel(4);
-        deliver_pending(
-            dir.path(),
-            &machine,
-            &sender,
-            |target| async move { target == "peer-a" },
-        )
-        .await
-        .unwrap();
-        assert!(receiver.try_recv().is_err());
+        deliver_pending(dir.path(), &machine, |target| async move { target == "peer-a" })
+            .await
+            .unwrap();
         assert_eq!(statuses(dir.path()).await.unwrap()[0].pending_peers, ["peer-b"]);
-        deliver_pending(dir.path(), &machine, &sender, |_| async { true })
+        deliver_pending(dir.path(), &machine, |_| async { true })
             .await
             .unwrap();
-        assert!(
-            matches!(receiver.try_recv(), Ok(ProjectBroadcast::MachineRemovalCompleted { machine }) if machine == body.machine)
-        );
-        deliver_pending(dir.path(), &machine, &sender, |_| async { true })
+        deliver_pending(dir.path(), &machine, |_| async { true })
             .await
             .unwrap();
-        assert!(receiver.try_recv().is_err());
         let statuses = statuses(dir.path()).await.unwrap();
         assert_eq!(statuses[0].state, "removed");
         assert!(statuses[0].pending_peers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn delivery_skips_a_peer_removed_after_the_recipient_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let body = MachineUnbound {
+            user: UserId([4; 32]),
+            machine: MachineId([5; 32]),
+            effective_at: 20,
+            compromised_from: None,
+        };
+        create_intent(dir.path(), &body, &["removed-peer".into()]).await.unwrap();
+        let machine = serde_json::to_string(&body.machine).unwrap();
+        let removed = serde_json::to_string(&MachineId([6; 32])).unwrap();
+        let db = open_local_db(dir.path()).await.unwrap();
+        let connection = connect_database(&db).await.unwrap();
+        connection.execute(SIGNED, (machine.as_str(), "signed")).await.unwrap();
+        connection.execute(APPLIED, (machine.as_str(),)).await.unwrap();
+        connection.execute("INSERT INTO removed_machines (machine_id, issuer) VALUES (?1, ?2)", (removed, "removed-peer")).await.unwrap();
+
+        deliver_pending(dir.path(), &machine, |_| async { panic!("removed peer must not be contacted") })
+            .await
+            .unwrap();
+        assert_eq!(statuses(dir.path()).await.unwrap()[0].state, "removed");
     }
 
     #[tokio::test]

@@ -494,7 +494,7 @@ impl RailRow {
         }
     }
 
-    pub(super) fn mark_icon(self, icon: Icon) -> Self {
+    pub(crate) fn mark_icon(self, icon: Icon) -> Self {
         self.custom_mark(icon.small())
     }
 

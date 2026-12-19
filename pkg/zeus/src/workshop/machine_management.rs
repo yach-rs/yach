@@ -41,8 +41,8 @@ use hades::enclave::{
     RootStatus, SecretString, SecurityKeyStatus,
 };
 use hades::project::{
-    ConfirmConnectionInput, ConnectionIntent, ListMachineRemovalsInput, ProjectBroadcast, ProjectSudoService,
-    RemovalStatus, StagePairingAdoptionInput, StartMachineRemovalInput,
+    ConfirmConnectionInput, ConnectionIntent, ProjectBroadcast, ProjectSudoService, StagePairingAdoptionInput,
+    StartMachineRemovalInput,
 };
 use hades::user::BillScene;
 use hades::utils::events::YachBroadcast;
@@ -110,7 +110,6 @@ pub(super) struct MachinesView {
     celebrated_peer: Option<MachineIssuerId>,
     previous_proof: Option<PeerProof>,
     peer_proof: Receiver<Option<PeerProof>>,
-    removals: Vec<RemovalStatus>,
     invite_allowed: bool,
     /// What the root needs, from the same read that decides `invite_allowed`; nothing when it is protected.
     protection: Option<&'static str>,
@@ -217,7 +216,6 @@ impl MachinesView {
             celebrated_peer: None,
             previous_proof: None,
             peer_proof,
-            removals: Vec::new(),
             invite_allowed: false,
             protection: Some(labels::PROTECTION_UNKNOWN),
             rootless: false,
@@ -512,26 +510,10 @@ impl MachinesView {
         // The shown status stays until the store answers, so a machine change never flashes the page.
         let (tx, rx) = oneshot::channel();
         let domains = self.domains.clone();
-        let project = Arc::clone(&self.project);
         self.runtime.spawn(async move {
-            let result = async {
-                let status = stored_machine_status(&domains)
-                    .await
-                    .map_err(|()| labels::LOAD_FAILED.to_owned())?;
-                let removals = domains
-                    .store
-                    .query_global(GlobalUnit::Machine, "removals", |_| async move {
-                        project
-                            .list_machine_removals(ListMachineRemovalsInput {})
-                            .await
-                    })
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .removals
-                    .clone();
-                Ok::<_, String>((status, removals))
-            }
-            .await;
+            let result = stored_machine_status(&domains)
+                .await
+                .map_err(|()| labels::LOAD_FAILED.to_owned());
             let _ = tx.send(result);
         });
         cx.spawn(async move |weak, app| {
@@ -541,10 +523,7 @@ impl MachinesView {
                     return;
                 }
                 this.status = match result {
-                    Ok(Ok((status, removals))) => {
-                        this.removals = removals;
-                        StatusState::Ready(status)
-                    }
+                    Ok(Ok(status)) => StatusState::Ready(status),
                     Ok(Err(error)) => StatusState::Failed(error),
                     Err(_) => StatusState::Failed(labels::OPERATION_INTERRUPTED.to_owned()),
                 };
@@ -669,46 +648,6 @@ impl MachinesView {
                 );
             }
         }
-        for removal in &self.removals {
-            let mut row = div()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .child(mono_text(removal_machine_label(&removal.machine_id))),
-                )
-                .child(if removal.state == "removed" {
-                    labels::REMOVED
-                } else {
-                    labels::REMOVING
-                });
-            if !removal.pending_peers.is_empty() {
-                row = row.child(labels::PENDING_PEERS);
-                for peer in &removal.pending_peers {
-                    row = row.child(mono_text(peer.to_uppercase()));
-                }
-            }
-            list = list.child(row);
-        }
-        if self
-            .removals
-            .iter()
-            .any(|removal| removal.state == "removed")
-        {
-            list = list
-                .child(identity_labels::REMOVAL_ROTATION_SUGGESTION)
-                .child(action(
-                    Button::new("settings-removal-rotate")
-                        .outline()
-                        .label(identity_labels::OPEN_KEYS)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenIdentityKeys))),
-                ))
-                .when(!self.invite_allowed, |list| {
-                    list.child(identity_labels::REMOVAL_ROTATION_UNAVAILABLE)
-                });
-        }
         list.children(self.name_error.clone().map(|error| hint(error, cx)))
             .child(self.render_pairing(cx))
     }
@@ -781,19 +720,6 @@ struct PairingDialog {
     owner: WeakEntity<MachinesView>,
     invitation: Option<Entity<InputState>>,
     _watch: Subscription,
-}
-
-/// A removal names its machine as stored bytes; they are shown as the same uppercase hex as machine keys.
-fn removal_machine_label(machine_id: &str) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
-    match serde_json::from_str::<Vec<u8>>(machine_id) {
-        Ok(bytes) => bytes
-            .iter()
-            .flat_map(|byte| [DIGITS[usize::from(byte >> 4)], DIGITS[usize::from(byte & 15)]])
-            .map(char::from)
-            .collect(),
-        Err(_) => machine_id.to_uppercase(),
-    }
 }
 
 impl Render for PairingDialog {

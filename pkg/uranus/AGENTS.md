@@ -10,6 +10,7 @@ Uranus is the phone's presentation: Slint views under `ui/` and their Rust bindi
 - **Retained row models survive snapshots.** Update them with `set_vec` on the existing model, as `common.rs` does, instead of rebuilding a model per snapshot. A rebuilt model loses the view's scroll and focus.
 - **Map every outcome to a `HostStatus`.** Use `call_status` or `bus_status` for the result of a host action. An unknown outcome is shown as `OutcomeUnknown`, never retried, and never reported as success.
 - **Screen enums are owned by Slint.** `PairingScreen` is exported as `Screen` in `lib.rs`. Poseidon selects it through `set_screen`; do not add a second screen enum in Rust.
+- **Chat voice (`chat_voice.rs`, `chat_voice_bind.rs`) owns mobile voice input.** `chat_voice.rs` defines the `VoiceHold` state machine and completion types; `chat_voice_bind.rs` binds voice callbacks to Slint views and routes them to the `PipeClient`. Voice is bound to the current origin (instance, session, host generation); a change invalidates in-flight recordings. Dictation appends recognized text to the draft (no caret insertion). Stop commands may be dropped on exit; native speech registration may retain residual state.
 
 ## Validation
 

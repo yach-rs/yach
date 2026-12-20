@@ -8,6 +8,7 @@ Owns the retained chat page, persistent conversation tabs, per-session composers
 - `composer.rs` owns per-session input, command and response pickers, the footer, and inspector lifecycle. `composer/queue.rs` and `composer/queue_view.rs` present and control the Hermes-owned send queue through an in-memory projection; that projection is never authoritative. `composer/mention_picker.rs` and its submodules own the `@` picker: recipient, file and workbook rows.
 - `transcript.rs` owns transcript rendering, history load, expansion, and controls.
 - `view_model.rs` owns the projection from Corv stream events into display items.
+- `voice_service.rs` defines the desktop voice boundary: `VoiceCapture`, `VoiceDictation`, `VoiceSpeech` traits and `VoiceServices` global. `composer/voice.rs` owns the per-composer voice hold, mode selection (Direct vs Dictation), and the handoff to Hermes. Dictation inserts recognized text into the draft via `input.replace` (in place at caret). Voice is a dedicated queue path, not a draft; direct and dictation permissions are independent, with no fallback between modes.
 - `reading.rs` owns the assistant reading preferences view; `tool_rail.rs` and `fullscreen.rs` own their surfaces.
 - `mod.rs` holds module declarations and crate-local re-exports only. Export an item only for a real consumer outside `chat/`.
 

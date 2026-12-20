@@ -335,9 +335,17 @@ impl PluginService {
                     .pending
                     .retain(|_, p| p.plugin != id || p.session.to_string() != session);
             }
-            for SessionInventoryEntry { session, harness, acp_session_id, available_commands_json } in changed {
+            for SessionInventoryEntry {
+                session,
+                harness,
+                acp_session_id,
+                available_commands_json,
+            } in changed
+            {
                 if state.sessions.available(&session).is_none() {
-                    state.sessions.seed(&session, available_commands_json.as_deref());
+                    state
+                        .sessions
+                        .seed(&session, available_commands_json.as_deref());
                 }
                 if let Some(plugin) = state.plugins.get_mut(&id)
                     && let Some(process) = &plugin.process
@@ -415,7 +423,8 @@ impl PluginService {
                         let pending = state.pending.remove(&request).unwrap();
                         let projection = state.projection(&pending.session.to_string());
                         let current = state.plugins.get(id).is_some_and(|p| {
-                            matches!(p.state, PluginState::Running) && p.attached.contains_key(&pending.session.to_string())
+                            matches!(p.state, PluginState::Running)
+                                && p.attached.contains_key(&pending.session.to_string())
                         });
                         if !ok || !current {
                             let _ = pending.reply.send(Err(PluginError::Failed(
@@ -663,36 +672,35 @@ impl PluginService {
         make: impl FnOnce(u64) -> HostMessage,
         deadline: Duration,
     ) -> Result<(), PluginError> {
-        let (request, receiver) =
-            {
-                let mut state = self.lock();
-                if generation.is_some_and(|g| state.projection(&session.to_string()).revision != g) {
-                    return Err(PluginError::Stale);
-                }
-                if !state.plugins.get(plugin).is_some_and(|p| {
-                    matches!(p.state, PluginState::Running) && p.attached.contains_key(&session.to_string())
-                }) {
-                    return Err(PluginError::Unavailable);
-                }
-                state.next_request = state.next_request.saturating_add(1);
-                let request = state.next_request;
-                let (reply, receiver) = oneshot::channel();
-                state
-                    .plugins
-                    .get(plugin)
-                    .and_then(|p| p.process.as_ref())
-                    .ok_or(PluginError::Unavailable)?
-                    .send(make(request))?;
-                state.pending.insert(
-                    request,
-                    Pending {
-                        plugin: plugin.into(),
-                        session,
-                        reply,
-                    },
-                );
-                (request, receiver)
-            };
+        let (request, receiver) = {
+            let mut state = self.lock();
+            if generation.is_some_and(|g| state.projection(&session.to_string()).revision != g) {
+                return Err(PluginError::Stale);
+            }
+            if !state.plugins.get(plugin).is_some_and(|p| {
+                matches!(p.state, PluginState::Running) && p.attached.contains_key(&session.to_string())
+            }) {
+                return Err(PluginError::Unavailable);
+            }
+            state.next_request = state.next_request.saturating_add(1);
+            let request = state.next_request;
+            let (reply, receiver) = oneshot::channel();
+            state
+                .plugins
+                .get(plugin)
+                .and_then(|p| p.process.as_ref())
+                .ok_or(PluginError::Unavailable)?
+                .send(make(request))?;
+            state.pending.insert(
+                request,
+                Pending {
+                    plugin: plugin.into(),
+                    session,
+                    reply,
+                },
+            );
+            (request, receiver)
+        };
         match tokio::time::timeout(deadline, receiver).await {
             Ok(result) => result.unwrap_or(Err(PluginError::Unavailable)),
             Err(_) => {

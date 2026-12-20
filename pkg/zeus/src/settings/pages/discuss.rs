@@ -8,7 +8,7 @@ use corv::{
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, Render, Subscription, Task, Window, div};
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _,
+    ActiveTheme as _,
     button::ButtonVariants as _,
     select::{SearchableVec, Select, SelectEvent, SelectState},
 };
@@ -18,9 +18,9 @@ use serde_json::{Value, json};
 use tokio::runtime::Handle;
 
 use super::discuss_provider::{HarnessServices, ProviderEditEvent, ProviderEditor, discovered_provider};
-use super::harness_rows::{HarnessRowProps, RowConfirm, render_harness_row, working_chats};
+use super::harness_rows::{HarnessRowProps, RowConfirm, render_adder_row, render_harness_row, working_chats};
 use super::types::{AreaView, hint, labeled};
-use crate::components::{Button, layout, model_menu::OptionChoice, rail::RailRow};
+use crate::components::{Button, layout, model_menu::OptionChoice};
 use crate::labels::{discuss_settings as labels, harness_list as list, plugin_manage as plugin_labels};
 use crate::settings::edit::read_section;
 
@@ -537,26 +537,23 @@ impl Render for DiscussArea {
                     ),
             );
         } else {
-            body = body.child(
-                RailRow::new(
-                    "harness-add",
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(Icon::new(IconName::Plus).small())
-                        .child(list::ADD_HARNESS),
-                )
-                .opens()
-                .render(cx)
-                .on_click(cx.listener(|this, _, _, cx| {
+            let owner = cx.weak_entity();
+            let on_add = Rc::new(move |_: &mut Window, cx: &mut App| {
+                let _ = owner.update(cx, |this, cx| {
                     this.adding = true;
                     this.expanded = None;
                     this.editor = None;
                     this.editor_subscription = None;
                     cx.notify();
-                })),
-            );
+                });
+            });
+            body = body.child(render_adder_row(
+                "harness-add",
+                "harness-add-disclosure",
+                list::ADD_HARNESS,
+                on_add,
+                cx,
+            ));
         }
         layout::settings_page(
             [

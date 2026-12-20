@@ -53,7 +53,10 @@ enum LibraryWrite {
 impl OrderState {
     /// Workshop and its build projections share the live preferences and their writer.
     pub(crate) fn workshop(domains: Option<&DomainServices>, cx: &mut App) -> Entity<Self> {
-        if let Some(order) = cx.try_global::<SharedWorkshopOrder>().and_then(|shared| shared.0.upgrade()) {
+        if let Some(order) = cx
+            .try_global::<SharedWorkshopOrder>()
+            .and_then(|shared| shared.0.upgrade())
+        {
             return order;
         }
         let order = Self::persisted(domains, cx);
@@ -65,7 +68,12 @@ impl OrderState {
 
     pub(crate) fn sort<T>(&self, tab: &str, items: &mut [T], id: impl Fn(&T) -> &str) {
         if let Some(saved) = self.tabs.as_ref().and_then(|tabs| tabs.get(tab)) {
-            items.sort_by_cached_key(|item| saved.iter().position(|saved| saved == id(item)).unwrap_or(usize::MAX));
+            items.sort_by_cached_key(|item| {
+                saved
+                    .iter()
+                    .position(|saved| saved == id(item))
+                    .unwrap_or(usize::MAX)
+            });
         }
     }
 
@@ -342,7 +350,6 @@ impl IconKey {
 fn icon_key(tab: &str, id: &str) -> String {
     [tab, "/", id].concat()
 }
-
 
 struct CardOrder {
     tab: &'static str,

@@ -175,14 +175,20 @@ impl ChatPage {
         });
         let subscription = cx.subscribe(&view, move |this, _, event: &ComposerEvent, cx| match event {
             ComposerEvent::OpenPluginLayers(session, outcome) => {
-                this.plugin_rail.clear_command_error(*session, &outcome.plugin_id, &outcome.command_id);
+                this.plugin_rail
+                    .clear_command_error(*session, &outcome.plugin_id, &outcome.command_id);
                 cx.emit(crate::chat::page::ChatPageEvent::OpenPluginLayers {
                     session: *session,
                     outcome: outcome.clone(),
                 })
             }
             ComposerEvent::PluginCommandFailed(session, failure) => {
-                this.plugin_rail.set_command_error(*session, failure.plugin_id.clone(), failure.command_id.clone(), failure.message.clone());
+                this.plugin_rail.set_command_error(
+                    *session,
+                    failure.plugin_id.clone(),
+                    failure.command_id.clone(),
+                    failure.message.clone(),
+                );
                 cx.notify();
             }
             ComposerEvent::LoadTicketLink(ticket) => {

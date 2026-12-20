@@ -157,6 +157,7 @@ pub(super) struct Actor {
     messaging_requests: Arc<tokio::sync::Mutex<()>>,
     pub(super) instruction_delivery: Arc<Mutex<()>>,
     pub(super) interactive_start: Arc<Mutex<()>>,
+    pub(super) session_enqueue: crate::utils::session_enqueue::SessionEnqueueHandle,
     archive_cleanups: Arc<Mutex<HashSet<TicketId>>>,
     reconciling_tickets: Arc<Mutex<HashSet<TicketId>>>,
 }
@@ -188,9 +189,18 @@ impl Actor {
             messaging_requests: Arc::new(tokio::sync::Mutex::new(())),
             instruction_delivery: Arc::new(tokio::sync::Mutex::new(())),
             interactive_start: Arc::new(tokio::sync::Mutex::new(())),
+            session_enqueue: Default::default(),
             archive_cleanups: Arc::new(Mutex::new(HashSet::new())),
             reconciling_tickets: Arc::new(Mutex::new(HashSet::new())),
         }
+    }
+
+    pub(super) fn with_session_enqueue(
+        mut self,
+        enqueue: crate::utils::session_enqueue::SessionEnqueueHandle,
+    ) -> Self {
+        self.session_enqueue = enqueue;
+        self
     }
 
     async fn handle_message(&mut self, request: TicketRequest, work: &mut ExecutionWork, validated: bool) {

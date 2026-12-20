@@ -2,6 +2,7 @@
 
 mod contributions;
 mod ingress;
+mod placeholders;
 mod projection;
 mod registry;
 mod service;
@@ -9,6 +10,7 @@ mod sessions;
 mod supervisor;
 mod wire;
 
+pub use placeholders::{Piece, Placeholder, pieces, plain};
 pub use projection::{
     CaptureFailure, CaptureOutcome, CaptureResult, ClaimStatus, ClaimWinner, PluginCommand, PluginCommandStatus,
     PluginError, PluginSpace, PluginState, PluginStatus, SessionPlugins,

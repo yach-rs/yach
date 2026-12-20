@@ -4,10 +4,10 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, Div, ParentElement as _, Styled as _, div, prelude::FluentBuilder as _};
+use gpui::{AnyElement, App, Div, IntoElement as _, ParentElement as _, Styled as _, div, prelude::FluentBuilder as _};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, button::ButtonVariants as _};
-use hermes::plugins::{PluginColor, PluginSpace, SpaceNode, Tone};
+use hermes::plugins::{Piece, Placeholder, PluginColor, PluginSpace, SpaceNode, Tone, pieces, plain};
 
 use crate::components::{Button, library::IconTone};
 
@@ -25,6 +25,26 @@ pub(super) fn palette_tone(color: PluginColor) -> IconTone {
         PluginColor::Muted => IconTone::Muted,
         PluginColor::Green => IconTone::Green,
     }
+}
+
+/// Plugin display text with each placeholder replaced by what `fill` draws for it; an unfilled one leaves nothing.
+fn filled(text: &str, fill: &impl Fn(Placeholder<'_>, &App) -> Option<AnyElement>, cx: &App) -> Div {
+    let pieces = pieces(text);
+    if let [Piece::Text(text)] = pieces.as_slice() {
+        return div().child((*text).to_owned());
+    }
+    div()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .children(pieces.into_iter().filter_map(|piece| {
+            match piece {
+                Piece::Text(text) => Some(text.trim())
+                    .filter(|text| !text.is_empty())
+                    .map(|text| div().child(text.to_owned()).into_any_element()),
+                Piece::Placeholder(placeholder) => fill(placeholder, cx),
+            }
+        }))
 }
 
 /// Local disclosure choices, scoped to a plugin and a structural section path.
@@ -97,6 +117,7 @@ pub(super) fn render_space(
     state: &mut SpaceState,
     mut command_buttons: Vec<AnyElement>,
     on_action: impl Fn(&str, &str) + 'static,
+    fill: impl Fn(Placeholder<'_>, &App) -> Option<AnyElement>,
     cx: &mut App,
 ) -> Div {
     let plugin = space.plugin_id.clone();
@@ -131,7 +152,13 @@ pub(super) fn render_space(
         let id = ["plugin-space:", &plugin, ":", &row.path].concat();
         let line = div().flex().flex_col();
         let mut line = match row.node {
-            SpaceNode::Section { title, color, icon_color, collapsible: true, .. } => {
+            SpaceNode::Section {
+                title,
+                color,
+                icon_color,
+                collapsible: true,
+                ..
+            } => {
                 let is_collapsed = collapsed.contains(&row.path);
                 let choices = state.collapsed.clone();
                 let plugin_id = plugin.clone();
@@ -145,16 +172,24 @@ pub(super) fn render_space(
                         .or_default();
                     *value = !*value;
                 });
-                let icon = Icon::new(if is_collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
-                    .when_some(icon_color, |icon, color| icon.text_color(palette_tone(color).color(cx)));
+                let icon = Icon::new(if is_collapsed {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronDown
+                })
+                .when_some(icon_color, |icon, color| icon.text_color(palette_tone(color).color(cx)));
                 let header = div().flex().items_center().child(
                     Button::new(id)
                         .ghost()
                         .small()
                         .flex_1()
                         .icon(icon)
-                        .accessibility_label(title.clone())
-                        .child(div().w_full().when_some(color, |title, color| title.text_color(palette_tone(color).color(cx))).child(title))
+                        .accessibility_label(plain(&title))
+                        .child(
+                            filled(&title, &fill, cx)
+                                .w_full()
+                                .when_some(color, |title, color| title.text_color(palette_tone(color).color(cx))),
+                        )
                         .on_click(move |_, window, _| {
                             toggle();
                             window.refresh();
@@ -166,32 +201,65 @@ pub(super) fn render_space(
                     header
                 })
             }
-            SpaceNode::Section { title, color, .. } => line.child(div().mt_2().mb_1().font_semibold()
-                .when_some(color, |title, color| title.text_color(palette_tone(color).color(cx))).child(title)),
+            SpaceNode::Section { title, color, .. } => line.child(
+                filled(&title, &fill, cx)
+                    .mt_2()
+                    .mb_1()
+                    .font_semibold()
+                    .when_some(color, |title, color| title.text_color(palette_tone(color).color(cx))),
+            ),
             SpaceNode::Text { text, tone, color } => {
-                let color = color.map_or_else(|| match tone {
-                    Tone::Normal => cx.theme().foreground,
-                    Tone::Muted => cx.theme().muted_foreground,
-                    Tone::Error => cx.theme().danger,
-                }, |color| palette_tone(color).color(cx));
-                line.child(div().text_color(color).child(text))
+                let color = color.map_or_else(
+                    || match tone {
+                        Tone::Normal => cx.theme().foreground,
+                        Tone::Muted => cx.theme().muted_foreground,
+                        Tone::Error => cx.theme().danger,
+                    },
+                    |color| palette_tone(color).color(cx),
+                );
+                line.child(filled(&text, &fill, cx).text_color(color))
             }
-            SpaceNode::Row { label, detail, color, detail_color } => {
-                line.child(
-                    div().flex().items_center().justify_between().gap_2().py(gpui::px(2.0)).text_sm()
-                        .child(div().min_w_0().truncate().when_some(color, |label, color| label.text_color(palette_tone(color).color(cx))).child(label))
-                        .children(detail.map(|detail| div().flex_none().text_color(palette_tone(detail_color.unwrap_or(PluginColor::Muted)).color(cx)).child(detail))),
-                )
-            }
-            SpaceNode::Action { id: action_id, label, color } => {
+            SpaceNode::Row {
+                label,
+                detail,
+                color,
+                detail_color,
+            } => line.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .py(gpui::px(2.0))
+                    .text_sm()
+                    .child(
+                        filled(&label, &fill, cx)
+                            .min_w_0()
+                            .truncate()
+                            .when_some(color, |label, color| label.text_color(palette_tone(color).color(cx))),
+                    )
+                    .children(detail.map(|detail| {
+                        filled(&detail, &fill, cx)
+                            .flex_none()
+                            .text_color(palette_tone(detail_color.unwrap_or(PluginColor::Muted)).color(cx))
+                    })),
+            ),
+            SpaceNode::Action {
+                id: action_id,
+                label,
+                color,
+            } => {
                 let action = action.clone();
                 let plugin = plugin.clone();
                 line.child(
                     Button::new(id)
                         .outline()
                         .small()
-                        .accessibility_label(label.clone())
-                        .child(div().when_some(color, |label, color| label.text_color(palette_tone(color).color(cx))).child(label))
+                        .accessibility_label(plain(&label))
+                        .child(
+                            filled(&label, &fill, cx)
+                                .when_some(color, |label, color| label.text_color(palette_tone(color).color(cx))),
+                        )
                         .on_click(move |_, _, _| {
                             action(&plugin, &action_id);
                         }),

@@ -2,7 +2,7 @@
 
 pub(crate) const PLUGINS_TITLE: &str = "Plugins";
 pub(crate) const PLUGINS_DESCRIPTION: &str = "Add sidebars and commands to chats on the harnesses they support.";
-pub(crate) const ADD_PLUGIN: &str = "+ Add plugin";
+pub(crate) const ADD_PLUGIN: &str = "Add plugin";
 pub(crate) const NEW_PLUGIN: &str = "New plugin";
 pub(crate) const EXECUTABLE: &str = "Executable";
 pub(crate) const CHOOSE_FILE: &str = "Choose file";

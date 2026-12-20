@@ -29,7 +29,6 @@ use hades::utils::config::load_provider_image_dirs;
 use hades::utils::response_template::{ResponseContext, expand};
 
 use super::types::{BlameSource, Call, CallReply, CallRequest, CallResult, CallSuccess};
-use crate::plugins::CaptureResult;
 use crate::{DiscussBridge, Store};
 
 /// Queue the same phase-chat notice for a user finalization from either interface.
@@ -599,66 +598,12 @@ impl PipeHost {
                 restored_count,
                 submission,
             } => {
-                let capture = bridge
-                    .capture_submission(
-                        session,
-                        submission,
-                        &text,
-                        !attachments.is_empty(),
-                        restored_count.is_none(),
-                    )
-                    .await;
-                if !matches!(capture, CaptureResult::NoMatch) {
-                    return Ok(CallSuccess::Enqueued {
-                        enqueued: true,
-                        submission,
-                        capture: Some(capture),
-                    });
-                }
                 let attachments = attachments.into_iter().map(Into::into).collect();
                 let enqueued = bridge.enqueue_submission(session, submission, text, attachments, restored_count);
                 CallSuccess::Enqueued {
                     enqueued,
                     submission: submission.filter(|_| enqueued),
-                    capture: None,
                 }
-            }
-            Call::InvokePluginCommand {
-                session,
-                plugin_id,
-                command_id,
-            } => CallSuccess::PluginCommand {
-                open: bridge
-                    .plugins()
-                    .ok_or(Failed)?
-                    .invoke_command(session, &plugin_id, &command_id)
-                    .await?,
-            },
-            Call::ChoosePluginOption {
-                session,
-                plugin_id,
-                command_id,
-                path,
-                generation,
-            } => {
-                bridge
-                    .plugins()
-                    .ok_or(Failed)?
-                    .choose(session, &plugin_id, &command_id, path, generation)
-                    .await?;
-                CallSuccess::PluginDone
-            }
-            Call::InvokePluginAction {
-                session,
-                plugin_id,
-                action_id,
-            } => {
-                bridge
-                    .plugins()
-                    .ok_or(Failed)?
-                    .invoke_action(session, &plugin_id, &action_id)
-                    .await?;
-                CallSuccess::PluginDone
             }
             Call::EditQueuedTurn { session, id, text } => CallSuccess::QueuedTurnEdited {
                 edited: bridge.edit_queued_turn(session, id, text),

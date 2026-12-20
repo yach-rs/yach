@@ -33,6 +33,7 @@ pub(super) struct Bridges {
 impl Bridges {
     pub(super) fn new(
         app: Arc<YachBackend>,
+        discuss_bridge: DiscussBridge,
         executor: &Handle,
         notifications: NotificationWatches,
         plugins: watch::Receiver<PluginSettings>,
@@ -51,9 +52,6 @@ impl Bridges {
         let debate_stream = hermes::start_debate_feed(debate_stream, store.clone(), executor.clone());
 
         let requests = connection.bus_requests.clone();
-        let discuss_bridge = DiscussBridge::new(Some(app.discuss_streaming_service()), Some(connection.bus_requests))
-            .with_ticket_service(app.ticket_sudo_service())
-            .with_project_service(app.project_sudo_service());
         let plugins = PluginService::start(
             discuss_bridge.clone(),
             store.clone(),

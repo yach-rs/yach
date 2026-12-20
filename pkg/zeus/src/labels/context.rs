@@ -9,7 +9,6 @@ pub(crate) const WORKBOOKS_LOADING: &str = "Loading workbooks…";
 pub(crate) const WORKBOOKS_FAILED: &str = "Workbooks could not be loaded.";
 pub(crate) const WORKBOOK_NEW: &str = "New workbook";
 pub(crate) const WORKBOOK_SELECT: &str = "Select a workbook, or create one.";
-pub(crate) const WORKBOOK_NAME: &str = "Name";
 pub(crate) const WORKBOOK_DESCRIPTION: &str = "Description";
 pub(crate) const WORKBOOK_DOCS: &str = "Docs";
 pub(crate) const WORKBOOK_EXEMPLARS: &str = "Exemplars";

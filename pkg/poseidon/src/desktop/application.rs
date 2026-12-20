@@ -70,6 +70,14 @@ impl Services {
 
         tracing::debug!("startup: constructing backend");
         let mut app = YachBackend::new(options).await?;
+        let discuss_bridge = hermes::DiscussBridge::new(
+            Some(app.discuss_streaming_service()),
+            Some(app.harness_connection().bus_requests),
+        )
+        .with_ticket_service(app.ticket_sudo_service())
+        .with_project_service(app.project_sudo_service());
+        app.session_enqueue_handle()
+            .bind(Arc::new(discuss_bridge.clone()));
         let mut config_watches = None;
         let mut credential_supply = None;
         let mut credential_owner = None;
@@ -112,6 +120,7 @@ impl Services {
         // Construct the bridge and store before the pipe so host composition can share them.
         let bridges = Bridges::new(
             Arc::clone(&app),
+            discuss_bridge,
             &Handle::current(),
             NotificationWatches {
                 enabled: notifications.clone(),

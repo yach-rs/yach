@@ -153,7 +153,11 @@ impl ReviewSchemas {
         let (id, name, fields, task_schema) = schema
             .map(|schema| (Some(schema.id), schema.name, schema.fields, schema.task_schema_id))
             .unwrap_or_default();
-        let name = input(name, labels::REVIEW_SCHEMA_NAME, window, cx);
+        let name = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_value(name, window, cx);
+            state
+        });
         let name_watch = cx.observe(&name, |_, _, cx| cx.notify());
         self.editor = Some(Editor {
             id,

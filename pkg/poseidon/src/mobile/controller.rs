@@ -32,7 +32,9 @@ use uranus::{
 use super::bridges::{self, ScanOutcome};
 use super::labels;
 use super::pairing::{LivePairing, PairingFailure, PairingFlow, PairingServices, PairingState};
+use super::platform::Context;
 use super::proof::{self, ProofEvent};
+use super::voice;
 use super::{MOBILE_PREFERENCES_SECTION, MobileSession};
 
 enum Action {
@@ -177,6 +179,9 @@ pub(super) fn start(app: &MobileApp, session: MobileSession, runtime: &Handle) -
                 })),
                 Err(_) => Err(PickFailed),
             }),
+            voice: Some(Arc::new(MobileVoice {
+                context: session.context.clone(),
+            })),
             notifications: Some(super::notifications::controls(session.context.clone())),
             save_mobile_preferences: Rc::new(move |settings| {
                 let _ = preferences.send(Action::SaveMobilePreferences(settings));
@@ -206,6 +211,121 @@ pub(super) fn start(app: &MobileApp, session: MobileSession, runtime: &Handle) -
         let _ = send.send(Action::SwitchHost(host.to_string()));
     });
     runtime.spawn(run(session, app.as_weak(), rx, tx, interaction, network))
+}
+
+struct MobileVoice {
+    context: Context,
+}
+
+fn voice_kind(kind: uranus::VoiceKind) -> voice::PermissionKind {
+    match kind {
+        uranus::VoiceKind::Capture => voice::PermissionKind::Capture,
+        uranus::VoiceKind::Dictation => voice::PermissionKind::Dictation,
+    }
+}
+
+fn voice_permission(permission: voice::Permission) -> uranus::PermissionState {
+    match permission {
+        voice::Permission::Granted => uranus::PermissionState::Granted,
+        voice::Permission::Denied => uranus::PermissionState::Denied,
+        voice::Permission::Undetermined => uranus::PermissionState::Undetermined,
+    }
+}
+
+fn voice_limit(limit: voice::LimitHit) -> uranus::LimitHit {
+    match limit {
+        voice::LimitHit::Time => uranus::LimitHit::Time,
+        voice::LimitHit::Bytes => uranus::LimitHit::Bytes,
+    }
+}
+
+fn voice_refusal(error: voice::VoiceError) -> uranus::VoiceRefusal {
+    match error {
+        voice::VoiceError::Cancelled => uranus::VoiceRefusal::Cancelled,
+        voice::VoiceError::Unavailable => uranus::VoiceRefusal::Unavailable,
+        voice::VoiceError::PermissionDenied => uranus::VoiceRefusal::PermissionDenied,
+        voice::VoiceError::PermissionUndetermined => uranus::VoiceRefusal::PermissionUndetermined,
+        voice::VoiceError::Failed => uranus::VoiceRefusal::Failed,
+    }
+}
+
+// Native voice calls can wait on the platform thread; consumers call them on workers.
+impl uranus::VoiceDevice for MobileVoice {
+    fn capture_available(&self) -> bool {
+        voice::capture_available(self.context.clone())
+    }
+    fn dictation_available(&self) -> bool {
+        voice::dictation_available(self.context.clone())
+    }
+    fn speech_available(&self) -> bool {
+        voice::speech_available(self.context.clone())
+    }
+
+    fn permission(&self, kind: uranus::VoiceKind) -> uranus::PermissionState {
+        voice_permission(voice::permission(self.context.clone(), voice_kind(kind)))
+    }
+
+    fn request_permission(&self, token: uranus::VoiceToken, kind: uranus::VoiceKind) -> uranus::PermissionState {
+        voice_permission(voice::request_permission(
+            self.context.clone(),
+            token.0,
+            voice_kind(kind),
+        ))
+    }
+
+    fn start_capture(&self, token: uranus::VoiceToken) -> Result<(), uranus::VoiceRefusal> {
+        voice::start_capture(self.context.clone(), token.0).map_err(voice_refusal)
+    }
+
+    fn finish_capture(&self, token: uranus::VoiceToken) -> uranus::CaptureOutcome {
+        match voice::finish_capture(self.context.clone(), token.0) {
+            voice::CaptureResult::Wav(bytes) => uranus::CaptureOutcome::Wav(bytes),
+            voice::CaptureResult::Cancelled => uranus::CaptureOutcome::Cancelled,
+            voice::CaptureResult::Limit(limit) => uranus::CaptureOutcome::Limit(voice_limit(limit)),
+            voice::CaptureResult::Refused(error) => uranus::CaptureOutcome::Refused(voice_refusal(error)),
+        }
+    }
+
+    fn start_dictation(&self, token: uranus::VoiceToken) -> Result<(), uranus::VoiceRefusal> {
+        voice::start_dictation(self.context.clone(), token.0).map_err(voice_refusal)
+    }
+
+    fn finish_dictation(&self, token: uranus::VoiceToken) -> uranus::DictationOutcome {
+        match voice::finish_dictation(self.context.clone(), token.0) {
+            voice::DictationResult::Text(text) => uranus::DictationOutcome::Text(text),
+            voice::DictationResult::Cancelled => uranus::DictationOutcome::Cancelled,
+            voice::DictationResult::Limit(limit) => uranus::DictationOutcome::Limit(voice_limit(limit)),
+            voice::DictationResult::Refused(error) => uranus::DictationOutcome::Refused(voice_refusal(error)),
+        }
+    }
+
+    fn cancel(&self, token: uranus::VoiceToken) {
+        voice::cancel(self.context.clone(), token.0);
+    }
+
+    fn speak(&self, token: uranus::VoiceToken, utterances: Vec<String>) -> uranus::SpeechEnd {
+        match voice::speak(self.context.clone(), token.0, utterances) {
+            voice::SpeakResult::Finished => uranus::SpeechEnd::Finished,
+            voice::SpeakResult::Cancelled => uranus::SpeechEnd::Cancelled,
+            voice::SpeakResult::Refused => uranus::SpeechEnd::Refused,
+            voice::SpeakResult::Failed => uranus::SpeechEnd::Failed,
+        }
+    }
+
+    fn stop_speech(&self) {
+        voice::stop_speech(self.context.clone());
+    }
+
+    fn bind_events(&self, events: Arc<dyn Fn(uranus::VoiceEvent) + Send + Sync>) {
+        voice::bind_events(Arc::new(move |event| {
+            events(match event {
+                voice::VoiceEvent::LimitReached(token, limit) => {
+                    uranus::VoiceEvent::LimitReached(uranus::VoiceToken(token), voice_limit(limit))
+                }
+                voice::VoiceEvent::Backgrounded => uranus::VoiceEvent::Backgrounded,
+            })
+        }));
+    }
 }
 
 trait NetworkTarget {

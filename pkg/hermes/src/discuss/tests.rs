@@ -33,6 +33,507 @@ use super::super::BridgeError;
 use super::manager::DiscussBridge;
 use super::state::{SessionPhase, State};
 
+/// Isolated streaming service for exercising the bridge without a provider.
+struct RecordingDiscuss {
+    turns: Mutex<Vec<corv::SendUserTurnInput>>,
+    connection: Mutex<corv::SessionConnectionOutput>,
+    reads: Mutex<Vec<DiscussSessionId>>,
+    send_mode: Mutex<SendMode>,
+}
+
+#[derive(Clone, Copy)]
+enum SendMode {
+    Accept,
+    Busy,
+    AudioUnavailable,
+    Timeout,
+}
+
+#[async_trait::async_trait]
+impl corv::DiscussStreamingService for RecordingDiscuss {
+    async fn import_custom_agent_from_url(
+        &self,
+        _: corv::ImportCustomAgentFromUrlInput,
+    ) -> Result<corv::GetCustomAgentOutput, corv::DiscussError> {
+        unreachable!()
+    }
+    async fn import_custom_skill_from_url(
+        &self,
+        _: corv::ImportCustomSkillFromUrlInput,
+    ) -> Result<corv::GetCustomSkillOutput, corv::DiscussError> {
+        unreachable!()
+    }
+    async fn create_custom_mcp(
+        &self,
+        _: corv::CreateCustomMcpInput,
+    ) -> Result<corv::SuccessOutput, corv::DiscussError> {
+        unreachable!()
+    }
+    async fn update_custom_mcp(
+        &self,
+        _: corv::UpdateCustomMcpInput,
+    ) -> Result<corv::SuccessOutput, corv::DiscussError> {
+        unreachable!()
+    }
+    async fn delete_custom_mcp(
+        &self,
+        _: corv::DeleteCustomMcpInput,
+    ) -> Result<corv::SuccessOutput, corv::DiscussError> {
+        unreachable!()
+    }
+    async fn assign_mcp(&self, _: corv::AssignMcpInput) -> Result<corv::SuccessOutput, corv::DiscussError> {
+        unreachable!()
+    }
+    async fn unassign_mcp(&self, _: corv::UnassignMcpInput) -> Result<corv::SuccessOutput, corv::DiscussError> {
+        unreachable!()
+    }
+    async fn send_user_turn(&self, input: corv::SendUserTurnInput) -> Result<corv::SuccessOutput, corv::DiscussError> {
+        let discuss_session_id = input.discuss_session_id;
+        self.turns.lock().unwrap().push(input);
+        let mode = *self.send_mode.lock().unwrap();
+        match mode {
+            SendMode::Accept => Ok(corv::SuccessOutput {}),
+            SendMode::Busy => Err(corv::DiscussError::Validation {
+                message: "user turn received while the prior turn is active".into(),
+            }),
+            SendMode::AudioUnavailable => Err(corv::DiscussError::AudioUnavailable { discuss_session_id }),
+            SendMode::Timeout => std::future::pending().await,
+        }
+    }
+    async fn get_session_connection(
+        &self,
+        input: corv::GetSessionConnectionInput,
+    ) -> Result<corv::SessionConnectionOutput, corv::DiscussError> {
+        self.reads.lock().unwrap().push(input.discuss_session_id);
+        let record = self.connection.lock().unwrap();
+        Ok(corv::SessionConnectionOutput {
+            revision: record.revision,
+            worker_ready: record.worker_ready,
+            audio_input: record.audio_input,
+        })
+    }
+    async fn answer_permission(
+        &self,
+        _: corv::AnswerPermissionInput,
+    ) -> Result<corv::SuccessOutput, corv::DiscussError> {
+        unreachable!()
+    }
+    async fn answer_elicitation(
+        &self,
+        _: corv::AnswerElicitationInput,
+    ) -> Result<corv::SuccessOutput, corv::DiscussError> {
+        unreachable!()
+    }
+    async fn cancel_elicitation(
+        &self,
+        _: corv::CancelElicitationInput,
+    ) -> Result<corv::SuccessOutput, corv::DiscussError> {
+        unreachable!()
+    }
+    async fn cancel_turn(&self, _: corv::CancelTurnInput) -> Result<corv::SuccessOutput, corv::DiscussError> {
+        unreachable!()
+    }
+    async fn cancel_session(&self, _: corv::CancelSessionInput) -> Result<corv::SuccessOutput, corv::DiscussError> {
+        unreachable!()
+    }
+    async fn change_session_working_dir(
+        &self,
+        _: corv::ChangeSessionWorkingDirInput,
+    ) -> Result<corv::SuccessOutput, corv::DiscussError> {
+        unreachable!()
+    }
+    async fn ensure_attached_session(
+        &self,
+        _: corv::EnsureAttachedSessionInput,
+    ) -> Result<corv::AttachedSessionEnsuredOutput, corv::DiscussError> {
+        unreachable!()
+    }
+    async fn export_session_history(
+        &self,
+        _: corv::ExportSessionHistoryInput,
+    ) -> Result<corv::SessionHistoryOutput, corv::DiscussError> {
+        unreachable!()
+    }
+    async fn reserve_inspector(
+        &self,
+        _: corv::ReserveInspectorInput,
+    ) -> Result<corv::ReserveInspectorOutput, corv::DiscussError> {
+        unreachable!()
+    }
+    async fn start_inspector(&self, _: corv::StartInspectorInput) -> Result<corv::SuccessOutput, corv::DiscussError> {
+        unreachable!()
+    }
+    async fn dispose_inspector(
+        &self,
+        _: corv::DisposeInspectorInput,
+    ) -> Result<corv::SuccessOutput, corv::DiscussError> {
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+async fn recording_service_supplies_the_set_connection() {
+    let id = DiscussSessionId::new();
+    let service = Arc::new(RecordingDiscuss {
+        turns: Mutex::new(Vec::new()),
+        connection: Mutex::new(corv::SessionConnectionOutput {
+            revision: 7,
+            worker_ready: true,
+            audio_input: true,
+        }),
+        reads: Mutex::new(Vec::new()),
+        send_mode: Mutex::new(SendMode::Accept),
+    });
+    let bridge = DiscussBridge::new(Some(service.clone()), None);
+    bridge.session_opened(id).unwrap();
+    tokio::task::yield_now().await;
+    assert_eq!(*service.reads.lock().unwrap(), vec![id]);
+    assert_eq!(bridge.connection_record(id).unwrap().1.revision, 7);
+}
+
+// Revision/terminal/resync rules, stale seeds, redaction, solo batching and metadata-only
+// outcomes also have focused coverage in state.rs and queue.rs.
+fn recording_bridge(
+    id: DiscussSessionId,
+    mode: SendMode,
+) -> (DiscussBridge, Arc<RecordingDiscuss>, tokio::task::JoinHandle<()>) {
+    let service = Arc::new(RecordingDiscuss {
+        turns: Mutex::new(Vec::new()),
+        connection: Mutex::new(corv::SessionConnectionOutput {
+            revision: 1,
+            worker_ready: true,
+            audio_input: true,
+        }),
+        reads: Mutex::new(Vec::new()),
+        send_mode: Mutex::new(mode),
+    });
+    let (sender, mut bus) = MockBus::new(8);
+    let responder = tokio::spawn(async move {
+        loop {
+            let request = bus
+                .expect_request::<TicketDomain, TicketRequest>(Duration::from_secs(60))
+                .await;
+            let response = match request.payload {
+                TicketRequestPayload::ReadSessionTicketState { session_id } => {
+                    assert_eq!(session_id, id);
+                    TicketResponse::SessionTicketStateRead { state: None }
+                }
+                TicketRequestPayload::GetSessionDriver { session_id } => {
+                    assert_eq!(session_id, id);
+                    TicketResponse::SessionDriverFound {
+                        driver: SessionDriver::Yach,
+                    }
+                }
+                _ => panic!("unexpected ticket request"),
+            };
+            let _ = request.reply_to.send(Ok(response));
+        }
+    });
+    let bus = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
+    let bridge = DiscussBridge::new(Some(service.clone()), Some(bus));
+    bridge
+        .update(|state| state.broadcast(DiscussBroadcast::SessionReady { discuss_session_id: id }))
+        .unwrap();
+    let generation = bridge
+        .session_snapshot(id)
+        .unwrap()
+        .unwrap()
+        .connection_generation;
+    assert!(bridge.apply_connection_snapshot(
+        id,
+        generation,
+        super::ConnectionRecord {
+            revision: 1,
+            worker_ready: true,
+            audio_input: true,
+        },
+    ));
+    (bridge, service, responder)
+}
+
+fn voice() -> super::VoiceAttachment {
+    super::VoiceAttachment {
+        mime_type: "audio/wav".into(),
+        data: "AQID".into(),
+    }
+}
+
+async fn deliver_next(bridge: &DiscussBridge, id: DiscussSessionId) {
+    let session = bridge.session_snapshot(id).unwrap().unwrap();
+    let admitted = bridge
+        .turn_admitted(id, Some(session.connection_generation))
+        .unwrap();
+    let work = bridge.with_turn_queue(id, |queue| queue.next_work(&session, admitted));
+    let Some(super::queue::Work::Send(send)) = work else {
+        panic!("expected a send")
+    };
+    send.deliver(bridge, id).await;
+}
+
+async fn finished(events: &mut broadcast::Receiver<(DiscussSessionId, super::QueueEvent)>) -> super::QueueOutcome {
+    loop {
+        let (_, event) = timeout(Duration::from_secs(20), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if let super::QueueEvent::Finished { outcome, .. } = event {
+            return outcome;
+        }
+    }
+}
+
+#[tokio::test]
+async fn voice_is_sent_alone_between_drafts_and_retained_without_audio_data() {
+    let id = DiscussSessionId::new();
+    let (bridge, service, responder) = recording_bridge(id, SendMode::Accept);
+    bridge.enqueue_turn(id, "before".into(), vec![]);
+    assert!(bridge.enqueue_voice(id, None, voice()).await.unwrap());
+    bridge.enqueue_turn(id, "after".into(), vec![]);
+    let mut events = bridge.subscribe_queue();
+    for _ in 0..3 {
+        deliver_next(&bridge, id).await;
+        let _ = finished(&mut events).await;
+        bridge
+            .update(|state| {
+                state.broadcast(DiscussBroadcast::SessionActivity {
+                    discuss_session_id: id,
+                    active: false,
+                })
+            })
+            .unwrap();
+    }
+    let turns = service.turns.lock().unwrap();
+    assert_eq!(turns.len(), 3);
+    assert_eq!(turns[0].text, "before");
+    assert!(turns[0].audio.is_empty());
+    assert_eq!(turns[1].text, "");
+    assert_eq!(turns[1].audio.len(), 1);
+    assert_eq!(turns[1].audio[0].mime_type, "audio/wav");
+    assert_eq!(turns[1].audio[0].data, "AQID");
+    assert_eq!(turns[2].text, "after");
+    assert!(turns[2].audio.is_empty());
+    drop(turns);
+    assert_eq!(bridge.capture_call_count(), 0);
+    let session = bridge.session_snapshot(id).unwrap().unwrap();
+    let audio = session
+        .events
+        .iter()
+        .find_map(|event| match event.as_ref() {
+            DiscussStreamEvent::AgentMessage {
+                payload:
+                    corv::AcpAgentMessagePayload::Dispatch {
+                        dispatch: corv::AcpDispatchPayload::Notification { params, .. },
+                        ..
+                    },
+                ..
+            } if params["update"]["content"]["type"] == "audio" => Some(&params["update"]["content"]),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(audio["data"], "");
+    responder.abort();
+}
+
+#[tokio::test]
+async fn held_voice_is_not_dispatched_and_busy_rejection_defers() {
+    let id = DiscussSessionId::new();
+    let (bridge, service, responder) = recording_bridge(id, SendMode::Busy);
+    assert!(bridge.enqueue_voice(id, None, voice()).await.unwrap());
+    bridge.hold_agent_admission(id).unwrap();
+    let session = bridge.session_snapshot(id).unwrap().unwrap();
+    let admitted = bridge
+        .turn_admitted(id, Some(session.connection_generation))
+        .unwrap();
+    assert!(
+        bridge
+            .with_turn_queue(id, |queue| queue.next_work(&session, admitted))
+            .is_none()
+    );
+    assert!(service.turns.lock().unwrap().is_empty());
+    bridge
+        .set_agent_admission(id, Some(session.connection_generation))
+        .unwrap();
+    let mut events = bridge.subscribe_queue();
+    deliver_next(&bridge, id).await;
+    assert!(matches!(finished(&mut events).await, super::QueueOutcome::Deferred));
+    assert_eq!(service.turns.lock().unwrap().len(), 1);
+    assert!(bridge.read_turn_queue(id, |queue| !queue.is_empty() && !queue.failed()));
+    responder.abort();
+}
+
+#[tokio::test]
+async fn refused_and_timed_out_voice_are_removed_with_metadata_only_outcomes() {
+    for (mode, expected) in [
+        (SendMode::AudioUnavailable, super::VoiceFailure::Unsupported),
+        (SendMode::Timeout, super::VoiceFailure::TimedOut),
+    ] {
+        let id = DiscussSessionId::new();
+        let (bridge, service, responder) = recording_bridge(id, mode);
+        assert!(bridge.enqueue_voice(id, None, voice()).await.unwrap());
+        let mut events = bridge.subscribe_queue();
+        deliver_next(&bridge, id).await;
+        assert!(
+            matches!(finished(&mut events).await, super::QueueOutcome::Voice(super::VoiceOutcome::Failed { reason, .. }) if reason == expected)
+        );
+        assert!(bridge.read_turn_queue(id, |queue| queue.is_empty() && !queue.failed()));
+        assert_eq!(service.turns.lock().unwrap().len(), 1);
+        responder.abort();
+    }
+}
+
+#[tokio::test]
+async fn server_start_seeds_each_nonterminal_session_and_matches_live_fact() {
+    let id = DiscussSessionId::new();
+    let terminal = DiscussSessionId::new();
+    let service = Arc::new(RecordingDiscuss {
+        turns: Mutex::new(Vec::new()),
+        connection: Mutex::new(corv::SessionConnectionOutput {
+            revision: 1,
+            worker_ready: true,
+            audio_input: true,
+        }),
+        reads: Mutex::new(Vec::new()),
+        send_mode: Mutex::new(SendMode::Accept),
+    });
+    let bridge = DiscussBridge::new(Some(service.clone()), None);
+    bridge
+        .update(|state| {
+            state.broadcast(DiscussBroadcast::SessionReady { discuss_session_id: id });
+            state.broadcast(DiscussBroadcast::SessionReady {
+                discuss_session_id: terminal,
+            });
+            state.close(terminal, false);
+            state.broadcast(DiscussBroadcast::SessionConnection {
+                discuss_session_id: id,
+                revision: 1,
+                worker_ready: true,
+                audio_input: true,
+            });
+        })
+        .unwrap();
+    let (_stream_tx, stream_rx) = mpsc::channel(4);
+    let (broadcast_tx, broadcast_rx) = broadcast::channel(4);
+    let worker = tokio::spawn({
+        let bridge = bridge.clone();
+        async move { bridge.start_discuss_bridge(stream_rx, broadcast_rx).await }
+    });
+    broadcast_tx
+        .send(YachBroadcast::Discuss(DiscussBroadcast::ServerStarted))
+        .unwrap();
+    timeout(Duration::from_secs(1), async {
+        while bridge.connection_record(id).is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(*service.reads.lock().unwrap(), vec![id]);
+    let (_, record) = bridge.connection_record(id).unwrap();
+    assert_eq!(
+        record,
+        super::ConnectionRecord {
+            revision: 1,
+            worker_ready: true,
+            audio_input: true
+        }
+    );
+    worker.abort();
+}
+
+#[tokio::test]
+async fn reconnect_ensuring_an_existing_sonya_worker_reads_its_connection() {
+    use hades::project::{ProjectDomain, ProjectRequest, ProjectResponse, SonyaScope, SonyaScopeSession};
+
+    let id = DiscussSessionId::new();
+    let service = Arc::new(RecordingDiscuss {
+        turns: Mutex::new(Vec::new()),
+        connection: Mutex::new(corv::SessionConnectionOutput {
+            revision: 4,
+            worker_ready: true,
+            audio_input: true,
+        }),
+        reads: Mutex::new(Vec::new()),
+        send_mode: Mutex::new(SendMode::Accept),
+    });
+    let (sender, mut bus) = MockBus::new(8);
+    let responder = tokio::spawn(async move {
+        let request = bus
+            .expect_request::<TicketDomain, TicketRequest>(Duration::from_secs(2))
+            .await;
+        request
+            .reply_to
+            .send(Ok(TicketResponse::SessionTicketStateRead { state: None }))
+            .unwrap();
+        let request = bus
+            .expect_request::<ProjectDomain, ProjectRequest>(Duration::from_secs(2))
+            .await;
+        request
+            .reply_to
+            .send(Ok(ProjectResponse::SonyaScopeForSessionFound {
+                scope: Some(SonyaScope::Application),
+            }))
+            .unwrap();
+        let request = bus
+            .expect_request::<ProjectDomain, ProjectRequest>(Duration::from_secs(2))
+            .await;
+        request
+            .reply_to
+            .send(Ok(ProjectResponse::SonyaScopeSessionsListed {
+                sessions: vec![SonyaScopeSession {
+                    scope: SonyaScope::Application,
+                    provider: "provider".into(),
+                    session_id: id,
+                }],
+            }))
+            .unwrap();
+        let request = bus
+            .expect_request::<ProjectDomain, ProjectRequest>(Duration::from_secs(2))
+            .await;
+        request
+            .reply_to
+            .send(Ok(ProjectResponse::SonyaScopeSessionEnsured {
+                session_id: id,
+                provider: "provider".into(),
+                deferred: false,
+            }))
+            .unwrap();
+    });
+    let bus = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
+    let bridge = DiscussBridge::new(Some(service.clone()), Some(bus.clone()));
+    bridge
+        .update(|state| state.broadcast(DiscussBroadcast::SessionReady { discuss_session_id: id }))
+        .unwrap();
+    let saved = corv::DiscussSessionInfo {
+        launch_limitations: vec![],
+        active_turn: false,
+        is_task_session: false,
+        team_leader_id: None,
+        discuss_session_id: id,
+        session_name: "Sonya".into(),
+        agent_name: "provider".into(),
+        acp_session_id: Some("existing".into()),
+        display_title: None,
+        last_user_prompt: None,
+        latest_todo_snapshot_json: None,
+        latest_config_options_json: None,
+        available_commands_json: None,
+        first_prompt_at: None,
+        last_interaction_at: None,
+    };
+    let (_, error) = bridge.reconnect_saved_session(&bus, id, &saved).await;
+    assert!(error.is_none());
+    timeout(Duration::from_secs(1), async {
+        while bridge.connection_record(id).is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(*service.reads.lock().unwrap(), vec![id]);
+    assert_eq!(bridge.connection_record(id).unwrap().1.revision, 4);
+    responder.await.unwrap();
+}
+
 fn enqueue_queries(id: DiscussSessionId, state: Option<TicketState>, driver: SessionDriver) -> BusRpcContext {
     let (sender, mut bus) = MockBus::new(2);
     tokio::spawn(async move {

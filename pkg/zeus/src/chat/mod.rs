@@ -23,6 +23,7 @@ mod transcript_rows;
 mod transcript_turn;
 mod turn_metrics;
 mod view_model;
+pub(crate) mod voice_service;
 mod workbook_rail;
 
 pub(crate) use embedded::{EmbeddedAction, EmbeddedChatInputs};

@@ -42,6 +42,9 @@ pub(crate) enum MessagePart {
         data: Option<String>,
         uri: Option<String>,
     },
+    Audio {
+        mime_type: Option<String>,
+    },
     ResourceLink {
         name: String,
         uri: String,
@@ -217,6 +220,23 @@ pub(crate) struct Turn {
     pub ended_at_ms: Option<i64>,
 }
 
+/// The same prose selection serves both transcript controls and speech playback.
+pub(super) fn speakable_utterances(turn: &Turn) -> Option<Vec<String>> {
+    if turn.speaker != Speaker::Assistant || turn.lifecycle != TurnLifecycle::Complete {
+        return None;
+    }
+    let parts: Vec<&str> = turn
+        .parts
+        .iter()
+        .filter_map(|part| match &**part {
+            MessagePart::Markdown(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let utterances = hermes::utterances(&parts);
+    (!utterances.is_empty()).then_some(utterances)
+}
+
 /// Provider problem kinds counted for the session instead of shown in the transcript.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProblemKind {
@@ -247,6 +267,7 @@ pub(super) struct AcknowledgedUserTurn {
     pub(super) raw_text: Option<String>,
     /// Images sent with the turn, shown with it as thumbnails.
     pub(super) images: Vec<DiscussImageAttachment>,
+    pub(super) audio_types: Vec<String>,
 }
 
 impl AcknowledgedUserTurn {
@@ -267,7 +288,27 @@ impl AcknowledgedUserTurn {
             text: text.to_owned(),
             raw_text: None,
             images: Vec::new(),
+            audio_types: Vec::new(),
         })
+    }
+
+    pub(super) fn from_voice(
+        session: DiscussSessionId,
+        generation: u64,
+        event_offset: u64,
+        dispatch_id: u64,
+        mime_type: String,
+    ) -> Self {
+        Self {
+            session,
+            generation,
+            event_offset,
+            dispatch_id,
+            text: String::new(),
+            raw_text: None,
+            images: Vec::new(),
+            audio_types: vec![mime_type],
+        }
     }
 
     /// The same turn carrying the images that were sent with it.
@@ -660,6 +701,9 @@ fn content_part(content: ContentBlock, thought: bool) -> MessagePart {
             data: Some(image.data),
             uri: image.uri,
         },
+        ContentBlock::Audio(audio) => MessagePart::Audio {
+            mime_type: Some(audio.mime_type),
+        },
         ContentBlock::ResourceLink(link) => MessagePart::ResourceLink {
             name: link.name,
             uri: link.uri,
@@ -833,6 +877,28 @@ impl TranscriptProjection {
         })
     }
 
+    pub(crate) fn turn_utterances(&self, identity: &TurnIdentity) -> Option<Vec<String>> {
+        if turn_session(identity) != self.session? {
+            return None;
+        }
+        if let TurnIdentity::Live { generation, .. } = identity
+            && Some(*generation) != self.generation
+        {
+            return None;
+        }
+        self.items.iter().find_map(|item| match item {
+            TranscriptItem::Turn(turn) if turn.identity == *identity => speakable_utterances(turn),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn latest_speakable_turn(&self) -> Option<TurnIdentity> {
+        self.items.iter().rev().find_map(|item| match item {
+            TranscriptItem::Turn(turn) if self.turn_utterances(&turn.identity).is_some() => Some(turn.identity.clone()),
+            _ => None,
+        })
+    }
+
     pub(crate) fn items(&self) -> &VecDeque<TranscriptItem> {
         &self.items
     }
@@ -955,7 +1021,12 @@ impl TranscriptProjection {
                         generation: acknowledged.generation,
                         offset: acknowledged.event_offset,
                     })
-                    && turn_plain_text(turn).as_deref() == Some(acknowledged.text.as_str()))
+                    && (turn_plain_text(turn).as_deref() == Some(acknowledged.text.as_str())
+                        || (acknowledged.text.is_empty() && !acknowledged.audio_types.is_empty()
+                            && turn.parts.iter().filter_map(|part| match &**part {
+                                MessagePart::Audio { mime_type: Some(mime_type) } => Some(mime_type),
+                                _ => None,
+                            }).eq(acknowledged.audio_types.iter()))))
         });
         if let Some(raw_text) = acknowledged.raw_text {
             self.raw_user_turns.push_back((
@@ -1028,6 +1099,14 @@ impl TranscriptProjection {
                             mime_type: Some(image.mime_type),
                             data: Some(image.data),
                             uri: None,
+                        }),
+                )
+                .chain(
+                    acknowledged
+                        .audio_types
+                        .into_iter()
+                        .map(|mime_type| MessagePart::Audio {
+                            mime_type: Some(mime_type),
                         }),
                 )
                 .map(SharedPart::from)
@@ -1250,6 +1329,13 @@ impl TranscriptProjection {
                 {
                     let _ = self.pending_echoes.remove(index);
                     self.has_live = true;
+                    return;
+                }
+                if speaker == Speaker::User && parts.iter().any(|part| matches!(part, MessagePart::Audio { .. }))
+                    && let Some(index) = self.pending_echoes.iter().position(|(epoch, cursor, text)|
+                        *epoch == generation && *cursor == offset && text.is_empty())
+                {
+                    let _ = self.pending_echoes.remove(index);
                     return;
                 }
                 self.append_turn_parts(session, generation, offset, speaker, parts, author);
@@ -2115,6 +2201,7 @@ mod tests {
             dispatch_id: 1,
             text: "sent prompt".to_owned(),
             images: Vec::new(),
+            audio_types: Vec::new(),
         });
 
         assert!(matches!(
@@ -2126,6 +2213,74 @@ mod tests {
                 ..
             })) if parts == &[MessagePart::Markdown("sent prompt".to_owned())]
         ));
+    }
+
+    #[test]
+    fn voice_acknowledgement_and_audio_chunk_keep_only_mime_type() {
+        let session = DiscussSessionId::new();
+        let mut projection = TranscriptProjection::default();
+        projection.consume_snapshot(session, 3, 0, 0, &[]);
+        let turn = AcknowledgedUserTurn::from_voice(session, 3, 0, 1, "audio/wav".into());
+        assert!(turn.text.is_empty() && turn.raw_text.is_none() && turn.images.is_empty());
+        projection.acknowledge_outgoing(turn);
+        assert!(matches!(projection.items().front(), Some(TranscriptItem::Turn(turn))
+            if turn.parts == [MessagePart::Audio { mime_type: Some("audio/wav".into()) }]));
+        let audio = event(
+            session,
+            "session/update",
+            serde_json::json!({"sessionUpdate":"user_message_chunk","content":{"type":"audio","mimeType":"audio/wav","data":"secret"}}),
+        );
+        assert!(
+            matches!(decode_event(&audio), Some(DispatchProjection::Parts { parts, .. })
+            if parts == [MessagePart::Audio { mime_type: Some("audio/wav".into()) }])
+        );
+    }
+
+    #[test]
+    fn speech_requires_a_current_completed_prose_reply() {
+        let session = DiscussSessionId::new();
+        let mut projection = TranscriptProjection::default();
+        projection.consume_snapshot(session, 3, 0, 0, &[]);
+        let identity = TurnIdentity::Live {
+            session,
+            generation: 3,
+            offset: 1,
+        };
+        let mut turn = Turn {
+            identity: identity.clone(),
+            speaker: Speaker::Assistant,
+            persisted_role: None,
+            author: None,
+            parts: vec![
+                MessagePart::Markdown("Hello `secret`.".into()).into(),
+                MessagePart::Thought("hidden".into()).into(),
+            ],
+            lifecycle: TurnLifecycle::Streaming,
+            has_hidden_structured_content: false,
+            unreadable: false,
+            at_ms: None,
+            ended_at_ms: None,
+        };
+        for lifecycle in [
+            TurnLifecycle::Streaming,
+            TurnLifecycle::Failed("error".into()),
+            TurnLifecycle::Stopped("cancelled".into()),
+        ] {
+            turn.lifecycle = lifecycle;
+            projection.items = VecDeque::from([TranscriptItem::Turn(turn.clone())]);
+            assert!(projection.turn_utterances(&identity).is_none());
+            assert!(projection.latest_speakable_turn().is_none());
+        }
+        turn.lifecycle = TurnLifecycle::Complete;
+        projection.items = VecDeque::from([TranscriptItem::Turn(turn.clone())]);
+        assert_eq!(projection.turn_utterances(&identity), Some(vec!["Hello .".into()]));
+        assert_eq!(projection.latest_speakable_turn(), Some(identity.clone()));
+        projection.generation = Some(4);
+        assert!(projection.turn_utterances(&identity).is_none());
+        projection.generation = Some(3);
+        turn.parts = vec![MessagePart::Markdown("`code`\n\n```\ncode\n```".into()).into()];
+        projection.items = VecDeque::from([TranscriptItem::Turn(turn)]);
+        assert!(projection.turn_utterances(&identity).is_none());
     }
 
     #[test]
@@ -2146,6 +2301,7 @@ mod tests {
             dispatch_id: 1,
             text: "prompt".to_owned(),
             images: Vec::new(),
+            audio_types: Vec::new(),
         });
 
         assert!(matches!(
@@ -2176,6 +2332,7 @@ mod tests {
                 dispatch_id,
                 text: "same prompt".to_owned(),
                 images: Vec::new(),
+                audio_types: Vec::new(),
             });
         }
         assert_eq!(
@@ -2207,6 +2364,7 @@ mod tests {
             dispatch_id: 1,
             text: "echoed prompt".to_owned(),
             images: Vec::new(),
+            audio_types: Vec::new(),
         });
         let echo = event(
             session,
@@ -2244,6 +2402,7 @@ mod tests {
             dispatch_id: 1,
             text: "same".to_owned(),
             images: Vec::new(),
+            audio_types: Vec::new(),
         });
         let unrelated = event(
             session,
@@ -2314,6 +2473,7 @@ mod tests {
             dispatch_id: 1,
             text: "stale send".to_owned(),
             images: Vec::new(),
+            audio_types: Vec::new(),
         });
         projection.acknowledge_outgoing(AcknowledgedUserTurn {
             raw_text: None,
@@ -2323,6 +2483,7 @@ mod tests {
             dispatch_id: 2,
             text: "current send".to_owned(),
             images: Vec::new(),
+            audio_types: Vec::new(),
         });
         projection.apply_persisted(session, decode_persisted(&[record]));
 

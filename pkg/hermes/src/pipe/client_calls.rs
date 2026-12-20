@@ -2,6 +2,7 @@
 //! it with the host's reply.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,10 +19,27 @@ use crate::errors::{CallError, PipeError};
 use super::client_feeds::{ConnectionPhase, Following, HostSelection, ProvenPipe};
 use super::host_calls::ChatWorkspaceFiles;
 use super::transport::{ApplicationFrame, PipeBridge};
-use super::types::{Call, CallReply, CallRequest, CallResult, CallSuccess, FeedMessage, NotificationSignal};
+use super::types::{
+    Call, CallReply, CallRequest, CallResult, CallSuccess, FeedMessage, HostBinding, NotificationSignal,
+};
 
 const MAX_IN_FLIGHT: usize = 64;
 const REPLY_WAIT: Duration = Duration::from_secs(30);
+
+async fn dispatch_bound<F, Fut>(
+    current: Option<HostBinding>,
+    binding: &HostBinding,
+    send: F,
+) -> Result<CallSuccess, CallError>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<CallSuccess, CallError>>,
+{
+    if current.as_ref() != Some(binding) {
+        return Err(CallError::StaleGeneration);
+    }
+    send().await
+}
 
 /// A pipe call awaiting its reply from the host it was sent to.
 struct PendingCall {
@@ -133,6 +151,24 @@ impl PipeClient {
     /// session, ticket or run it acts on; an uncertain send is never retried.
     pub async fn request(&self, call: Call) -> Result<CallSuccess, CallError> {
         let (generation, host) = self.proven().ok_or(CallError::NotReady)?;
+        self.request_on(generation, host, call).await
+    }
+
+    /// Captures the currently proven host for a later bound operation.
+    pub fn proven_binding(&self) -> Option<HostBinding> {
+        let (generation, host) = self.proven()?;
+        Some(HostBinding { generation, host })
+    }
+
+    /// Sends only if the captured host and generation are still proven.
+    pub async fn request_bound(&self, binding: &HostBinding, call: Call) -> Result<CallSuccess, CallError> {
+        dispatch_bound(self.proven_binding(), binding, || {
+            self.request_on(binding.generation, binding.host.clone(), call)
+        })
+        .await
+    }
+
+    async fn request_on(&self, generation: u64, host: MachineIssuerId, call: Call) -> Result<CallSuccess, CallError> {
         let correlation_id = Uuid::new_v4();
         let (reply, receiver) = oneshot::channel();
         {
@@ -218,6 +254,45 @@ impl PipeClient {
     pub(super) fn keep_calls_of(&self, generation: u64, host: &MachineIssuerId) {
         if let Ok(mut pending) = self.pending.lock() {
             pending.retain(|_, entry| entry.generation == generation && &entry.host == host);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn host(key: &str) -> MachineIssuerId {
+        key.parse().expect("valid machine key")
+    }
+
+    #[tokio::test]
+    async fn bound_call_does_not_send_after_generation_or_proven_host_changes() {
+        let first = host("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        let second = host("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c");
+        let binding = HostBinding {
+            generation: 1,
+            host: first.clone(),
+        };
+        for current in [
+            HostBinding {
+                generation: 2,
+                host: first,
+            },
+            HostBinding {
+                generation: 1,
+                host: second,
+            },
+        ] {
+            let sent = Cell::new(false);
+            let result = dispatch_bound(Some(current), &binding, || async {
+                sent.set(true);
+                Ok(CallSuccess::TurnSent)
+            })
+            .await;
+            assert!(matches!(result, Err(CallError::StaleGeneration)));
+            assert!(!sent.get());
         }
     }
 }

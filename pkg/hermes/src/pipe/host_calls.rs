@@ -31,6 +31,21 @@ use hades::utils::response_template::{ResponseContext, expand};
 use super::types::{BlameSource, Call, CallReply, CallRequest, CallResult, CallSuccess};
 use crate::{DiscussBridge, Store};
 
+async fn voice_call(
+    bridge: &DiscussBridge,
+    session: DiscussSessionId,
+    attachment: crate::VoiceAttachment,
+    submission: Option<uuid::Uuid>,
+) -> CallSuccess {
+    match bridge.enqueue_voice(session, submission, attachment).await {
+        Ok(enqueued) => CallSuccess::Voiced {
+            enqueued,
+            submission: submission.filter(|_| enqueued),
+        },
+        Err(refusal) => CallSuccess::VoiceRefused { refusal },
+    }
+}
+
 /// Queue the same phase-chat notice for a user finalization from either interface.
 pub async fn notify_review_finalized(store: &Store, bridge: &DiscussBridge, ticket: &TicketId, review: &ReviewSummary) {
     if !matches!(review.result, ReviewResult::Pass | ReviewResult::Fail) {
@@ -605,6 +620,11 @@ impl PipeHost {
                     submission: submission.filter(|_| enqueued),
                 }
             }
+            Call::Voice {
+                session,
+                attachment,
+                submission,
+            } => voice_call(bridge, session, attachment, submission).await,
             Call::EditQueuedTurn { session, id, text } => CallSuccess::QueuedTurnEdited {
                 edited: bridge.edit_queued_turn(session, id, text),
             },
@@ -629,6 +649,35 @@ mod tests {
     use super::{hints_match, walk_chat_root};
     use hades::ticket::TicketId;
     use std::fmt::Write as _;
+
+    #[tokio::test]
+    async fn voice_refusals_leave_queue_empty() {
+        use crate::{DiscussBridge, VOICE_MAX_BYTES, VOICE_MIME_TYPE, VoiceAdmissionRefusal, VoiceAttachment};
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let bridge = DiscussBridge::new(None, None);
+        let session = corv::DiscussSessionId::new();
+        for (mime_type, data, expected) in [
+            (
+                "text/plain".to_owned(),
+                STANDARD.encode([1]),
+                VoiceAdmissionRefusal::UnsupportedType,
+            ),
+            (
+                VOICE_MIME_TYPE.to_owned(),
+                STANDARD.encode(vec![0; VOICE_MAX_BYTES + 1]),
+                VoiceAdmissionRefusal::Oversized,
+            ),
+            (
+                VOICE_MIME_TYPE.to_owned(),
+                String::new(),
+                VoiceAdmissionRefusal::Malformed,
+            ),
+        ] {
+            let result = super::voice_call(&bridge, session, VoiceAttachment { mime_type, data }, None).await;
+            assert!(matches!(result, crate::CallSuccess::VoiceRefused { refusal } if refusal == expected));
+            assert!(bridge.read_turn_queue(session, |queue| queue.pending_rows().is_empty()));
+        }
+    }
 
     #[test]
     fn mismatched_hints_never_authorize_another_association() {

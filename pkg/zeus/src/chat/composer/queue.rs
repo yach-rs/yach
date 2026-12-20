@@ -3,10 +3,11 @@
 use std::fmt::Write as _;
 
 use gpui::{Context, Window, prelude::*};
-use hermes::{QueueEvent, QueueOutcome, QueuedAttachment};
+use hermes::{QueueEvent, QueueOutcome, QueuedAttachment, VoiceOutcome};
 
 use super::{ActiveTiming, Composer, ComposerEvent, ComposerImage, TimingProbe, TimingStart};
 use crate::chat::view_model::AcknowledgedUserTurn;
+use crate::labels::chat as labels;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct QueuePresentation {
@@ -195,7 +196,7 @@ impl Composer {
                                 Ok(hermes::plugins::CaptureResult::Failed(failure)) => {
                                     this.capture_error = Some(failure.message)
                                 }
-                                _ => this.capture_error = Some(crate::labels::chat::SESSION_ACTION_FAILED.to_owned()),
+                                _ => this.capture_error = Some(labels::SESSION_ACTION_FAILED.to_owned()),
                             }
                             let current = this.input.read(cx).value().to_string();
                             let restored = if current.is_empty() {
@@ -354,6 +355,27 @@ impl Composer {
                         self.restore_queue_input(Some((text, entry_ids, image_count)), cx);
                     }
                     QueueOutcome::Deferred => self.discard_queue_timing(generation, id, cx),
+                    QueueOutcome::Voice(VoiceOutcome::Accepted { mime_type, .. }) => {
+                        if same_generation {
+                            cx.emit(ComposerEvent::Acknowledge(AcknowledgedUserTurn::from_voice(
+                                self.session_id,
+                                generation,
+                                offset,
+                                id,
+                                mime_type,
+                            )));
+                            if let Some(timing) = self.timing.as_mut()
+                                && let Some(result) = timing.probe.acknowledge()
+                            {
+                                self.timing = None;
+                                cx.emit(ComposerEvent::Timing(result));
+                            }
+                        }
+                    }
+                    QueueOutcome::Voice(VoiceOutcome::Failed { .. }) => {
+                        self.discard_queue_timing(generation, id, cx);
+                        self.capture_error = Some(labels::VOICE_SEND_FAILED.to_owned());
+                    }
                 }
                 if !same_generation && self.timing.is_some() {
                     self.discard_queue_timing(generation, id, cx);
@@ -407,7 +429,7 @@ impl Composer {
 mod tests {
     use std::sync::Arc;
 
-    use super::{Composer, acknowledged_turn, queue_draft, referenced_removals};
+    use super::{Composer, acknowledged_turn, labels, queue_draft, referenced_removals};
     use crate::chat::view_model::{Speaker, TranscriptItem, TranscriptProjection, Turn};
     use corv::{AcpAgentMessagePayload, AcpDispatchPayload, DiscussSessionId, DiscussStreamEvent};
     use gpui::{TestAppContext, VisualContext as _};
@@ -460,6 +482,20 @@ mod tests {
     }
 
     #[test]
+    fn voice_acknowledgement_contains_only_dispatch_metadata() {
+        let session = DiscussSessionId::new();
+        let turn = crate::chat::view_model::AcknowledgedUserTurn::from_voice(session, 3, 8, 11, "audio/wav".into());
+        assert_eq!(turn.session, session);
+        assert_eq!(turn.generation, 3);
+        assert_eq!(turn.event_offset, 8);
+        assert_eq!(turn.dispatch_id, 11);
+        assert_eq!(turn.audio_types, ["audio/wav"]);
+        assert!(turn.text.is_empty());
+        assert!(turn.raw_text.is_none());
+        assert!(turn.images.is_empty());
+    }
+
+    #[test]
     fn acknowledged_dispatch_suppresses_exact_echo_and_recall_stays_raw() {
         let session = corv::DiscussSessionId::new();
         let raw = "look (image 1)";
@@ -498,6 +534,38 @@ mod tests {
             1
         );
         assert_eq!(projection.recall_history(), vec![raw.to_owned()]);
+    }
+
+    #[gpui::test]
+    fn failed_voice_does_not_restore_or_change_the_draft(cx: &mut TestAppContext) {
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+        let bridge = DiscussBridge::new(None, None);
+        let session = DiscussSessionId::new();
+        cx.update(gpui_kit::init);
+        let (composer, visual) = cx.add_window_view({
+            let handle = runtime.handle().clone();
+            move |window, cx| Composer::new(session, bridge, handle, vec![], Default::default(), window, cx)
+        });
+        visual.update_window_entity(&composer, |composer, window, cx| {
+            composer
+                .input
+                .update(cx, |input, cx| input.set_value("draft", window, cx));
+            composer.queue_event(
+                hermes::QueueEvent::Finished {
+                    id: 1,
+                    generation: 1,
+                    offset: 0,
+                    outcome: hermes::QueueOutcome::Voice(hermes::VoiceOutcome::Failed {
+                        reason: hermes::VoiceFailure::Failed,
+                        submission: None,
+                    }),
+                },
+                cx,
+            );
+            assert_eq!(composer.input.read(cx).value(), "draft");
+            assert_eq!(composer.capture_error.as_deref(), Some(labels::VOICE_SEND_FAILED));
+            assert!(composer.restored_failed_ids.is_none());
+        });
     }
 
     #[gpui::test]

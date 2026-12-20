@@ -277,6 +277,14 @@ impl ChatPage {
 
     /// Selects an open room independently of the Discuss session tab set.
     pub(crate) fn open_debate_tab_for(&mut self, room_id: DebateRoomId, cx: &mut Context<Self>) {
+        if let Some(id) = self.session_id
+            && let Some(composer) = self.composers.get(&id)
+        {
+            composer
+                .view
+                .update(cx, |composer, cx| composer.cancel_voice(cx));
+        }
+        self.stop_read_aloud(cx);
         self.tabs.selected_debate = Some(room_id);
         if self.tabs.loaded {
             self.tabs.settings.open_debate_tab(room_id);
@@ -352,6 +360,12 @@ impl ChatPage {
             }
         } else {
             if let Some(id) = self.session_id {
+                if let Some(composer) = self.composers.get(&id) {
+                    composer
+                        .view
+                        .update(cx, |composer, cx| composer.cancel_voice(cx));
+                }
+                self.stop_read_aloud(cx);
                 self.retain_session_state(id);
             }
             self.session_id = None;
@@ -364,6 +378,14 @@ impl ChatPage {
     }
 
     pub(super) fn close_tab(&mut self, id: DiscussSessionId, cx: &mut Context<Self>) {
+        if let Some(composer) = self.composers.get(&id) {
+            composer
+                .view
+                .update(cx, |composer, cx| composer.cancel_voice(cx));
+        }
+        if self.session_id == Some(id) {
+            self.stop_read_aloud(cx);
+        }
         self.tabs.settings.close_tab(&id);
         if self.tabs.selected_debate.is_none() {
             self.sync_tab_selection(cx);

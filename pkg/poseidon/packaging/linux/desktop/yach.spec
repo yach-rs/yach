@@ -6,6 +6,7 @@ Release: 1%{?dist}
 Summary: The loop orchestrator for those who craft code
 License: LicenseRef-Unspecified
 Requires: git
+Requires: alsa-lib
 Requires: vulkan-loader
 
 %description

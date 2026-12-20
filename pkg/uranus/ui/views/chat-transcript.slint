@@ -6,7 +6,12 @@ import {
 import { MobileLabels } from "../labels.slint";
 import { ChatMarkdownBlock, StateMark } from "../components/types.slint";
 import { StateDot } from "../components/status.slint";
-import { MobileIconButton, MobileIcons } from "../components/buttons.slint";
+import {
+    MobileButton,
+    MobileIconButton,
+    MobileIcons,
+} from "../components/buttons.slint";
+import { ButtonStyle } from "../components/types.slint";
 import { SectionHeading, YachLinkRow } from "../components/rows.slint";
 import { MarkdownTable } from "../components/markdown-table.slint";
 import { SourceSpan } from "file.slint";
@@ -34,6 +39,7 @@ export struct ChatActivityMember {
 }
 
 export struct ChatSegment {
+    kind: string,
     text: string,
     markdown: [ChatMarkdownBlock],
     activity: bool,
@@ -59,6 +65,7 @@ export struct ChatTurn {
     show-subagents: bool,
     expanded: bool,
     can-save: bool,
+    speakable: bool,
     // The first live turn after saved ones: turns just above may repeat below.
     boundary: bool,
 }
@@ -210,6 +217,11 @@ component ActivityGroup inherits Rectangle {
 
 export component TranscriptRow inherits Rectangle {
     in property <ChatTurn> turn;
+    in property <bool> speech-available;
+    in property <string> speaking-row;
+    in property <string> speech-failure-row;
+    in property <string> speech-failure;
+    callback read-aloud(string);
     in property <ChatDisplayPreference> thinking-preference;
     in property <ChatDisplayPreference> tool-preference;
     in property <ChatDisplayPreference> subagent-preference;
@@ -299,8 +311,24 @@ export component TranscriptRow inherits Rectangle {
             }
         }
 
+        if root.speech-available && root.turn.kind == ChatTurnKind.agent && !root.turn.active && root.turn.speakable: MobileButton {
+            label: root.speaking-row == root.turn.id && root.speech-failure-row != root.turn.id ? MobileLabels.chat-stop-speaking : MobileLabels.chat-read-aloud;
+            style: ButtonStyle.quiet;
+            clicked => { root.read-aloud(root.turn.id); }
+        }
+        if root.speech-failure-row == root.turn.id && root.speech-failure != "": UText {
+            text: root.speech-failure == "refused" ? MobileLabels.chat-speech-refused : MobileLabels.chat-speech-failed;
+            color: MobileTheme.failed;
+            wrap: word-wrap;
+        }
+
         for segment in root.turn.segments: VerticalLayout {
-            if segment.text != "": UCard {
+            if segment.kind == "voice-message": UText {
+                text: MobileLabels.chat-voice-message;
+                color: MobileTheme.muted;
+                font-size: 12px;
+            }
+            if segment.kind != "voice-message" && segment.text != "": UCard {
                 background: root.turn.kind == ChatTurnKind.user ? MobileTheme.floating : transparent;
                 border-width: root.turn.kind == ChatTurnKind.user ? 1px : 0px;
                 border-color: MobileTheme.edge;

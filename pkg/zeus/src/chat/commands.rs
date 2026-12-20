@@ -188,3 +188,62 @@ rail_command!(
     Reviews
 );
 rail_command!(ChatBuilds, CHAT_BUILDS, "yach.chat.builds", labels::BUILDS, 23, Builds);
+
+macro_rules! voice_command {
+    ($action:ident, $registration:ident, $id:literal, $label:path, $body:expr) => {
+        #[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
+        #[action(namespace = yach, no_json)]
+        struct $action;
+        #[distributed_slice(COMMANDS)]
+        static $registration: &dyn Command = &$action;
+        impl Command for $action {
+            fn id(&self) -> &'static str {
+                $id
+            }
+            fn label(&self) -> &'static str {
+                $label
+            }
+            fn scope(&self) -> CommandScope {
+                CommandScope::Workspaces(&[Workspace::Chat])
+            }
+            fn default_shortcut(&self) -> Option<&'static str> {
+                None
+            }
+            fn menu(&self) -> Option<MenuPlacement> {
+                None
+            }
+            fn execute(
+                &self,
+                shell: &mut YachUserInterface,
+                _: CommandContext,
+                window: &mut Window,
+                cx: &mut Context<YachUserInterface>,
+            ) {
+                if let Some(chat) = &shell.chat {
+                    chat.update(cx, |page, cx| ($body)(page, window, cx));
+                }
+            }
+            fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
+                install_handler::<Self>(root, cx)
+            }
+        }
+    };
+}
+
+voice_command!(
+    VoiceRecord,
+    VOICE_RECORD,
+    "yach.chat.voice-record",
+    labels::VOICE_COMMAND_RECORD,
+    |page: &mut super::page::ChatPage, window: &mut Window, cx: &mut Context<super::page::ChatPage>| {
+        page.toggle_voice_recording(window, cx);
+    }
+);
+voice_command!(
+    ReadAloud,
+    READ_ALOUD,
+    "yach.chat.read-aloud",
+    labels::READ_ALOUD_COMMAND,
+    |page: &mut super::page::ChatPage, _: &mut Window, cx: &mut Context<super::page::ChatPage>| page
+        .read_latest_aloud(cx)
+);

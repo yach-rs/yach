@@ -14,7 +14,7 @@ ln -s me.yach.png "$appdir/.DirIcon"
 mkdir -p "$appdir/usr/lib"
 for library in libdbus-1.so.3 libfontconfig.so.1 libfreetype.so.6 libudev.so.1 \
     libwayland-client.so.0 libX11.so.6 libxcb.so.1 libxcb-render.so.0 \
-    libxcb-shape.so.0 libxcb-xfixes.so.0 libxkbcommon.so.0 libxkbcommon-x11.so.0; do
+    libxcb-shape.so.0 libxcb-xfixes.so.0 libxkbcommon.so.0 libxkbcommon-x11.so.0 libasound.so.2; do
     install -m 644 "$lib_dir/$library" "$appdir/usr/lib/$library"
 done
 

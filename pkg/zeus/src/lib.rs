@@ -22,3 +22,7 @@ pub mod utils;
 mod workshop;
 
 pub use application::UserInterfaceInputs;
+pub use chat::voice_service::{
+    CaptureOutcome, DictationOutcome, LimitHit, PermissionState, SpeechEnd, VoiceCapture, VoiceDictation, VoiceDone,
+    VoiceRefusal, VoiceServices, VoiceSpeech, VoiceToken,
+};

@@ -17,16 +17,19 @@ pub use corv::{
 };
 pub use debate_feed::start_debate_feed;
 pub use discuss::{
-    DiscussBridge, PendingTurnQueue, QueueEvent, QueueOutcome, QueuedAttachment, SessionIssue, SessionPhase,
-    SessionRevision, SessionSnapshot, SnapshotRef, is_accepted_turn, split_session_message,
+    ConnectionRecord, DiscussBridge, PendingTurnQueue, QueueEvent, QueueOutcome, QueuedAttachment, SessionIssue,
+    SessionPhase, SessionRevision, SessionSnapshot, SnapshotRef, VOICE_MAX_BYTES, VOICE_MIME_TYPE,
+    VoiceAdmissionRefusal, VoiceAttachment, VoiceFailure, VoiceOutcome, is_accepted_turn, split_session_message,
+    utterances,
 };
 pub use errors::BridgeError;
 pub use errors::PipeError;
 pub use errors::{BusError, CallError, ReopenError};
 pub use pipe::types::{
-    BlameSource, BuildOutput, Call, CallReply, CallRequest, CallResult, CallSuccess, ChatMark, ChatSubject, DecisionId,
-    FeedError, FeedMessage, FeedRefusal, FeedSelection, FeedUpdate, IdleEvidence, NotificationSignal, QueueEntry,
-    QueueResult, SignalSnapshot, SignalUpdate, TranscriptCursor, TranscriptUpdate, WireAttachment,
+    BlameSource, BuildOutput, Call, CallReply, CallRequest, CallResult, CallSuccess, ChatMark, ChatSubject,
+    ConnectionSnapshot, DecisionId, FeedError, FeedMessage, FeedRefusal, FeedSelection, FeedUpdate, HostBinding,
+    IdleEvidence, NotificationSignal, QueueEntry, QueueResult, SignalSnapshot, SignalUpdate, TranscriptCursor,
+    TranscriptUpdate, WireAttachment,
 };
 pub use pipe::{
     ApplicationFrame, ChatLive, ChatWorkspaceFiles, ConnectionPhase, HostSelection, PeerProof, PipeAttempt, PipeBridge,

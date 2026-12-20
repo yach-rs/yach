@@ -555,6 +555,7 @@ async fn follow(
             text: text.to_owned(),
             images: Vec::new(),
             resource_links: Vec::new(),
+            audio: Vec::new(),
         })
         .await?;
     Ok(())

@@ -292,8 +292,10 @@ impl YachUserInterface {
             workshop_reading,
             credential_owner,
             credential_supply,
+            voice,
             ..
         } = inputs;
+        voice.install(cx);
         // Every Markdown text follows the user's reading settings, wherever it renders.
         crate::application::theme::install_reading_settings(assistant_reading.clone(), cx);
         let mut boot_state = shell_state.borrow().clone();

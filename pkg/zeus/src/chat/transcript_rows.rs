@@ -22,10 +22,83 @@ use {
     crate::chat::transcript::LUCIDE_PENCIL_SVG, crate::chat::transcript::LUCIDE_WRENCH_SVG,
     crate::chat::transcript::PHOSPHOR_BRAIN_SVG, crate::chat::transcript::TranscriptAction,
     crate::chat::transcript::TranscriptUiAction, crate::chat::transcript::TranscriptView,
-    crate::chat::transcript::activity_counts, crate::chat::transcript::element_key, crate::chat::view_model::ToolCall,
-    crate::chat::view_model::ToolIdentity, crate::chat::view_model::Turn, crate::components::Button,
-    crate::components::Icon, crate::labels::chat as labels,
+    crate::chat::transcript::activity_counts, crate::chat::transcript::element_key,
+    crate::chat::transcript::plan_markdown, crate::chat::transcript_turn::error_block,
+    crate::chat::view_model::DispatchProjection, crate::chat::view_model::MessagePart,
+    crate::chat::view_model::ToolCall, crate::chat::view_model::ToolIdentity, crate::chat::view_model::Turn,
+    crate::components::Button, crate::components::Icon, crate::components::markdown::text_view,
+    crate::labels::chat as labels,
 };
+
+/// Metadata kept in the transcript: structured notices and failed provider replies.
+pub(super) fn render_metadata(projection: &DispatchProjection, cx: &App) -> Option<AnyElement> {
+    match projection {
+        DispatchProjection::Notice { title, description } => Some(
+            div()
+                .flex()
+                .gap_2()
+                .text_size(px(13.0))
+                .text_color(cx.theme().muted_foreground)
+                .child(title.clone())
+                .children(description.clone())
+                .into_any_element(),
+        ),
+        DispatchProjection::PlanUpdate { part, .. } => Some(match part {
+            MessagePart::Plan(entries) => text_view("chat-plan".into(), plan_markdown(entries), None),
+            MessagePart::Markdown(text) => text_view("chat-plan".into(), text.clone(), None),
+            _ => return None,
+        }),
+        DispatchProjection::Compaction {
+            running,
+            summary,
+            error,
+            ..
+        } => {
+            let mut line = div()
+                .flex()
+                .flex_col()
+                .text_size(px(13.0))
+                .text_color(cx.theme().muted_foreground);
+            if *running {
+                line = line.child(labels::COMPACTING_CONTEXT);
+            } else {
+                for part in summary.iter().flatten() {
+                    match part {
+                        MessagePart::Markdown(text) => {
+                            line = line.child(text_view("chat-compaction".into(), text.clone(), None))
+                        }
+                        MessagePart::Code { source, .. } => line = line.child(code_text(source.clone())),
+                        MessagePart::ResourceLink { name, uri } => {
+                            line = line.child(name.clone()).child(code_text(uri.clone()))
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(Some(error)) = error {
+                    line = line.child(error.clone());
+                }
+            }
+            Some(line.into_any_element())
+        }
+        DispatchProjection::Parts { parts, .. } => Some(
+            div()
+                .child(labels::STRUCTURED_TURN_CONTENT)
+                .children(parts.iter().map(|part| {
+                    match part {
+                        MessagePart::Plan(entries) => div()
+                            .children(entries.iter().map(|entry| entry.content.clone()))
+                            .into_any_element(),
+                        _ => labels::STRUCTURED_TURN_CONTENT.into_any_element(),
+                    }
+                }))
+                .into_any_element(),
+        ),
+        DispatchProjection::ResponseError(error) => {
+            Some(error_block(labels::response_error(error), None, cx).into_any_element())
+        }
+        _ => None,
+    }
+}
 
 /// Semantic status roles; each also carries a glyph form so colour never speaks alone.
 #[derive(Clone, Copy)]

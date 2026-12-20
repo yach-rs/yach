@@ -8,6 +8,7 @@ use std::{
     path::{Component, Path},
 };
 
+use aves::auth::MachineIssuerId;
 use corv::{
     AnswerElicitationInput, AnswerPermissionInput, CancelElicitationInput, DiscussElicitationAnswer,
     DiscussImageAttachment, DiscussPermissionOption, DiscussResourceLink, DiscussSessionId, DiscussStreamEvent,
@@ -22,8 +23,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error as ThisError;
 use uuid::Uuid;
 
-use crate::SessionSnapshot;
 use crate::discuss::QueuedAttachment;
+use crate::{ConnectionRecord, SessionSnapshot, VoiceAdmissionRefusal, VoiceAttachment};
 
 /// Serializable mirrors of Corv's privileged decision inputs.
 #[derive(Serialize, Deserialize)]
@@ -117,6 +118,7 @@ pub enum BlameSource {
 
 /// The complete set of privileged user-path calls.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum Call {
     ListChatFiles {
         session: DiscussSessionId,
@@ -218,6 +220,11 @@ pub enum Call {
         #[serde(default)]
         submission: Option<Uuid>,
     },
+    Voice {
+        session: DiscussSessionId,
+        attachment: VoiceAttachment,
+        submission: Option<Uuid>,
+    },
     EditQueuedTurn {
         session: DiscussSessionId,
         id: u64,
@@ -289,6 +296,13 @@ pub enum CallSuccess {
         enqueued: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         submission: Option<Uuid>,
+    },
+    Voiced {
+        enqueued: bool,
+        submission: Option<Uuid>,
+    },
+    VoiceRefused {
+        refusal: VoiceAdmissionRefusal,
     },
     QueuedTurnEdited {
         edited: bool,
@@ -559,10 +573,27 @@ pub enum NotificationSignal {
     },
 }
 
+/// The currently proven host and its selection generation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostBinding {
+    pub generation: u64,
+    pub host: MachineIssuerId,
+}
+
+/// The host bridge's current connection and its generation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionSnapshot {
+    pub generation: u64,
+    pub record: ConnectionRecord,
+}
+
 /// Host state replaces the client's pending decisions and queue after reconnect.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SignalSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<ConnectionSnapshot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accepted_submissions: Vec<Uuid>,
     #[serde(default)]
@@ -578,6 +609,8 @@ pub struct QueueEntry {
     pub id: u64,
     pub text: String,
     pub claimed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub voice: bool,
 }
 
 /// Changes are reconciled against a fresh host snapshot after reconnect or lag.
@@ -596,6 +629,8 @@ pub enum SignalUpdate {
         generation: u64,
         offset: u64,
         outcome: QueueResult,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        voice_submission: Option<Uuid>,
     },
 }
 
@@ -605,6 +640,35 @@ pub enum QueueResult {
     Accepted,
     Failed,
     Deferred,
+}
+
+#[cfg(test)]
+mod voice_signal_tests {
+    use super::{QueueResult, SignalUpdate};
+
+    #[test]
+    fn queue_finished_accepts_legacy_wire_and_round_trips_submission() {
+        let legacy = r#"{"QueueFinished":{"dispatch":1,"generation":2,"offset":3,"outcome":"Failed"}}"#;
+        let signal: SignalUpdate = serde_json::from_str(legacy).unwrap();
+        assert!(matches!(
+            signal,
+            SignalUpdate::QueueFinished {
+                voice_submission: None,
+                ..
+            }
+        ));
+        let id = uuid::Uuid::new_v4();
+        let signal = SignalUpdate::QueueFinished {
+            dispatch: 1,
+            generation: 2,
+            offset: 3,
+            outcome: QueueResult::Failed,
+            voice_submission: Some(id),
+        };
+        let encoded = serde_json::to_string(&signal).unwrap();
+        let decoded: SignalUpdate = serde_json::from_str(&encoded).unwrap();
+        assert!(matches!(decoded, SignalUpdate::QueueFinished { voice_submission: Some(actual), .. } if actual == id));
+    }
 }
 
 /// Idle requires positive host evidence; unknown is not an idle chat.
@@ -764,6 +828,88 @@ fn validate_feed(message: &FeedMessage) -> Result<(), FeedError> {
 mod tests {
     use super::*;
     use crate::DiscussBridge;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    #[test]
+    fn voice_wire_is_solo_and_fits_the_call_bound() {
+        let request = CallRequest {
+            correlation_id: Uuid::nil(),
+            generation: 1,
+            call: Call::Voice {
+                session: DiscussSessionId::new(),
+                attachment: VoiceAttachment {
+                    mime_type: crate::VOICE_MIME_TYPE.into(),
+                    data: STANDARD.encode(vec![1; crate::VOICE_MAX_BYTES]),
+                },
+                submission: Some(Uuid::nil()),
+            },
+        };
+        let bytes = encode(&request).unwrap();
+        assert!(matches!(decode_request(&bytes).unwrap().call, Call::Voice { .. }));
+        let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        value["call"]["Voice"]["text"] = serde_json::json!("not allowed");
+        assert!(decode_request(&serde_json::to_vec(&value).unwrap()).is_err());
+        value["call"]["Voice"]
+            .as_object_mut()
+            .unwrap()
+            .remove("text");
+        value["call"]["Voice"]["attachments"] = serde_json::json!([]);
+        assert!(decode_request(&serde_json::to_vec(&value).unwrap()).is_err());
+    }
+
+    #[test]
+    fn legacy_signal_and_queue_fields_default_and_new_fields_round_trip() {
+        let legacy = r#"{"pending":[],"queue":[{"id":1,"text":"","claimed":false}]}"#;
+        let snapshot: SignalSnapshot = serde_json::from_str(legacy).unwrap();
+        assert!(snapshot.connection.is_none());
+        assert!(!snapshot.queue[0].voice);
+        let snapshot = SignalSnapshot {
+            connection: Some(ConnectionSnapshot {
+                generation: 3,
+                record: ConnectionRecord {
+                    revision: 2,
+                    worker_ready: true,
+                    audio_input: true,
+                },
+            }),
+            queue: vec![QueueEntry {
+                id: 1,
+                text: String::new(),
+                claimed: false,
+                voice: true,
+            }],
+            ..snapshot
+        };
+        let decoded: SignalSnapshot = serde_json::from_slice(&serde_json::to_vec(&snapshot).unwrap()).unwrap();
+        assert_eq!(decoded.connection, snapshot.connection);
+        assert!(decoded.queue[0].voice);
+    }
+
+    #[test]
+    fn default_signal_fields_keep_the_previous_wire_shape() {
+        let snapshot = SignalSnapshot {
+            connection: None,
+            accepted_submissions: Vec::new(),
+            recipients: Vec::new(),
+            pending: Vec::new(),
+            queue: vec![QueueEntry {
+                id: 1,
+                text: String::new(),
+                claimed: false,
+                voice: false,
+            }],
+        };
+        let previous = serde_json::json!({
+            "recipients": [],
+            "pending": [],
+            "queue": [{"id": 1, "text": "", "claimed": false}]
+        });
+        let encoded = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(encoded, previous);
+        let decoded: SignalSnapshot = serde_json::from_value(previous).unwrap();
+        assert!(decoded.connection.is_none());
+        assert!(!decoded.queue[0].voice);
+    }
 
     #[test]
     fn legacy_enqueue_reply_has_no_submission() {

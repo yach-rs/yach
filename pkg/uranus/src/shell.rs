@@ -19,6 +19,7 @@ use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::chat::{Detail, OpenChat};
+use crate::chat_voice_bind::{VoiceInterrupt, interrupt_voice, refresh_voice};
 use crate::common::{HostReason as Reason, HostStatus};
 use crate::ticket::OpenTicket;
 use crate::{ChatPickerKind, MobileApp, MobileView, store};
@@ -84,6 +85,117 @@ pub struct PickedImage {
 /// The platform picker could not return an image.
 pub struct PickFailed;
 
+/// Identifies one voice operation and its callbacks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct VoiceToken(pub u64);
+
+/// The operation for which permission is requested.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum VoiceKind {
+    Capture,
+    Dictation,
+}
+
+/// The platform's current permission for a voice operation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PermissionState {
+    Granted,
+    Denied,
+    Undetermined,
+}
+
+/// The safety bound that stopped a voice operation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LimitHit {
+    Time,
+    Bytes,
+}
+
+/// Why the platform declined a voice operation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum VoiceRefusal {
+    /// The operation was cancelled.
+    Cancelled,
+    /// The requested capability is unavailable on this device.
+    Unavailable,
+    /// The required permission was denied.
+    PermissionDenied,
+    /// The required permission has not yet been determined.
+    PermissionUndetermined,
+    /// The platform operation failed.
+    Failed,
+}
+
+/// The result of finishing audio capture.
+pub enum CaptureOutcome {
+    Wav(Vec<u8>),
+    Cancelled,
+    Limit(LimitHit),
+    Refused(VoiceRefusal),
+}
+
+/// The result of finishing dictation.
+pub enum DictationOutcome {
+    Text(String),
+    Cancelled,
+    Limit(LimitHit),
+    Refused(VoiceRefusal),
+}
+
+/// The end of a device-local speech operation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SpeechEnd {
+    Finished,
+    Cancelled,
+    Refused,
+    Failed,
+}
+
+/// An interruption or safety bound reported by the platform.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum VoiceEvent {
+    LimitReached(VoiceToken, LimitHit),
+    Backgrounded,
+}
+
+/// Platform voice operations. Speech is device-local; voice payloads must never be logged.
+///
+/// Run capability and permission queries, permission requests, capture and dictation
+/// starts and finishes, cancellation, and speech operations on a worker (such as
+/// `spawn_blocking`), never the interface thread. These calls may block.
+pub trait VoiceDevice: Send + Sync {
+    /// Reports whether raw audio capture is available on this device.
+    fn capture_available(&self) -> bool;
+    /// Reports whether OS dictation is available on this device.
+    fn dictation_available(&self) -> bool;
+    /// Reports whether device-local speech is available.
+    fn speech_available(&self) -> bool;
+    /// Reads permission for the specified input kind without requesting it.
+    fn permission(&self, kind: VoiceKind) -> PermissionState;
+    /// Requests permission for this input kind and token; capture and dictation are distinct.
+    /// Blocks; call on a worker (such as `spawn_blocking`), never the interface thread.
+    fn request_permission(&self, token: VoiceToken, kind: VoiceKind) -> PermissionState;
+    /// Starts raw capture associated with this token.
+    fn start_capture(&self, token: VoiceToken) -> Result<(), VoiceRefusal>;
+    /// Finishes the capture associated with this token.
+    /// Blocks; call on a worker (such as `spawn_blocking`), never the interface thread.
+    fn finish_capture(&self, token: VoiceToken) -> CaptureOutcome;
+    /// Starts OS dictation associated with this token.
+    fn start_dictation(&self, token: VoiceToken) -> Result<(), VoiceRefusal>;
+    /// Finishes the dictation associated with this token.
+    /// Blocks; call on a worker (such as `spawn_blocking`), never the interface thread.
+    fn finish_dictation(&self, token: VoiceToken) -> DictationOutcome;
+    /// Cancels the input operation associated with this token; discard stale results.
+    fn cancel(&self, token: VoiceToken);
+    /// Speaks locally and blocks; call on a worker, never the interface thread.
+    fn speak(&self, token: VoiceToken, utterances: Vec<String>) -> SpeechEnd;
+    /// Stops the current local speech operation.
+    fn stop_speech(&self);
+    /// Installs the callback for platform events, including token-associated limits.
+    /// The callback may run on a platform thread; marshal interface updates to its event loop.
+    fn bind_events(&self, events: Arc<dyn Fn(VoiceEvent) + Send + Sync>);
+}
+
 /// What only the platform shell can do for the views.
 pub struct Platform {
     /// Re-proves the selected host without leaving the dashboard.
@@ -92,6 +204,8 @@ pub struct Platform {
     pub refresh_facts: Rc<dyn Fn()>,
     /// Blocks on the platform image picker; `Ok(None)` is a cancelled pick.
     pub pick_image: Arc<dyn Fn() -> Result<Option<PickedImage>, PickFailed> + Send + Sync>,
+    /// Device-local voice capabilities, when supplied by the platform.
+    pub voice: Option<Arc<dyn VoiceDevice>>,
     /// Device notification settings, when supported by the platform.
     pub notifications: Option<NotificationControls>,
     /// Saves the phone's display and reading settings.
@@ -276,6 +390,7 @@ impl Interaction {
         self.bind_ticket(app);
         self.bind_chat(app);
         self.bind_attachments(app, platform.pick_image);
+        self.bind_voice(&app.as_weak(), platform.voice);
         self.bind_chat_pickers(app);
         self.bind_questions(app);
         self.bind_pages(app);
@@ -639,6 +754,7 @@ pub(crate) fn live(view: &TicketReadView) -> bool {
 #[derive(Default)]
 pub(crate) struct Screens {
     shown: Option<(Snapshot, Option<PipeClient>)>,
+    voice_context: Option<(uuid::Uuid, u64, bool, Option<u64>)>,
     dashboard: dashboard::Dashboard,
     pub(crate) project: project::Project,
     pub(crate) ticket: ticket::Ticket,
@@ -655,6 +771,29 @@ impl Screens {
     /// selected host's store and Discuss bridge once its first proof succeeded.
     pub(crate) fn show(&mut self, app: &MobileApp, snapshot: Snapshot, client: Option<PipeClient>) {
         let connected = snapshot.connection == hermes::ConnectionPhase::ConnectedProof;
+        let next = self.chat.open.as_ref().map(|open| {
+            let session_generation = client
+                .as_ref()
+                .and_then(PipeClient::bridge)
+                .and_then(|bridge| bridge.session_snapshot(open.session).ok().flatten())
+                .map(|session| session.connection_generation);
+            (open.instance, snapshot.generation, connected, session_generation)
+        });
+        let interruption = match (self.voice_context, next) {
+            (Some(_), None) => Some(VoiceInterrupt::ConversationClosed),
+            (Some((old, _, _, _)), Some((new, _, _, _))) if old != new => Some(VoiceInterrupt::ConversationChanged),
+            (Some((_, generation, was_connected, old_session)), Some((_, current, is_connected, new_session)))
+                if generation != current
+                    || (was_connected && !is_connected)
+                    || old_session
+                        .zip(new_session)
+                        .is_some_and(|(old, new)| old != new) =>
+            {
+                Some(VoiceInterrupt::HostChanged)
+            }
+            _ => None,
+        };
+        self.voice_context = next;
         let store = client.as_ref().and_then(PipeClient::store);
         let held = store.as_ref();
         let marks = client.as_ref().map(PipeClient::marks).unwrap_or_default();
@@ -686,6 +825,17 @@ impl Screens {
             }
         });
         self.shown = Some((snapshot, client));
+        // Voice publication reads SCREENS, so run it after this mutable screen borrow ends.
+        if interruption.is_some() || next.is_some() {
+            let _ = app.as_weak().upgrade_in_event_loop(move |app| {
+                if let Some(reason) = interruption {
+                    interrupt_voice(&app, reason);
+                }
+                if next.is_some() {
+                    refresh_voice(&app);
+                }
+            });
+        }
     }
 
     /// Opens a picker on the Chat screen and shows its choices.

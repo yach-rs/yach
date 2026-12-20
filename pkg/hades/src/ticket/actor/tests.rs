@@ -471,9 +471,9 @@ use corv::{
     AnswerElicitationInput, AnswerPermissionInput, AssignMcpInput, AttachedSessionEnsuredOutput,
     CancelElicitationInput, CancelSessionInput, CancelTurnInput, ChangeSessionWorkingDirInput, CreateCustomMcpInput,
     DeleteCustomMcpInput, DiscussError, DiscussStreamingService, DisposeInspectorInput, EnsureAttachedSessionInput,
-    GetCustomAgentOutput, GetCustomSkillOutput, ImportCustomAgentFromUrlInput, ImportCustomSkillFromUrlInput,
-    ReserveInspectorInput, ReserveInspectorOutput, SendUserTurnInput, StartInspectorInput, SuccessOutput,
-    UnassignMcpInput, UpdateCustomMcpInput,
+    GetCustomAgentOutput, GetCustomSkillOutput, GetSessionConnectionInput, ImportCustomAgentFromUrlInput,
+    ImportCustomSkillFromUrlInput, ReserveInspectorInput, ReserveInspectorOutput, SendUserTurnInput,
+    SessionConnectionOutput, StartInspectorInput, SuccessOutput, UnassignMcpInput, UpdateCustomMcpInput,
 };
 use std::path::Path;
 use tempfile::tempdir;
@@ -3122,6 +3122,12 @@ impl DiscussStreamingService for UnusedDiscuss {
         unreachable!()
     }
     async fn send_user_turn(&self, _: SendUserTurnInput) -> Result<SuccessOutput, DiscussError> {
+        unreachable!()
+    }
+    async fn get_session_connection(
+        &self,
+        _: GetSessionConnectionInput,
+    ) -> Result<SessionConnectionOutput, DiscussError> {
         unreachable!()
     }
     async fn answer_permission(&self, _: AnswerPermissionInput) -> Result<SuccessOutput, DiscussError> {

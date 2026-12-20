@@ -171,6 +171,7 @@ async fn seed_session(
             text,
             images: Vec::new(),
             resource_links: Vec::new(),
+            audio: Vec::new(),
         })
         .await
         .map_err(dispatch_error)?;

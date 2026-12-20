@@ -20,6 +20,7 @@ use tokio::{
     task::spawn_blocking,
 };
 
+use crate::chat::voice_service::VoiceServices;
 use crate::components::file_reader::{Document, DocumentError, ReaderDocument, ReaderInputs};
 use crate::components::file_viewer::{
     ArchivedEntry, AttributionLoad, FileLoad, FileSnapshot, FileSource, ReceivedEntry,
@@ -727,6 +728,7 @@ pub struct UserInterfaceInputs {
     pub(crate) keybinding_overrides: watch::Receiver<KeybindingOverridesSettings>,
     pub(crate) credential_owner: Arc<CredentialOwner>,
     pub(crate) credential_supply: CredentialSupplyState,
+    pub(crate) voice: VoiceServices,
 }
 
 impl UserInterfaceInputs {
@@ -743,6 +745,7 @@ impl UserInterfaceInputs {
             CredentialSupplyState,
             ProfileRoots,
         ),
+        voice: VoiceServices,
     ) -> Self {
         let (runtime, notifications, config_watches, credential_owner, credential_supply, roots) = runtime_inputs;
         let ConfigWatches {
@@ -803,6 +806,7 @@ impl UserInterfaceInputs {
             keybinding_overrides,
             credential_owner,
             credential_supply,
+            voice,
         }
     }
 }

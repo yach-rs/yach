@@ -13,6 +13,7 @@ nucleo-matcher = { workspace = true }
 async-trait = { workspace = true }
 base64 = { workspace = true }
 hades = { workspace = true }
+markdown = { workspace = true }
 aves = { workspace = true }
 corv = { workspace = true }
 notify = { workspace = true }

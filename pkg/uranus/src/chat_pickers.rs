@@ -7,6 +7,7 @@ use corv::DiscussSessionId;
 use hermes::{Store, UserUnit};
 use slint::{ComponentHandle, Weak};
 
+use crate::chat_voice_bind::{VoiceInterrupt, interrupt_voice};
 use crate::shell::{Interaction, SCREENS, chat, host_store};
 use crate::store;
 use crate::{ChatPickerKind, MobileApp};
@@ -317,6 +318,9 @@ impl Interaction {
     }
 
     fn set_config_option(&self, app: &Weak<MobileApp>, config_id: String, value: String) {
+        if let Some(app) = app.upgrade() {
+            interrupt_voice(&app, VoiceInterrupt::ModelChanged);
+        }
         self.discuss(app, "setConfigOption", |discuss_session_id| {
             corv::SetConfigOptionInput {
                 discuss_session_id,

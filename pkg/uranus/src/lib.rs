@@ -5,7 +5,10 @@ mod chat_actions;
 mod chat_pages;
 mod chat_pickers;
 mod chat_questions;
+mod chat_speech;
 mod chat_transcript;
+mod chat_voice;
+mod chat_voice_bind;
 mod common;
 mod dashboard;
 mod file;
@@ -19,7 +22,10 @@ mod ticket;
 
 pub use fonts::install_fonts;
 pub use me::{MobilePreferences, restore_mobile_preferences};
-pub use shell::{Interaction, NotificationControls, PickFailed, PickedImage, Platform};
+pub use shell::{
+    CaptureOutcome, DictationOutcome, Interaction, LimitHit, NotificationControls, PermissionState, PickFailed,
+    PickedImage, Platform, SpeechEnd, VoiceDevice, VoiceEvent, VoiceKind, VoiceRefusal, VoiceToken,
+};
 pub use slint::{ComponentHandle, PlatformError, SharedString};
 
 slint::include_modules!();

@@ -4,6 +4,7 @@
 //! feeds are renewed after the next proof.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use aves::auth::MachineIssuerId;
 use corv::DiscussSessionId;
@@ -17,8 +18,8 @@ use uuid::Uuid;
 use super::client_calls::PipeClient;
 use super::transport::{ApplicationFrame, PipeConnection, PipeLoss};
 use super::types::{
-    BuildOutput, ChatMark, ChatSubject, FeedMessage, FeedRefusal, FeedSelection, FeedUpdate, NotificationSignal,
-    QueueEntry, SignalUpdate, TranscriptCursor, TranscriptUpdate,
+    BuildOutput, ChatMark, ChatSubject, ConnectionSnapshot, FeedMessage, FeedRefusal, FeedSelection, FeedUpdate,
+    NotificationSignal, QueueEntry, QueueResult, SignalUpdate, TranscriptCursor, TranscriptUpdate,
 };
 use crate::discuss::DiscussBridge;
 use crate::store::{RemoteHost, Scope, Store};
@@ -47,6 +48,16 @@ pub struct Snapshot {
     pub selected_host: Option<SelectedHost>,
     /// Advances with every host selection, including reselecting the same host.
     pub generation: u64,
+}
+
+impl Snapshot {
+    fn accepts_feed(&self, host: &MachineIssuerId, generation: u64) -> bool {
+        self.generation == generation
+            && self
+                .selected_host
+                .as_ref()
+                .is_some_and(|selected| &selected.id == host)
+    }
 }
 
 /// The client's host selection, shared by the client that connects to it and the interface
@@ -131,6 +142,24 @@ struct ChatFeeds {
     session: DiscussSessionId,
     subscriptions: [Uuid; 3],
     live: ChatLive,
+    connection: Option<ConnectionSnapshot>,
+    pending: Option<Vec<corv::DiscussStreamEvent>>,
+}
+
+impl ChatFeeds {
+    fn apply_connection(&self, bridge: &DiscussBridge) {
+        if let Some(connection) = &self.connection {
+            bridge.apply_connection_snapshot(self.session, connection.generation, connection.record.clone());
+        }
+    }
+
+    fn reset_signals(&mut self, bridge: &DiscussBridge) -> (Uuid, Uuid, DiscussSessionId) {
+        bridge.mark_connection_unknown(self.session);
+        self.connection = None;
+        self.pending = None;
+        let old = std::mem::replace(&mut self.subscriptions[1], Uuid::new_v4());
+        (old, self.subscriptions[1], self.session)
+    }
 }
 
 /// The output feed of the build run the client has open.
@@ -153,7 +182,11 @@ pub struct ChatLive {
     pub accepted_submissions: Vec<Uuid>,
     pub mark: Option<ChatMark>,
     pub refused: Option<FeedRefusal>,
+    /// Recent finished dispatches and their optional voice submission identities.
+    pub finished_queue: Vec<(u64, u64, u64, u64, Option<Uuid>, QueueResult)>,
 }
+
+static NEXT_FINISHED: AtomicU64 = AtomicU64::new(1);
 
 /// The selected host as this client follows it: the shared store and Discuss bridge fed by the
 /// host's broadcasts, and the feeds of the open conversation.
@@ -173,6 +206,10 @@ pub(super) struct Following {
 }
 
 impl Following {
+    fn reset_chat_signals(&mut self) -> Option<(Uuid, Uuid, DiscussSessionId)> {
+        Some(self.chat.as_mut()?.reset_signals(&self.bridge))
+    }
+
     /// The subscription that follows the marks of the rows on screen.
     fn mark_subscription(&self) -> Option<FeedMessage> {
         let feed = self.marks.as_ref()?;
@@ -295,6 +332,8 @@ impl PipeClient {
                 session,
                 subscriptions: [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()],
                 live: ChatLive::default(),
+                connection: None,
+                pending: None,
             });
             messages.extend(current.chat_subscriptions());
             messages
@@ -436,6 +475,7 @@ impl PipeClient {
             match following.as_mut().filter(|current| &current.host == host) {
                 Some(current) => {
                     current.generation = generation;
+                    current.reset_chat_signals();
                     current.subscription = subscription;
                     current.notification_subscription = None;
                     messages.extend(current.chat_subscriptions());
@@ -532,6 +572,10 @@ impl PipeClient {
         subscription: Uuid,
         update: &FeedUpdate,
     ) {
+        let selected = self.state.snapshot();
+        if !selected.accepts_feed(host, generation) {
+            return;
+        }
         let Ok(mut following) = self.following.lock() else {
             return;
         };
@@ -551,6 +595,7 @@ impl PipeClient {
             .chat
             .as_mut()
             .filter(|chat| chat.subscriptions.contains(&subscription));
+        let mut renew_signals = None;
         match (update, chat) {
             (FeedUpdate::Transcript { session, update }, Some(chat)) if *session == chat.session => {
                 let (replace, start, events) = match update {
@@ -574,6 +619,10 @@ impl PipeClient {
                 let _ = current
                     .bridge
                     .follow_events(*session, replace || held != Some(start), start, events.clone());
+                if let Some(pending) = chat.pending.take() {
+                    let _ = current.bridge.follow_pending(*session, pending);
+                }
+                chat.apply_connection(&current.bridge);
                 if empty && let Some(store) = &current.store {
                     store.invalidate(Scope::Transcript, &session.to_string());
                 }
@@ -590,9 +639,52 @@ impl PipeClient {
                     .accepted_submissions
                     .clone_from(&snapshot.accepted_submissions);
                 chat.live.recipients.clone_from(&snapshot.recipients);
-                let _ = current
+                if current
                     .bridge
-                    .follow_pending(*session, snapshot.pending.clone());
+                    .session_snapshot(*session)
+                    .ok()
+                    .flatten()
+                    .is_some()
+                {
+                    let _ = current
+                        .bridge
+                        .follow_pending(*session, snapshot.pending.clone());
+                    chat.pending = None;
+                } else {
+                    chat.pending = Some(snapshot.pending.clone());
+                }
+                chat.connection.clone_from(&snapshot.connection);
+                if chat.connection.is_some() {
+                    chat.apply_connection(&current.bridge);
+                } else {
+                    current.bridge.mark_connection_unknown(*session);
+                }
+            }
+            (
+                FeedUpdate::Signals {
+                    session,
+                    update:
+                        SignalUpdate::QueueFinished {
+                            dispatch,
+                            generation,
+                            offset,
+                            outcome,
+                            voice_submission,
+                        },
+                },
+                Some(chat),
+            ) if *session == chat.session => {
+                chat.live.finished_queue.push((
+                    NEXT_FINISHED.fetch_add(1, Ordering::Relaxed),
+                    *dispatch,
+                    *generation,
+                    *offset,
+                    *voice_submission,
+                    *outcome,
+                ));
+                if chat.live.finished_queue.len() > 128 {
+                    chat.live.finished_queue.remove(0);
+                }
             }
             (
                 FeedUpdate::ChatState {
@@ -626,27 +718,53 @@ impl PipeClient {
                 }
                 let _ = current.events.send((**event).clone());
             }
-            (FeedUpdate::BroadcastsReset, None) => match (&current.store, current.receiver.take()) {
-                (Some(store), _) => store.resync(),
-                (None, Some(receiver)) => {
-                    let remote = RemoteHost::new(
-                        self.machine.clone(),
-                        self.pairing_owner.clone(),
-                        self.auth.clone(),
-                        host.clone(),
-                    );
-                    current.store = Some(Store::follow(
-                        self.requests.clone(),
-                        Handle::current(),
-                        remote,
-                        receiver,
-                    ));
+            (FeedUpdate::BroadcastsReset, None) => {
+                renew_signals = current.reset_chat_signals();
+                match (&current.store, current.receiver.take()) {
+                    (Some(store), _) => store.resync(),
+                    (None, Some(receiver)) => {
+                        let remote = RemoteHost::new(
+                            self.machine.clone(),
+                            self.pairing_owner.clone(),
+                            self.auth.clone(),
+                            host.clone(),
+                        );
+                        current.store = Some(Store::follow(
+                            self.requests.clone(),
+                            Handle::current(),
+                            remote,
+                            receiver,
+                        ));
+                    }
+                    (None, None) => {}
                 }
-                (None, None) => {}
-            },
+            }
             (_, None) => {}
         }
         drop(following);
+        if let Some((old, subscription, session)) = renew_signals {
+            let pipe = self.pipe.clone();
+            let host = host.clone();
+            tokio::spawn(async move {
+                for message in [
+                    FeedMessage::Unsubscribe {
+                        generation,
+                        subscription: old,
+                    },
+                    FeedMessage::Subscribe {
+                        generation,
+                        subscription,
+                        selection: FeedSelection::Signals {
+                            sessions: vec![session],
+                        },
+                    },
+                ] {
+                    let _ = pipe
+                        .send_application(&host, ApplicationFrame::Feed(message))
+                        .await;
+                }
+            });
+        }
         self.state.touch();
     }
 
@@ -756,5 +874,127 @@ impl PipeClient {
             *active = Some((generation, host.clone(), connection));
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ConnectionRecord;
+
+    #[test]
+    fn wrong_host_and_pipe_generation_cannot_seed_the_mirror() {
+        let first: MachineIssuerId = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+            .parse()
+            .unwrap();
+        let other: MachineIssuerId = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+            .parse()
+            .unwrap();
+        let selected = Snapshot {
+            connection: ConnectionPhase::ConnectedProof,
+            selected_host: Some(SelectedHost {
+                id: first.clone(),
+                display_name: String::new(),
+            }),
+            generation: 2,
+        };
+        let session = DiscussSessionId::new();
+        let bridge = DiscussBridge::new(None, None);
+        bridge.follow_events(session, true, (0, 0), vec![]).unwrap();
+        let record = ConnectionRecord {
+            revision: 1,
+            worker_ready: true,
+            audio_input: true,
+        };
+        for (host, generation) in [(&other, 2), (&first, 1)] {
+            if selected.accepts_feed(host, generation) {
+                bridge.apply_connection_snapshot(session, 0, record.clone());
+            }
+            assert!(
+                bridge
+                    .session_snapshot(session)
+                    .unwrap()
+                    .unwrap()
+                    .connection
+                    .is_none()
+            );
+        }
+        assert!(selected.accepts_feed(&first, 2));
+        assert!(bridge.apply_connection_snapshot(session, 0, record));
+    }
+
+    #[test]
+    fn early_connection_snapshot_is_reapplied_after_transcript_establishes_generation() {
+        let session = DiscussSessionId::new();
+        let bridge = DiscussBridge::new(None, None);
+        let record = ConnectionRecord {
+            revision: 7,
+            worker_ready: true,
+            audio_input: true,
+        };
+        let chat = ChatFeeds {
+            session,
+            subscriptions: [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()],
+            live: ChatLive::default(),
+            connection: Some(ConnectionSnapshot {
+                generation: 3,
+                record: record.clone(),
+            }),
+            pending: None,
+        };
+        chat.apply_connection(&bridge);
+        assert!(bridge.session_snapshot(session).unwrap().is_none());
+        bridge.follow_events(session, true, (3, 0), vec![]).unwrap();
+        chat.apply_connection(&bridge);
+        let snapshot = bridge.session_snapshot(session).unwrap().unwrap();
+        assert_eq!(snapshot.connection, Some(record));
+        assert!(snapshot.direct_audio_available());
+    }
+
+    #[test]
+    fn reset_replaces_signal_subscription_and_requires_a_fresh_guarded_snapshot() {
+        let session = DiscussSessionId::new();
+        let bridge = DiscussBridge::new(None, None);
+        bridge.follow_events(session, true, (2, 0), vec![]).unwrap();
+        let record = ConnectionRecord {
+            revision: 1,
+            worker_ready: true,
+            audio_input: true,
+        };
+        assert!(bridge.apply_connection_snapshot(session, 2, record.clone()));
+        let subscriptions = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        let mut chat = ChatFeeds {
+            session,
+            subscriptions,
+            live: ChatLive::default(),
+            connection: None,
+            pending: None,
+        };
+        let (old, new, _) = chat.reset_signals(&bridge);
+        assert_eq!(old, subscriptions[1]);
+        assert_ne!(old, new);
+        assert!(
+            !bridge
+                .session_snapshot(session)
+                .unwrap()
+                .unwrap()
+                .direct_audio_available()
+        );
+        assert!(!bridge.apply_connection_snapshot(session, 1, record.clone()));
+        assert!(
+            !bridge
+                .session_snapshot(session)
+                .unwrap()
+                .unwrap()
+                .direct_audio_available()
+        );
+        assert!(bridge.apply_connection_snapshot(session, 2, record));
+        assert!(
+            bridge
+                .session_snapshot(session)
+                .unwrap()
+                .unwrap()
+                .direct_audio_available()
+        );
     }
 }

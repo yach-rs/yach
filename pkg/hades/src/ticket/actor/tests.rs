@@ -1885,6 +1885,12 @@ async fn await_build_result_never_reveals_another_phase_run() {
         failure_category: None,
         started_at: 0,
         finished_at: None,
+        source_machine_id: None,
+        dispatch_role: None,
+        remote_phase: None,
+        log_destination: None,
+        output_complete: None,
+        omissions: Vec::new(),
     };
     assert!(build_store::claim(dir.path(), &run, None).await.unwrap());
     let actor = task_test_actor(dir.path());
@@ -1895,8 +1901,9 @@ async fn await_build_result_never_reveals_another_phase_run() {
             TicketRequest {
                 payload: TicketRequestPayload::AttributedAwaitBuildResult {
                     run_id: run.run_id,
-                    ticket_id: TicketId(ticket.into()),
-                    stage_number: stage,
+                    ticket_id: Some(TicketId(ticket.into())),
+                    stage_number: Some(stage),
+                    claiming_session: None,
                 },
                 reply_to,
             },
@@ -1927,6 +1934,12 @@ async fn running_builds_retain_requester_until_finish() {
         failure_category: None,
         started_at: 0,
         finished_at: None,
+        source_machine_id: None,
+        dispatch_role: None,
+        remote_phase: None,
+        log_destination: None,
+        output_complete: None,
+        omissions: Vec::new(),
     };
     let session = DiscussSessionId::new();
     assert!(
@@ -1965,6 +1978,882 @@ fn task_test_actor(directory: &Path) -> super::Actor {
         crate::ticket::unavailable_test_service(),
         mpsc::channel(1),
     )
+}
+
+fn remote_test_run() -> crate::ticket::types::BuildRun {
+    use crate::ticket::build_targeting::{BuildDispatchRole, RemoteBuildPhase};
+    use crate::ticket::types::{BuildRun, BuildRunState};
+    BuildRun {
+        run_id: Uuid::new_v4(),
+        ticket_id: None,
+        stage_number: None,
+        machine_id: "target".into(),
+        workspace_identity: "/workspace".into(),
+        build_work_item_id: Uuid::new_v4(),
+        build_name: "check".into(),
+        state: BuildRunState::Running,
+        exit_code: None,
+        failure_category: None,
+        started_at: 0,
+        finished_at: None,
+        source_machine_id: Some("source".into()),
+        dispatch_role: Some(BuildDispatchRole::Owner),
+        remote_phase: Some(RemoteBuildPhase::Staging),
+        log_destination: None,
+        output_complete: None,
+        omissions: Vec::new(),
+    }
+}
+
+#[test]
+fn build_target_policy_orders_defaults_and_refuses_unauthorized_choices() {
+    use crate::ticket::build_targeting::{
+        BuildChoice, BuildTarget, authorize_build_target, gate_workspace, resolve_build_target,
+    };
+    use crate::ticket::types::TicketError;
+    let machine = |id: &str| BuildTarget::Machine { machine_id: id.into() };
+    let explicit = BuildChoice::Machine {
+        machine_id: "explicit".into(),
+    };
+    assert_eq!(
+        resolve_build_target(
+            explicit.clone(),
+            Some(machine("project")),
+            Some(machine("global")),
+            "source"
+        )
+        .unwrap(),
+        machine("explicit")
+    );
+    assert_eq!(
+        resolve_build_target(
+            BuildChoice::Default,
+            Some(machine("project")),
+            Some(machine("global")),
+            "source"
+        )
+        .unwrap(),
+        machine("project")
+    );
+    assert_eq!(
+        resolve_build_target(BuildChoice::Default, None, Some(machine("global")), "source").unwrap(),
+        machine("global")
+    );
+    assert_eq!(
+        resolve_build_target(BuildChoice::Default, None, None, "source").unwrap(),
+        BuildTarget::Local
+    );
+    assert_eq!(
+        resolve_build_target(
+            BuildChoice::Default,
+            Some(BuildTarget::Local),
+            Some(machine("global")),
+            "source"
+        )
+        .unwrap(),
+        BuildTarget::Local
+    );
+    assert_eq!(
+        resolve_build_target(BuildChoice::Legacy, Some(machine("source")), None, "source").unwrap(),
+        BuildTarget::Local
+    );
+    assert!(matches!(
+        resolve_build_target(BuildChoice::Legacy, None, Some(machine("global")), "source"),
+        Err(TicketError::BuildClientUnsupported)
+    ));
+    assert!(matches!(
+        gate_workspace(true, &explicit),
+        Err(TicketError::BuildRemoteUserWorkspace)
+    ));
+    assert_eq!(gate_workspace(true, &BuildChoice::Default).unwrap(), BuildChoice::Local);
+    assert!(matches!(
+        authorize_build_target(&machine("other"), false, &["allowed".into()], &[]),
+        Err(TicketError::BuildTargetNotAuthorized)
+    ));
+    assert!(matches!(
+        authorize_build_target(&machine("allowed"), true, &["allowed".into()], &[]),
+        Err(TicketError::BuildTargetNotAuthorized)
+    ));
+    assert!(authorize_build_target(&machine("allowed"), false, &["allowed".into()], &[]).is_ok());
+}
+
+#[tokio::test]
+async fn restart_reconciles_local_but_retains_remote_claims() {
+    use crate::ticket::{
+        build_store,
+        types::{BuildFailure, BuildRunState},
+    };
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let _actor = task_test_actor(dir.path());
+    let remote = remote_test_run();
+    let mut local = remote_test_run();
+    local.source_machine_id = None;
+    local.dispatch_role = None;
+    local.remote_phase = None;
+    assert!(build_store::claim(dir.path(), &local, None).await.unwrap());
+    assert!(
+        build_store::claim_remote(dir.path(), &remote, None, &Default::default())
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        build_store::reconcile_orphans(dir.path(), 42)
+            .await
+            .unwrap(),
+        1
+    );
+    let local = build_store::get(dir.path(), local.run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(local.state, BuildRunState::Failed);
+    assert_eq!(local.failure_category, Some(BuildFailure::InterruptedAtRestart));
+    assert_eq!(
+        build_store::get(dir.path(), remote.run_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        BuildRunState::Running
+    );
+}
+
+#[tokio::test]
+async fn remote_unknown_holds_claim_until_real_terminal_result() {
+    use crate::ticket::{
+        build_store,
+        build_targeting::RemoteBuildFinish,
+        types::{BuildFailure, BuildRunState},
+    };
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let _actor = task_test_actor(dir.path());
+    let run = remote_test_run();
+    assert!(
+        build_store::claim_remote(dir.path(), &run, None, &Default::default())
+            .await
+            .unwrap()
+    );
+    let unknown = build_store::mark_unknown(dir.path(), run.run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(unknown.failure_category, Some(BuildFailure::OutcomeUnknown));
+    let mut next = run.clone();
+    next.run_id = Uuid::new_v4();
+    assert!(
+        !build_store::claim_remote(dir.path(), &next, None, &Default::default())
+            .await
+            .unwrap()
+    );
+    let finish = RemoteBuildFinish {
+        state: BuildRunState::Succeeded,
+        exit_code: Some(0),
+        failure: None,
+        output_complete: true,
+        log_destination: None,
+    };
+    let resolved = build_store::finish_remote(dir.path(), run.run_id, &finish)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(resolved.state, BuildRunState::Succeeded);
+    assert_eq!(resolved.failure_category, None);
+    assert_eq!(resolved.output_complete, Some(true));
+    assert!(
+        build_store::finish_remote(dir.path(), run.run_id, &finish)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        build_store::claim_remote(dir.path(), &next, None, &Default::default())
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn remote_claim_is_idempotent_and_output_replay_does_not_fill_gaps() {
+    use crate::ticket::build_targeting::{BuildOutputChannel, BuildOutputFrame};
+    use crate::ticket::messages::{TicketRequest, TicketResponse};
+    use tokio::{sync::oneshot, task::JoinSet};
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let actor = task_test_actor(dir.path());
+    let run = remote_test_run();
+    let answers = std::collections::BTreeMap::from([("question".into(), "answer".into())]);
+    let mut operations = JoinSet::new();
+    for existing in [false, true] {
+        let mut candidate = run.clone();
+        if existing {
+            candidate.run_id = Uuid::new_v4();
+        }
+        let (reply_to, reply) = oneshot::channel();
+        actor.claim_remote_build_run(
+            TicketRequest {
+                payload: TicketRequestPayload::ClaimRemoteBuildRun {
+                    run: candidate,
+                    answers: answers.clone(),
+                    session: None,
+                },
+                reply_to,
+            },
+            &mut operations,
+        );
+        operations.join_next().await.unwrap().unwrap();
+        let TicketResponse::RemoteBuildRunClaimed {
+            run: claimed,
+            existing: found,
+        } = reply.await.unwrap().unwrap()
+        else {
+            panic!("expected claim")
+        };
+        assert_eq!(found, existing);
+        assert_eq!(claimed.run_id, run.run_id);
+    }
+    assert_eq!(
+        crate::ticket::build_store::read_answers(dir.path(), run.run_id)
+            .await
+            .unwrap(),
+        Some(answers)
+    );
+    let db = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    let mut rows = connection
+        .query(
+            "SELECT COUNT(*) FROM ticket_build_runs WHERE dispatch_role = 'owner'",
+            (),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(), 1);
+    let frame = BuildOutputFrame {
+        channel: BuildOutputChannel::Stdout,
+        offset: 0,
+        bytes: b"hello".to_vec(),
+    };
+    for (frames, expected) in [
+        (vec![frame.clone()], 5),
+        (vec![frame], 5),
+        (
+            vec![BuildOutputFrame {
+                channel: BuildOutputChannel::Stdout,
+                offset: 6,
+                bytes: b"x".to_vec(),
+            }],
+            5,
+        ),
+    ] {
+        let (reply_to, reply) = oneshot::channel();
+        actor.append_remote_build_output(
+            TicketRequest {
+                payload: TicketRequestPayload::AppendRemoteBuildOutput {
+                    run_id: run.run_id,
+                    frames,
+                },
+                reply_to,
+            },
+            &mut operations,
+        );
+        operations.join_next().await.unwrap().unwrap();
+        let TicketResponse::RemoteBuildOutputAppended { lengths } = reply.await.unwrap().unwrap() else {
+            panic!("expected lengths")
+        };
+        assert_eq!((lengths.stdout, lengths.stderr), (expected, 0));
+    }
+    let path = dir
+        .path()
+        .join("remote-build-output")
+        .join(run.run_id.to_string())
+        .join([run.run_id.to_string(), ".stdout".into()].concat());
+    assert_eq!(std::fs::read(path).unwrap(), b"hello");
+}
+
+#[tokio::test]
+async fn fallback_rejects_non_transport_failures_and_running_origins() {
+    use crate::ticket::{
+        build_store,
+        build_targeting::RemoteBuildFinish,
+        messages::TicketRequest,
+        types::{BuildFailure, BuildRunState, TicketError},
+    };
+    use tokio::{sync::oneshot, task::JoinSet};
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let actor = task_test_actor(dir.path());
+    for failure in [
+        None,
+        Some(BuildFailure::NonZeroExit),
+        Some(BuildFailure::Cancelled),
+        Some(BuildFailure::TargetNotAuthorized),
+        Some(BuildFailure::OutcomeUnknown),
+    ] {
+        let run = remote_test_run();
+        assert!(
+            build_store::claim_remote(dir.path(), &run, None, &Default::default())
+                .await
+                .unwrap()
+        );
+        if let Some(failure) = failure {
+            let finish = RemoteBuildFinish {
+                state: BuildRunState::Failed,
+                exit_code: None,
+                failure: Some(failure),
+                output_complete: false,
+                log_destination: None,
+            };
+            assert!(
+                build_store::finish_remote(dir.path(), run.run_id, &finish)
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        let (reply_to, _reply) = oneshot::channel();
+        let mut operations = JoinSet::new();
+        actor.fallback_build_as_user(
+            TicketRequest {
+                payload: TicketRequestPayload::FallbackBuildAsUser { run_id: run.run_id },
+                reply_to,
+            },
+            &mut operations,
+        );
+        let super::OperationCompletion::Build(_, result) = operations.join_next().await.unwrap().unwrap() else {
+            panic!("expected build completion")
+        };
+        assert!(matches!(*result, Err(TicketError::BuildNoRunContext)));
+    }
+}
+
+#[tokio::test]
+async fn local_claim_can_start_after_known_terminal_but_not_unknown_remote() {
+    use crate::ticket::{
+        build_store,
+        build_targeting::RemoteBuildFinish,
+        types::{BuildFailure, BuildRunState},
+    };
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let _actor = task_test_actor(dir.path());
+    let remote = remote_test_run();
+    let mut local = remote.clone();
+    local.run_id = Uuid::new_v4();
+    local.machine_id = "source".into();
+    local.source_machine_id = None;
+    local.dispatch_role = None;
+    local.remote_phase = None;
+    assert!(build_store::claim(dir.path(), &local, None).await.unwrap());
+    assert!(
+        build_store::finish(dir.path(), local.run_id, BuildRunState::Succeeded, None, Some(0), 1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        build_store::claim_remote(dir.path(), &remote, None, &Default::default())
+            .await
+            .unwrap()
+    );
+    assert!(
+        build_store::mark_unknown(dir.path(), remote.run_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    local.run_id = Uuid::new_v4();
+    assert!(!build_store::claim(dir.path(), &local, None).await.unwrap());
+    let finish = RemoteBuildFinish {
+        state: BuildRunState::Failed,
+        exit_code: None,
+        failure: Some(BuildFailure::TransferFailed),
+        output_complete: false,
+        log_destination: None,
+    };
+    assert!(
+        build_store::finish_remote(dir.path(), remote.run_id, &finish)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(build_store::claim(dir.path(), &local, None).await.unwrap());
+}
+
+#[tokio::test]
+async fn actor_refuses_a_new_remote_claim_after_an_unknown_outcome() {
+    use crate::ticket::{build_store, messages::TicketRequest, types::TicketError};
+    use tokio::{sync::oneshot, task::JoinSet};
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let actor = task_test_actor(dir.path());
+    let run = remote_test_run();
+    assert!(
+        build_store::claim_remote(dir.path(), &run, None, &Default::default())
+            .await
+            .unwrap()
+    );
+    assert!(
+        build_store::mark_unknown(dir.path(), run.run_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let mut next = run.clone();
+    next.run_id = Uuid::new_v4();
+    let (reply_to, reply) = oneshot::channel();
+    let mut operations = JoinSet::new();
+    actor.claim_remote_build_run(
+        TicketRequest {
+            payload: TicketRequestPayload::ClaimRemoteBuildRun {
+                run: next,
+                answers: Default::default(),
+                session: None,
+            },
+            reply_to,
+        },
+        &mut operations,
+    );
+    operations.join_next().await.unwrap().unwrap();
+    assert!(matches!(reply.await.unwrap(), Err(TicketError::BuildRunUnresolved)));
+}
+
+#[test]
+fn user_folder_target_policy_suppresses_defaults_for_user_and_agent() {
+    use crate::ticket::build_targeting::{
+        BuildChoice, BuildTarget, authorize_build_target, gate_workspace, resolve_build_target,
+    };
+    use crate::ticket::types::TicketError;
+    for agent in [false, true] {
+        let choice = gate_workspace(true, &BuildChoice::Default).unwrap();
+        let target = resolve_build_target(
+            choice,
+            Some(BuildTarget::Machine {
+                machine_id: "remote".into(),
+            }),
+            None,
+            "source",
+        )
+        .unwrap();
+        assert_eq!(target, BuildTarget::Local);
+        assert!(authorize_build_target(&target, agent, &[], &[]).is_ok());
+        assert!(matches!(
+            gate_workspace(
+                true,
+                &BuildChoice::Machine {
+                    machine_id: "remote".into()
+                }
+            ),
+            Err(TicketError::BuildRemoteUserWorkspace)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn build_default_is_unique_and_readable_without_a_project_link() {
+    use crate::ticket::{
+        build_targeting::BuildTarget,
+        messages::{TicketRequest, TicketResponse},
+    };
+    use tokio::{sync::oneshot, task::JoinSet};
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let db = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    let build = Uuid::new_v4();
+    let set = include_str!("../queries/build_default_set.sql");
+    connection
+        .execute(
+            set,
+            turso::params![build.to_string(), None::<String>, "machine", Some("remote")],
+        )
+        .await
+        .unwrap();
+    connection
+        .execute(
+            set,
+            turso::params![build.to_string(), None::<String>, "local", None::<String>],
+        )
+        .await
+        .unwrap();
+    let mut rows = connection
+        .query(
+            "SELECT count(*) FROM ticket_build_defaults WHERE build_work_item_id = ?1 AND project_id IS NULL",
+            (build.to_string(),),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(), 1);
+    drop(rows);
+    let actor = task_test_actor(dir.path());
+    let (reply_to, reply) = oneshot::channel();
+    let mut operations = JoinSet::new();
+    actor.read_build_default(
+        TicketRequest {
+            payload: TicketRequestPayload::ReadBuildDefault { build_id: build },
+            reply_to,
+        },
+        &mut operations,
+    );
+    operations.join_next().await.unwrap().unwrap();
+    assert!(matches!(
+        reply.await.unwrap().unwrap(),
+        TicketResponse::BuildDefaultRead {
+            target: Some(BuildTarget::Local)
+        }
+    ));
+}
+
+#[tokio::test]
+async fn unknown_source_claim_is_visible_to_local_admission() {
+    use crate::ticket::{
+        build_store,
+        types::{BuildFailure, BuildRunState},
+    };
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let _actor = task_test_actor(dir.path());
+    let run = remote_test_run();
+    assert!(
+        build_store::claim_remote(dir.path(), &run, None, &Default::default())
+            .await
+            .unwrap()
+    );
+    build_store::mark_unknown(dir.path(), run.run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let held = build_store::active_by_source(dir.path(), "source", &run.workspace_identity, run.build_work_item_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.run_id, run.run_id);
+    assert_eq!(held.state, BuildRunState::Failed);
+    assert_eq!(held.failure_category, Some(BuildFailure::OutcomeUnknown));
+}
+
+#[tokio::test]
+async fn admission_confirmation_distinguishes_refusal_and_unavailable_facts() {
+    use crate::project::{AdmissionRecord, BuildRequester};
+    use crate::ticket::{
+        build_store,
+        build_targeting::AdmissionVerdict,
+        messages::{TicketRequest, TicketResponse},
+    };
+    use tokio::{sync::oneshot, task::JoinSet};
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let db = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection.execute(SEED_ACTIVE_TICKET, ()).await.unwrap();
+    let definition = serde_json::to_string(&task_stage("build")).unwrap();
+    connection.execute("INSERT INTO ticket_stages (ticket_id, stage_number, definition, status) VALUES ('ticket-1', 1, ?1, '\"running\"')", (definition,)).await.unwrap();
+    let actor = task_test_actor(dir.path());
+    let mut run = remote_test_run();
+    run.ticket_id = Some(TicketId("ticket-1".into()));
+    run.stage_number = Some(1);
+    assert!(
+        build_store::claim_remote(dir.path(), &run, None, &Default::default())
+            .await
+            .unwrap()
+    );
+    let mut record = AdmissionRecord {
+        run_id: run.run_id,
+        ticket_id: run.ticket_id.clone(),
+        stage_number: run.stage_number,
+        build_id: run.build_work_item_id,
+        build_name: run.build_name.clone(),
+        steps: vec![],
+        answers: Default::default(),
+        requester: BuildRequester::User,
+        authority: "source".into(),
+        source_machine: "source".into(),
+        workspace_identity: run.workspace_identity.clone(),
+        target_machine: run.machine_id.clone(),
+        delegation: None,
+    };
+    let mut operations = JoinSet::new();
+    for expected in [AdmissionVerdict::Unavailable, AdmissionVerdict::Refused] {
+        if expected == AdmissionVerdict::Refused {
+            record.workspace_identity = "/changed".into();
+        }
+        let (reply_to, reply) = oneshot::channel();
+        actor.confirm_build_admission(
+            TicketRequest {
+                payload: TicketRequestPayload::ConfirmBuildAdmission { record: record.clone() },
+                reply_to,
+            },
+            &mut operations,
+        );
+        operations.join_next().await.unwrap().unwrap();
+        let TicketResponse::BuildAdmissionConfirmed { verdict } = reply.await.unwrap().unwrap() else {
+            panic!("expected verdict")
+        };
+        assert_eq!(verdict, expected);
+    }
+}
+
+#[tokio::test]
+async fn remote_cancel_does_not_block_another_ticket_operation_and_failure_is_unconfirmed() {
+    use crate::project::{ProjectError, ProjectRequestPayload};
+    use crate::ticket::{
+        build_store,
+        messages::{TicketRequest, TicketResponse},
+        types::TicketError,
+    };
+    use aves::{bus::BusRpcContext, runtime::ServiceReader};
+    use std::sync::Arc;
+    use tokio::{
+        sync::{mpsc, oneshot},
+        task::JoinSet,
+    };
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let (project, mut project_requests) = crate::project::recording_test_service();
+    let readers = crate::ticket::handle::ServiceReaders {
+        documents: None,
+        gate: ServiceReader::from_published_test_service(crate::gate::unavailable_test_service()),
+        discuss: ServiceReader::from_published_test_service(Arc::new(UnusedDiscuss)),
+        project: ServiceReader::from_published_test_service(project),
+    };
+    let (_sender, receiver) = mpsc::channel(1);
+    let (broadcasts, _events) = mpsc::channel(8);
+    let actor = super::Actor::new(
+        ProfileRoots::new(dir.path().to_path_buf(), dir.path().join("cache")),
+        BusRpcContext::unavailable(),
+        receiver,
+        broadcasts,
+        readers,
+        crate::ticket::unavailable_test_service(),
+        mpsc::channel(1),
+    );
+    let run = remote_test_run();
+    assert!(
+        build_store::claim_remote(dir.path(), &run, None, &Default::default())
+            .await
+            .unwrap()
+    );
+    let (reply_to, cancel_reply) = oneshot::channel();
+    let mut operations = JoinSet::new();
+    actor.cancel_remote_build_run(
+        TicketRequest {
+            payload: TicketRequestPayload::CancelBuildRun { run_id: run.run_id },
+            reply_to,
+        },
+        &mut operations,
+    );
+    let request = tokio::time::timeout(std::time::Duration::from_secs(2), project_requests.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        request.payload,
+        ProjectRequestPayload::RequestRemoteBuildCancel { .. }
+    ));
+    let (reply_to, claim_reply) = oneshot::channel();
+    actor.claim_remote_build_run(
+        TicketRequest {
+            payload: TicketRequestPayload::ClaimRemoteBuildRun {
+                run: run.clone(),
+                answers: Default::default(),
+                session: None,
+            },
+            reply_to,
+        },
+        &mut operations,
+    );
+    let response = tokio::time::timeout(std::time::Duration::from_secs(2), claim_reply)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        response,
+        TicketResponse::RemoteBuildRunClaimed { existing: true, .. }
+    ));
+    request.reply_to.send(Err(ProjectError::NotFound)).unwrap();
+    assert!(matches!(
+        cancel_reply.await.unwrap(),
+        Err(TicketError::BuildCancelUnconfirmed)
+    ));
+    while operations.join_next().await.is_some() {}
+}
+
+#[tokio::test]
+async fn delegated_mirror_is_durable_before_project_records_admission() {
+    use crate::project::{
+        AdmissionHandoff, AdmissionRecord, BuildRequester, ProjectRequestPayload, ProjectResponse, RemoteDelegation,
+    };
+    use crate::ticket::{
+        build_remote::{MirrorClaim, claim_delegated_mirror},
+        build_store,
+        build_targeting::BuildDispatchRole,
+    };
+    use aves::flow::FlowExecutionId;
+    use tokio::task::JoinSet;
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let actor = task_test_actor(dir.path());
+    let (service, mut ticket_requests) = crate::ticket::test_service_channel();
+    let (project, mut project_requests) = crate::project::recording_test_service();
+    let execution_id = FlowExecutionId(Uuid::new_v4());
+    let record = AdmissionRecord {
+        run_id: Uuid::new_v4(),
+        ticket_id: None,
+        stage_number: None,
+        build_id: Uuid::new_v4(),
+        build_name: "check".into(),
+        steps: vec![],
+        answers: Default::default(),
+        requester: BuildRequester::User,
+        authority: "authority".into(),
+        source_machine: "source".into(),
+        workspace_identity: ["delegated:", &execution_id.to_string()].concat(),
+        target_machine: "target".into(),
+        delegation: Some(RemoteDelegation {
+            delegation_id: Uuid::new_v4(),
+            execution_id,
+        }),
+    };
+    let perform = claim_delegated_mirror(project.as_ref(), service.as_ref(), record.clone());
+    let answer = async {
+        let request = ticket_requests.recv().await.unwrap();
+        let mut operations = JoinSet::new();
+        actor.claim_remote_build_run(request, &mut operations);
+        operations.join_next().await.unwrap().unwrap();
+        let request = project_requests.recv().await.unwrap();
+        assert!(
+            matches!(&request.payload, ProjectRequestPayload::RecordBuildAdmission { record: admitted } if admitted.run_id == record.run_id)
+        );
+        let held = build_store::get(dir.path(), record.run_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(held.dispatch_role, Some(BuildDispatchRole::Mirror));
+        assert_eq!(held.workspace_identity, record.workspace_identity);
+        request
+            .reply_to
+            .send(Ok(ProjectResponse::BuildAdmissionRecorded {
+                handoff: AdmissionHandoff::Delivered,
+            }))
+            .unwrap();
+    };
+    let (result, ()) = tokio::join!(perform, answer);
+    assert!(matches!(result.unwrap(), MirrorClaim::Admitted(_)));
+}
+
+#[tokio::test]
+async fn fallback_transport_failures_retain_answers_and_pass_eligibility() {
+    use crate::ticket::{
+        build_store,
+        build_targeting::RemoteBuildFinish,
+        messages::TicketRequest,
+        types::{BuildFailure, BuildRunState, TicketError},
+    };
+    use tokio::{sync::oneshot, task::JoinSet};
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let db = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection.execute(SEED_ACTIVE_TICKET, ()).await.unwrap();
+    // The malformed stage stops preparation after the fallback eligibility check.
+    connection.execute("INSERT INTO ticket_stages (ticket_id, stage_number, definition, status) VALUES ('ticket-1', 1, '{}', '\"running\"')", ()).await.unwrap();
+    let actor = task_test_actor(dir.path());
+    let answers = std::collections::BTreeMap::from([("version".into(), "1.2".into())]);
+    for failure in [
+        BuildFailure::TargetUnavailable,
+        BuildFailure::TransferFailed,
+        BuildFailure::PreparationFailed,
+    ] {
+        let mut run = remote_test_run();
+        run.ticket_id = Some(TicketId("ticket-1".into()));
+        run.stage_number = Some(1);
+        assert!(
+            build_store::claim_remote(dir.path(), &run, None, &answers)
+                .await
+                .unwrap()
+        );
+        let finish = RemoteBuildFinish {
+            state: BuildRunState::Failed,
+            exit_code: None,
+            failure: Some(failure),
+            output_complete: false,
+            log_destination: None,
+        };
+        build_store::finish_remote(dir.path(), run.run_id, &finish)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            build_store::read_answers(dir.path(), run.run_id)
+                .await
+                .unwrap(),
+            Some(answers.clone())
+        );
+        let (reply_to, _reply) = oneshot::channel();
+        let mut operations = JoinSet::new();
+        actor.fallback_build_as_user(
+            TicketRequest {
+                payload: TicketRequestPayload::FallbackBuildAsUser { run_id: run.run_id },
+                reply_to,
+            },
+            &mut operations,
+        );
+        let super::OperationCompletion::Build(_, result) = operations.join_next().await.unwrap().unwrap() else {
+            panic!("expected build completion")
+        };
+        assert!(matches!(*result, Err(error) if !matches!(error, TicketError::BuildNoRunContext)));
+    }
+}
+
+#[tokio::test]
+async fn attributed_build_refuses_an_unrecorded_session() {
+    use crate::ticket::{build_attribution::BuildAttribution, messages::TicketRequest, types::TicketError};
+    use tokio::{sync::oneshot, task::JoinSet};
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let actor = task_test_actor(dir.path());
+    let (reply_to, reply) = oneshot::channel();
+    let mut operations = JoinSet::new();
+    actor
+        .start_attributed_build(
+            TicketRequest {
+                payload: TicketRequestPayload::AttributedRunBuild {
+                    build_id: Some(Uuid::new_v4()),
+                    build_name: None,
+                    answers: Default::default(),
+                    target: None,
+                    attribution: BuildAttribution {
+                        discuss_session_id: DiscussSessionId::new(),
+                        node_execution_id: None,
+                        correlated: None,
+                    },
+                },
+                reply_to,
+            },
+            &mut operations,
+        )
+        .await;
+    assert!(matches!(reply.await.unwrap(), Err(TicketError::BuildAttributionDenied)));
+    assert!(operations.is_empty());
+}
+
+#[test]
+fn unapproved_build_answers_are_rejected_before_execution() {
+    use crate::ticket::{build_runs::resolve_build_steps, types::TicketError};
+    use crate::workshop::BuildStep;
+    let step = BuildStep {
+        interpreter: "sh".into(),
+        command: "echo {{version}}".into(),
+        cwd: None,
+        timeout_secs: None,
+    };
+    assert!(matches!(
+        resolve_build_steps(
+            vec![step],
+            &std::collections::BTreeMap::from([("other".into(), "value".into())])
+        ),
+        Err(TicketError::BuildAnswersMissing(_))
+    ));
 }
 
 async fn seed_task_catalog(connection: &turso::Connection, attached: bool) {

@@ -13,7 +13,7 @@ use crate::coordination::{ChangeRecord, InvitationRecord};
 use crate::enclave::certificates::PairingBundle;
 use crate::project::transfer::PublishedRepositoryPack;
 use crate::project::workspace::{ProjectDirtyCount, ProjectGitHistory, ProjectRefComparison, RecordColumns};
-use crate::ticket::{TicketDetail, TicketId};
+use crate::ticket::{BuildOmission, BuildOutputFrame, BuildOutputLengths, TicketDetail, TicketId};
 use crate::workshop::BuildStep;
 
 use super::canvas::ProjectCanvasContext;
@@ -28,6 +28,10 @@ use super::profile_transfer::ProfileImportSummary;
 use super::received_changes::ReceivedChange;
 use super::records::{
     DelegatedExecutionRecord, ProjectExecutionRecord, PublicationSnapshot, SharedStory, SharedStoryDescriptor,
+};
+use super::remote_build::{
+    AdmissionHandoff, AdmissionRecord, AdmissionState, BuildTargetMachine, CancelAnswer, RemoteBuildState,
+    RemoteOutcome,
 };
 use super::removal::RemovalStatus;
 use super::scripts::{ProjectCanvasScripts, ResolvedCanvasScript};
@@ -291,11 +295,58 @@ pub enum ProjectResponse {
         steps: Vec<BuildStep>,
         workspace: PathBuf,
         log_dir: Option<String>,
+        admission: Option<AdmissionRecord>,
+        #[serde(default)]
+        existing_run_id: Option<Uuid>,
     },
     BuildRunAuthorized {
         build_id: Option<Uuid>,
         build_name: String,
         steps: Vec<BuildStep>,
+        admission: Option<AdmissionRecord>,
+        #[serde(default)]
+        existing_run_id: Option<Uuid>,
+    },
+    RemoteBuildAdmitted,
+    RemoteBuildAdmissionConfirmed {
+        state: AdmissionState,
+    },
+    RemoteBuildStagingBegun,
+    RemoteBuildChunkStaged {
+        held: u64,
+    },
+    RemoteBuildStagingCompleted {
+        workspace_identity: String,
+    },
+    RemoteBuildStarted,
+    RemoteBuildAbandoned,
+    RemoteBuildRead {
+        state: RemoteBuildState,
+        outcome: Option<RemoteOutcome>,
+        frames: Vec<BuildOutputFrame>,
+        lengths: BuildOutputLengths,
+        #[serde(default)]
+        output_complete: Option<bool>,
+        #[serde(default)]
+        omissions: Vec<BuildOmission>,
+    },
+    RemoteBuildCancelAnswered {
+        answer: CancelAnswer,
+    },
+    RemoteBuildReleased,
+    RemoteBuildReported {
+        held: BuildOutputLengths,
+    },
+    DelegatedWorkspaceBuildAccepted,
+    BuildAdmissionRecorded {
+        handoff: AdmissionHandoff,
+    },
+    RemoteBuildDispatched,
+    RemoteBuildCancelRequested {
+        answer: CancelAnswer,
+    },
+    BuildTargetsListed {
+        machines: Vec<BuildTargetMachine>,
     },
     DelegationUpdated {
         record: DelegationRecord,

@@ -13,6 +13,7 @@ mod build_grants;
 mod build_remote;
 mod build_runs;
 mod build_store;
+mod build_targeting;
 mod capture;
 mod collaborator_share;
 mod completion;
@@ -58,6 +59,11 @@ mod values;
 pub use types::{HELLO_WORLD_CREATION_KEY, hello_world_ready};
 
 pub use build_grants::BuildGrantDeny;
+pub use build_targeting::{
+    AdmissionVerdict, BuildChoice, BuildDefault, BuildDispatchRole, BuildOmission, BuildOutputChannel,
+    BuildOutputFrame, BuildOutputLengths, BuildTarget, BuildTargeting, RemoteBuildFinish, RemoteBuildPhase,
+    recorded_log_paths,
+};
 pub(crate) use compose::configure_graph_agents;
 #[cfg(feature = "qa")]
 pub use compose::single_node as qa_single_node;
@@ -65,6 +71,16 @@ pub use compose::{InstructionEligibility, instruction_eligibility, interactive_c
 pub use files::{TicketFileEntry, TicketFileNote, TicketFileNoteKind, TicketFileState, TicketFilesAggregate};
 pub use messages::AuthorizeRemoteBuildInput;
 pub use messages::CancelBuildRunInput;
+pub use messages::{
+    AppendRemoteBuildOutputInput, BuildAdmissionConfirmedOutput, BuildAllowedMachineClearedOutput,
+    BuildAllowedMachineSetOutput, BuildDefaultClearedOutput, BuildDefaultReadOutput, BuildDefaultSetOutput,
+    BuildTargetingListedOutput, ClaimRemoteBuildRunInput, ClearBuildAllowedMachineInput, ClearBuildDefaultInput,
+    ConfirmBuildAdmissionInput, FallbackBuildAsUserInput, FinishRemoteBuildInput, ListBuildTargetingInput,
+    MarkRemoteBuildUnknownInput, PrepareRemoteExecutionInput, ReadBuildDefaultInput, RemoteBuildFactsUpdatedOutput,
+    RemoteBuildFinishedOutput, RemoteBuildOutputAppendedOutput, RemoteBuildRunClaimedOutput,
+    RemoteBuildUnknownMarkedOutput, SetBuildAllowedMachineInput, SetBuildDefaultInput, UpdateRemoteBuildFactsInput,
+    dispatch_list_build_targeting, dispatch_read_build_default,
+};
 pub use messages::{
     BuildGrantsListedOutput, ClearBuildGrantInput, ListBuildGrantsInput, SetBuildGrantInput, dispatch_list_build_grants,
 };

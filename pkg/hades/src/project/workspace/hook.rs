@@ -872,7 +872,7 @@ fn mechanical_commit_message(title: &str, phase: &str) -> String {
 }
 
 /// Opens `path` under `root`, creating each component and never following a symlinked one.
-fn confined_dir(root: &Dir, path: &Path) -> std::io::Result<Dir> {
+pub(in crate::project) fn confined_dir(root: &Dir, path: &Path) -> std::io::Result<Dir> {
     let mut dir = root.try_clone()?;
     for component in path.components() {
         let std::path::Component::Normal(name) = component else {

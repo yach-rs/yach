@@ -1,13 +1,24 @@
 //! The Workshop's named build library and direct editor.
 
-use gpui::{AppContext as _, Context, Div, Entity, ParentElement as _, Styled as _, Subscription, Window, div, px};
+use gpui::{
+    AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window,
+    div, px,
+};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     input::{Input, InputState},
 };
+use hades::project::{ListBuildTargetsInput, dispatch_list_build_targets};
+use hades::ticket::{
+    BuildChoice, BuildTarget, ClearBuildDefaultInput, ReadBuildDefaultInput, SetBuildDefaultInput,
+    dispatch_read_build_default,
+};
+use hermes::Scope;
 use uuid::Uuid;
 
 use super::{WorkshopPage, data::WorkshopData};
+use crate::application::shell::services::DomainServices;
+use crate::components::build_target_chooser::{BuildTargetChooser, BuildTargetChosen};
 use crate::components::{Button, library};
 use crate::labels::builds as labels;
 use hades::workshop::{
@@ -40,6 +51,7 @@ enum ErrorField {
 
 struct BuildForm {
     id: Option<Uuid>,
+    target: Option<Entity<GlobalTarget>>,
     name: Entity<InputState>,
     steps: Vec<StepForm>,
     _subscription: Subscription,
@@ -51,6 +63,199 @@ struct StepForm {
     cwd: Entity<InputState>,
     timeout: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The Build-wide target is configuration, independent of the editable revision.
+struct GlobalTarget {
+    id: Uuid,
+    domains: DomainServices,
+    chooser: Option<Entity<BuildTargetChooser>>,
+    subscription: Option<Subscription>,
+    loading: bool,
+    busy: bool,
+    error: Option<String>,
+    retry: Option<BuildChoice>,
+    queued: Option<BuildChoice>,
+}
+
+impl GlobalTarget {
+    fn new(id: Uuid, domains: DomainServices, cx: &mut Context<Self>) -> Self {
+        let mut view = Self {
+            id,
+            domains,
+            chooser: None,
+            subscription: None,
+            loading: false,
+            busy: false,
+            error: None,
+            retry: None,
+            queued: None,
+        };
+        view.refresh(cx);
+        view
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        self.loading = true;
+        if self.retry.is_none() {
+            self.error = None;
+        }
+        let id = self.id;
+        let key = id.to_string();
+        let store = self.domains.store.clone();
+        let task = self.domains.runtime.spawn(async move {
+            store
+                .query(Scope::Global, &key, "build-default", |requests| async move {
+                    let (target, machines) = tokio::join!(
+                        dispatch_read_build_default(&requests, ReadBuildDefaultInput { build_id: id }),
+                        dispatch_list_build_targets(&requests, ListBuildTargetsInput {}),
+                    );
+                    Ok::<_, ()>(match (target, machines) {
+                        (Ok(target), Ok(machines)) => Some((
+                            target.target,
+                            machines
+                                .machines
+                                .into_iter()
+                                .map(|m| (m.machine_id, m.name))
+                                .collect::<Vec<_>>(),
+                        )),
+                        _ => None,
+                    })
+                })
+                .await
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |view, cx| {
+                view.loading = false;
+                if let Some((target, machines)) = result.ok().and_then(Result::ok).and_then(|v| (*v).clone()) {
+                    let choice = match target {
+                        None => BuildChoice::Default,
+                        Some(BuildTarget::Local) => BuildChoice::Local,
+                        Some(BuildTarget::Machine { machine_id }) => BuildChoice::Machine { machine_id },
+                    };
+                    let chooser = cx.new(|cx| BuildTargetChooser::new(machines, choice, true, cx));
+                    view.subscription = Some(cx.subscribe(&chooser, |view, _, event: &BuildTargetChosen, cx| {
+                        view.save(event.0.clone(), cx)
+                    }));
+                    view.chooser = Some(chooser);
+                } else {
+                    view.error = Some(crate::labels::workshop::BUILD_DEFAULT_LOAD_FAILED.to_owned());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save(&mut self, choice: BuildChoice, cx: &mut Context<Self>) {
+        if self.busy {
+            self.queued = Some(choice);
+            return;
+        }
+        if self.loading {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        self.retry = Some(choice.clone());
+        let service = self.domains.ticket.clone();
+        let build_id = self.id;
+        let task = self.domains.runtime.spawn(async move {
+            match choice {
+                BuildChoice::Default | BuildChoice::Legacy => service
+                    .clear_build_default(ClearBuildDefaultInput {
+                        project_id: None,
+                        build_id,
+                    })
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string()),
+                choice => {
+                    let target = match choice {
+                        BuildChoice::Local => BuildTarget::Local,
+                        BuildChoice::Machine { machine_id } => BuildTarget::Machine { machine_id },
+                        _ => unreachable!(),
+                    };
+                    service
+                        .set_build_default(SetBuildDefaultInput {
+                            project_id: None,
+                            build_id,
+                            target,
+                        })
+                        .await
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                }
+            }
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |view, cx| {
+                view.busy = false;
+                match result {
+                    Ok(Ok(())) => {
+                        view.retry = None;
+                        view.domains
+                            .store
+                            .invalidate(Scope::Global, &view.id.to_string());
+                    }
+                    Ok(Err(error)) => view.error = Some(error),
+                    Err(_) => view.error = Some(crate::labels::workshop::BUILD_DEFAULT_SAVE_FAILED.to_owned()),
+                }
+                if let Some(choice) = view.queued.take() {
+                    view.save(choice, cx);
+                } else if view.error.is_none() {
+                    view.refresh(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+impl Render for GlobalTarget {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(crate::labels::workshop::BUILD_DEFAULT);
+        if !self.loading
+            && let Some(chooser) = &self.chooser
+        {
+            body = body.child(chooser.clone());
+        }
+        if let Some(error) = &self.error {
+            body = body.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .text_color(cx.theme().danger)
+                    .child(error.clone())
+                    .child(
+                        Button::new("build-default-retry")
+                            .label(crate::labels::workshop::BUILD_DEFAULT_RETRY)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if let Some(choice) = view.retry.clone() {
+                                    view.save(choice, cx);
+                                } else {
+                                    view.domains
+                                        .store
+                                        .invalidate(Scope::Global, &view.id.to_string());
+                                    view.refresh(cx);
+                                }
+                            })),
+                    ),
+            );
+        }
+        body
+    }
 }
 
 fn input(value: String, window: &mut Window, cx: &mut Context<WorkshopPage>) -> (Entity<InputState>, Subscription) {
@@ -101,6 +306,7 @@ fn build_form(
     let (name, subscription) = input(payload.name, window, cx);
     BuildForm {
         id,
+        target: None,
         name,
         steps: payload
             .steps
@@ -172,7 +378,11 @@ impl WorkshopPage {
         if self.builds.busy {
             return;
         }
-        self.builds.form = Some(build_form(Some(id), payload, window, cx));
+        let mut form = build_form(Some(id), payload, window, cx);
+        if let Some(domains) = self.data.domains.clone() {
+            form.target = Some(cx.new(|cx| GlobalTarget::new(id, domains, cx)));
+        }
+        self.builds.form = Some(form);
         self.builds.error = None;
         cx.notify();
     }
@@ -272,6 +482,11 @@ impl WorkshopPage {
                     Ok(Ok(output)) => {
                         if let Some(form) = &mut page.builds.form {
                             form.id = Some(output.work_item_id);
+                            if form.target.is_none()
+                                && let Some(domains) = page.data.domains.clone()
+                            {
+                                form.target = Some(cx.new(|cx| GlobalTarget::new(output.work_item_id, domains, cx)));
+                            }
                         }
                     }
                     Ok(Err(error)) => {
@@ -676,6 +891,7 @@ fn build_header(
         .pill(pill)
         .actions(actions)
         .name(&form.name)
+        .control(div().children(form.target.clone()))
 }
 
 impl WorkshopPage {

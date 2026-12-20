@@ -7,6 +7,7 @@ use aves::flow::{FlowDefinition, FlowExecutionId, FlowId, FlowTimestamp};
 use corv::{DiscussSessionId, SessionLaunchConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -15,6 +16,7 @@ use super::canvas::ProjectCanvasContext;
 use super::delegation::DelegationManifest;
 use super::doc_inspector::ProjectVaultSelection;
 use super::domain::ProjectDomain;
+use super::remote_build::{AdmissionRecord, RemoteReportNotice};
 use super::scripts::{CanvasTab, ProjectCanvasScripts, ScriptSurface};
 use super::sonya_session::{EnsureMode, SonyaScope};
 use super::transfer::PublishedRepositoryPack;
@@ -33,7 +35,7 @@ use crate::enclave::certificates::{Anchor, RotationLink};
 use crate::project::workspace::WorkspaceCancelMode;
 use crate::tasks::TaskId;
 use crate::ticket::CollaboratorArtifact;
-use crate::ticket::{ProjectId, TicketId};
+use crate::ticket::{BuildOutputFrame, BuildTarget, ProjectId, TicketId};
 use crate::user::WorkshopRoom;
 
 /// Project actor request routed over the application bus.
@@ -179,6 +181,9 @@ pub struct ExecutorDelegation {
     pub controller: MachineIssuerId,
     pub project_id: String,
 }
+
+// Keep the map's type arguments out of the bus macro's field splitting.
+type BuildAnswers = BTreeMap<String, String>;
 
 /// Public project operations and an internal validation operation.
 #[aves::bus_requests(
@@ -674,7 +679,86 @@ pub enum ProjectRequestPayload {
         execution_id: FlowExecutionId,
         build_id: Option<Uuid>,
         build_name: Option<String>,
+        #[serde(default)]
+        session_id: Option<DiscussSessionId>,
+        #[serde(default)]
+        answers: BuildAnswers,
+        #[serde(default)]
+        target: Option<BuildTarget>,
     },
+    /// Admit an authority record at the executor.
+    #[operation(name = "admitRemoteBuild", kind = "mutation", response = RemoteBuildAdmittedOutput, response_variant = "RemoteBuildAdmitted")]
+    AdmitRemoteBuild { requester: String, record: AdmissionRecord },
+    /// Confirm the authority's admission state.
+    #[operation(name = "confirmRemoteBuildAdmission", kind = "query", response = RemoteBuildAdmissionConfirmedOutput, response_variant = "RemoteBuildAdmissionConfirmed")]
+    ConfirmRemoteBuildAdmission { requester: String, run_id: Uuid },
+    /// Begin staging a previously admitted build.
+    #[operation(name = "beginRemoteBuildStaging", kind = "mutation", response = RemoteBuildStagingBegunOutput, response_variant = "RemoteBuildStagingBegun")]
+    BeginRemoteBuildStaging { requester: String, run_id: Uuid },
+    /// Append a workspace staging chunk.
+    #[operation(name = "stageRemoteBuildChunk", kind = "mutation", response = RemoteBuildChunkStagedOutput, response_variant = "RemoteBuildChunkStaged")]
+    StageRemoteBuildChunk {
+        requester: String,
+        run_id: Uuid,
+        offset: u64,
+        bytes: Vec<u8>,
+    },
+    /// Complete workspace staging.
+    #[operation(name = "completeRemoteBuildStaging", kind = "mutation", response = RemoteBuildStagingCompletedOutput, response_variant = "RemoteBuildStagingCompleted")]
+    CompleteRemoteBuildStaging {
+        requester: String,
+        run_id: Uuid,
+        total_length: u64,
+        digest: String,
+    },
+    /// Start a staged build.
+    #[operation(name = "startRemoteBuild", kind = "mutation", response = RemoteBuildStartedOutput, response_variant = "RemoteBuildStarted")]
+    StartRemoteBuild { requester: String, run_id: Uuid },
+    /// Abandon a staged build.
+    #[operation(name = "abandonRemoteBuild", kind = "mutation", response = RemoteBuildAbandonedOutput, response_variant = "RemoteBuildAbandoned")]
+    AbandonRemoteBuild { requester: String, run_id: Uuid },
+    /// Read a build and its output streams.
+    #[operation(name = "readRemoteBuild", kind = "query", response = RemoteBuildReadOutput, response_variant = "RemoteBuildRead")]
+    ReadRemoteBuild {
+        requester: String,
+        run_id: Uuid,
+        stdout_from: u64,
+        stderr_from: u64,
+        limit: u32,
+    },
+    /// Request cancellation of a build.
+    #[operation(name = "cancelRemoteBuild", kind = "mutation", response = RemoteBuildCancelAnsweredOutput, response_variant = "RemoteBuildCancelAnswered")]
+    CancelRemoteBuild { requester: String, run_id: Uuid },
+    /// Release a completed build.
+    #[operation(name = "releaseRemoteBuild", kind = "mutation", response = RemoteBuildReleasedOutput, response_variant = "RemoteBuildReleased")]
+    ReleaseRemoteBuild { requester: String, run_id: Uuid },
+    /// Report output and state to the authority.
+    #[operation(name = "reportRemoteBuild", kind = "mutation", response = RemoteBuildReportedOutput, response_variant = "RemoteBuildReported")]
+    ReportRemoteBuild {
+        requester: String,
+        run_id: Uuid,
+        frames: Vec<BuildOutputFrame>,
+        notice: Option<RemoteReportNotice>,
+    },
+    /// Run a build in the delegated source workspace.
+    #[operation(name = "runDelegatedWorkspaceBuild", kind = "mutation", response = DelegatedWorkspaceBuildAcceptedOutput, response_variant = "DelegatedWorkspaceBuildAccepted")]
+    RunDelegatedWorkspaceBuild { requester: String, record: AdmissionRecord },
+    /// List machines available as build targets.
+    #[operation(name = "listBuildTargets", kind = "query", response = BuildTargetsListedOutput, response_variant = "BuildTargetsListed")]
+    ListBuildTargets {},
+    #[privileged(reason = "Ticket records authoritative build admission")]
+    #[serde(skip)]
+    RecordBuildAdmission { record: AdmissionRecord },
+    #[privileged(reason = "Ticket dispatches an admitted build")]
+    #[serde(skip)]
+    DispatchRemoteBuild {
+        run_id: Uuid,
+        #[serde(default)]
+        record: Option<AdmissionRecord>,
+    },
+    #[privileged(reason = "Ticket requests cancellation of an admitted build")]
+    #[serde(skip)]
+    RequestRemoteBuildCancel { run_id: Uuid },
     /// Admit a capture from the controller of an adopted execution.
     #[operation(name = "captureDelegatedTask", kind = "mutation", response = TaskCaptureAdmittedOutput, response_variant = "TaskCaptureAdmitted")]
     CaptureDelegatedTask {
@@ -699,6 +783,12 @@ pub enum ProjectRequestPayload {
         execution_id: FlowExecutionId,
         build_id: Option<Uuid>,
         build_name: Option<String>,
+        #[serde(default)]
+        session_id: Option<DiscussSessionId>,
+        #[serde(default)]
+        answers: BuildAnswers,
+        #[serde(default)]
+        target: Option<BuildTarget>,
     },
     /// Publishes a pack only for the requester and roots in the frozen delegation grant.
     #[operation(name = "fetchRepositoryPack", kind = "mutation", response = RepositoryPackPublishedOutput, response_variant = "RepositoryPackPublished")]
@@ -1161,15 +1251,15 @@ pub enum ProjectRequestPayload {
 }
 
 pub use super::message_responses::{
-    AddressedSharingStatusReadOutput, ArchiveChangeRegisteredOutput, BranchChangedOutput,
-    BuildAuthorizationGrantedOutput, BuildRunAuthorizedOutput, CanvasScriptResolvedOutput,
+    AddressedSharingStatusReadOutput, ArchiveChangeRegisteredOutput, BranchChangedOutput, BuildAdmissionRecordedOutput,
+    BuildAuthorizationGrantedOutput, BuildRunAuthorizedOutput, BuildTargetsListedOutput, CanvasScriptResolvedOutput,
     CollaboratorChangePublishedOutput, CommitInstructionsReadOutput, CommitInstructionsSetOutput,
     ConnectionConfirmedOutput, CurrentScriptsReadOutput, DelegatedExecutionRecordOpenedOutput,
-    DelegatedExecutionRecordsListedOutput, DelegatedStageLandedOutput, DelegationForFlowReadOutput,
-    DelegationReviewReadOutput, DelegationUpdatedOutput, DirectMergeAppliedOutput, DirectMergeLocationPreparedOutput,
-    DocumentWorkbooksSetOutput, ExecutionRecordOpenedOutput, ExecutionRecordsListedOutput,
-    ExecutorDelegationsListedOutput, GlobalCanvasScriptsUploadedOutput, HelloWorldPreparedOutput,
-    KnownProjectRegisteredOutput, KnownProjectsListedOutput, LandedAttributionReadOutput,
+    DelegatedExecutionRecordsListedOutput, DelegatedStageLandedOutput, DelegatedWorkspaceBuildAcceptedOutput,
+    DelegationForFlowReadOutput, DelegationReviewReadOutput, DelegationUpdatedOutput, DirectMergeAppliedOutput,
+    DirectMergeLocationPreparedOutput, DocumentWorkbooksSetOutput, ExecutionRecordOpenedOutput,
+    ExecutionRecordsListedOutput, ExecutorDelegationsListedOutput, GlobalCanvasScriptsUploadedOutput,
+    HelloWorldPreparedOutput, KnownProjectRegisteredOutput, KnownProjectsListedOutput, LandedAttributionReadOutput,
     LandedExecutionReleasedOutput, LandedFileReadOutput, LandingColumnsReadOutput, LandingExecutedOutput,
     MachineRemovalStartedOutput, MachineRemovalsListedOutput, MachineUnbindingAppliedOutput,
     MemberMachineRegisteredOutput, MergeBackCleanedUpOutput, MergeBackEligibilityReadOutput,
@@ -1189,7 +1279,11 @@ pub use super::message_responses::{
     ReceivedChangeNoticeDismissedOutput, ReceivedChangeOpenedOutput, ReceivedChangeReadOutput,
     ReceivedChangesListedOutput, ReceivedStoriesListedOutput, ReceivedStoryDeletedOutput,
     ReceivedStoryNoticeDismissedOutput, ReceivedStoryNoticesListedOutput, ReceivedStoryOpenedOutput,
-    RecordDependencyCheckedOutput, RepositoryPackPublishedOutput, ResearcherProjectEnsuredOutput,
+    RecordDependencyCheckedOutput, RemoteBuildAbandonedOutput, RemoteBuildAdmissionConfirmedOutput,
+    RemoteBuildAdmittedOutput, RemoteBuildCancelAnsweredOutput, RemoteBuildCancelRequestedOutput,
+    RemoteBuildChunkStagedOutput, RemoteBuildDispatchedOutput, RemoteBuildReadOutput, RemoteBuildReleasedOutput,
+    RemoteBuildReportedOutput, RemoteBuildStagingBegunOutput, RemoteBuildStagingCompletedOutput,
+    RemoteBuildStartedOutput, RepositoryPackPublishedOutput, ResearcherProjectEnsuredOutput,
     ResearcherSessionsListedOutput, RotatedCertificatesAppliedOutput, RotationDeliveriesListedOutput,
     RuntimeStartedOutput, SessionMessageResultOutput, ShareGrantSetOutput, SharedChangeEnvelopeReadOutput,
     SharedChangeOpenedOutput, SharedChangesListedOutput, SharedRecipientEnvelopeReadOutput, SharedStoriesListedOutput,

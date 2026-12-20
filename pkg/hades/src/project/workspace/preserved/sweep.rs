@@ -188,7 +188,7 @@ async fn settle(
     let builds = finished_build_ids(root, ticket).await.map_err(box_error)?;
     let indexed = store.list(ticket, None).await?;
     let mut relevant_builds = Vec::new();
-    for (run, stage, workspace, project) in &builds {
+    for (run, stage, workspace, project, destination) in &builds {
         if let Some(item) = indexed
             .iter()
             .find(|item| item.kind == ItemKind::Logs && item.item_id == *run)
@@ -198,20 +198,24 @@ async fn settle(
             }
             continue;
         }
-        let db = open_local_db(root).await?;
-        let connection = connect_database(&db).await?;
-        let mut rows = connection
-            .query(crate::project::GET_PROJECT_SQL, (project.as_str(),))
-            .await
-            .map_err(box_error)?;
-        let row = rows
-            .next()
-            .await
-            .map_err(box_error)?
-            .ok_or(WorkspaceError::JobRecordDescriptorInvalid)?;
-        let log_dir: Option<String> = row.get(7).map_err(box_error)?;
         let id = Uuid::parse_str(run).map_err(box_error)?;
-        let (stdout, stderr) = crate::ticket::build_log_paths(Path::new(workspace), log_dir.as_deref(), id);
+        let (stdout, stderr) = if let Some(destination) = destination {
+            crate::ticket::recorded_log_paths(destination, id)
+        } else {
+            let db = open_local_db(root).await?;
+            let connection = connect_database(&db).await?;
+            let mut rows = connection
+                .query(crate::project::GET_PROJECT_SQL, (project.as_str(),))
+                .await
+                .map_err(box_error)?;
+            let row = rows
+                .next()
+                .await
+                .map_err(box_error)?
+                .ok_or(WorkspaceError::JobRecordDescriptorInvalid)?;
+            let log_dir: Option<String> = row.get(7).map_err(box_error)?;
+            crate::ticket::build_log_paths(Path::new(workspace), log_dir.as_deref(), id)
+        };
         if scope.is_some_and(|(_, workspace)| !stdout.starts_with(workspace) && !stderr.starts_with(workspace)) {
             continue;
         }
@@ -226,7 +230,7 @@ async fn settle(
         if scope.is_some_and(|(execution, workspace)| !belongs_to_execution(&item, execution, workspace)) {
             continue;
         }
-        if item.kind == ItemKind::Logs && !builds.iter().any(|(run, _, _, _)| *run == item.item_id) {
+        if item.kind == ItemKind::Logs && !builds.iter().any(|(run, _, _, _, _)| *run == item.item_id) {
             continue;
         }
         match availability(&item).await {
@@ -426,5 +430,46 @@ mod tests {
                 .iter()
                 .any(|item| item.item_id == missing_id.to_string() && matches!(item.state, ItemState::Absent(_)))
         );
+    }
+
+    #[tokio::test]
+    async fn finished_remote_logs_use_recorded_destination() {
+        let root = tempfile::tempdir().unwrap();
+        apply_all_migrations(root.path()).await.unwrap();
+        let mut config = StackedConfig::with_defaults();
+        let mut user = ConfigLayer::empty(ConfigSource::User);
+        user.set_value("user.name", "Fixture").unwrap();
+        user.set_value("user.email", "fixture@example.invalid")
+            .unwrap();
+        config.add_layer(user);
+        let settings = UserSettings::from_config_and_home_dir(config, None).unwrap();
+        let destination = root.path().join("received");
+        std::fs::create_dir(&destination).unwrap();
+        let id = Uuid::new_v4();
+        let destination = destination.to_str().unwrap();
+        let (stdout, stderr) = crate::ticket::recorded_log_paths(destination, id);
+        std::fs::write(&stdout, b"remote stdout").unwrap();
+        std::fs::write(&stderr, b"remote stderr").unwrap();
+        let db = open_local_db(root.path()).await.unwrap();
+        let conn = connect_database(&db).await.unwrap();
+        conn.execute("INSERT INTO tickets(id, project_id, title, state, current_stage, shape_path) VALUES ('ticket', 'project', 'fixture', 'completed', 1, 'shape')", ()).await.unwrap();
+        conn.execute("INSERT INTO ticket_build_runs(run_id, ticket_id, stage_number, machine_id, workspace_identity, build_work_item_id, build_name, state, started_at, finished_at, log_destination) VALUES (?1, 'ticket', 1, 'machine', 'workspace', 'build', 'build', 'succeeded', 1, 2, ?2)", (id.to_string(), destination)).await.unwrap();
+        assert!(
+            ticket_settled(root.path(), &settings, "ticket")
+                .await
+                .unwrap()
+        );
+        let items = PreservedStore::new(root.path())
+            .list("ticket", None)
+            .await
+            .unwrap();
+        let item = items
+            .iter()
+            .find(|item| item.item_id == id.to_string())
+            .unwrap();
+        assert_eq!(item.state, ItemState::Complete);
+        let recorded: (std::path::PathBuf, std::path::PathBuf) =
+            serde_json::from_str(item.source.as_deref().unwrap()).unwrap();
+        assert_eq!(recorded, (stdout, stderr));
     }
 }

@@ -184,7 +184,7 @@ pub(crate) struct ProjectView {
     shared_stories: shared_stories::State,
     pub(crate) sharing: Entity<crate::project::machines::sharing::View>,
     _sharing_events: Subscription,
-    pub(crate) builds: Entity<crate::project::machines::builds::View>,
+    pub(crate) builds: Entity<crate::project::machines::build_targets::View>,
     filter: FlowsFilter,
     /// The ticket row the keyboard selection is on.
     selected_ticket: Option<TicketId>,
@@ -331,7 +331,8 @@ impl ProjectView {
                 cx.emit(ProjectViewEvent::OpenProjectRecords(event.0.clone()));
             },
         );
-        let builds = cx.new(|cx| crate::project::machines::builds::View::new(project_id.clone(), domains.clone(), cx));
+        let builds =
+            cx.new(|cx| crate::project::machines::build_targets::View::new(project_id.clone(), domains.clone(), cx));
         let identity = cx.new(|_| Masthead::renamable_identity(domains.clone()));
         let mut view = Self {
             project_id,

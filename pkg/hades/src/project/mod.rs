@@ -54,6 +54,7 @@ mod message_responses;
 mod messages;
 mod received_changes;
 mod records;
+mod remote_build;
 mod remote_changes;
 mod remote_records;
 mod removal;
@@ -104,6 +105,11 @@ pub use messages::{
 pub use messages::{ReadPublicationContextInput, ReadPublicationRecordsInput};
 pub use profile_history_transfer::{
     ProjectDecision, ProjectImportEntry, ProjectImportOutcome, ProjectMapping, TicketImportCounts,
+};
+pub use remote_build::BuildTargetMachine;
+pub use remote_build::{
+    AdmissionHandoff, AdmissionRecord, AdmissionState, BuildRequester, CancelAnswer, Confirmation, RemoteBuildState,
+    RemoteDelegation, RemoteOutcome, RemoteReportNotice, RemoteRole,
 };
 pub use transfer::{FetchError, TransferError};
 pub use types::KnownTransferProject;
@@ -159,6 +165,7 @@ pub use messages::{
     ApproveWorkspaceSetupCommandInput, ListWorkspaceSetupInput, WorkspaceSetupListedOutput,
     dispatch_list_workspace_setup,
 };
+pub use messages::{BuildTargetsListedOutput, ListBuildTargetsInput, dispatch_list_build_targets};
 pub use messages::{
     CaptureTaskInput, LandExecutionInput, ReadLandedAttributionInput, ReadLandedFileInput, ReadStageLandingInput,
     ReadWorkLocationInput, SaveWorkspaceIntentInput, SetWorkspaceCancelModeInput,
@@ -201,6 +208,7 @@ pub use messages::{
     dispatch_dismiss_received_story_notice, dispatch_list_received_stories, dispatch_list_received_story_notices,
     dispatch_open_received_story,
 };
+pub(crate) use messages::{DispatchRemoteBuildInput, RecordBuildAdmissionInput, RequestRemoteBuildCancelInput};
 pub use messages::{
     EnableProjectSharingInput, ReadProjectSharingInput, dispatch_enable_project_sharing, dispatch_read_project_sharing,
 };

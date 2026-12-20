@@ -57,13 +57,13 @@ pub(crate) async fn ticket_for_stage_flow(root: &Path, flow: &str) -> Result<Opt
 pub(crate) async fn finished_build_ids(
     root: &Path,
     ticket: &str,
-) -> Result<Vec<(String, Option<i64>, String, String)>, TicketError> {
+) -> Result<Vec<(String, Option<i64>, String, String, Option<String>)>, TicketError> {
     let database = open_local_db(root).await?;
     let connection = connect_database(&database).await?;
     let mut rows = connection.query(FINISHED_BUILD_IDS, (ticket,)).await?;
     let mut result = Vec::new();
     while let Some(row) = rows.next().await? {
-        result.push((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?));
+        result.push((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?));
     }
     Ok(result)
 }

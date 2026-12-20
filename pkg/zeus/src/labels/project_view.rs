@@ -25,6 +25,11 @@ pub(crate) const ABOUT: &str = "About";
 pub(crate) const CHANGES: &str = "Work";
 pub(crate) const FILES: &str = "Files";
 pub(crate) const PROJECT_SHARING: &str = "Project sharing";
+pub(crate) const BUILD_TARGETS: &str = "Build targets";
+pub(crate) const BUILD_TARGETS_NOTE: &str =
+    "The machine allowlist applies to project agents, not to your own build choices.";
+pub(crate) const BUILD_ALLOWED_MACHINES: &str = "Machines available to agents";
+pub(crate) const BUILD_TARGETS_LOAD_FAILED: &str = "Build targets could not be loaded.";
 pub(crate) const CHANGE_MAP: &str = "Change map";
 pub(crate) const CONTEXT: &str = "Context";
 pub(crate) const MANAGE: &str = "Manage";

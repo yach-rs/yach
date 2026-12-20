@@ -995,6 +995,16 @@ pub enum ProjectError {
     #[error("Project storage could not be accessed")]
     #[specta(skip)]
     Knowledge(#[source] Box<super::knowledge_summary::KnowledgeSummaryError>),
+    /// The controller or authorization policy refused the remote build.
+    #[error("{}", crate::labels::project::REMOTE_BUILD_REFUSED)]
+    RemoteBuildRefused,
+    /// A remote build request or its durable data is invalid.
+    #[error("{}", crate::labels::project::REMOTE_BUILD_INVALID)]
+    RemoteBuildInvalid,
+    /// The remote build journal could not be accessed.
+    #[error("{}", crate::labels::project::REMOTE_BUILD_JOURNAL)]
+    #[specta(skip)]
+    RemoteBuildJournal(#[source] Box<dyn StdError + Send + Sync>),
     /// A script set failed representative validation.
     #[error("Canvas script '{script}' was refused for representative context '{context}': {reason}")]
     CanvasRefused {
@@ -1136,6 +1146,9 @@ impl ProjectError {
             Self::TicketServiceUnavailable => "ticket_service_unavailable",
             Self::TicketProjectMismatch => "ticket_project_mismatch",
             Self::Knowledge(_) => "knowledge_unavailable",
+            Self::RemoteBuildRefused => "remote_build_refused",
+            Self::RemoteBuildInvalid => "remote_build_invalid",
+            Self::RemoteBuildJournal(_) => "remote_build_journal",
             Self::CanvasRefused { .. } => "canvas_refused",
         }
     }

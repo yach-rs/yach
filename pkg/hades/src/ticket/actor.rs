@@ -151,7 +151,7 @@ pub(super) struct Actor {
     pub(super) project: ServiceReader<dyn ProjectSudoService>,
     documents: Option<ServiceReader<dyn crate::documents::DocumentsSudoService>>,
     pub(super) tasks: Option<ServiceReader<dyn crate::tasks::TaskSudoService>>,
-    service: Arc<dyn TicketSudoService>,
+    pub(super) service: Arc<dyn TicketSudoService>,
     sequence_sender: mpsc::Sender<SequenceEvent>,
     sequence_events: mpsc::Receiver<SequenceEvent>,
     pub(super) ready_sessions: HashSet<DiscussSessionId>,
@@ -355,7 +355,67 @@ impl Actor {
                     self.start_build_run(request, &mut work.operations);
                     return;
                 }
+                TicketRequestPayload::FallbackBuildAsUser { .. } => {
+                    self.fallback_build_as_user(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::SetBuildDefault { .. } => {
+                    self.set_build_default(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::ClearBuildDefault { .. } => {
+                    self.clear_build_default(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::SetBuildAllowedMachine { .. } => {
+                    self.set_build_allowed_machine(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::ClearBuildAllowedMachine { .. } => {
+                    self.clear_build_allowed_machine(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::ListBuildTargeting { .. } => {
+                    self.list_build_targeting(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::ReadBuildDefault { .. } => {
+                    self.read_build_default(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::ClaimRemoteBuildRun { .. } => {
+                    self.claim_remote_build_run(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::UpdateRemoteBuildFacts { .. } => {
+                    self.update_remote_build_facts(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::AppendRemoteBuildOutput { .. } => {
+                    self.append_remote_build_output(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::FinishRemoteBuild { .. } => {
+                    self.finish_remote_build(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::MarkRemoteBuildUnknown { .. } => {
+                    self.mark_remote_build_unknown(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::ConfirmBuildAdmission { .. } => {
+                    self.confirm_build_admission(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::PrepareRemoteExecution { .. } => {
+                    self.prepare_remote_execution(request, &mut work.operations);
+                    return;
+                }
                 TicketRequestPayload::CancelBuildRun { run_id } => {
+                    if !work.build_cancels.contains_key(run_id) {
+                        self.cancel_remote_build_run(request, &mut work.operations);
+                        return;
+                    }
                     let result = work
                         .build_cancels
                         .get(run_id)
@@ -586,6 +646,20 @@ impl Actor {
                     Ok(TicketResponse::StageApproved)
                 }
                 TicketRequestPayload::SetBuildGrant { .. }
+                | TicketRequestPayload::SetBuildDefault { .. }
+                | TicketRequestPayload::ClearBuildDefault { .. }
+                | TicketRequestPayload::SetBuildAllowedMachine { .. }
+                | TicketRequestPayload::ClearBuildAllowedMachine { .. }
+                | TicketRequestPayload::ListBuildTargeting { .. }
+                | TicketRequestPayload::ReadBuildDefault { .. }
+                | TicketRequestPayload::FallbackBuildAsUser { .. }
+                | TicketRequestPayload::ClaimRemoteBuildRun { .. }
+                | TicketRequestPayload::UpdateRemoteBuildFacts { .. }
+                | TicketRequestPayload::AppendRemoteBuildOutput { .. }
+                | TicketRequestPayload::FinishRemoteBuild { .. }
+                | TicketRequestPayload::MarkRemoteBuildUnknown { .. }
+                | TicketRequestPayload::ConfirmBuildAdmission { .. }
+                | TicketRequestPayload::PrepareRemoteExecution { .. }
                 | TicketRequestPayload::ClearBuildGrant { .. }
                 | TicketRequestPayload::ListBuildGrants { .. } => unreachable!(),
                 TicketRequestPayload::ListBuildRuns { .. }

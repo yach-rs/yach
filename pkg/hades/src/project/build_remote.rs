@@ -90,6 +90,9 @@ impl Actor {
                         execution_id,
                         build_id,
                         build_name,
+                        session_id,
+                        answers,
+                        target,
                     } => {
                         let local = dispatch_read_machine_status(&context, ReadMachineStatusInput {})
                             .await
@@ -129,6 +132,9 @@ impl Actor {
                                     execution_id,
                                     build_id,
                                     build_name,
+                                    session_id,
+                                    answers,
+                                    target,
                                 },
                             )
                             .await
@@ -153,6 +159,8 @@ impl Actor {
                             steps: output.steps,
                             workspace,
                             log_dir: project.build_log_dir,
+                            admission: output.admission,
+                            existing_run_id: output.existing_run_id,
                         })
                     }
                     ProjectRequestPayload::AuthorizeBuildRun {
@@ -161,6 +169,9 @@ impl Actor {
                         execution_id,
                         build_id,
                         build_name,
+                        session_id,
+                        answers,
+                        target,
                     } => {
                         let local = dispatch_read_machine_status(&context, ReadMachineStatusInput {})
                             .await
@@ -183,12 +194,17 @@ impl Actor {
                                 execution_id,
                                 build_id,
                                 build_name,
+                                session_id: session_id.ok_or(ProjectError::PeerIdentityMismatch)?,
+                                answers,
+                                target,
                             })
                             .await?;
                         Ok(ProjectResponse::BuildRunAuthorized {
                             build_id: Some(output.build_id),
                             build_name: output.build_name,
                             steps: output.steps,
+                            admission: output.admission,
+                            existing_run_id: output.existing_run_id,
                         })
                     }
                     _ => unreachable!(),
@@ -212,6 +228,7 @@ fn build_authorization_error(error: DelegationClientError) -> ProjectError {
                 }
             }
             Some("build_selector_invalid") => return TicketError::BuildSelectorInvalid.into(),
+            Some("build_run_unresolved") => return TicketError::BuildRunUnresolved.into(),
             _ => {}
         }
     }

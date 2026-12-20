@@ -1,5 +1,5 @@
 use super::actor::Actor;
-use super::messages::{ProjectBroadcast, ProjectRequestPayload, ProjectResponse};
+use super::messages::{ProjectBroadcast, ProjectRequest, ProjectRequestPayload, ProjectResponse};
 use super::sharing_work::SharingDecisionWork;
 use super::sonya_session::{
     list_researcher_sessions, list_scope_sessions, replace_missing_researcher_session, scope_for_session,
@@ -10,8 +10,48 @@ use super::{agent_project, removal, rotation_delivery};
 use crate::enclave::AcceptRotationInput;
 use aves::runtime::ServiceReader;
 use std::path::Path;
+use tokio::task::JoinSet;
 
 impl Actor {
+    pub(super) async fn route_remote_build(&self, request: ProjectRequest, reads: &mut JoinSet<()>) {
+        match &request.payload {
+            ProjectRequestPayload::ListBuildTargets { .. } => self.spawn_list_build_targets(request, reads).await,
+            ProjectRequestPayload::RecordBuildAdmission { .. } => {
+                self.spawn_record_build_admission(request, reads).await
+            }
+            ProjectRequestPayload::DispatchRemoteBuild { .. } => self.spawn_dispatch_remote_build(request, reads).await,
+            ProjectRequestPayload::RequestRemoteBuildCancel { .. } => {
+                self.spawn_request_remote_build_cancel(request, reads).await
+            }
+            ProjectRequestPayload::AdmitRemoteBuild { .. } => self.spawn_admit_remote_build(request, reads).await,
+            ProjectRequestPayload::ConfirmRemoteBuildAdmission { .. } => {
+                self.spawn_confirm_remote_build_admission(request, reads)
+                    .await
+            }
+            ProjectRequestPayload::BeginRemoteBuildStaging { .. } => {
+                self.spawn_begin_remote_build_staging(request, reads).await
+            }
+            ProjectRequestPayload::StageRemoteBuildChunk { .. } => {
+                self.spawn_stage_remote_build_chunk(request, reads).await
+            }
+            ProjectRequestPayload::CompleteRemoteBuildStaging { .. } => {
+                self.spawn_complete_remote_build_staging(request, reads)
+                    .await
+            }
+            ProjectRequestPayload::StartRemoteBuild { .. } => self.spawn_start_remote_build(request, reads).await,
+            ProjectRequestPayload::AbandonRemoteBuild { .. } => self.spawn_abandon_remote_build(request, reads).await,
+            ProjectRequestPayload::ReadRemoteBuild { .. } => self.spawn_read_remote_build(request, reads).await,
+            ProjectRequestPayload::CancelRemoteBuild { .. } => self.spawn_cancel_remote_build(request, reads).await,
+            ProjectRequestPayload::ReleaseRemoteBuild { .. } => self.spawn_release_remote_build(request, reads).await,
+            ProjectRequestPayload::ReportRemoteBuild { .. } => self.spawn_report_remote_build(request, reads).await,
+            ProjectRequestPayload::RunDelegatedWorkspaceBuild { .. } => {
+                self.spawn_run_delegated_workspace_build(request, reads)
+                    .await
+            }
+            _ => unreachable!(),
+        }
+    }
+
     pub(super) async fn handle_payload(
         &mut self,
         payload: ProjectRequestPayload,
@@ -374,6 +414,22 @@ impl Actor {
             | ProjectRequestPayload::ListExecutorDelegations { .. }
             | ProjectRequestPayload::RequestBuildAuthorization { .. }
             | ProjectRequestPayload::AuthorizeBuildRun { .. }
+            | ProjectRequestPayload::ListBuildTargets { .. }
+            | ProjectRequestPayload::RecordBuildAdmission { .. }
+            | ProjectRequestPayload::DispatchRemoteBuild { .. }
+            | ProjectRequestPayload::RequestRemoteBuildCancel { .. }
+            | ProjectRequestPayload::AdmitRemoteBuild { .. }
+            | ProjectRequestPayload::ConfirmRemoteBuildAdmission { .. }
+            | ProjectRequestPayload::BeginRemoteBuildStaging { .. }
+            | ProjectRequestPayload::StageRemoteBuildChunk { .. }
+            | ProjectRequestPayload::CompleteRemoteBuildStaging { .. }
+            | ProjectRequestPayload::StartRemoteBuild { .. }
+            | ProjectRequestPayload::AbandonRemoteBuild { .. }
+            | ProjectRequestPayload::ReadRemoteBuild { .. }
+            | ProjectRequestPayload::CancelRemoteBuild { .. }
+            | ProjectRequestPayload::ReleaseRemoteBuild { .. }
+            | ProjectRequestPayload::ReportRemoteBuild { .. }
+            | ProjectRequestPayload::RunDelegatedWorkspaceBuild { .. }
             | ProjectRequestPayload::ReadDelegationReview { .. }
             | ProjectRequestPayload::LaunchDelegatedStage { .. }
             | ProjectRequestPayload::LaunchDelegatedTrial { .. }

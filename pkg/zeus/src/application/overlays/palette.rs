@@ -295,7 +295,8 @@ impl CommandPaletteOverlay {
     }
 
     fn reset_layer_search(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search.update(cx, |input, cx| input.set_value(String::new(), window, cx));
+        self.search
+            .update(cx, |input, cx| input.set_value(String::new(), window, cx));
         self.scroll_handle.scroll_to_top_of_item(0);
     }
 
@@ -326,7 +327,13 @@ impl CommandPaletteOverlay {
         let Some(option) = layers
             .stack
             .last()
-            .and_then(|layer| layer.options.iter().filter(|option| matches_plugin_choice(option, &query)).nth(index))
+            .and_then(|layer| {
+                layer
+                    .options
+                    .iter()
+                    .filter(|option| matches_plugin_choice(option, &query))
+                    .nth(index)
+            })
             .cloned()
         else {
             return;
@@ -437,7 +444,11 @@ impl CommandPaletteOverlay {
         if let Some(layers) = self.layers.as_mut() {
             let query = self.search.read(cx).value().trim().to_lowercase();
             let len = layers.stack.last().map_or(0, |layer| {
-                layer.options.iter().filter(|option| matches_plugin_choice(option, &query)).count()
+                layer
+                    .options
+                    .iter()
+                    .filter(|option| matches_plugin_choice(option, &query))
+                    .count()
             });
             if direction < 0 {
                 layers.selected = layers.selected.saturating_sub(1);
@@ -497,7 +508,9 @@ impl Render for CommandPaletteOverlay {
             let query = self.search.read(cx).value().trim().to_lowercase();
             let mut layer = layers.stack.last().cloned();
             if let Some(layer) = layer.as_mut() {
-                layer.options.retain(|option| matches_plugin_choice(option, &query));
+                layer
+                    .options
+                    .retain(|option| matches_plugin_choice(option, &query));
             }
             (
                 layer,
@@ -525,31 +538,33 @@ impl Render for CommandPaletteOverlay {
         let reduced_motion = transition.reduced_motion;
         let phase = transition.phase;
         let entity = cx.entity().clone();
-        let key_down = cx.listener(|this, event: &KeyDownEvent, window, cx| match event.keystroke.key.as_str() {
-            "up" => this.move_selection(-1, cx),
-            "down" => this.move_selection(1, cx),
-            "enter" => {
-                if let Some(layers) = &this.layers {
-                    this.choose_layer(layers.selected, window, cx);
-                } else if let Some(command) = this.model.results().get(this.selection).copied() {
-                    if this.model.disabled_reason(command).is_none() {
-                        cx.emit(PaletteEvent::Execute(command));
+        let key_down = cx.listener(
+            |this, event: &KeyDownEvent, window, cx| match event.keystroke.key.as_str() {
+                "up" => this.move_selection(-1, cx),
+                "down" => this.move_selection(1, cx),
+                "enter" => {
+                    if let Some(layers) = &this.layers {
+                        this.choose_layer(layers.selected, window, cx);
+                    } else if let Some(command) = this.model.results().get(this.selection).copied() {
+                        if this.model.disabled_reason(command).is_none() {
+                            cx.emit(PaletteEvent::Execute(command));
+                        }
+                    } else if let Some(command) = this
+                        .model
+                        .runtime_results()
+                        .get(this.selection.saturating_sub(this.model.results().len()))
+                        .cloned()
+                    {
+                        cx.emit(PaletteEvent::ExecuteRuntime(command));
                     }
-                } else if let Some(command) = this
-                    .model
-                    .runtime_results()
-                    .get(this.selection.saturating_sub(this.model.results().len()))
-                    .cloned()
-                {
-                    cx.emit(PaletteEvent::ExecuteRuntime(command));
                 }
-            }
-            "escape" => {
-                this.back(window, cx);
-                cx.stop_propagation();
-            }
-            _ => {}
-        });
+                "escape" => {
+                    this.back(window, cx);
+                    cx.stop_propagation();
+                }
+                _ => {}
+            },
+        );
         let content_entity = entity.clone();
         let content_search = search.clone();
         let content_actions = actions.clone();
@@ -580,17 +595,20 @@ impl Render for CommandPaletteOverlay {
             })
             .content(move |_, _, popover_cx| {
                 let content = if let Some((layer, breadcrumbs, selected, busy, error)) = &layer_view {
-                    render_layers(LayerContent {
-                        entity: &content_entity,
-                        search: &content_search,
-                        scroll: &content_scroll_handle,
-                        result_height,
-                        layer: layer.as_ref(),
-                        breadcrumbs,
-                        selected: *selected,
-                        busy: *busy,
-                        error: *error,
-                    }, popover_cx)
+                    render_layers(
+                        LayerContent {
+                            entity: &content_entity,
+                            search: &content_search,
+                            scroll: &content_scroll_handle,
+                            max_height: panel_height - 2.0,
+                            layer: layer.as_ref(),
+                            breadcrumbs,
+                            selected: *selected,
+                            busy: *busy,
+                            error: *error,
+                        },
+                        popover_cx,
+                    )
                     .into_any_element()
                 } else {
                     render_content(
@@ -813,7 +831,11 @@ fn render_content(
         .when_some(error, |view, error| {
             view.child(div().text_color(cx.theme().danger).child(error))
         })
-        .child(palette_footer(selected_index.map(|_| labels::RUN_HINT), labels::CLOSE_HINT, cx))
+        .child(palette_footer(
+            selected_index.map(|_| labels::RUN_HINT),
+            labels::CLOSE_HINT,
+            cx,
+        ))
 }
 
 fn palette_footer(action: Option<&'static str>, dismissal: &'static str, cx: &App) -> Div {
@@ -832,15 +854,19 @@ fn palette_footer(action: Option<&'static str>, dismissal: &'static str, cx: &Ap
 }
 
 fn matches_plugin_choice(option: &hermes::plugins::ChoiceOption, query: &str) -> bool {
-    query.is_empty() || option.label.to_lowercase().contains(query)
-        || option.detail.as_ref().is_some_and(|detail| detail.to_lowercase().contains(query))
+    query.is_empty()
+        || option.label.to_lowercase().contains(query)
+        || option
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail.to_lowercase().contains(query))
 }
 
 struct LayerContent<'a> {
     entity: &'a Entity<CommandPaletteOverlay>,
     search: &'a Entity<components::InputState>,
     scroll: &'a ScrollHandle,
-    result_height: f32,
+    max_height: f32,
     layer: Option<&'a hermes::ChoiceLayer>,
     breadcrumbs: &'a [String],
     selected: usize,
@@ -848,10 +874,24 @@ struct LayerContent<'a> {
     error: Option<&'static str>,
 }
 
-fn render_layers(content: LayerContent<'_>, cx: &mut Context<gpui_kit::component::popover::PopoverState>) -> impl IntoElement {
-    let LayerContent { entity, search, scroll, result_height, layer, breadcrumbs, selected, busy, error } = content;
+fn render_layers(
+    content: LayerContent<'_>,
+    cx: &mut Context<gpui_kit::component::popover::PopoverState>,
+) -> impl IntoElement {
+    let LayerContent {
+        entity,
+        search,
+        scroll,
+        max_height,
+        layer,
+        breadcrumbs,
+        selected,
+        busy,
+        error,
+    } = content;
     let muted = cx.theme().muted_foreground;
     let selected_background = cx.theme().list_active;
+    let selected_border = cx.theme().list_active_border;
     let palette = entity.downgrade();
     // Input actions dispatch before raw key events, so the picker must claim both paths.
     let handle_key = move |key: &str, window: &mut Window, cx: &mut App| {
@@ -898,10 +938,17 @@ fn render_layers(content: LayerContent<'_>, cx: &mut Context<gpui_kit::component
             components::Button::new(("plugin-choice", index))
                 .ghost()
                 .compact()
+                .rounded(px(2.0))
+                .shadow_none()
+                .role(Role::MenuItem)
+                .flex_shrink_0()
                 .w_full()
+                .border_1()
                 .disabled(busy)
                 .selected(index == selected)
-                .when(index == selected, |button| button.bg(selected_background))
+                .when(index == selected, |button| {
+                    button.bg(selected_background).border_color(selected_border)
+                })
                 .child(
                     div()
                         .flex()
@@ -915,11 +962,13 @@ fn render_layers(content: LayerContent<'_>, cx: &mut Context<gpui_kit::component
                 )
                 .on_click(move |_, window, app| entity.update(app, |this, cx| this.choose_layer(index, window, cx)))
         });
+    // The title and breadcrumbs vary in height, so the list takes what the panel has left.
     div()
         .flex()
         .flex_col()
         .gap_2()
         .p_2()
+        .max_h(px(max_height))
         .capture_action(move |_: &MoveUp, window, cx| up("up", window, cx))
         .capture_action(move |_: &MoveDown, window, cx| down("down", window, cx))
         .capture_action(move |_: &Enter, window, cx| enter("enter", window, cx))
@@ -927,13 +976,29 @@ fn render_layers(content: LayerContent<'_>, cx: &mut Context<gpui_kit::component
         .capture_key_down(move |event: &KeyDownEvent, window, cx| {
             handle_key(event.keystroke.key.as_str(), window, cx);
         })
-        .child(header)
+        .when(!breadcrumbs.is_empty(), |view| view.child(header))
         .when_some(layer, |view, layer| view.child(div().child(layer.title.clone())))
-        .child(components::Input::new(search).aria_label(labels::SEARCH).h(px(SEARCH_HEIGHT)).rounded(px(2.0)).w_full())
-        .child(div().id("plugin-choice-results").flex().flex_col().max_h(px(result_height))
-            .overflow_y_scroll().track_scroll(scroll).vertical_scrollbar(scroll).children(options))
+        .child(
+            components::Input::new(search)
+                .aria_label(labels::SEARCH)
+                .h(px(SEARCH_HEIGHT))
+                .rounded(px(2.0))
+                .w_full(),
+        )
+        .child(
+            div()
+                .id("plugin-choice-results")
+                .flex()
+                .flex_col()
+                .gap_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .vertical_scrollbar(scroll)
+                .children(options),
+        )
         .when_some(error, |view, error| {
             view.child(div().text_color(cx.theme().danger).child(error))
         })
-        .child(palette_footer(Some(plugin_labels::SELECT_HINT), plugin_labels::BACK_HINT, cx))
+        .child(palette_footer(Some(plugin_labels::SELECT_HINT), plugin_labels::BACK_HINT, cx).flex_none())
 }

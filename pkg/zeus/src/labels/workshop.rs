@@ -497,7 +497,6 @@ pub(crate) const TASK_TYPE_FILE_LIST: &str = "File list";
 pub(crate) const TASK_TYPE_WORKBOOKS: &str = "Workbooks";
 pub(crate) const TASK_ADD_FIELD: &str = "Add field";
 pub(crate) const TASK_FIELD_NAME_PLACEHOLDER: &str = "Field name";
-pub(crate) const TASK_SCHEMA_NAME_PLACEHOLDER: &str = "Schema name";
 pub(crate) const TASK_SCHEMA: &str = "Schema";
 pub(crate) const TASK_ENTRIES: &str = "Entries";
 pub(crate) const TASK_ADD_ENTRY: &str = "Add entry";
@@ -662,7 +661,6 @@ pub(crate) const STAGES_NO_REVIEW_SCHEMA: &str = "No default review schema";
 pub(crate) const STAGES_REVIEW_SCHEMA_NOTE: &str =
     "New reviews in this phase use this schema unless another is selected.";
 pub(crate) const NEW_REVIEW_SCHEMA: &str = "New review";
-pub(crate) const REVIEW_SCHEMA_NAME: &str = "Review schema";
 pub(crate) const REVIEW_SCHEMA_ALLOW_PARENT: &str = "Can defer to a parent review";
 pub(crate) const REVIEW_SELECT_SCHEMA: &str = "Choose a review, or start a new one.";
 pub(crate) const REVIEW_SCHEMAS_EMPTY: &str = "No reviews yet.";

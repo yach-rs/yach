@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use aves::bus::BusRpcContext;
 use aves::config::{GetConfigSectionInput, dispatch_get_config_section};
-use tokio::sync::{Mutex as AsyncMutex, broadcast, broadcast::error::RecvError, mpsc, oneshot, watch};
+use tokio::sync::{
+    Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, broadcast, broadcast::error::RecvError, mpsc, oneshot, watch,
+};
 use tokio::time::timeout;
 
 use corv::{
@@ -39,15 +41,25 @@ use crate::plugins::{CaptureResult, PluginService};
 
 /// Discuss's configuration section, also the default name of its shared agents workspace under the config dir.
 const DISCUSS_SECTION: &str = "discuss";
-use super::state::{SessionIssue, SessionRevision, SessionSnapshot, Snapshot, SnapshotRef, State, session_id};
+/// Maximum concurrent session opens/reloads so provider databases do not hit lock timeouts on boot.
+const SESSION_LOAD_SLOTS: usize = 3;
+/// Safety bound if a provider neither reports ready nor fails after accepting a session start.
+const SESSION_LOAD_TIMEOUT: Duration = Duration::from_secs(45);
+use super::state::{SessionIssue, SessionPhase, SessionRevision, SessionSnapshot, Snapshot, SnapshotRef, State, session_id};
 
 type CaptureQueue = Arc<AsyncMutex<VecDeque<(DiscussSessionId, uuid::Uuid, Arc<AsyncMutex<Option<CaptureResult>>>)>>>;
 type DebateReconnects = Arc<Mutex<HashMap<DiscussSessionId, Option<oneshot::Sender<Result<(), DiscussError>>>>>>;
+
+struct SessionLoadGate {
+    slots: Arc<Semaphore>,
+    in_flight: Mutex<HashMap<DiscussSessionId, oneshot::Sender<()>>>,
+}
 
 #[derive(Clone)]
 pub struct DiscussBridge {
     state: Arc<Mutex<State>>,
     send_locks: Arc<Mutex<HashMap<DiscussSessionId, Arc<AsyncMutex<()>>>>>,
+    load_gate: Arc<SessionLoadGate>,
     debate_reconnects: DebateReconnects,
     turn_queues: Arc<Mutex<HashMap<DiscussSessionId, Arc<Mutex<PendingTurnQueue>>>>>,
     queue_events: broadcast::Sender<(DiscussSessionId, QueueEvent)>,
@@ -193,7 +205,116 @@ impl DiscussBridge {
     ) -> Result<(), BridgeError> {
         let session_id = input.discuss_session_id;
         self.require_active_ticket_session(bus, session_id).await?;
-        let result = async {
+        let result = self
+            .start_session_limited(bus, input)
+            .await
+            .map_err(BridgeError::from);
+        if let Err(error) = &result {
+            let _ = self.record_command_failure(session_id, error);
+        }
+        result
+    }
+
+    fn session_already_loaded_or_loading(&self, id: DiscussSessionId) -> bool {
+        if self
+            .state
+            .lock()
+            .ok()
+            .and_then(|state| {
+                state
+                    .session_ref(id)
+                    .map(|s| s.phase == SessionPhase::Ready && s.command_error.is_none())
+            })
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        self.load_gate
+            .in_flight
+            .lock()
+            .is_ok_and(|in_flight| in_flight.contains_key(&id))
+    }
+
+    fn register_load_waiter(&self, id: DiscussSessionId) -> Option<oneshot::Receiver<()>> {
+        let mut in_flight = self.load_gate.in_flight.lock().ok()?;
+        if in_flight.contains_key(&id) {
+            return None;
+        }
+        let (tx, rx) = oneshot::channel();
+        in_flight.insert(id, tx);
+        Some(rx)
+    }
+
+    fn finish_session_load(&self, id: DiscussSessionId) {
+        if let Ok(mut in_flight) = self.load_gate.in_flight.lock()
+            && let Some(tx) = in_flight.remove(&id)
+        {
+            let _ = tx.send(());
+        }
+    }
+
+    fn finish_all_session_loads(&self) {
+        if let Ok(mut in_flight) = self.load_gate.in_flight.lock() {
+            for (_, tx) in in_flight.drain() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    fn hold_load_slot(&self, id: DiscussSessionId, permit: OwnedSemaphorePermit, rx: oneshot::Receiver<()>) {
+        let already_settled = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|state| {
+                state
+                    .session_ref(id)
+                    .map(|s| s.phase == SessionPhase::Ready || s.phase.terminal())
+            })
+            .unwrap_or(false);
+        if already_settled {
+            self.finish_session_load(id);
+            drop(permit);
+            return;
+        }
+        let gate = Arc::clone(&self.load_gate);
+        tokio::spawn(async move {
+            let _permit = permit;
+            let _ = timeout(SESSION_LOAD_TIMEOUT, rx).await;
+            if let Ok(mut in_flight) = gate.in_flight.lock() {
+                in_flight.remove(&id);
+            }
+        });
+    }
+
+    pub(crate) async fn start_session_limited(
+        &self,
+        bus: &BusRpcContext,
+        input: NewSessionInput,
+    ) -> Result<(), DiscussError> {
+        let id = input.discuss_session_id;
+        if self.session_already_loaded_or_loading(id) {
+            let jwt = bus.jwt().map_err(DiscussError::from)?;
+            let sender = bus.bus_sender().map_err(DiscussError::from)?;
+            send_new_session(jwt, &sender, input)
+                .await
+                .map_err(DiscussError::from)?;
+            return Ok(());
+        }
+        let permit = Arc::clone(&self.load_gate.slots)
+            .acquire_owned()
+            .await
+            .map_err(|_| DiscussError::ShuttingDown)?;
+        let Some(rx) = self.register_load_waiter(id) else {
+            drop(permit);
+            let jwt = bus.jwt().map_err(DiscussError::from)?;
+            let sender = bus.bus_sender().map_err(DiscussError::from)?;
+            send_new_session(jwt, &sender, input)
+                .await
+                .map_err(DiscussError::from)?;
+            return Ok(());
+        };
+        let sent = async {
             let jwt = bus.jwt().map_err(DiscussError::from)?;
             let sender = bus.bus_sender().map_err(DiscussError::from)?;
             send_new_session(jwt, &sender, input)
@@ -201,12 +322,14 @@ impl DiscussBridge {
                 .map_err(DiscussError::from)?;
             Ok::<(), DiscussError>(())
         }
-        .await
-        .map_err(BridgeError::from);
-        if let Err(error) = &result {
-            let _ = self.record_command_failure(session_id, error);
+        .await;
+        if let Err(error) = sent {
+            self.finish_session_load(id);
+            drop(permit);
+            return Err(error);
         }
-        result
+        self.hold_load_slot(id, permit, rx);
+        Ok(())
     }
 
     /// Writes a team's files where the session works so its provider can offer the leader: the session's own
@@ -274,6 +397,10 @@ impl DiscussBridge {
         Self {
             state: Arc::new(Mutex::new(State::default())),
             send_locks: Arc::new(Mutex::new(HashMap::new())),
+            load_gate: Arc::new(SessionLoadGate {
+                slots: Arc::new(Semaphore::new(SESSION_LOAD_SLOTS)),
+                in_flight: Mutex::new(HashMap::new()),
+            }),
             debate_reconnects: Arc::new(Mutex::new(HashMap::new())),
             turn_queues: Arc::new(Mutex::new(HashMap::new())),
             queue_events: broadcast::channel(128).0,
@@ -461,7 +588,16 @@ impl DiscussBridge {
             .find(|session| session.session_id == id && session.scope == scope)
             .ok_or(ProjectError::NotFound)?
             .provider;
-        let ensured = dispatch_ensure_sonya_scope_session(
+        let slot = if !self.session_already_loaded_or_loading(id) {
+            let permit = Arc::clone(&self.load_gate.slots)
+                .acquire_owned()
+                .await
+                .map_err(|_| BridgeError::ServiceUnavailable)?;
+            self.register_load_waiter(id).map(|rx| (permit, rx))
+        } else {
+            None
+        };
+        let ensured = match dispatch_ensure_sonya_scope_session(
             bus,
             EnsureSonyaScopeSessionInput {
                 scope,
@@ -470,12 +606,27 @@ impl DiscussBridge {
                 tooling: SessionLaunchConfig::default(),
             },
         )
-        .await?;
+        .await
+        {
+            Ok(ensured) => ensured,
+            Err(error) => {
+                self.finish_session_load(id);
+                drop(slot);
+                return Err(error.into());
+            }
+        };
         if ensured.deferred {
+            self.finish_session_load(id);
+            drop(slot);
             return Err(BridgeError::SonyaMovePending);
         }
         if ensured.session_id != id {
+            self.finish_session_load(id);
+            drop(slot);
             return Err(ProjectError::NotFound.into());
+        }
+        if let Some((permit, rx)) = slot {
+            self.hold_load_slot(id, permit, rx);
         }
         if let Some(generation) = generation {
             self.update(|state| state.acknowledge_sonya_reconnect(id, generation))?;
@@ -540,13 +691,19 @@ impl DiscussBridge {
                         if eligibility_changed { self.notify_recipient_eligibility(); }
                         self.changed.send_modify(|generation| *generation = generation.wrapping_add(1));
                         if wake_queue { self.queue_wake.send_replace(()); }
-                        if let Some(failure) = failure && !self.finish_debate_reconnect(failure.session_id, Err(failure.error.clone())) { self.relay_session_failure(failure).await; }
+                        if let Some(failure) = failure {
+                            self.finish_session_load(failure.session_id);
+                            if !self.finish_debate_reconnect(failure.session_id, Err(failure.error.clone())) {
+                                self.relay_session_failure(failure).await;
+                            }
+                        }
                         if let Some(id) = overflow && self.cancel_session(id).await.is_err() {
                             tracing::error!("Could not cancel Discuss session after pending-request overflow");
                         }
                     }
                     None => {
                         stream_open = false;
+                        self.finish_all_session_loads();
                         if self.update(|state| state.interrupted(SessionIssue::StreamClosed)).is_err() { break; }
                     }
                 },
@@ -556,8 +713,13 @@ impl DiscussBridge {
                             DiscussBroadcast::SessionReady { discuss_session_id } => Some(*discuss_session_id),
                             _ => None,
                         };
+                        let stopped = matches!(&event, DiscussBroadcast::ServerStopped);
                         if self.update(|state| state.broadcast(event)).is_err() { break; }
-                        if let Some(id) = ready { self.finish_debate_reconnect(id, Ok(())); }
+                        if let Some(id) = ready {
+                            self.finish_session_load(id);
+                            self.finish_debate_reconnect(id, Ok(()));
+                        }
+                        if stopped { self.finish_all_session_loads(); }
                     }
                     Ok(_) => {},
                     Err(RecvError::Lagged(skipped)) => {
@@ -598,12 +760,14 @@ impl DiscussBridge {
                 self.notify_recipient_eligibility();
             }
             self.notify_queue_change();
-            if let Some(failure) = failure
-                && !self.finish_debate_reconnect(failure.session_id, Err(failure.error.clone()))
-            {
-                self.relay_session_failure(failure).await;
+            if let Some(failure) = failure {
+                self.finish_session_load(failure.session_id);
+                if !self.finish_debate_reconnect(failure.session_id, Err(failure.error.clone())) {
+                    self.relay_session_failure(failure).await;
+                }
             }
         }
+        self.finish_all_session_loads();
         let _ = self.update(|state| state.broadcast(DiscussBroadcast::ServerStopped));
     }
 
@@ -1275,6 +1439,7 @@ impl DiscussBridge {
                 .await
         })
         .await?;
+        self.finish_session_load(id);
         self.update(|state| state.close(id, false))
     }
 
@@ -1288,6 +1453,7 @@ impl DiscussBridge {
                     .await
             })
             .await;
+        self.finish_session_load(id);
         self.update(|state| state.close(id, false))?;
         cancelled.map(|_| ())
     }
@@ -1510,6 +1676,10 @@ impl SessionEnqueue for DiscussBridge {
                 admitted: false,
                 busy: false,
             })
+    }
+
+    async fn start_session(&self, bus: &BusRpcContext, input: NewSessionInput) -> Result<(), DiscussError> {
+        self.start_session_limited(bus, input).await
     }
 
     async fn enqueue(&self, session: DiscussSessionId, text: String) -> EnqueueOutcome {

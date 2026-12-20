@@ -2,123 +2,12 @@ import { ScrollView } from "std-widgets.slint";
 import {
     UCard,
     UInput,
-    UInteractiveBase,
     UText,
 } from "../../vendor/sleek-ui/widgets.slint";
 import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
-import { ButtonStyle, LoadStatus } from "types.slint";
+import { ButtonStyle } from "types.slint";
 import { MobileButton } from "buttons.slint";
-
-export struct PluginChoiceRow { id: string, label: string, detail: string, marked: bool, has-next: bool }
-
-export component PluginLayerSheet inherits UCard {
-    in property <string> title;
-    in property <[PluginChoiceRow]> rows;
-    in property <bool> can-back;
-    in property <bool> disabled;
-    in property <LoadStatus> status;
-    callback choose(string);
-    callback back();
-    callback close();
-    border-color: MobileTheme.edge;
-    border-width: 1px;
-
-    VerticalLayout {
-        padding: 16px;
-        spacing: 8px;
-
-        HorizontalLayout {
-            spacing: 8px;
-            if root.can-back: MobileButton {
-                label: "← " + MobileLabels.plugin-back;
-                style: ButtonStyle.quiet;
-                enabled: !root.disabled;
-                clicked => { if !root.disabled { root.back(); } }
-            }
-            UText {
-                text: root.title;
-                color: MobileTheme.foreground;
-                font-family: MobileTheme.default-heading;
-                horizontal-stretch: 1;
-                vertical-alignment: center;
-            }
-
-            MobileButton {
-                label: MobileLabels.common-close;
-                style: ButtonStyle.quiet;
-                enabled: !root.disabled;
-                clicked => { if !root.disabled { root.close(); } }
-            }
-        }
-
-        if root.status != LoadStatus.idle && root.status != LoadStatus.populated: UText {
-            text: root.status == LoadStatus.loading ? MobileLabels.common-loading
-                : root.status == LoadStatus.outcome-unknown ? MobileLabels.common-outcome-unknown
-                : root.status == LoadStatus.unavailable ? MobileLabels.plugins-unreachable : MobileLabels.common-error;
-            color: root.status == LoadStatus.error-with-retry ? MobileTheme.failed : MobileTheme.muted;
-            wrap: word-wrap;
-        }
-        ScrollView {
-            height: min(choices.preferred-height, 320px);
-            vertical-stretch: 0;
-            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
-            content-width: self.visible-width;
-            content-height: choices.preferred-height;
-            opacity: root.disabled ? 0.5 : 1;
-
-            choices := VerticalLayout {
-                width: parent.visible-width;
-                height: self.preferred-height;
-                for row in root.rows: choice := UInteractiveBase {
-                    min-height: max(MobileTheme.touch-target, choice-content.preferred-height);
-                    enabled: !root.disabled;
-                    accessible-role: button;
-                    accessible-label: row.label;
-                    accessible-description: row.detail;
-                    accessible-action-default => { if self.enabled { self.clicked(); } }
-                    border-width: self.has-tab-focus ? 1px : 0px;
-                    border-color: MobileTheme.blue;
-                    clicked => { if !root.disabled { root.choose(row.id); } }
-
-                    choice-content := HorizontalLayout {
-                        spacing: 8px;
-                        if row.marked: UText {
-                            text: "✓";
-                            color: MobileTheme.passed;
-                            vertical-alignment: center;
-                        }
-                        VerticalLayout {
-                            min-width: 0px;
-                            horizontal-stretch: 1;
-                            alignment: center;
-
-                            UText {
-                                text: row.label;
-                                color: MobileTheme.foreground;
-                                wrap: word-wrap;
-                            }
-
-                            if row.detail != "": UText {
-                                text: row.detail;
-                                color: MobileTheme.muted;
-                                font-size: 12px;
-                                wrap: word-wrap;
-                            }
-                        }
-
-                        if row.has-next: UText {
-                            text: "›";
-                            color: MobileTheme.muted;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
 
 // A floating sheet over a view: a title, then whatever the view puts in it.
 export component Sheet inherits UCard {

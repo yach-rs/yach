@@ -9,6 +9,7 @@ use corv::{DebateNodeLifecycleService, DebateOperatorService, DiscussIdentitySer
 use tokio::sync::mpsc;
 
 use crate::utils::events::YachBroadcast;
+use crate::utils::session_enqueue::SessionEnqueueHandle;
 
 use super::actor::{Actor, run_actor};
 use super::domain::{TicketDomain, TicketGeneratedHandler, TicketSudoService, TicketSudoServiceImpl};
@@ -25,6 +26,7 @@ pub(super) struct DiscussServices {
     pub(super) identity: ServiceReader<dyn DiscussIdentityService>,
     pub(super) debate_lifecycle: ServiceReader<dyn DebateNodeLifecycleService>,
     pub(super) debate_operator: ServiceReader<dyn DebateOperatorService>,
+    pub(super) enqueue: SessionEnqueueHandle,
 }
 
 pub(super) async fn new(
@@ -78,6 +80,7 @@ pub(super) async fn new(
         config_dir.clone(),
         bus_context.clone(),
         readers.discuss.clone(),
+        discuss_services.enqueue.clone(),
         broadcasts.clone(),
     ));
     tokio::spawn(super::build_attribution::forward(
@@ -89,15 +92,18 @@ pub(super) async fn new(
         config_dir.clone(),
         bus_context.clone(),
     ));
-    tokio::spawn(run_actor(Actor::new(
-        roots,
-        bus_context,
-        requests_rx,
-        broadcasts,
-        readers,
-        service.clone(),
-        (sequence_tx, sequence_rx),
-    )));
+    tokio::spawn(run_actor(
+        Actor::new(
+            roots,
+            bus_context,
+            requests_rx,
+            broadcasts,
+            readers,
+            service.clone(),
+            (sequence_tx, sequence_rx),
+        )
+        .with_session_enqueue(discuss_services.enqueue),
+    ));
     assert!(publisher.publish(service).is_ok(), "Ticket service must publish once.");
     TicketGeneratedHandler::new(
         forwarded_rx,

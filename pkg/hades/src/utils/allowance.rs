@@ -21,6 +21,7 @@ fn session_provider<'a>(
     let (provider, _) = model?.split_once(['/', ':'])?;
     let provider = match provider {
         "claude-agent" => "claude",
+        "google-ai-plan" => "google",
         "" => return None,
         other => other,
     };
@@ -322,7 +323,9 @@ mod tests {
         Pace, PaceTone, WindowKey, applies_to_model, renderable_windows, response_windows, session_provider,
         session_windows,
     };
-    use corv::{DiscussAllowanceProjection, DiscussAllowanceWindow, DiscussAllowanceWindows};
+    use corv::{
+        DiscussAllowanceExtraWindow, DiscussAllowanceProjection, DiscussAllowanceWindow, DiscussAllowanceWindows,
+    };
 
     fn window(used: f64, minutes: Option<i64>, reset: Option<&str>) -> DiscussAllowanceWindow {
         DiscussAllowanceWindow {
@@ -421,6 +424,51 @@ mod tests {
         other.account = Some("other".into());
         entries.push(other);
         assert!(session_windows(&entries, "opencode", model, now).is_empty());
+    }
+
+    #[test]
+    fn google_ai_plan_resolves_to_gemini_allowance_windows() {
+        let reset = Some("2026-12-26T16:31:31Z");
+        let mut antigravity = projection(DiscussAllowanceWindows {
+            primary: None,
+            secondary: None,
+            tertiary: None,
+            extra_rate_windows: Some(vec![
+                DiscussAllowanceExtraWindow {
+                    title: Some("Gemini Models weekly".into()),
+                    id: Some("gemini-weekly".into()),
+                    window: Some(window(10.0, Some(10080), reset)),
+                },
+                DiscussAllowanceExtraWindow {
+                    title: Some("Gemini Models 5h".into()),
+                    id: Some("gemini-5h".into()),
+                    window: Some(window(5.0, Some(300), Some("2026-12-19T21:31:31Z"))),
+                },
+                DiscussAllowanceExtraWindow {
+                    title: Some("Claude and GPT models weekly".into()),
+                    id: Some("3p-weekly".into()),
+                    window: Some(window(20.0, Some(10080), reset)),
+                },
+            ]),
+        });
+        antigravity.provider = "antigravity".into();
+        antigravity.display_provider = "antigravity-acp".into();
+        antigravity.api_provider = Some("google".into());
+        antigravity.fetched_at = Some("2026-12-19T16:31:31Z".into());
+        let entries = [antigravity, weekly_reading("codex", "codex-acp", "openai")];
+        let now = super::parse_time("2026-12-19T16:32:00Z")
+            .unwrap()
+            .timestamp_millis();
+
+        let resolved = session_windows(&entries, "opencode", Some("google-ai-plan/gemini-4-carbon"), now);
+        assert_eq!(
+            resolved.iter().map(|w| w.entry.key).collect::<Vec<_>>(),
+            [WindowKey::ExtraId("gemini-5h"), WindowKey::ExtraId("gemini-weekly")]
+        );
+        assert_eq!(
+            session_windows(&entries, "opencode", Some("openai/gpt-6.2-sol"), now).len(),
+            1
+        );
     }
 
     #[test]

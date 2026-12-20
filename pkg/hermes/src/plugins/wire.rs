@@ -275,7 +275,13 @@ mod tests {
         assert_eq!(decode_line::<HostMessage>(json).unwrap(), message);
         let legacy = r#"{"type":"attachSession","session":"chat","harness":"opencode"}"#;
         let message = decode_line::<HostMessage>(legacy).unwrap();
-        assert!(matches!(message, HostMessage::AttachSession { acp_session_id: None, .. }));
+        assert!(matches!(
+            message,
+            HostMessage::AttachSession {
+                acp_session_id: None,
+                ..
+            }
+        ));
         assert_eq!(encode_line(&message).unwrap().trim_end(), legacy);
     }
 
@@ -304,9 +310,14 @@ mod tests {
     fn sidebar_colors_use_named_roles_and_old_rows_keep_their_defaults() {
         let row = r#"{"type":"row","label":"Planner","detail":"Fast","color":"violet","detailColor":"muted"}"#;
         let decoded = decode_line::<SpaceNode>(row).unwrap();
-        assert!(matches!(decoded, SpaceNode::Row {
-            color: Some(PluginColor::Violet), detail_color: Some(PluginColor::Muted), ..
-        }));
+        assert!(matches!(
+            decoded,
+            SpaceNode::Row {
+                color: Some(PluginColor::Violet),
+                detail_color: Some(PluginColor::Muted),
+                ..
+            }
+        ));
         assert_eq!(encode_line(&decoded).unwrap().trim_end(), row);
 
         let old_row = r#"{"type":"row","label":"Planner","detail":"Fast"}"#;

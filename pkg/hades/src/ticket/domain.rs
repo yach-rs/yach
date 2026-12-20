@@ -6,6 +6,7 @@ use aves::utils::errors::SharedInfraError;
 
 use crate::app::ProfileRoots;
 use crate::utils::events::YachBroadcast;
+use crate::utils::session_enqueue::SessionEnqueueHandle;
 
 use super::handle;
 use super::messages::{
@@ -176,6 +177,10 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for TicketDomain {
             let documents = facade.reader::<dyn crate::documents::DocumentsSudoService>();
             let debate_lifecycle = facade.reader::<dyn corv::DebateNodeLifecycleService>();
             let debate_operator = facade.reader::<dyn corv::DebateOperatorService>();
+            let enqueue = facade
+                .input::<SessionEnqueueHandle>()
+                .cloned()
+                .unwrap_or_default();
             let future = handle::new(
                 facade.bus_mut(),
                 roots,
@@ -186,6 +191,7 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for TicketDomain {
                     identity,
                     debate_lifecycle,
                     debate_operator,
+                    enqueue,
                 },
                 handle::ServiceReaders {
                     gate,

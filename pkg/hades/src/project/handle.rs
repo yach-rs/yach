@@ -347,8 +347,7 @@ where
                 loop {
                     retry.tick().await;
                     if let Err(error) =
-                        super::removal::recover(&config, &bus, &enclave, &machine_signing, peer.as_ref())
-                            .await
+                        super::removal::recover(&config, &bus, &enclave, &machine_signing, peer.as_ref()).await
                     {
                         tracing::warn!(%error, cause = ?error, "machine removal recovery deferred");
                     }

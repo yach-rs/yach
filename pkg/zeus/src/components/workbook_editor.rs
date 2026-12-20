@@ -148,7 +148,7 @@ impl WorkbookEditor {
 
     fn edit(&mut self, workbook: Option<&Workbook>, window: &mut Window, cx: &mut Context<Self>) {
         let name = cx.new(|cx| {
-            let mut state = InputState::new(window, cx).placeholder(labels::WORKBOOK_NAME);
+            let mut state = InputState::new(window, cx);
             if let Some(workbook) = workbook {
                 state.set_value(workbook.name.clone(), window, cx);
             }

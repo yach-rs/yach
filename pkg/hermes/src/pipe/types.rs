@@ -24,7 +24,6 @@ use uuid::Uuid;
 
 use crate::SessionSnapshot;
 use crate::discuss::QueuedAttachment;
-use crate::plugins::{CaptureOutcome, CaptureResult, SessionPlugins};
 
 /// Serializable mirrors of Corv's privileged decision inputs.
 #[derive(Serialize, Deserialize)]
@@ -219,23 +218,6 @@ pub enum Call {
         #[serde(default)]
         submission: Option<Uuid>,
     },
-    InvokePluginCommand {
-        session: DiscussSessionId,
-        plugin_id: String,
-        command_id: String,
-    },
-    ChoosePluginOption {
-        session: DiscussSessionId,
-        plugin_id: String,
-        command_id: String,
-        path: Vec<String>,
-        generation: u64,
-    },
-    InvokePluginAction {
-        session: DiscussSessionId,
-        plugin_id: String,
-        action_id: String,
-    },
     EditQueuedTurn {
         session: DiscussSessionId,
         id: u64,
@@ -307,13 +289,7 @@ pub enum CallSuccess {
         enqueued: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         submission: Option<Uuid>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        capture: Option<CaptureResult>,
     },
-    PluginCommand {
-        open: Option<CaptureOutcome>,
-    },
-    PluginDone,
     QueuedTurnEdited {
         edited: bool,
     },
@@ -457,9 +433,6 @@ pub enum FeedSelection {
     },
     ChatStates {
         subjects: Vec<ChatSubject>,
-    },
-    Plugins {
-        session: DiscussSessionId,
     },
     BuildOutput {
         ticket: TicketId,
@@ -681,10 +654,6 @@ pub enum FeedUpdate {
         revision: u64,
         mark: ChatMark,
     },
-    Plugins {
-        session: DiscussSessionId,
-        state: SessionPlugins,
-    },
     Broadcast(Box<YachBroadcast>),
     /// The feed has just started or lost broadcasts; the follower reads everything again.
     BroadcastsReset,
@@ -756,15 +725,6 @@ pub fn decode_feed(bytes: &[u8]) -> Result<FeedMessage, FeedError> {
 }
 
 fn validate_feed(message: &FeedMessage) -> Result<(), FeedError> {
-    if matches!(
-        message,
-        FeedMessage::Update {
-            update: FeedUpdate::Plugins { .. },
-            ..
-        }
-    ) {
-        bounded(message)?;
-    }
     if let FeedMessage::Update {
         update: FeedUpdate::Transcript { update, .. },
         ..
@@ -806,56 +766,15 @@ mod tests {
     use crate::DiscussBridge;
 
     #[test]
-    fn legacy_enqueue_reply_has_no_capture() {
+    fn legacy_enqueue_reply_has_no_submission() {
         let reply: CallSuccess = serde_json::from_str(r#"{"Enqueued":{"enqueued":true}}"#).unwrap();
         assert!(matches!(
             reply,
             CallSuccess::Enqueued {
                 enqueued: true,
                 submission: None,
-                capture: None
             }
         ));
-    }
-
-    #[test]
-    fn plugin_feed_is_bounded_and_rejects_malformed_data() {
-        let message = FeedMessage::Update {
-            generation: 1,
-            subscription: Uuid::nil(),
-            update: FeedUpdate::Plugins {
-                session: DiscussSessionId::new(),
-                state: SessionPlugins::default(),
-            },
-        };
-        let encoded = encode_feed(&message).unwrap();
-        assert!(decode_feed(&encoded).is_ok());
-        let mut invalid: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
-        invalid["Update"]["update"]["Plugins"]["state"]["spaces"] = serde_json::json!("invalid");
-        assert!(matches!(
-            decode_feed(&serde_json::to_vec(&invalid).unwrap()),
-            Err(FeedError::Invalid)
-        ));
-
-        let FeedMessage::Update {
-            update: FeedUpdate::Plugins { mut state, session },
-            ..
-        } = message
-        else {
-            unreachable!()
-        };
-        state.spaces.push(crate::plugins::PluginSpace {
-            plugin_id: "plugin".into(),
-            name: "x".repeat(MAX_FEED_BYTES),
-            nodes: Vec::new(),
-        });
-        let oversized = FeedMessage::Update {
-            generation: 1,
-            subscription: Uuid::nil(),
-            update: FeedUpdate::Plugins { session, state },
-        };
-        assert_eq!(validate_feed(&oversized), Err(FeedError::TooLarge));
-        assert_eq!(encode_feed(&oversized), Err(FeedError::TooLarge));
     }
 
     #[test]

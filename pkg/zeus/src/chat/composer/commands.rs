@@ -51,8 +51,7 @@ impl Composer {
             self.apply_response(message, window, cx);
             return true;
         };
-        let mut value = String::from("/");
-        value.push_str(&command.name);
+        let mut value = labels::slash_command(&command.name);
         value.push(' ');
         if self.input.read(cx).value() == value {
             return false;
@@ -121,7 +120,7 @@ impl Composer {
                         div()
                             .text_size(px(13.0))
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(labels::slash_command(&name)),
+                            .child(name.clone()),
                     )
                     .children(detail.map(|detail| {
                         div()

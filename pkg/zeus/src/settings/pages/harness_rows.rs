@@ -4,8 +4,10 @@ use std::rc::Rc;
 
 use corv::{DiscussSessionInfo, ProviderRuntimeState, ProviderRuntimeStatus};
 use gpui::prelude::*;
-use gpui::{AnyElement, App, IntoElement, Window, div};
-use gpui_kit::component::{ActiveTheme as _, IconName, button::ButtonVariants as _, popover::Popover, switch::Switch};
+use gpui::{AnyElement, App, ElementId, IntoElement, Window, div};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Sizable as _, button::ButtonVariants as _, popover::Popover, switch::Switch,
+};
 
 use crate::{
     components::{Button, ProviderIcon},
@@ -42,6 +44,48 @@ pub(super) fn working_chats(sessions: &[DiscussSessionInfo], provider: &str) -> 
         .iter()
         .filter(|session| session.agent_name == provider && session.active_turn)
         .count()
+}
+
+/// Shared right-hand disclosure caret for every row on the Harnesses and Plugins page.
+pub(super) fn row_disclosure_button(
+    id: impl Into<ElementId>,
+    expanded: bool,
+    accessibility_label: &'static str,
+) -> Button {
+    Button::new(id)
+        .ghost()
+        .icon(if expanded {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        })
+        .accessibility_label(accessibility_label)
+}
+
+/// Shared bottom adder row (`+ Add harness`, `+ Add plugin`) with the page's aligned right caret.
+pub(super) fn render_adder_row(
+    id: &'static str,
+    disclosure_id: &'static str,
+    label: &'static str,
+    on_open: RowCallback,
+    cx: &App,
+) -> impl IntoElement {
+    let hover = cx.theme().secondary;
+    let open_row = on_open.clone();
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap_2()
+        .py_2()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .cursor_pointer()
+        .hover(move |row| row.bg(hover))
+        .on_click(move |_, window, cx| open_row(window, cx))
+        .child(Icon::new(IconName::Plus).small())
+        .child(div().flex_1().min_w_0().child(label))
+        .child(row_disclosure_button(disclosure_id, false, label).on_click(move |_, window, cx| on_open(window, cx)))
 }
 
 /// Renders one row; the parent owns operations, confirmation and accordion state.
@@ -153,14 +197,7 @@ pub(super) fn render_harness_row(
         )
         .child(menu)
         .child(
-            Button::new(id("disclosure"))
-                .ghost()
-                .icon(if props.expanded {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .accessibility_label(labels::DETAILS)
+            row_disclosure_button(id("disclosure"), props.expanded, labels::DETAILS)
                 .on_click(move |_, window, cx| expand(window, cx)),
         );
     let mut row = div()

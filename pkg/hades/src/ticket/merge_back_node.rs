@@ -16,7 +16,7 @@ use aves::utils::database::connect_database;
 use corv::{
     CancelSessionInput, DiscussSessionId, DiscussSessionSetup, DiscussStreamingService, GetSessionModesInput,
     LoadSessionInput, NewSessionInput, SendUserTurnInput, SetConfigOptionInput, dispatch_get_session_modes,
-    dispatch_load_session, dispatch_set_config_option, send_new_session,
+    dispatch_load_session, dispatch_set_config_option,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -28,6 +28,7 @@ use super::merge_back_compose::MERGE_BACK_LAUNCH;
 use super::messages::TicketBroadcast;
 use super::queries;
 use super::storage_error::TicketStorageError;
+use crate::utils::session_enqueue::SessionEnqueueHandle;
 use super::types::CapabilitySubject;
 use super::types::{
     InteractiveConfig, MergeBackRecord, MergeBackState, SequenceDefinition, StageIdentity, TicketError, TicketId,
@@ -40,6 +41,7 @@ struct Services {
     data_dir: PathBuf,
     context: BusRpcContext,
     discuss: ServiceReader<dyn DiscussStreamingService>,
+    enqueue: SessionEnqueueHandle,
     broadcasts: tokio::sync::mpsc::Sender<TicketBroadcast>,
     start: tokio::sync::Mutex<()>,
 }
@@ -179,6 +181,7 @@ pub(super) fn registration(
     data_dir: PathBuf,
     context: BusRpcContext,
     discuss: ServiceReader<dyn DiscussStreamingService>,
+    enqueue: SessionEnqueueHandle,
     broadcasts: tokio::sync::mpsc::Sender<TicketBroadcast>,
 ) -> NodeKindRegistration {
     NodeKindRegistration::typed::<RecoverySessionConfig, _, _, _, _, _, _, _>(
@@ -264,24 +267,23 @@ pub(super) fn registration(
                 },
             };
             let session_id = DiscussSessionId::new();
-            let jwt = services.context.jwt().map_err(dispatch_error)?;
-            let sender = services.context.bus_sender().map_err(dispatch_error)?;
-            send_new_session(
-                jwt,
-                &sender,
-                NewSessionInput {
-                    requires_mcp_isolation: true,
-                    launch_config: Some(launch_config),
-                    discuss_session_id: session_id,
-                    agent_key: config.provider,
-                    session_name: Some(session_name),
-                    setup: Some(setup),
-                    session_cwd: Some(context.execution_root.clone()),
-                    application_mcp_enabled: Some(true),
-                },
-            )
-            .await
-            .map_err(|error| dispatch_error(shape_error(error)))?;
+            services
+                .enqueue
+                .start_session(
+                    &services.context,
+                    NewSessionInput {
+                        requires_mcp_isolation: true,
+                        launch_config: Some(launch_config),
+                        discuss_session_id: session_id,
+                        agent_key: config.provider,
+                        session_name: Some(session_name),
+                        setup: Some(setup),
+                        session_cwd: Some(context.execution_root.clone()),
+                        application_mcp_enabled: Some(true),
+                    },
+                )
+                .await
+                .map_err(|error| dispatch_error(shape_error(error)))?;
             let db = open_local_db(&services.data_dir)
                 .await
                 .map_err(dispatch_error)?;
@@ -404,6 +406,7 @@ pub(super) fn registration(
             data_dir,
             context,
             discuss,
+            enqueue,
             broadcasts,
             start: tokio::sync::Mutex::new(()),
         })),

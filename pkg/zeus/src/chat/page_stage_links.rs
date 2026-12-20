@@ -215,7 +215,9 @@ impl ChatPage {
                 .is_some_and(|entry| matches!(entry.definition, SequenceDefinition::Stage { .. }))
         });
         if phase_rail_session.is_some() || plugins.is_some() {
-            overview = overview.child(crate::components::frame::rule(cx)).children(plugins);
+            overview = overview
+                .child(crate::components::frame::rule(cx))
+                .children(plugins);
         }
         if let Some(session) = phase_rail_session {
             overview = overview

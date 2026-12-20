@@ -1,5 +1,8 @@
 use aves::flow::FlowId;
-use gpui::{Context, Div, ElementId, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, px};
+use gpui::{
+    Context, Div, ElementId, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window,
+    div, px,
+};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, switch::Switch};
 use hades::ticket::{
     BuildGrant, ChildSource, ClearBuildGrantInput, ListBuildGrantsInput, ProjectId, SetBuildGrantInput,

@@ -1237,11 +1237,7 @@ impl Chat {
                 .collect()
         } else {
             pickers
-                .choices(
-                    self.picker_kind,
-                    &open.live.commands,
-                    client.and_then(|client| client.plugins(session)).as_ref(),
-                )
+                .choices(self.picker_kind, &open.live.commands)
                 .into_iter()
                 .filter(|(_, label, detail)| {
                     label.to_lowercase().contains(search) || detail.to_lowercase().contains(search)

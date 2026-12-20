@@ -303,7 +303,11 @@ impl ChatPage {
         if let Rail::Plugins = rail {
             if self.plugin_rail.is_open(session) {
                 self.plugin_rail.close(session);
-            } else if self.bridge.plugins().is_some_and(|service| !service.session(session).spaces.is_empty()) {
+            } else if self
+                .bridge
+                .plugins()
+                .is_some_and(|service| !service.session(session).spaces.is_empty())
+            {
                 self.clear_sidebar_for_panel(cx);
                 self.plugin_rail.open(session);
             }
@@ -500,7 +504,10 @@ impl ChatPage {
             }));
             return vec![render_panel(
                 crate::labels::plugin_chat::PLUGINS,
-                PanelNav { full: self.full_toggle(cx), ..PanelNav::default() },
+                PanelNav {
+                    full: self.full_toggle(cx),
+                    ..PanelNav::default()
+                },
                 None,
                 None,
                 close,

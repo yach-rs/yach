@@ -5,6 +5,7 @@ pub(crate) mod allowance;
 mod app_spinner;
 mod back_button;
 mod bill_art;
+pub(crate) mod build_target_chooser;
 pub(crate) mod caret_tree;
 pub(crate) mod diagram_layout;
 pub(crate) mod file_reader;

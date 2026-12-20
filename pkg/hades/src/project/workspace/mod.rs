@@ -49,9 +49,11 @@ pub use git_reads::{
     ProjectRefComparison,
 };
 pub(crate) use git_reads::{checked_out_branch, compare_ref, read_dirty_count, read_history, supported_root};
+pub(in crate::project) use hook::confined_dir;
 pub(crate) use hook::git_head;
 pub(crate) use hook::{YachWorkspaceHook, canonical_execution_blob_uri};
 pub(crate) use hook_landing::ExecutionLandingRequest;
+pub(in crate::project) use hook_release::remove_execution_root;
 pub(crate) use intent::WorkspaceAgentIdentity;
 pub(crate) use intent::{
     HandedOverProjectRoot, ReviewParent, WorkspaceCancelMode, WorkspaceIntent, WorkspaceIntentSource, WorkspaceOwner,

@@ -1,3 +1,4 @@
+pub(crate) mod build_targets;
 pub(crate) mod builds;
 pub(crate) mod sharing;
 pub(crate) mod sharing_notices;

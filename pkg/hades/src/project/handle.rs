@@ -173,6 +173,45 @@ fn after_start(mut started: watch::Receiver<bool>, work: impl Future<Output = ()
     });
 }
 
+/// Retries remote build recovery while the Project actor remains alive.
+fn schedule_remote_build_recovery(
+    started: watch::Receiver<bool>,
+    recovery: Actor,
+    lifetime: mpsc::WeakSender<ProjectRequest>,
+    recovery_boot: i64,
+) {
+    after_start(started, async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+        let mut last_sweep = None;
+        let mut startup_done = false;
+        loop {
+            interval.tick().await;
+            if lifetime.upgrade().is_none() {
+                break;
+            }
+            if !startup_done {
+                match recovery.recover_startup_orphans(recovery_boot).await {
+                    Ok(()) => startup_done = true,
+                    Err(error) => {
+                        tracing::warn!(%error, "remote build startup recovery deferred");
+                        continue;
+                    }
+                }
+            }
+            if let Err(error) = recovery.run_recovery().await {
+                tracing::warn!(%error, "remote build recovery deferred");
+            }
+            if last_sweep.is_none_or(|at: Instant| at.elapsed() >= std::time::Duration::from_secs(3600)) {
+                if let Err(error) = recovery.sweep_executor().await {
+                    tracing::warn!(%error, "remote build executor sweep deferred");
+                } else {
+                    last_sweep = Some(Instant::now());
+                }
+            }
+        }
+    });
+}
+
 /// Captures optional peer inputs without assuming the Machine service is installed.
 pub(super) fn delegation_peer(facade: &mut ConstructionFacade<'_, EventBus<YachBroadcast>>) -> Option<DelegationPeer> {
     let pairing_owner = facade.input::<PairingOwner>().cloned();
@@ -368,21 +407,39 @@ where
     }
     let (service, service_rx) = ProjectSudoServiceImpl::channel(DEFAULT_BUFFER_SIZE);
 
-    tokio::spawn(run_actor(
-        Actor::new(roots, settings, actor_tasks_rx, actor_broadcast_tx, tickets, context)
-            .with_user(facade.reader::<dyn crate::user::UserSudoService>())
-            .with_gate(gate)
-            .with_discuss(discuss)
-            .with_enclave(enclave)
-            .with_root_signing(root_signing)
-            .with_machine_signing(machine_signing)
-            .with_auth(auth)
-            .with_delegation_peer(peer)
-            .with_machine_peer(machine_peer)
-            .with_workspace_hook(hook)
-            .with_publishing_shared_records(facade.reader::<dyn PublishingSharedRecordsService>())
-            .with_landing(landing_for_actor),
-    ));
+    let actor = Actor::new(
+        roots.clone(),
+        settings.clone(),
+        actor_tasks_rx,
+        actor_broadcast_tx.clone(),
+        tickets.clone(),
+        context.clone(),
+    )
+    .with_user(facade.reader::<dyn crate::user::UserSudoService>())
+    .with_gate(gate)
+    .with_discuss(discuss)
+    .with_enclave(enclave)
+    .with_root_signing(root_signing)
+    .with_machine_signing(machine_signing)
+    .with_auth(auth)
+    .with_delegation_peer(peer.clone())
+    .with_machine_peer(machine_peer)
+    .with_workspace_hook(hook)
+    .with_publishing_shared_records(facade.reader::<dyn PublishingSharedRecordsService>())
+    .with_landing(landing_for_actor);
+    let (_unused_sender, recovery_requests) = mpsc::channel(1);
+    let mut recovery =
+        Actor::new(roots, settings, recovery_requests, actor_broadcast_tx, tickets, context).with_delegation_peer(peer);
+    recovery.remote_owners = actor.remote_owners.clone();
+    recovery.local_outcome_watchers = actor.local_outcome_watchers.clone();
+    let report_owner = Actor::report_owner(&config_dir);
+    let lifetime = actor_tasks.downgrade();
+    let recovery_boot = chrono::Utc::now().timestamp();
+    schedule_remote_build_recovery(started.clone(), recovery, lifetime, recovery_boot);
+    tokio::spawn(async move {
+        let _report_owner = report_owner;
+        run_actor(actor).await;
+    });
     assert!(
         service_publisher.publish(service).is_ok(),
         "Project sudo service must publish once"

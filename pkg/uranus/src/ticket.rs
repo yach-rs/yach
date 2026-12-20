@@ -304,7 +304,7 @@ impl Ticket {
                 &self.rows,
                 &[open.ticket.0.as_str(), "builds"].join(":"),
                 held.iter()
-                    .flat_map(|runs| runs.iter())
+                    .flat_map(|answer| answer.runs.iter())
                     .take(5)
                     .map(|run| {
                         let run = crate::chat_pages::run_row(app, run);

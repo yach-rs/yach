@@ -8,22 +8,24 @@ use std::{
 
 use aves::bus::BusRpcContext;
 use aves::config::{GetConfigSectionInput, dispatch_get_config_section};
+use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use corv::DiscussSessionId;
 use hades::app::ProfileRoots;
 use hades::gate::{CastUserVoteInput, GateSudoService, OverrideGateInput, VoteDecision};
 use hades::project::{
-    ApproveWorkspaceSetupCommandInput, ProjectError, ProjectSudoService, ReadLandedFileInput, ReadWorkLocationInput,
-    SonyaScope, ensure_sonya_project, index_workspace_files, list_workspace_files, read_provider_image_bytes,
-    read_repository_text,
+    ApproveWorkspaceSetupCommandInput, ListBuildTargetsInput, ProjectError, ProjectSudoService, ReadLandedFileInput,
+    ReadWorkLocationInput, SonyaScope, dispatch_list_build_targets, ensure_sonya_project, index_workspace_files,
+    list_workspace_files, read_provider_image_bytes, read_repository_text,
 };
 use hades::reviews::{
     CreateReviewAsUserInput, DecideFindingAsUserInput, FinalizeReviewAsUserInput, ReviewFinalizationMessage, ReviewId,
     ReviewResult, ReviewSudoService, ReviewSummary, finalized_message,
 };
 use hades::ticket::{
-    ApproveStageInput, ArchiveTicketInput, CancelBuildRunInput, CancelTicketInput, GetRecordedSessionRootInput,
-    ListBuildRunsInput, ReadBuildRunInput, RunBuildAsUserInput, TicketId, TicketSudoService,
+    ApproveStageInput, ArchiveTicketInput, BuildChoice, BuildFailure, BuildRun, BuildRunState, CancelBuildRunInput,
+    CancelTicketInput, FallbackBuildAsUserInput, GetRecordedSessionRootInput, ListBuildRunsInput, ReadBuildRunInput,
+    RunBuildAsUserInput, TicketId, TicketSudoService,
 };
 use hades::utils::config::load_provider_image_dirs;
 use hades::utils::response_template::{ResponseContext, expand};
@@ -220,6 +222,29 @@ pub(crate) struct PipeHost {
 /// A failed call. Its cause is logged here on the host; the client learns only that it failed.
 struct Failed;
 
+/// Remove remote-only facts and failure categories for older clients.
+fn legacy_run(run: &mut BuildRun) {
+    run.source_machine_id = None;
+    run.dispatch_role = None;
+    run.remote_phase = None;
+    run.log_destination = None;
+    run.output_complete = None;
+    run.omissions.clear();
+    if matches!(
+        run.failure_category,
+        Some(
+            BuildFailure::TargetUnavailable
+                | BuildFailure::TargetNotAuthorized
+                | BuildFailure::TransferFailed
+                | BuildFailure::PreparationFailed
+                | BuildFailure::OutcomeUnknown
+        )
+    ) {
+        run.state = BuildRunState::Failed;
+        run.failure_category = None;
+    }
+}
+
 impl<E: std::error::Error> From<E> for Failed {
     fn from(error: E) -> Self {
         tracing::warn!(%error, "Peer pipe call failed");
@@ -347,10 +372,19 @@ impl PipeHost {
     }
 
     /// Runs one call for a peer the pipe has already authorized.
-    pub(crate) async fn handle(&self, request: CallRequest) -> CallReply {
+    pub(crate) async fn handle(&self, request: CallRequest, remote_builds: bool) -> CallReply {
         let (correlation_id, generation) = (request.correlation_id, request.generation);
-        let result = match self.call(request.call).await {
-            Ok(success) => CallResult::Success(Box::new(success)),
+        let result = match self.call(request.call, remote_builds).await {
+            Ok(mut success) => {
+                if !remote_builds {
+                    match &mut success {
+                        CallSuccess::BuildStarted { run } | CallSuccess::BuildRun { run } => legacy_run(run),
+                        CallSuccess::BuildRuns { runs, .. } => runs.iter_mut().for_each(legacy_run),
+                        _ => {}
+                    }
+                }
+                CallResult::Success(Box::new(success))
+            }
             Err(Failed) => CallResult::HostError,
         };
         CallReply {
@@ -410,7 +444,7 @@ impl PipeHost {
         Ok(())
     }
 
-    async fn call(&self, call: Call) -> Result<CallSuccess, Failed> {
+    async fn call(&self, call: Call, remote_builds: bool) -> Result<CallSuccess, Failed> {
         let (ticket, bridge) = (&self.ticket, &self.bridge);
         Ok(match call {
             Call::ListChatFiles {
@@ -514,21 +548,80 @@ impl PipeHost {
                 ticket_id,
                 build_id,
                 answers,
-            } => CallSuccess::BuildStarted {
-                run: ticket
-                    .run_build_as_user(RunBuildAsUserInput {
-                        ticket_id,
-                        build_id,
-                        answers,
+                target,
+                fallback_of,
+            } => {
+                if !remote_builds && (target.is_some() || fallback_of.is_some()) {
+                    return Err(Failed);
+                }
+                let run = if let Some(run_id) = fallback_of {
+                    if !matches!(target, None | Some(BuildChoice::Local)) || !answers.is_empty() {
+                        return Err(Failed);
+                    }
+                    let origin = ticket
+                        .read_build_run(ReadBuildRunInput { run_id })
+                        .await?
+                        .run;
+                    if origin.build_work_item_id != build_id || origin.ticket_id.as_ref() != Some(&ticket_id) {
+                        return Err(Failed);
+                    }
+                    ticket
+                        .fallback_build_as_user(FallbackBuildAsUserInput { run_id })
+                        .await?
+                        .run
+                } else {
+                    ticket
+                        .run_build_as_user(RunBuildAsUserInput {
+                            ticket_id,
+                            build_id,
+                            answers,
+                            target: Some(target.unwrap_or(BuildChoice::Legacy)),
+                        })
+                        .await?
+                        .run
+                };
+                CallSuccess::BuildStarted { run }
+            }
+            Call::ListBuildRuns { ticket_id, .. } => CallSuccess::BuildRuns {
+                runs: ticket
+                    .list_build_runs(ListBuildRunsInput {
+                        ticket_id: ticket_id.clone(),
                     })
                     .await?
-                    .run,
-            },
-            Call::ListBuildRuns { ticket_id } => CallSuccess::BuildRuns {
-                runs: ticket
-                    .list_build_runs(ListBuildRunsInput { ticket_id })
-                    .await?
                     .runs,
+                targets: if remote_builds {
+                    let detail = self
+                        .store
+                        .ticket_detail(&ticket_id)
+                        .await
+                        .map_err(|_| Failed)?;
+                    let mut machines = dispatch_list_build_targets(&self.requests, ListBuildTargetsInput {})
+                        .await?
+                        .machines;
+                    let current = detail.view.ticket.current_stage;
+                    if let Some(source) = detail
+                        .view
+                        .placements
+                        .iter()
+                        .find(|placement| placement.stage_number == current)
+                        .and_then(|placement| placement.machine.as_ref())
+                    {
+                        let source = source.to_string();
+                        machines.retain(|machine| !machine.machine_id.eq_ignore_ascii_case(&source));
+                        let local = dispatch_read_machine_status(&self.requests, ReadMachineStatusInput {})
+                            .await?
+                            .status
+                            .transport_identity
+                            .to_string();
+                        machines.push(hades::project::BuildTargetMachine {
+                            name: local.to_uppercase(),
+                            machine_id: local,
+                        });
+                    }
+                    Some(machines)
+                } else {
+                    None
+                },
             },
             Call::ReadBuildRun { run_id } => CallSuccess::BuildRun {
                 run: ticket
@@ -646,8 +739,8 @@ impl PipeHost {
 
 #[cfg(test)]
 mod tests {
-    use super::{hints_match, walk_chat_root};
-    use hades::ticket::TicketId;
+    use super::{hints_match, legacy_run, walk_chat_root};
+    use hades::ticket::{BuildFailure, BuildRun, BuildRunState, TicketId};
     use std::fmt::Write as _;
 
     #[tokio::test]
@@ -677,6 +770,27 @@ mod tests {
             assert!(matches!(result, crate::CallSuccess::VoiceRefused { refusal } if refusal == expected));
             assert!(bridge.read_turn_queue(session, |queue| queue.pending_rows().is_empty()));
         }
+    }
+
+    #[test]
+    fn remote_failures_are_safe_for_legacy_clients() {
+        let mut run: BuildRun = serde_json::from_value(serde_json::json!({
+            "runId": "00000000-0000-0000-0000-000000000000",
+            "ticketId": "ticket", "stageNumber": 1, "machineId": "machine",
+            "workspaceIdentity": "workspace", "buildWorkItemId": "00000000-0000-0000-0000-000000000000",
+            "buildName": "build", "state": "failed", "exitCode": null,
+            "failureCategory": "outcomeUnknown", "startedAt": 0, "finishedAt": null,
+            "sourceMachineId": "source", "outputComplete": false,
+            "omissions": [{"path": "file", "reason": "ignored"}]
+        }))
+        .unwrap();
+        assert_eq!(run.failure_category, Some(BuildFailure::OutcomeUnknown));
+        legacy_run(&mut run);
+        assert_eq!(run.state, BuildRunState::Failed);
+        assert_eq!(run.failure_category, None);
+        assert!(run.source_machine_id.is_none());
+        assert!(run.output_complete.is_none());
+        assert!(run.omissions.is_empty());
     }
 
     #[test]

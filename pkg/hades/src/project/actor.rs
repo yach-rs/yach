@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -11,6 +12,7 @@ use corv::DiscussStreamingService;
 use jj_lib::settings::UserSettings;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::JoinSet;
+use uuid::Uuid;
 
 use crate::app::ProfileRoots;
 use crate::coordination::YachCoordinationSudoService;
@@ -28,6 +30,7 @@ use super::member_work::MemberWork;
 use super::messages::PrepareStageReviewWorkspaceInput;
 use super::messages::{GetProjectCanvasContextInput, dispatch_get_project_canvas_context};
 use super::messages::{LandingOutcome, ProjectBroadcast, ProjectRequest, ProjectRequestPayload, ProjectResponse};
+use super::remote_build::OwnerCommand;
 #[cfg(test)]
 use super::sharing_member_ops::{finish_committed_decision, finish_member_removal};
 #[cfg(test)]
@@ -111,6 +114,8 @@ pub(super) struct Actor {
     pub(super) sharing_lock: Arc<Mutex<()>>,
     pub(super) auth: Option<ServiceReader<dyn AuthSudoService>>,
     pub(super) delegation_peer: Option<DelegationPeer>,
+    pub(super) remote_owners: Arc<std::sync::Mutex<HashMap<Uuid, mpsc::Sender<OwnerCommand>>>>,
+    pub(super) local_outcome_watchers: Arc<std::sync::Mutex<std::collections::HashSet<Uuid>>>,
     pub(super) capture_drivers: Arc<
         std::sync::Mutex<
             std::collections::HashMap<
@@ -157,6 +162,8 @@ impl Actor {
             sharing_lock: Arc::new(Mutex::new(())),
             auth: None,
             delegation_peer: None,
+            remote_owners: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            local_outcome_watchers: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             capture_drivers: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             machine_peer: None,
             landing: None,
@@ -775,6 +782,26 @@ impl Actor {
                 | ProjectRequestPayload::AuthorizeBuildRun { .. }
         ) {
             self.spawn_remote_build(request, reads).await;
+        } else if matches!(
+            &request.payload,
+            ProjectRequestPayload::ListBuildTargets { .. }
+                | ProjectRequestPayload::RecordBuildAdmission { .. }
+                | ProjectRequestPayload::DispatchRemoteBuild { .. }
+                | ProjectRequestPayload::RequestRemoteBuildCancel { .. }
+                | ProjectRequestPayload::AdmitRemoteBuild { .. }
+                | ProjectRequestPayload::ConfirmRemoteBuildAdmission { .. }
+                | ProjectRequestPayload::BeginRemoteBuildStaging { .. }
+                | ProjectRequestPayload::StageRemoteBuildChunk { .. }
+                | ProjectRequestPayload::CompleteRemoteBuildStaging { .. }
+                | ProjectRequestPayload::StartRemoteBuild { .. }
+                | ProjectRequestPayload::AbandonRemoteBuild { .. }
+                | ProjectRequestPayload::ReadRemoteBuild { .. }
+                | ProjectRequestPayload::CancelRemoteBuild { .. }
+                | ProjectRequestPayload::ReleaseRemoteBuild { .. }
+                | ProjectRequestPayload::ReportRemoteBuild { .. }
+                | ProjectRequestPayload::RunDelegatedWorkspaceBuild { .. }
+        ) {
+            self.route_remote_build(request, reads).await;
         } else if let ProjectRequestPayload::ReadDelegationForFlow { flow_id } = &request.payload {
             self.spawn_read_delegation_for_flow(*flow_id, request, reads);
         } else if let ProjectRequestPayload::ReadDelegationReview { .. } = &request.payload {

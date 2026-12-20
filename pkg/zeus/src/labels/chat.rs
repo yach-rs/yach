@@ -29,6 +29,20 @@ pub(crate) const BUILD_STDERR: &str = "stderr";
 pub(crate) const BUILD_LOG_EMPTY: &str = "Nothing written.";
 pub(crate) const BUILD_LOGS_UNAVAILABLE: &str = "Logs are no longer available.";
 pub(crate) const BUILD_LOG_WATCH_FAILED: &str = "Live log monitoring is unavailable.";
+pub(crate) const BUILD_OUTPUT_INCOMPLETE: &str = "Output is incomplete.";
+pub(crate) const BUILD_TARGETS_FAILED: &str =
+    "Build targets could not be loaded; only Default and Local are available.";
+pub(crate) const BUILD_TARGET: &str = "Run on";
+pub(crate) const BUILD_FALLBACK: &str = "Run locally";
+pub(crate) const BUILD_STAGING: &str = "Staging";
+pub(crate) const BUILD_EXECUTING: &str = "Executing";
+pub(crate) const BUILD_UNCERTAIN: &str = "Waiting on the connection";
+pub(crate) fn build_workspace_machine(machine: &str) -> String {
+    format!("Workspace on {machine}")
+}
+pub(crate) fn build_omission(path: &str, reason: &str) -> String {
+    format!("Omitted {path}: {reason}")
+}
 pub(crate) const BUILD_STICK_TO_BOTTOM: &str = "Stick to bottom";
 pub(crate) const BUILD_SEPARATOR: &str = " · ";
 pub(crate) fn build_exit(code: i32) -> String {
@@ -59,7 +73,7 @@ pub(crate) fn build_duration(seconds: i64) -> String {
 /// The machine a run used, shortened to its first eight characters.
 pub(crate) fn build_machine(machine_id: &str) -> String {
     let short: String = machine_id.chars().take(8).collect();
-    format!("on {short}")
+    format!("Executor {short}")
 }
 pub(crate) fn build_failure(failure: hades::ticket::BuildFailure) -> &'static str {
     use hades::ticket::BuildFailure;
@@ -74,6 +88,11 @@ pub(crate) fn build_failure(failure: hades::ticket::BuildFailure) -> &'static st
         BuildFailure::InterruptedAtRestart => "Interrupted at restart",
         BuildFailure::PhaseChanged => "Phase changed",
         BuildFailure::LogUnavailable => "Logs unavailable",
+        BuildFailure::TargetUnavailable => "Target unavailable",
+        BuildFailure::TargetNotAuthorized => "Target not authorized",
+        BuildFailure::TransferFailed => "Transfer failed",
+        BuildFailure::PreparationFailed => "Preparation failed",
+        BuildFailure::OutcomeUnknown => "Outcome unknown",
     }
 }
 pub(crate) const ACTIVITY_SPINNER_HAS_ID: &str = "activity spinner has an id";

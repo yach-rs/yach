@@ -10,6 +10,19 @@ use crate::utils::session_enqueue::SessionEnqueueHandle;
 
 use super::handle;
 use super::messages::{
+    AppendRemoteBuildOutputInput, BuildAdmissionConfirmedOutput, BuildAllowedMachineClearedOutput,
+    BuildAllowedMachineSetOutput, BuildDefaultClearedOutput, BuildDefaultSetOutput, ClaimRemoteBuildRunInput,
+    ClearBuildAllowedMachineInput, ClearBuildDefaultInput, ConfirmBuildAdmissionInput, FallbackBuildAsUserInput,
+    FinishRemoteBuildInput, MarkRemoteBuildUnknownInput, PrepareRemoteExecutionInput, RemoteBuildFactsUpdatedOutput,
+    RemoteBuildFinishedOutput, RemoteBuildOutputAppendedOutput, RemoteBuildRunClaimedOutput,
+    RemoteBuildUnknownMarkedOutput, SetBuildAllowedMachineInput, SetBuildDefaultInput,
+    TicketPrivilegedAppendRemoteBuildOutput, TicketPrivilegedClaimRemoteBuildRun,
+    TicketPrivilegedClearBuildAllowedMachine, TicketPrivilegedClearBuildDefault, TicketPrivilegedConfirmBuildAdmission,
+    TicketPrivilegedFallbackBuildAsUser, TicketPrivilegedFinishRemoteBuild, TicketPrivilegedMarkRemoteBuildUnknown,
+    TicketPrivilegedPrepareRemoteExecution, TicketPrivilegedSetBuildAllowedMachine, TicketPrivilegedSetBuildDefault,
+    TicketPrivilegedUpdateRemoteBuildFacts, UpdateRemoteBuildFactsInput,
+};
+use super::messages::{
     ApproveStageInput, ArchiveTicketInput, AuthorizeRemoteBuildInput, BuildGrantClearedOutput, BuildGrantSetOutput,
     BuildRunReadOutput, BuildRunsListedOutput, BuildStartedOutput, CancelInteractiveSessionInput, CancelTicketInput,
     CaptureLandingInput, CaptureTicketValuesInput, ClearBuildGrantInput, GetInteractiveSessionRootInput,
@@ -77,6 +90,18 @@ aves::domain! {
         RerunMergeBack => MergeBackRerun,
         SetBuildGrant => BuildGrantSet,
         ClearBuildGrant => BuildGrantCleared,
+        SetBuildDefault => BuildDefaultSet,
+        ClearBuildDefault => BuildDefaultCleared,
+        SetBuildAllowedMachine => BuildAllowedMachineSet,
+        ClearBuildAllowedMachine => BuildAllowedMachineCleared,
+        FallbackBuildAsUser => BuildStarted,
+        ClaimRemoteBuildRun => RemoteBuildRunClaimed,
+        UpdateRemoteBuildFacts => RemoteBuildFactsUpdated,
+        AppendRemoteBuildOutput => RemoteBuildOutputAppended,
+        FinishRemoteBuild => RemoteBuildFinished,
+        MarkRemoteBuildUnknown => RemoteBuildUnknownMarked,
+        ConfirmBuildAdmission => BuildAdmissionConfirmed,
+        PrepareRemoteExecution => BuildStarted,
         ListBuildRuns => BuildRunsListed,
         ListRunningBuilds => RunningBuildsListed,
         ReadBuildRun => BuildRunRead,

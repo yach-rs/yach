@@ -134,10 +134,10 @@ impl ChatPage {
                 .collect();
             let mut buttons: Vec<AnyElement> = Vec::new();
             if !plugin_commands.is_empty() {
-                if let Some(error) = plugin_commands
-                    .iter()
-                    .find_map(|item| self.plugin_rail.command_error(session, plugin_id, &item.command.id))
-                {
+                if let Some(error) = plugin_commands.iter().find_map(|item| {
+                    self.plugin_rail
+                        .command_error(session, plugin_id, &item.command.id)
+                }) {
                     buttons.push(
                         Button::new(["chat-plugin-command-error", plugin_id].join(":"))
                             .ghost()

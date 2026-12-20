@@ -2,6 +2,7 @@
 
 mod chat;
 mod chat_actions;
+mod chat_builds;
 mod chat_pages;
 mod chat_pickers;
 mod chat_questions;

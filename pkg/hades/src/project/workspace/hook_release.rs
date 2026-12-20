@@ -308,7 +308,7 @@ pub(super) async fn cleanup_execution_workspace(root: &RootAssemblyRecord) -> Re
     deregister.and(discard).and(remove)
 }
 
-pub(super) async fn remove_execution_root(path: &Path) -> Result<(), WorkspaceError> {
+pub(in crate::project) async fn remove_execution_root(path: &Path) -> Result<(), WorkspaceError> {
     match tokio::fs::remove_dir_all(path).await {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),

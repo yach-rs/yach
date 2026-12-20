@@ -12,6 +12,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::build_grants::BuildGrantDeny;
+use super::build_targeting::{BuildDispatchRole, BuildOmission, RemoteBuildPhase};
 use super::storage_error::TicketStorageError;
 use crate::documents::{DocumentsError, StageWorkbook, UnresolvedSessionClass};
 use crate::gate::GateError;
@@ -180,6 +181,11 @@ pub enum BuildFailure {
     PhaseChanged,
     /// The build's log files could not be prepared.
     LogUnavailable,
+    TargetUnavailable,
+    TargetNotAuthorized,
+    TransferFailed,
+    PreparationFailed,
+    OutcomeUnknown,
 }
 
 /// Default log directory relative to the live workspace.
@@ -215,6 +221,18 @@ pub struct BuildRun {
     pub failure_category: Option<BuildFailure>,
     pub started_at: i64,
     pub finished_at: Option<i64>,
+    #[serde(default)]
+    pub source_machine_id: Option<String>,
+    #[serde(default)]
+    pub dispatch_role: Option<BuildDispatchRole>,
+    #[serde(default)]
+    pub remote_phase: Option<RemoteBuildPhase>,
+    #[serde(default)]
+    pub log_destination: Option<String>,
+    #[serde(default)]
+    pub output_complete: Option<bool>,
+    #[serde(default)]
+    pub omissions: Vec<BuildOmission>,
 }
 
 /// How a build run ended, or that it is still running, and where its logs are; never log content.
@@ -1338,6 +1356,30 @@ pub enum TicketError {
     /// The active claim could not be read.
     #[error("{}", labels::CLAIM_UNAVAILABLE)]
     BuildClaimUnavailable,
+    /// User project folders cannot be sent to remote targets.
+    #[error("{}", labels::BUILD_REMOTE_USER_WORKSPACE)]
+    BuildRemoteUserWorkspace,
+    /// The target machine is not authorized.
+    #[error("{}", labels::BUILD_TARGET_NOT_AUTHORIZED)]
+    BuildTargetNotAuthorized,
+    /// The target machine is unknown.
+    #[error("{}", labels::BUILD_TARGET_UNKNOWN)]
+    BuildTargetUnknown,
+    /// The selected default is not permitted.
+    #[error("{}", labels::BUILD_DEFAULT_NOT_PERMITTED)]
+    BuildDefaultNotPermitted,
+    /// Cancellation could not be confirmed.
+    #[error("{}", labels::BUILD_CANCEL_UNCONFIRMED)]
+    BuildCancelUnconfirmed,
+    /// A prior remote run has an unknown outcome.
+    #[error("{}", labels::BUILD_RUN_UNRESOLVED)]
+    BuildRunUnresolved,
+    /// The client has not announced remote build support.
+    #[error("{}", labels::BUILD_CLIENT_UNSUPPORTED)]
+    BuildClientUnsupported,
+    /// The remote build context is invalid.
+    #[error("{}", labels::INVALID_REMOTE_BUILD_CONTEXT)]
+    InvalidRemoteBuildContext,
     /// A build authorization was denied.
     #[error(transparent)]
     #[specta(skip)]
@@ -1583,6 +1625,14 @@ impl TicketError {
             Self::BuildPhaseRemote => "build_phase_remote",
             Self::BuildPhaseChanged => "build_phase_changed",
             Self::BuildClaimUnavailable => "build_claim_unavailable",
+            Self::BuildRemoteUserWorkspace => "build_remote_user_workspace",
+            Self::BuildTargetNotAuthorized => "build_target_not_authorized",
+            Self::BuildTargetUnknown => "build_target_unknown",
+            Self::BuildDefaultNotPermitted => "build_default_not_permitted",
+            Self::BuildCancelUnconfirmed => "build_cancel_unconfirmed",
+            Self::BuildRunUnresolved => "build_run_unresolved",
+            Self::BuildClientUnsupported => "build_client_unsupported",
+            Self::InvalidRemoteBuildContext => "invalid_remote_build_context",
             Self::BuildGrant(_) => "build_grant_denied",
             Self::BuildGrantLookup(_) => "build_grant_lookup_failed",
             Self::Task(error) => error.rpc_code(),

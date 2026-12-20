@@ -28,7 +28,6 @@ use super::merge_back_compose::MERGE_BACK_LAUNCH;
 use super::messages::TicketBroadcast;
 use super::queries;
 use super::storage_error::TicketStorageError;
-use crate::utils::session_enqueue::SessionEnqueueHandle;
 use super::types::CapabilitySubject;
 use super::types::{
     InteractiveConfig, MergeBackRecord, MergeBackState, SequenceDefinition, StageIdentity, TicketError, TicketId,
@@ -36,6 +35,7 @@ use super::types::{
 use crate::labels::ticket as labels;
 use crate::project::{VerifyMergeBackResultInput, WriteMergeBackResultInput};
 use crate::utils::database::open_local_db;
+use crate::utils::session_enqueue::SessionEnqueueHandle;
 
 struct Services {
     data_dir: PathBuf,

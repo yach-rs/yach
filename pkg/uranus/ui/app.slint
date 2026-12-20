@@ -5,7 +5,8 @@ import { YakMark } from "components/yak.slint";
 export { MobileTheme }
 import { MobileLabels } from "labels.slint";
 export { MobileLabels }
-export { UOptionData } from "../vendor/sleek-ui/widgets/common/structs.slint";
+import { UOptionData } from "../vendor/sleek-ui/widgets/common/structs.slint";
+export { UOptionData }
 import { PairingView, PairingScreen } from "views/pairing.slint";
 import { ViewStack, MobileView } from "shell.slint";
 import { DashboardView, DashboardGroup } from "views/dashboard.slint";
@@ -127,15 +128,22 @@ export component MobileApp inherits Window {
     in property <bool> page-can-create-review;
     in property <string> page-create-review-reason;
     in property <[BuildDefinition]> page-builds;
+    in property <[UOptionData]> page-build-targets;
+    in-out property <string> page-build-target: "default";
     in property <[ChatPageRow]> page-runs;
     in property <PageDetail> page-task-detail;
     in property <PageDetail> page-review-detail;
     in property <LoadStatus> page-review-status;
     in property <PageDetail> page-run-detail;
     in property <bool> page-can-cancel-run;
+    in property <bool> page-can-fallback-run;
     in property <string> page-cancel-run-reason;
     in property <[OutputLine]> page-stdout-lines;
     in property <[OutputLine]> page-stderr-lines;
+    in property <string> page-output-status;
+    in property <string> page-build-executor;
+    in property <string> page-build-phase;
+    in property <string> page-build-omissions;
     in property <LoadStatus> page-mutation-status;
     in property <string> page-mutation-message;
     callback open-project(string);
@@ -212,6 +220,7 @@ export component MobileApp inherits Window {
     callback build-prompt-cancel();
     callback page-select-run(string);
     callback page-cancel-run(string);
+    callback page-fallback-run(string);
     callback page-retry(int);
     callback page-back-detail();
     callback file-retry();
@@ -525,13 +534,20 @@ export component MobileApp inherits Window {
                     reviews: root.page-reviews;
                     by-title: chat-view.tasks-by-title;
                     builds: root.page-builds;
+                    build-targets: root.page-build-targets;
+                    build-target <=> root.page-build-target;
                     builds-other-phase: root.page-builds-other-phase;
                     runs: root.page-runs;
                     detail: page == 3 ? root.page-task-detail : page == 4 ? root.page-review-detail : page == 5 ? root.page-run-detail : { };
                     can-cancel-run: root.page-can-cancel-run;
+                    can-fallback-run: root.page-can-fallback-run;
                     cancel-run-reason: root.page-cancel-run-reason;
                     stdout-lines: root.page-stdout-lines;
                     stderr-lines: root.page-stderr-lines;
+                    output-status: root.page-output-status;
+                    build-executor: root.page-build-executor;
+                    build-phase: root.page-build-phase;
+                    build-omissions: root.page-build-omissions;
                     mutation-status: root.page-mutation-status;
                     mutation-message: root.page-mutation-message;
                     review-status: root.page-review-status;
@@ -546,6 +562,7 @@ export component MobileApp inherits Window {
                     run-build(id) => { root.page-run-build(id); }
                     select-run(id) => { root.page-select-run(id); }
                     cancel-run(id) => { root.page-cancel-run(id); }
+                    fallback-run(id) => { root.page-fallback-run(id); }
                     retry(page) => { root.page-retry(page); }
                 }
             }

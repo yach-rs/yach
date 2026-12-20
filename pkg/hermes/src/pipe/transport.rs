@@ -563,6 +563,7 @@ async fn run_pipe(
     let mut tasks = JoinSet::new();
     let mut subscriptions: HashMap<Uuid, (u64, AbortHandle, watch::Sender<bool>)> = HashMap::new();
     let mut grant: Option<(watch::Receiver<u64>, bool)> = None;
+    let mut remote_builds = false;
     loop {
         tokio::select! {
             biased;
@@ -658,10 +659,14 @@ async fn run_pipe(
                     if tasks.len() >= 64 { break; }
                     if grant.is_none() { grant = Some(host.grant(&peer).await); }
                     let allowed = grant.as_ref().is_some_and(|(_, allowed)| *allowed);
+                    if allowed && matches!(&request.call, types::Call::ListBuildRuns { remote_builds: true, .. }) {
+                        remote_builds = true;
+                    }
+                    let capable = remote_builds;
                     let outgoing = outgoing.clone();
                     tasks.spawn(async move {
                         let reply = if allowed {
-                            host.pipe.handle(request).await
+                            host.pipe.handle(request, capable).await
                         } else {
                             CallReply {
                                 correlation_id: request.correlation_id,

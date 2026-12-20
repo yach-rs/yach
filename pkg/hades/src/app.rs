@@ -248,6 +248,18 @@ static PROJECT_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext
         .collect()
 });
 pub(crate) const REMOTE_PROJECT_NAMES: &[&str] = &[
+    "admitRemoteBuild",
+    "confirmRemoteBuildAdmission",
+    "beginRemoteBuildStaging",
+    "stageRemoteBuildChunk",
+    "completeRemoteBuildStaging",
+    "startRemoteBuild",
+    "abandonRemoteBuild",
+    "readRemoteBuild",
+    "cancelRemoteBuild",
+    "releaseRemoteBuild",
+    "reportRemoteBuild",
+    "runDelegatedWorkspaceBuild",
     "listWorkspaceSetup",
     "ensureSonyaScopeSession",
     "listSonyaScopeSessions",

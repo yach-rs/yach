@@ -2048,6 +2048,22 @@ fn remote_project_allowlist_preserves_previous_operations() {
             .any(|operation| operation.operation == "queueSessionMessage" && operation.mcp_eligible)
     );
     assert!(!actual.contains(&"queueSessionMessage"));
+    for operation in [
+        "admitRemoteBuild",
+        "confirmRemoteBuildAdmission",
+        "beginRemoteBuildStaging",
+        "stageRemoteBuildChunk",
+        "completeRemoteBuildStaging",
+        "startRemoteBuild",
+        "abandonRemoteBuild",
+        "readRemoteBuild",
+        "cancelRemoteBuild",
+        "releaseRemoteBuild",
+        "reportRemoteBuild",
+        "runDelegatedWorkspaceBuild",
+    ] {
+        assert!(actual.contains(&operation), "missing remote operation: {operation}");
+    }
     let mut expected: Vec<_> =
         crate::project::project_operation_descriptors_with_root_error::<crate::utils::error::YachError>()
             .into_iter()
@@ -2076,6 +2092,7 @@ fn remote_project_allowlist_preserves_previous_operations() {
                         | "getCommitInstructions"
                         | "queueSessionMessage"
                         | "listResearcherSessions"
+                        | "listBuildTargets"
                 )
             })
             .collect();

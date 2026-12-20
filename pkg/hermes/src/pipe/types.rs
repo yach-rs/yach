@@ -15,9 +15,9 @@ use corv::{
     ElicitationRequestId, PermissionRequestId,
 };
 use hades::gate::StageRunBasis;
-use hades::project::{BlameResult, ProjectError};
+use hades::project::{BlameResult, BuildTargetMachine, ProjectError};
 use hades::reviews::{DecisionKind, FindingId, Review, ReviewId, ReviewSchemaId};
-use hades::ticket::{BuildRun, Ticket, TicketId};
+use hades::ticket::{BuildChoice, BuildRun, Ticket, TicketId};
 use hades::utils::events::YachBroadcast;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error as ThisError;
@@ -169,9 +169,15 @@ pub enum Call {
         build_id: Uuid,
         #[serde(default)]
         answers: BTreeMap<String, String>,
+        #[serde(default)]
+        target: Option<BuildChoice>,
+        #[serde(default)]
+        fallback_of: Option<Uuid>,
     },
     ListBuildRuns {
         ticket_id: TicketId,
+        #[serde(default)]
+        remote_builds: bool,
     },
     ReadBuildRun {
         run_id: Uuid,
@@ -274,6 +280,8 @@ pub enum CallSuccess {
     },
     BuildRuns {
         runs: Vec<BuildRun>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        targets: Option<Vec<BuildTargetMachine>>,
     },
     BuildRun {
         run: BuildRun,
@@ -909,6 +917,29 @@ mod tests {
         let decoded: SignalSnapshot = serde_json::from_value(previous).unwrap();
         assert!(decoded.connection.is_none());
         assert!(!decoded.queue[0].voice);
+    }
+
+    #[test]
+    fn old_build_calls_and_reply_decode() {
+        let call: Call = serde_json::from_str(r#"{"RunBuildAsUser":{"ticket_id":"ticket","build_id":"00000000-0000-0000-0000-000000000000","answers":{}}}"#).unwrap();
+        assert!(matches!(
+            call,
+            Call::RunBuildAsUser {
+                target: None,
+                fallback_of: None,
+                ..
+            }
+        ));
+        let call: Call = serde_json::from_str(r#"{"ListBuildRuns":{"ticket_id":"ticket"}}"#).unwrap();
+        assert!(matches!(
+            call,
+            Call::ListBuildRuns {
+                remote_builds: false,
+                ..
+            }
+        ));
+        let reply: CallSuccess = serde_json::from_str(r#"{"BuildRuns":{"runs":[]}}"#).unwrap();
+        assert!(matches!(reply, CallSuccess::BuildRuns { targets: None, .. }));
     }
 
     #[test]

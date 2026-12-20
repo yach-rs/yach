@@ -6,9 +6,9 @@ use corv::{
     ConfigOptionsOutput, DiscussSessionId, DiscussTranscriptCursor, DiscussTranscriptPage, GetConfigOptionsInput,
     GetSessionModesInput, LoadSessionInput, SessionLoadOutput,
 };
-use hades::project::{SetupHook, WorkspaceSetupCommand, WorkspaceSetupListedOutput};
+use hades::project::{BuildTargetMachine, SetupHook, WorkspaceSetupCommand, WorkspaceSetupListedOutput};
 use hades::ticket::{BuildRun, TicketId};
-use hermes::{BusError, Call, CallSuccess, Held, Operations, PipeClient, Scope};
+use hermes::{BusError, Call, CallSuccess, Held, Operations, PipeClient, Scope, Store};
 use uuid::Uuid;
 
 pub(crate) use hermes::shared::{
@@ -109,17 +109,41 @@ pub(crate) fn team_catalog() -> Question<TeamCatalog> {
     )
 }
 
+/// The runs and capability answer returned together by the host.
+pub(crate) struct BuildRunsAnswer {
+    pub(crate) runs: Vec<BuildRun>,
+    pub(crate) targets: Option<Vec<BuildTargetMachine>>,
+}
+
+/// A lookup of targets from the retained build-runs answer, without another host request.
+pub(crate) struct BuildTargets<'a>(&'a TicketId);
+
+impl BuildTargets<'_> {
+    pub(crate) fn held(&self, store: &Store) -> Option<Vec<BuildTargetMachine>> {
+        build_runs(self.0, None)
+            .held(store)
+            .and_then(|answer| answer.targets.clone())
+    }
+}
+
+pub(crate) fn build_targets(ticket: &TicketId) -> BuildTargets<'_> {
+    BuildTargets(ticket)
+}
+
 /// A ticket's build runs, read over the pipe because the bus does not publish them. Without
 /// a client the question can only be looked up, not read.
-pub(crate) fn build_runs(ticket: &TicketId, client: Option<&PipeClient>) -> Question<Vec<BuildRun>> {
+pub(crate) fn build_runs(ticket: &TicketId, client: Option<&PipeClient>) -> Question<BuildRunsAnswer> {
     let (client, ticket_id) = (client.cloned(), ticket.clone());
     Held::read_by((Scope::Ticket, ticket.0.clone(), "runs".to_owned()), async move {
         match client
             .ok_or(None)?
-            .request(Call::ListBuildRuns { ticket_id })
+            .request(Call::ListBuildRuns {
+                ticket_id,
+                remote_builds: true,
+            })
             .await
         {
-            Ok(CallSuccess::BuildRuns { runs }) => Ok(runs),
+            Ok(CallSuccess::BuildRuns { runs, targets }) => Ok(BuildRunsAnswer { runs, targets }),
             _ => Err(None),
         }
     })

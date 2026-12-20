@@ -59,6 +59,11 @@ use super::messages::{
     SetComparisonBaseInput,
 };
 use super::messages::{
+    BuildAdmissionRecordedOutput, DispatchRemoteBuildInput, ProjectPrivilegedDispatchRemoteBuild,
+    ProjectPrivilegedRecordBuildAdmission, ProjectPrivilegedRequestRemoteBuildCancel, RecordBuildAdmissionInput,
+    RemoteBuildCancelRequestedOutput, RemoteBuildDispatchedOutput, RequestRemoteBuildCancelInput,
+};
+use super::messages::{
     BuildAuthorizationGrantedOutput, ExecutorDelegationsListedOutput, ListExecutorDelegationsInput,
     ProjectPrivilegedListExecutorDelegations, ProjectPrivilegedRequestBuildAuthorization,
     RequestBuildAuthorizationInput,
@@ -192,6 +197,9 @@ aves::domain! {
         CaptureTask => TaskCaptureAdmitted,
         ListExecutorDelegations => ExecutorDelegationsListed,
         RequestBuildAuthorization => BuildAuthorizationGranted,
+        RecordBuildAdmission => BuildAdmissionRecorded,
+        DispatchRemoteBuild => RemoteBuildDispatched,
+        RequestRemoteBuildCancel => RemoteBuildCancelRequested,
         ResolveTicketCommit => TicketCommitResolved,
         ReadLandingColumns => LandingColumnsRead,
         ReadCurrentScripts => CurrentScriptsRead,
@@ -215,6 +223,22 @@ pub(super) fn authorize_project_request(
     payload: &ProjectRequestPayload,
     projection: &AuthProjection,
 ) -> Result<(), ProjectError> {
+    if let ProjectRequestPayload::AdmitRemoteBuild { requester, .. }
+    | ProjectRequestPayload::ConfirmRemoteBuildAdmission { requester, .. }
+    | ProjectRequestPayload::BeginRemoteBuildStaging { requester, .. }
+    | ProjectRequestPayload::StageRemoteBuildChunk { requester, .. }
+    | ProjectRequestPayload::CompleteRemoteBuildStaging { requester, .. }
+    | ProjectRequestPayload::StartRemoteBuild { requester, .. }
+    | ProjectRequestPayload::AbandonRemoteBuild { requester, .. }
+    | ProjectRequestPayload::ReadRemoteBuild { requester, .. }
+    | ProjectRequestPayload::CancelRemoteBuild { requester, .. }
+    | ProjectRequestPayload::ReleaseRemoteBuild { requester, .. }
+    | ProjectRequestPayload::ReportRemoteBuild { requester, .. }
+    | ProjectRequestPayload::RunDelegatedWorkspaceBuild { requester, .. } = payload
+        && requester != &projection.issuer.to_string()
+    {
+        return Err(ProjectError::PeerIdentityMismatch);
+    }
     if let ProjectRequestPayload::ReadPairingBundle {
         requester,
         machine_key,

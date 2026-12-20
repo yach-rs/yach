@@ -741,3 +741,7 @@ pub(crate) const REVIEW_FINALIZATION_PROMPT: &str = "Custom prompt";
 pub(crate) const REVIEW_FINALIZATION_COMMAND: &str = "Command";
 pub(crate) const REVIEW_FINALIZATION_SELECT: &str = "Choose a command";
 pub(crate) const REVIEW_FINALIZATION_PROMPT_REQUIRED: &str = "Enter a custom finalization prompt.";
+pub(crate) const BUILD_DEFAULT: &str = "Default build machine";
+pub(crate) const BUILD_DEFAULT_LOAD_FAILED: &str = "The build default could not be loaded.";
+pub(crate) const BUILD_DEFAULT_SAVE_FAILED: &str = "The build default could not be saved.";
+pub(crate) const BUILD_DEFAULT_RETRY: &str = "Retry";

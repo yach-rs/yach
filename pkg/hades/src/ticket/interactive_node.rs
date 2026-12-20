@@ -36,8 +36,8 @@ use crate::project::{
 use crate::user::{GetUserStateInput, ListSavedResponsesInput, dispatch_get_user_state, dispatch_list_saved_responses};
 use crate::utils::config::load_chat_provider_settings;
 use crate::utils::database::open_local_db;
-use crate::utils::session_enqueue::SessionEnqueueHandle;
 use crate::utils::error::YachError;
+use crate::utils::session_enqueue::SessionEnqueueHandle;
 
 use super::actor::{Actor, OperationCompletion, shape_error};
 use super::compose::session_tooling;

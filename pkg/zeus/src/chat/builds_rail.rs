@@ -645,14 +645,7 @@ impl Render for BuildsRail {
                 self.detail_controls(cx)
                     .map(|controls| div().flex_shrink_0().pr(Scrollbar::width()).child(controls)),
             )
-            .child(scroll_panel_follow(
-                scroll_id,
-                body,
-                Some(handle),
-                follow,
-                window,
-                cx,
-            ))
+            .child(scroll_panel_follow(scroll_id, body, Some(handle), follow, window, cx))
     }
 }
 

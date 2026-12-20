@@ -73,6 +73,8 @@ pub enum StoreChange {
         ticket_id: TicketId,
         project_id: Option<String>,
     },
+    /// One ticket's file evidence changed.
+    TicketFiles { ticket_id: TicketId },
     /// The set of tickets was loaded again.
     Tickets,
     /// The chat sessions: their list, their Sonya associations or the archived ones.

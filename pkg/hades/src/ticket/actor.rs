@@ -150,10 +150,11 @@ pub(super) struct Actor {
     pub(super) discuss: ServiceReader<dyn DiscussStreamingService>,
     pub(super) project: ServiceReader<dyn ProjectSudoService>,
     documents: Option<ServiceReader<dyn crate::documents::DocumentsSudoService>>,
+    pub(super) tasks: Option<ServiceReader<dyn crate::tasks::TaskSudoService>>,
     service: Arc<dyn TicketSudoService>,
     sequence_sender: mpsc::Sender<SequenceEvent>,
     sequence_events: mpsc::Receiver<SequenceEvent>,
-    ready_sessions: HashSet<DiscussSessionId>,
+    pub(super) ready_sessions: HashSet<DiscussSessionId>,
     messaging_requests: Arc<tokio::sync::Mutex<()>>,
     pub(super) instruction_delivery: Arc<Mutex<()>>,
     pub(super) interactive_start: Arc<Mutex<()>>,
@@ -181,6 +182,7 @@ impl Actor {
             discuss: readers.discuss,
             project: readers.project,
             documents: readers.documents,
+            tasks: readers.tasks,
             service,
             sequence_sender,
             sequence_events,
@@ -267,7 +269,8 @@ impl Actor {
                 }
                 TicketRequestPayload::GetTicketDetail { .. }
                 | TicketRequestPayload::ListTicketViews { .. }
-                | TicketRequestPayload::GetTicketRecord { .. } => {
+                | TicketRequestPayload::GetTicketRecord { .. }
+                | TicketRequestPayload::ReadTicketFiles { .. } => {
                     self.start_record_read(request, &mut work.operations).await;
                     return;
                 }
@@ -480,6 +483,7 @@ impl Actor {
                     stage_number: self.current_gate_target(&ticket_id).await?,
                 }),
                 TicketRequestPayload::GetTicketRecord { .. } => unreachable!(),
+                TicketRequestPayload::ReadTicketFiles { .. } => unreachable!(),
                 TicketRequestPayload::ListTicketViews { .. } => unreachable!(),
                 TicketRequestPayload::GetTicketDetail { .. } => unreachable!(),
                 TicketRequestPayload::SetUpcomingStages { .. } => unreachable!(),

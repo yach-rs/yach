@@ -33,6 +33,78 @@ use crate::utils::broadcast_selector::BroadcastSelector;
 use crate::utils::error::YachError;
 use crate::workshop::WorkshopColleague;
 
+/// State of a file change or task association.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum ProjectFileState {
+    InProgress,
+    Completed,
+}
+
+/// A path changed by an execution; rename sources and destinations are not additions.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectFileChange {
+    pub path: String,
+    pub state: ProjectFileState,
+    pub stage_number: Option<u32>,
+    pub execution_id: String,
+    pub current_attempt: bool,
+    pub added: bool,
+}
+
+/// An execution's captured association between a task and a path.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectTaskEdge {
+    pub task_id: String,
+    pub path: String,
+    pub state: ProjectFileState,
+    pub stage_number: Option<u32>,
+    pub execution_id: String,
+    pub current_attempt: bool,
+    /// Verified local capture-row time in milliseconds, never a commit or landing time.
+    pub at_ms: Option<i64>,
+}
+
+/// Why file evidence is incomplete.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum ProjectFileNoteReason {
+    MissingObject,
+    BaseUnresolved,
+    RecordUnreadable,
+    UnsupportedRoot,
+    BrokenChain,
+    UnboundRecord,
+    AssociationAbsent,
+    AttemptBound,
+    CommitBound,
+    TreeBound,
+    PathBound,
+    TimeBound,
+    NoLocalRecord,
+}
+
+/// An evidence limitation, optionally scoped to a stage.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectFileNote {
+    pub reason: ProjectFileNoteReason,
+    pub stage_number: Option<u32>,
+}
+
+/// Project-owned evidence for a ticket's files.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct TicketFileEvidence {
+    pub changes: Vec<ProjectFileChange>,
+    pub edges: Vec<ProjectTaskEdge>,
+    pub notes: Vec<ProjectFileNote>,
+}
+
+/// A ticket stage attempt whose file evidence is requested.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct FileEvidenceAttempt {
+    pub stage_number: u32,
+    pub flow_id: String,
+    pub execution_id: String,
+}
+
 /// Verified agent identity recorded when a task is completed.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub struct CaptureCompleter {

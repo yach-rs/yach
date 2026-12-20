@@ -2,11 +2,14 @@ mod actor;
 mod capture_ingress;
 mod catalog;
 mod domain;
+mod file_declarations;
 mod handle;
 mod messages;
 mod runtime;
 mod seam;
 mod types;
+
+pub(crate) use file_declarations::declared_file_paths;
 
 pub use domain::{TaskDomain, TaskSudoService};
 #[cfg(feature = "qa")]
@@ -21,8 +24,8 @@ pub use messages::{
     dispatch_get_stage_task, dispatch_set_task_payload,
 };
 pub use messages::{
-    ListTaskSchemaCaptureFieldsInput, SetTaskSchemaCaptureFieldInput, TaskSchemaCaptureFieldSetOutput,
-    TaskSchemaCaptureFieldsListedOutput,
+    ListTaskSchemaCaptureFieldsInput, ReadTicketFileDeclarationsInput, SetTaskSchemaCaptureFieldInput,
+    TaskSchemaCaptureFieldSetOutput, TaskSchemaCaptureFieldsListedOutput, TicketFileDeclarationsReadOutput,
 };
 pub use messages::{StageTaskReadOutput, StageTasksListedOutput};
 pub use messages::{
@@ -38,6 +41,6 @@ pub(crate) use seam::{
 };
 pub use types::{
     StageTask, StageTaskDetail, StageTaskSetup, StageTasks, TaskEntryDependency, TaskEntryId, TaskError, TaskField,
-    TaskFieldKind, TaskId, TaskKind, TaskList, TaskListEntry, TaskListId, TaskProgress, TaskSchema,
-    TaskSchemaCaptureField, TaskSchemaId, TaskSetupIssue, TaskValidationCode,
+    TaskFieldKind, TaskFileDeclaration, TaskId, TaskKind, TaskList, TaskListEntry, TaskListId, TaskProgress,
+    TaskSchema, TaskSchemaCaptureField, TaskSchemaId, TaskSetupIssue, TaskValidationCode,
 };

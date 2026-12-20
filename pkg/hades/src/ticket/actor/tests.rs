@@ -1090,6 +1090,90 @@ async fn archived_read_uses_index_and_never_falls_back_when_artifact_is_missing(
 }
 
 #[tokio::test]
+async fn archived_files_read_keeps_accepted_paths_when_indexed_artifact_is_missing() {
+    use crate::project::TicketFileEvidence;
+    use crate::project::{ProjectRequestPayload, ProjectResponse};
+    use crate::ticket::files::TicketFileNoteKind;
+    use aves::runtime::ServiceReader;
+    use tokio::sync::oneshot;
+
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let db = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection
+        .execute(
+            "INSERT INTO projects (id, name, created_at) VALUES ('project-1', 'Project', 1)",
+            (),
+        )
+        .await
+        .unwrap();
+    connection.execute(SEED_ACTIVE_TICKET, ()).await.unwrap();
+    connection
+        .execute("INSERT INTO ticket_archives (ticket_id) VALUES ('ticket-1')", ())
+        .await
+        .unwrap();
+    let (locator, digest) = super::super::archive_artifact::write_test_artifact(dir.path());
+    connection.execute("INSERT INTO ticket_archive_index (ticket_id, artifact_locator, artifact_digest, change_id) VALUES ('ticket-1', ?1, ?2, 'change-1')", (locator.as_str(), digest.as_str())).await.unwrap();
+    std::fs::remove_file(dir.path().join("ticket_archives").join(locator)).unwrap();
+
+    let (project, mut requests) = crate::project::recording_test_service();
+    let project_reply = tokio::spawn(async move {
+        let request = requests.recv().await.unwrap();
+        let ProjectRequestPayload::ReadTicketFileEvidence {
+            project_id,
+            ticket_id,
+            attempts,
+        } = request.payload
+        else {
+            panic!("expected ticket file evidence request");
+        };
+        assert_eq!(project_id, "project-1");
+        assert_eq!(ticket_id, "ticket-1");
+        assert!(attempts.is_empty());
+        let evidence: TicketFileEvidence = serde_json::from_value(serde_json::json!({
+            "changes": [{"path": "src/accepted.rs", "state": "Completed", "stage_number": 1,
+                "execution_id": "accepted", "current_attempt": false, "added": false}],
+            "edges": [], "notes": []
+        }))
+        .unwrap();
+        request
+            .reply_to
+            .send(Ok(ProjectResponse::TicketFileEvidenceRead { evidence }))
+            .unwrap();
+    });
+    let mut actor = task_test_actor(dir.path());
+    actor.project = ServiceReader::from_published_test_service(project);
+    let (reply_to, reply) = oneshot::channel();
+    let mut work = super::ExecutionWork::new();
+    actor
+        .handle_message(
+            super::TicketRequest {
+                payload: TicketRequestPayload::ReadTicketFiles {
+                    ticket_id: TicketId("ticket-1".into()),
+                },
+                reply_to,
+            },
+            &mut work,
+            false,
+        )
+        .await;
+    let super::TicketResponse::TicketFilesRead { files } = reply.await.unwrap().unwrap() else {
+        panic!("expected ticket files response");
+    };
+    project_reply.await.unwrap();
+    assert_eq!(files.files.len(), 1);
+    assert_eq!(files.files[0].path, "src/accepted.rs");
+    assert!(files.files[0].completed);
+    assert!(
+        files
+            .notes
+            .iter()
+            .any(|note| note.kind == TicketFileNoteKind::DeclarationsUnavailable)
+    );
+}
+
+#[tokio::test]
 async fn collaborator_share_requires_finalized_verified_archive_and_passes_only_reduced_value() {
     use crate::project::{ProjectRequestPayload, ProjectResponse};
     use crate::ticket::TicketError;
@@ -1867,6 +1951,7 @@ fn task_test_actor(directory: &Path) -> super::Actor {
     let (broadcasts, _events) = mpsc::channel(8);
     let readers = crate::ticket::handle::ServiceReaders {
         documents: None,
+        tasks: None,
         gate: ServiceReader::from_published_test_service(crate::gate::unavailable_test_service()),
         discuss: ServiceReader::from_published_test_service(Arc::new(UnusedDiscuss)),
         project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
@@ -2692,6 +2777,7 @@ async fn renaming_a_running_stage_preserves_its_execution_definition() {
     let (broadcasts, _events) = mpsc::channel(1);
     let readers = ServiceReaders {
         documents: None,
+        tasks: None,
         gate: ServiceReader::from_published_test_service(crate::gate::unavailable_test_service()),
         discuss: ServiceReader::from_published_test_service(Arc::new(UnusedDiscuss)),
         project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
@@ -3027,6 +3113,7 @@ async fn finalized_archive_is_idempotent_during_unrelated_work() {
     let (broadcasts, _events) = mpsc::channel(2);
     let readers = ServiceReaders {
         documents: None,
+        tasks: None,
         gate: ServiceReader::from_published_test_service(crate::gate::unavailable_test_service()),
         discuss: ServiceReader::from_published_test_service(Arc::new(UnusedDiscuss)),
         project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
@@ -3234,6 +3321,7 @@ async fn publication_context_reads_and_validates_the_durable_launch() {
     let (broadcasts, _events) = mpsc::channel(1);
     let readers = ServiceReaders {
         documents: None,
+        tasks: None,
         gate: ServiceReader::from_published_test_service(crate::gate::unavailable_test_service()),
         discuss: ServiceReader::from_published_test_service(Arc::new(UnusedDiscuss)),
         project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
@@ -3487,6 +3575,7 @@ async fn publication_context_is_read_from_the_durable_launch() {
     let (broadcasts, _events) = mpsc::channel(4);
     let readers = ServiceReaders {
         documents: None,
+        tasks: None,
         gate: ServiceReader::from_published_test_service(crate::gate::unavailable_test_service()),
         discuss: ServiceReader::from_published_test_service(Arc::new(UnusedDiscuss)),
         project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
@@ -3893,5 +3982,673 @@ mod my_allocation_tests {
             )
             .await;
         assert!(matches!(reply.await.unwrap(), Err(TicketError::CallerUnverified)));
+    }
+}
+#[cfg(test)]
+mod ticket_file_fold_tests {
+    use crate::project::{ProjectFileNoteReason, ProjectFileState, TicketFileEvidence};
+    use crate::tasks::{
+        ListTaskSchemaCaptureFieldsInput, ReadTicketFileDeclarationsInput, SetTaskSchemaCaptureFieldInput, TaskError,
+        TaskFileDeclaration, TaskSchemaCaptureFieldSetOutput, TaskSchemaCaptureFieldsListedOutput, TaskSudoService,
+        TicketFileDeclarationsReadOutput,
+    };
+    use crate::ticket::files::{FoldInput, TicketFileNoteKind, TicketFileState, fold_ticket_files};
+    use aves::runtime::ServiceReader;
+    use serde_json::{Value, json};
+    use std::{future::Future, pin::Pin, sync::Arc};
+
+    fn input() -> FoldInput {
+        FoldInput {
+            declarations: Vec::new(),
+            omitted_paths: 0,
+            evidence: TicketFileEvidence::default(),
+            unrecorded_stages: Vec::new(),
+            declarations_notes: Vec::new(),
+            proven_before: Vec::new(),
+        }
+    }
+
+    fn declaration(updated_at_ms: i64) -> TaskFileDeclaration {
+        TaskFileDeclaration {
+            task_id: "plan".into(),
+            stage_number: 1,
+            created_at_ms: 1,
+            updated_at_ms,
+            paths: vec!["src/a.rs".into()],
+        }
+    }
+
+    struct MockTasks {
+        fail: bool,
+    }
+
+    impl TaskSudoService for MockTasks {
+        fn set_task_schema_capture_field<'a, 'b>(
+            &'a self,
+            _: SetTaskSchemaCaptureFieldInput,
+        ) -> Pin<Box<dyn Future<Output = Result<TaskSchemaCaptureFieldSetOutput, TaskError>> + Send + 'b>>
+        where
+            'a: 'b,
+            Self: 'b,
+        {
+            Box::pin(async { Err(TaskError::InvalidInput) })
+        }
+        fn list_task_schema_capture_fields<'a, 'b>(
+            &'a self,
+            _: ListTaskSchemaCaptureFieldsInput,
+        ) -> Pin<Box<dyn Future<Output = Result<TaskSchemaCaptureFieldsListedOutput, TaskError>> + Send + 'b>>
+        where
+            'a: 'b,
+            Self: 'b,
+        {
+            Box::pin(async { Err(TaskError::InvalidInput) })
+        }
+        fn read_ticket_file_declarations<'a, 'b>(
+            &'a self,
+            _: ReadTicketFileDeclarationsInput,
+        ) -> Pin<Box<dyn Future<Output = Result<TicketFileDeclarationsReadOutput, TaskError>> + Send + 'b>>
+        where
+            'a: 'b,
+            Self: 'b,
+        {
+            Box::pin(async move {
+                if self.fail {
+                    Err(TaskError::InvalidInput)
+                } else {
+                    Ok(TicketFileDeclarationsReadOutput {
+                        declarations: vec![declaration(10)],
+                        omitted_paths: 0,
+                    })
+                }
+            })
+        }
+    }
+
+    fn evidence(changes: Vec<Value>, edges: Vec<Value>, notes: Vec<Value>) -> TicketFileEvidence {
+        serde_json::from_value(json!({"changes": changes, "edges": edges, "notes": notes})).unwrap()
+    }
+
+    fn edge(task: &str, at_ms: Option<i64>) -> Value {
+        json!({"task_id": task, "path": "src/a.rs", "state": "Completed", "stage_number": 1,
+            "execution_id": "old", "current_attempt": false, "at_ms": at_ms})
+    }
+
+    fn change(execution: &str, state: ProjectFileState, stage: u32) -> Value {
+        json!({"path": "src/a.rs", "state": state, "stage_number": stage,
+            "execution_id": execution, "current_attempt": execution == "new", "added": false})
+    }
+
+    #[test]
+    fn later_other_capture_replaces_only_older_declarations() {
+        for (updated, time, expected) in [
+            (10, Some(11), false),
+            (11, Some(10), true),
+            (10, Some(10), true),
+            (10, None, true),
+        ] {
+            let mut value = input();
+            value.declarations.push(declaration(updated));
+            value.evidence = evidence(vec![], vec![edge("other", time)], vec![]);
+            let result = fold_ticket_files(value);
+            assert_eq!(result.files[0].planned, expected);
+        }
+    }
+
+    #[test]
+    fn own_capture_without_strictly_later_time_keeps_plan() {
+        for time in [None, Some(9), Some(10)] {
+            let mut value = input();
+            value.declarations.push(declaration(10));
+            value.evidence = evidence(vec![], vec![edge("plan", time)], vec![]);
+            assert_eq!(fold_ticket_files(value).files[0].planned_tasks, ["plan"]);
+        }
+    }
+
+    #[test]
+    fn checkpoint_or_later_acceptance_of_earlier_edit_keeps_plan() {
+        let mut value = input();
+        value.declarations.push(declaration(10));
+        value.evidence = evidence(vec![change("old", ProjectFileState::Completed, 1)], vec![], vec![]);
+        assert!(fold_ticket_files(value).files[0].planned);
+    }
+
+    #[test]
+    fn reopened_stage_and_cross_stage_require_proven_chronology() {
+        for later_stage in [1, 2] {
+            let mut value = input();
+            value.declarations.push(declaration(10));
+            value.evidence = evidence(
+                vec![
+                    change("old", ProjectFileState::Completed, 1),
+                    change("new", ProjectFileState::InProgress, later_stage),
+                ],
+                vec![],
+                vec![],
+            );
+            value.proven_before.push(("old".into(), "new".into()));
+            let file = &fold_ticket_files(value).files[0];
+            assert!(file.planned && file.completed && file.in_progress);
+            assert_eq!(file.earlier_state, Some(TicketFileState::Completed));
+        }
+    }
+
+    #[test]
+    fn ambiguous_and_conflicting_attempt_order_has_no_earlier_state() {
+        for ordering in [vec![], vec![("old".into(), "new".into()), ("new".into(), "old".into())]] {
+            let mut value = input();
+            value.evidence = evidence(
+                vec![
+                    change("old", ProjectFileState::Completed, 1),
+                    change("new", ProjectFileState::InProgress, 2),
+                ],
+                vec![],
+                vec![],
+            );
+            value.proven_before = ordering;
+            assert_eq!(fold_ticket_files(value).files[0].earlier_state, None);
+        }
+    }
+
+    #[test]
+    fn evidence_limitations_retain_known_paths() {
+        let mut value = input();
+        value.declarations.push(declaration(10));
+        let notes = [
+            ProjectFileNoteReason::TreeBound,
+            ProjectFileNoteReason::AssociationAbsent,
+            ProjectFileNoteReason::UnboundRecord,
+        ]
+        .into_iter()
+        .map(|reason| json!({"reason": reason, "stage_number": 1}))
+        .collect();
+        value.evidence = evidence(vec![], vec![], notes);
+        let result = fold_ticket_files(value);
+        assert_eq!(result.files[0].path, "src/a.rs");
+        assert_eq!(
+            result
+                .notes
+                .iter()
+                .map(|note| note.kind)
+                .collect::<Vec<_>>(),
+            [
+                TicketFileNoteKind::EvidenceCutShort,
+                TicketFileNoteKind::CoverageUnknown,
+                TicketFileNoteKind::CoverageUnknown
+            ]
+        );
+    }
+
+    #[test]
+    fn rename_evidence_keeps_both_changed_paths_without_marking_destination_new() {
+        let mut value = input();
+        let source = change("old", ProjectFileState::Completed, 1);
+        let mut destination = change("old", ProjectFileState::Completed, 1);
+        destination["path"] = json!("src/renamed.rs");
+        value.evidence = evidence(vec![source, destination], vec![], vec![]);
+        let result = fold_ticket_files(value);
+        assert_eq!(result.files.len(), 2);
+        assert_eq!(result.files[0].path, "src/a.rs");
+        assert_eq!(result.files[1].path, "src/renamed.rs");
+        assert!(result.files.iter().all(|file| file.completed));
+        assert!(!result.files[1].is_new);
+    }
+
+    #[test]
+    fn distinct_declaring_and_capturing_tasks_are_deduplicated() {
+        let mut value = input();
+        value.declarations.push(declaration(10));
+        value.evidence = evidence(vec![], vec![edge("other", Some(11)), edge("plan", Some(11))], vec![]);
+        let result = fold_ticket_files(value);
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(result.files[0].tasks, ["other", "plan"]);
+    }
+
+    #[test]
+    fn newly_added_file_stays_new_after_modification() {
+        let mut value = input();
+        let mut added = change("old", ProjectFileState::Completed, 1);
+        added["added"] = json!(true);
+        value.evidence = evidence(
+            vec![added, change("new", ProjectFileState::InProgress, 2)],
+            vec![],
+            vec![],
+        );
+        let result = fold_ticket_files(value);
+        assert!(result.files[0].is_new);
+        assert!(result.files[0].completed && result.files[0].in_progress);
+    }
+
+    #[test]
+    fn unattributed_binary_completed_change_has_no_tasks() {
+        let mut value = input();
+        let mut binary = change("old", ProjectFileState::Completed, 1);
+        binary["path"] = json!("assets/icon.bin");
+        value.evidence = evidence(vec![binary], vec![], vec![]);
+        let result = fold_ticket_files(value);
+        assert!(result.files[0].completed);
+        assert!(result.files[0].tasks.is_empty());
+    }
+
+    #[test]
+    fn discard_without_change_never_reports_completed() {
+        let mut value = input();
+        value.declarations.push(declaration(10));
+        let result = fold_ticket_files(value);
+        assert!(result.files[0].planned);
+        assert!(!result.files[0].completed);
+    }
+
+    fn archive() -> crate::ticket::types::ArchivedTicketDetail {
+        use crate::ticket::types::{
+            ArchivedStagePlan, ArchivedTask, ArchivedTicketDetail, ProjectId, Ticket, TicketId, TicketState,
+        };
+        let ticket = Ticket {
+            id: TicketId("ticket".into()),
+            project_id: ProjectId("project".into()),
+            creation_key: None,
+            just_do_it: false,
+            title: "ticket".into(),
+            work_instruction: None,
+            tags: vec![],
+            state: TicketState::Active,
+            current_stage: 1,
+            entries: vec![],
+            closed_at: None,
+        };
+        ArchivedTicketDetail {
+            detail: crate::ticket::read_model::artifact_detail(ticket, "project".into(), vec![], None),
+            fields: vec![],
+            shapes: vec![],
+            reopen_history: vec![],
+            provenance: vec![],
+            receipts: vec![],
+            tasks: vec![
+                ArchivedTask {
+                    id: "kept".into(),
+                    stage: Some(1),
+                    title: "kept".into(),
+                    fields: serde_json::json!({"files": ["src/kept.rs"]}),
+                    progress: "pending".into(),
+                    dependencies: vec![],
+                    created_at: 1,
+                    updated_at: 2,
+                },
+                ArchivedTask {
+                    id: "cancelled".into(),
+                    stage: Some(1),
+                    title: "cancelled".into(),
+                    fields: serde_json::json!({"files": ["src/cancelled.rs"]}),
+                    progress: "cancelled".into(),
+                    dependencies: vec![],
+                    created_at: 1,
+                    updated_at: 2,
+                },
+            ],
+            stage_plans: vec![ArchivedStagePlan {
+                stage: 1,
+                plan: serde_json::json!({"dynamic_schema": {"capture_field": "files"}}),
+            }],
+            reviews: vec![],
+            builds: vec![],
+            documents: vec![],
+            gallery: vec![],
+            chats: vec![],
+        }
+    }
+
+    async fn read_archive(
+        archive: crate::ticket::types::ArchivedTicketDetail,
+    ) -> crate::ticket::files::TicketFilesAggregate {
+        use crate::ticket::files::{FilesSources, TicketFilesSubject, read_ticket_files};
+        use crate::ticket::types::TicketId;
+        use aves::runtime::ServiceReader;
+        let sources = FilesSources {
+            config_dir: Default::default(),
+            tasks: None,
+            project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
+        };
+        read_ticket_files(
+            sources,
+            TicketFilesSubject::Archived(Box::new(archive)),
+            TicketId("ticket".into()),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn archived_declarations_survive_failed_project_read_and_exclude_cancelled() {
+        let result = read_archive(archive()).await;
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(result.files[0].path, "src/kept.rs");
+        assert_eq!(result.files[0].planned_tasks, ["kept"]);
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.kind == TicketFileNoteKind::EvidenceUnreadable)
+        );
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.kind == TicketFileNoteKind::CoverageUnknown)
+        );
+    }
+
+    #[tokio::test]
+    async fn undecodable_archived_plan_keeps_other_stage_paths_and_reports_gap() {
+        use crate::ticket::types::ArchivedStagePlan;
+        let mut value = archive();
+        value.stage_plans.push(ArchivedStagePlan {
+            stage: 2,
+            plan: serde_json::json!("undecodable"),
+        });
+        let result = read_archive(value).await;
+        assert_eq!(result.files[0].path, "src/kept.rs");
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.kind == TicketFileNoteKind::DeclarationsUnavailable && n.stage_number == Some(2))
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_archived_plan_reports_unknown_coverage() {
+        let mut value = archive();
+        value.stage_plans.clear();
+        let result = read_archive(value).await;
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.kind == TicketFileNoteKind::CoverageUnknown)
+        );
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.kind == TicketFileNoteKind::DeclarationsUnavailable)
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_archive_reports_both_missing_sources() {
+        use crate::ticket::files::{FilesSources, TicketFilesSubject, read_ticket_files};
+        use crate::ticket::types::TicketId;
+        use aves::runtime::ServiceReader;
+        let sources = FilesSources {
+            config_dir: Default::default(),
+            tasks: None,
+            project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
+        };
+        let ticket = archive().detail.view.ticket;
+        let result = read_ticket_files(
+            sources,
+            TicketFilesSubject::Legacy(Box::new(ticket)),
+            TicketId("ticket".into()),
+        )
+        .await
+        .unwrap();
+        assert!(result.files.is_empty());
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.kind == TicketFileNoteKind::DeclarationsUnavailable)
+        );
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.kind == TicketFileNoteKind::EvidenceUnreadable)
+        );
+    }
+
+    #[tokio::test]
+    async fn live_declarations_survive_failed_project_evidence_read() {
+        use crate::ticket::files::{FilesSources, TicketFilesSubject, read_ticket_files};
+        use crate::ticket::types::TicketId;
+        let sources = FilesSources {
+            config_dir: Default::default(),
+            tasks: Some(ServiceReader::from_published_test_service(
+                Arc::new(MockTasks { fail: false }) as Arc<dyn TaskSudoService>,
+            )),
+            project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
+        };
+        let ticket = archive().detail.view.ticket;
+        let result = read_ticket_files(
+            sources,
+            TicketFilesSubject::Live(Box::new(ticket)),
+            TicketId("ticket".into()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.files[0].path, "src/a.rs");
+        assert!(result.files[0].planned);
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.kind == TicketFileNoteKind::EvidenceUnreadable)
+        );
+    }
+
+    #[tokio::test]
+    async fn live_evidence_survives_failed_declarations_read() {
+        use crate::project::{ProjectRequestPayload, ProjectResponse};
+        use crate::ticket::files::{FilesSources, TicketFilesSubject, read_ticket_files};
+        use crate::ticket::types::TicketId;
+
+        let (service, mut requests) = crate::project::recording_test_service();
+        let receiver = tokio::spawn(async move {
+            let request = requests.recv().await.unwrap();
+            assert!(matches!(
+                request.payload,
+                ProjectRequestPayload::ReadTicketFileEvidence { .. }
+            ));
+            let evidence = evidence(vec![change("run", ProjectFileState::Completed, 1)], vec![], vec![]);
+            request
+                .reply_to
+                .send(Ok(ProjectResponse::TicketFileEvidenceRead { evidence }))
+                .unwrap();
+        });
+        let sources = FilesSources {
+            config_dir: Default::default(),
+            tasks: Some(ServiceReader::from_published_test_service(
+                Arc::new(MockTasks { fail: true }) as Arc<dyn TaskSudoService>,
+            )),
+            project: ServiceReader::from_published_test_service(service),
+        };
+        let ticket = archive().detail.view.ticket;
+        let result = read_ticket_files(
+            sources,
+            TicketFilesSubject::Live(Box::new(ticket)),
+            TicketId("ticket".into()),
+        )
+        .await
+        .unwrap();
+        receiver.await.unwrap();
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(result.files[0].path, "src/a.rs");
+        assert!(result.files[0].completed);
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.kind == TicketFileNoteKind::DeclarationsUnavailable)
+        );
+    }
+
+    async fn composition_fixture() -> (crate::ticket::files::TicketFilesAggregate, Vec<String>, Vec<String>) {
+        use crate::ticket::files::{FilesSources, TicketFilesSubject, read_ticket_files};
+        use crate::ticket::types::{
+            EntryStatus, FinishedStage, SequenceDefinition, SequenceState, StageLandingState, StageWorkspace,
+            TicketEntry,
+        };
+        use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
+        use aves::flow::{FlowExecutionId, FlowId};
+        use aves::utils::database::connect_database;
+        use uuid::Uuid;
+
+        let dir = tempfile::tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let db = open_local_db(dir.path()).await.unwrap();
+        let connection = connect_database(&db).await.unwrap();
+        let mut ticket = archive().detail.view.ticket;
+        let ids: Vec<_> = (1..=4)
+            .map(|n| FlowExecutionId(Uuid::from_u128(n)))
+            .collect();
+        for (index, id) in ids.iter().enumerate() {
+            let flow = FlowId(Uuid::from_u128(100 + index as u128));
+            let mut definition = super::task_stage("stage");
+            if index == 3
+                && let SequenceDefinition::Stage { stage } = &mut definition
+            {
+                stage.workspace = StageWorkspace::User;
+            }
+            ticket.entries.push(TicketEntry {
+                stage_number: index as u32 + 1,
+                definition,
+                status: EntryStatus::Finished {
+                    outcome: FinishedStage::Completed,
+                },
+                child_flow_id: Some(flow),
+                execution_id: Some(*id),
+                session_id: None,
+                session_state: None,
+                launch_failure: None,
+                reopen_reason: None,
+                sequence_state: Some(SequenceState {
+                    landing: if index == 0 {
+                        StageLandingState::Landed {
+                            record_location: "record".into(),
+                            has_work: true,
+                            work_commit: None,
+                        }
+                    } else {
+                        StageLandingState::NotLanded { reason: None }
+                    },
+                    gate: crate::gate::GateEvaluation::WaitingForWork,
+                    handoff_pending: false,
+                }),
+            });
+        }
+        connection.execute("INSERT INTO ticket_landing_dispositions (execution_id, ticket_id, stage_number, flow_id, decision, basis, landing_effect) VALUES (?1, 'ticket', 3, ?2, 'discarded', 'gate', 'pending')", (ids[2].to_string(), ticket.entries[2].child_flow_id.unwrap().to_string())).await.unwrap();
+        let (service, mut requests) = crate::project::recording_test_service();
+        let expected = ids.clone();
+        let receiver = tokio::spawn(async move {
+            let request = requests.recv().await.unwrap();
+            let crate::project::ProjectRequestPayload::ReadTicketFileEvidence { attempts, .. } = request.payload else {
+                panic!("expected evidence request")
+            };
+            let requested = attempts
+                .iter()
+                .map(|a| a.execution_id.clone())
+                .collect::<Vec<_>>();
+            let mut old = change("reopened-old", ProjectFileState::Completed, 2);
+            old["path"] = json!("src/reopened.rs");
+            let mut current = change(&expected[1].to_string(), ProjectFileState::InProgress, 2);
+            current["path"] = old["path"].clone();
+            current["current_attempt"] = json!(true);
+            let evidence = evidence(
+                vec![
+                    change(&expected[0].to_string(), ProjectFileState::Completed, 1),
+                    change(&expected[1].to_string(), ProjectFileState::InProgress, 2),
+                    old,
+                    current,
+                ],
+                vec![],
+                vec![],
+            );
+            request
+                .reply_to
+                .send(Ok(crate::project::ProjectResponse::TicketFileEvidenceRead { evidence }))
+                .unwrap();
+            requested
+        });
+        let sources = FilesSources {
+            config_dir: dir.path().into(),
+            tasks: None,
+            project: ServiceReader::from_published_test_service(service),
+        };
+        let result = read_ticket_files(
+            sources,
+            TicketFilesSubject::Live(Box::new(ticket)),
+            crate::ticket::types::TicketId("ticket".into()),
+        )
+        .await
+        .unwrap();
+        let requested = receiver.await.unwrap();
+        (result, requested, ids.iter().map(ToString::to_string).collect())
+    }
+
+    #[tokio::test]
+    async fn composition_requests_only_non_discarded_managed_attempts() {
+        let (_, requested, ids) = composition_fixture().await;
+        assert_eq!(requested, [ids[0].clone(), ids[1].clone()]);
+    }
+
+    #[tokio::test]
+    async fn composition_notes_user_workspace_without_recorded_evidence() {
+        let (result, _, _) = composition_fixture().await;
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.kind == TicketFileNoteKind::NoRecordedEvidence && n.stage_number == Some(4))
+        );
+    }
+
+    #[tokio::test]
+    async fn composition_orders_same_stage_reopened_attempts() {
+        let (result, _, _) = composition_fixture().await;
+        assert_eq!(result.files[1].earlier_state, Some(TicketFileState::Completed));
+    }
+
+    #[tokio::test]
+    async fn composition_orders_accepted_stage_before_later_stage() {
+        let (result, _, _) = composition_fixture().await;
+        assert_eq!(result.files[0].earlier_state, Some(TicketFileState::Completed));
+    }
+
+    #[tokio::test]
+    async fn unavailable_archive_keeps_accepted_project_paths() {
+        use crate::ticket::files::{FilesSources, TicketFilesSubject, read_ticket_files};
+        let (service, mut requests) = crate::project::recording_test_service();
+        let receiver = tokio::spawn(async move {
+            let request = requests.recv().await.unwrap();
+            let crate::project::ProjectRequestPayload::ReadTicketFileEvidence { attempts, .. } = request.payload else {
+                panic!("expected evidence request")
+            };
+            assert!(attempts.is_empty());
+            let evidence = evidence(vec![change("accepted", ProjectFileState::Completed, 1)], vec![], vec![]);
+            request
+                .reply_to
+                .send(Ok(crate::project::ProjectResponse::TicketFileEvidenceRead { evidence }))
+                .unwrap();
+        });
+        let ticket = archive().detail.view.ticket;
+        let sources = FilesSources {
+            config_dir: Default::default(),
+            tasks: None,
+            project: ServiceReader::from_published_test_service(service),
+        };
+        let result = read_ticket_files(
+            sources,
+            TicketFilesSubject::Legacy(Box::new(ticket)),
+            crate::ticket::types::TicketId("ticket".into()),
+        )
+        .await
+        .unwrap();
+        receiver.await.unwrap();
+        assert_eq!(result.files[0].path, "src/a.rs");
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.kind == TicketFileNoteKind::DeclarationsUnavailable)
+        );
     }
 }

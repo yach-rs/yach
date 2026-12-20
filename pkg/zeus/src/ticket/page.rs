@@ -3,8 +3,9 @@ use std::{rc::Rc, sync::Arc};
 use aves::machine::MachineStatus;
 use corv::SessionLaunchConfig;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, ScrollHandle, Styled as _, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, ScrollHandle, Styled as _, Subscription, Window, div, prelude::*,
+    px,
 };
 use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip};
 use tokio::sync::watch;
@@ -55,6 +56,7 @@ mod view;
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum Tab {
     Flows,
+    Files,
     Context,
 }
 
@@ -81,12 +83,14 @@ pub(crate) struct TicketPage {
     certification: machine_row::CertificationFacts,
     selected: Option<CanvasSelection>,
     tab: Tab,
+    tab_focus: [FocusHandle; 3],
     shown: bool,
     session_host: Rc<LiveSessionBuilder>,
     generation: u64,
     failed: bool,
     canvas: Entity<CanvasView>,
     context_wall: Entity<ContextWall>,
+    files: Option<Entity<super::FilesView>>,
     /// The selected stage's reviews, made again when another stage is selected.
     reviews: Option<(u32, Entity<ReviewsRail>, Subscription)>,
     /// The full page's file viewer; the flyover hands documents to its host instead.
@@ -193,6 +197,7 @@ impl TicketPage {
             CanvasEvent::AskSonya => {
                 let tab = match page.tab {
                     Tab::Flows => "Flows",
+                    Tab::Files => "Files",
                     Tab::Context => "Context",
                 };
                 let surface = if page.surface == CanvasSurface::Flyover {
@@ -224,12 +229,18 @@ impl TicketPage {
             certification: machine_row::CertificationFacts::default(),
             selected: None,
             tab: Tab::Flows,
+            tab_focus: [
+                cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
+            ],
             shown: false,
             session_host: host,
             generation: 0,
             failed: false,
             canvas,
             context_wall,
+            files: None,
             reviews: None,
             viewer: ViewerHost::default(),
             reading,
@@ -328,6 +339,9 @@ impl TicketPage {
 
     pub(crate) fn set_flyover(&mut self, cx: &mut Context<Self>) {
         self.surface = CanvasSurface::Flyover;
+        if let Some(files) = &self.files {
+            files.update(cx, |files, cx| files.set_shown(false, cx));
+        }
         self.context_wall
             .update(cx, |wall, cx| wall.set_flyover(cx));
         self.sync_canvas(cx);
@@ -916,7 +930,9 @@ impl TicketPage {
         if self.surface == CanvasSurface::Flyover {
             return;
         }
-        if let Some(tab) = crate::components::frame::cycled(&[Tab::Flows, Tab::Context], Some(&self.tab), step) {
+        if let Some(tab) =
+            crate::components::frame::cycled(&[Tab::Flows, Tab::Files, Tab::Context], Some(&self.tab), step)
+        {
             self.open_tab(tab, cx);
             cx.notify();
         }
@@ -925,12 +941,26 @@ impl TicketPage {
     fn open_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.stage_rename = None;
         self.tab = tab;
+        if tab == Tab::Files && self.surface == CanvasSurface::Page && self.files.is_none() {
+            self.files = Some(cx.new(|cx| super::FilesView::new(self.ticket_id.clone(), self.domains.clone(), cx)));
+        }
+        if let Some(files) = &self.files {
+            files.update(cx, |files, cx| files.set_shown(self.shown && tab == Tab::Files, cx));
+        }
         self.reconcile_session_visibility(cx);
         self.sync_canvas(cx);
     }
 
     pub(crate) fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.shown = shown;
+        if let Some(files) = &self.files {
+            files.update(cx, |files, cx| {
+                files.set_shown(
+                    shown && self.surface == CanvasSurface::Page && self.tab == Tab::Files,
+                    cx,
+                )
+            });
+        }
         self.reconcile_session_visibility(cx);
     }
 
@@ -1046,12 +1076,16 @@ impl TicketPage {
     }
 
     pub(crate) fn focus_review(&mut self, cx: &mut Context<Self>) {
-        if let Some(detail) = &self.detail {
-            self.tab = Tab::Flows;
+        if let Some(stage_number) = self
+            .detail
+            .as_ref()
+            .map(|detail| detail.view.ticket.current_stage)
+        {
+            self.open_tab(Tab::Flows, cx);
             self.reconcile_session_visibility(cx);
             self.select(
                 Some(CanvasSelection {
-                    stage_number: detail.view.ticket.current_stage as usize,
+                    stage_number: stage_number as usize,
                     kind: CanvasSelectionKind::Gate,
                 }),
                 cx,

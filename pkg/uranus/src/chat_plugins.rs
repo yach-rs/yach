@@ -232,15 +232,23 @@ fn flatten(
             SpaceNode::Text { text, tone, color } => {
                 row.kind = "text".into();
                 row.label = text.clone().into();
-                row.ink = color.map_or(match tone {
-                    Tone::Normal => PluginInk::Inherit,
-                    Tone::Muted => PluginInk::Muted,
-                    Tone::Error => PluginInk::Error,
-                }, palette_ink);
+                row.ink = color.map_or(
+                    match tone {
+                        Tone::Normal => PluginInk::Inherit,
+                        Tone::Muted => PluginInk::Muted,
+                        Tone::Error => PluginInk::Error,
+                    },
+                    palette_ink,
+                );
                 rows.push(row);
                 keys.push(key);
             }
-            SpaceNode::Row { label, detail, color, detail_color } => {
+            SpaceNode::Row {
+                label,
+                detail,
+                color,
+                detail_color,
+            } => {
                 row.kind = "row".into();
                 row.label = label.clone().into();
                 row.detail = detail.clone().unwrap_or_default().into();

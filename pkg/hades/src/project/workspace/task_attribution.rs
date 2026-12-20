@@ -16,7 +16,6 @@ use jj_lib::repo_path::RepoPathBuf;
 use jj_lib::revset::ResolvedRevsetExpression;
 use jj_lib::settings::UserSettings;
 use jj_lib::workspace::Workspace;
-use serde::Deserialize;
 use tempfile::{TempDir, tempdir_in};
 use tokio::{runtime::Handle, task::spawn_blocking};
 use uuid::Uuid;
@@ -27,6 +26,7 @@ use crate::project::types::{LandedLineAttribution, LandedSnapshotBinding, Projec
 use crate::ticket::TicketId;
 use crate::utils::database::open_local_db;
 
+use super::task_capture::decode_capture_description;
 use super::{JobRecordStore, WorkspaceIntent, supported_root};
 
 const STAGE_EXECUTION: &str = include_str!("queries/task_capture_stage_execution.sql");
@@ -191,13 +191,6 @@ fn unattributed_response(snapshot: &str, stage_number: u32) -> ProjectResponse {
     }
 }
 
-#[derive(Deserialize)]
-struct CaptureOrigin {
-    ticket_id: String,
-    stage_number: u32,
-    task_id: String,
-}
-
 async fn annotate(
     settings: &UserSettings,
     cache: &Path,
@@ -221,18 +214,11 @@ async fn annotate(
         .line_origins()
         .map(|(origin, _)| {
             let origin = origin.ok()?;
-            let json = origin
-                .commit
-                .description()
-                .strip_prefix("yach-task-capture-v1\n")?;
-            let identity: CaptureOrigin = serde_json::from_str(json).ok()?;
-            if identity.ticket_id != ticket.0
-                || identity.stage_number != stage
-                || Uuid::parse_str(&identity.task_id).is_err()
-            {
+            let identity = decode_capture_description(origin.commit.description())?;
+            if identity.ticket_id != ticket.0 || identity.stage_number != stage {
                 return None;
             }
-            Some(identity.task_id)
+            Some(identity.task_id.0.to_string())
         })
         .collect();
     let head_to_landed = matching_lines(annotation.text(), landed.as_bytes());

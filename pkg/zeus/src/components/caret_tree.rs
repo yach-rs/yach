@@ -54,7 +54,7 @@ impl From<VaultKnowledgeTreeEntry> for TreeRow {
 }
 
 /// Compare paths in tree order, placing directories before files among siblings.
-fn tree_order(a: &TreeRow, b: &TreeRow) -> Ordering {
+pub(crate) fn tree_order(a: &TreeRow, b: &TreeRow) -> Ordering {
     let mut left = a.path.split('/').peekable();
     let mut right = b.path.split('/').peekable();
     loop {

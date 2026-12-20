@@ -1,6 +1,7 @@
 use crate::app::ProfileRoots;
 use crate::gate::GateSudoService;
 use crate::project::ProjectSudoService;
+use crate::tasks::TaskSudoService;
 use aves::bus::{BusRpcContext, EventBus};
 use aves::flow::NodeRegistrationSupply;
 use aves::runtime::{ServicePublisher, ServiceReader};
@@ -19,6 +20,7 @@ pub(super) struct ServiceReaders {
     pub(super) discuss: ServiceReader<dyn DiscussStreamingService>,
     pub(super) project: ServiceReader<dyn ProjectSudoService>,
     pub(super) documents: Option<ServiceReader<dyn crate::documents::DocumentsSudoService>>,
+    pub(super) tasks: Option<ServiceReader<dyn TaskSudoService>>,
 }
 
 pub(super) struct DiscussServices {

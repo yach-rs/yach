@@ -72,6 +72,10 @@ pub enum TicketRequestPayload {
     #[privileged(reason = "private ticket archives are available only to the user")]
     #[serde(skip)]
     ReadArchivedTicket { ticket_id: TicketId },
+    /// Read file information only through the in-process Ticket service.
+    #[privileged(reason = "file information can name protected repository paths and task attribution")]
+    #[serde(skip)]
+    ReadTicketFiles { ticket_id: TicketId },
     #[operation(name = "createTicket", kind = "mutation", response = TicketCreatedOutput, response_variant = "TicketCreated")]
     CreateTicket {
         project_id: String,
@@ -415,6 +419,7 @@ type BuildAnswers = BTreeMap<String, String>;
     reason = "Aves-generated protocol diagnostics use format!"
 )]
 mod responses {
+    use super::super::files::TicketFilesAggregate;
     use super::{
         ArchivedTicketRead, ArchivedTicketSummary, BTreeMap, BuildGrant, BuildResult, BuildRun, BuildStep,
         DiscussSessionId, JoinOutcome, MyAllocation, MyWork, PathBuf, PublicationContext, SessionDriver,
@@ -446,6 +451,9 @@ mod responses {
         },
         ArchivedTicketRead {
             archive: ArchivedTicketRead,
+        },
+        TicketFilesRead {
+            files: TicketFilesAggregate,
         },
         TakeoffOverrideSet,
         MergeBackSessionResolved,
@@ -612,10 +620,11 @@ pub use responses::{
     SessionTakenBackOutput, SessionTicketStateReadOutput, StageApprovedOutput, StageBaseRefreshedOutput,
     StageLaunchedOutput, StagePlacementSetOutput, StageRenamedOutput, TakeoffOverrideSetOutput,
     TicketArchiveRequestedOutput, TicketCancellationRequestedOutput, TicketCreatedOutput, TicketDetailFoundOutput,
-    TicketFoundOutput, TicketHistoryExportedOutput, TicketHistoryFoundOutput, TicketHistoryImportedOutput,
-    TicketRecordFoundOutput, TicketRenamedOutput, TicketResponse, TicketSessionsListedOutput, TicketTagAddedOutput,
-    TicketTagRemovedOutput, TicketValueUpsertedOutput, TicketValuesCapturedOutput, TicketViewsListedOutput,
-    TicketsListedOutput, UpcomingStagesSetOutput, WorkbookMessageReadOutput,
+    TicketFilesReadOutput, TicketFoundOutput, TicketHistoryExportedOutput, TicketHistoryFoundOutput,
+    TicketHistoryImportedOutput, TicketRecordFoundOutput, TicketRenamedOutput, TicketResponse,
+    TicketSessionsListedOutput, TicketTagAddedOutput, TicketTagRemovedOutput, TicketValueUpsertedOutput,
+    TicketValuesCapturedOutput, TicketViewsListedOutput, TicketsListedOutput, UpcomingStagesSetOutput,
+    WorkbookMessageReadOutput,
 };
 
 /// Changes to ticket records.

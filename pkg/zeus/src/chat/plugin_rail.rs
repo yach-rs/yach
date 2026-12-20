@@ -47,7 +47,9 @@ impl PluginRail {
                 while changes.changed().await.is_ok() {
                     if weak
                         .update(cx, |page, cx| {
-                            page.plugin_rail.open.retain(|session| !service.session(*session).spaces.is_empty());
+                            page.plugin_rail
+                                .open
+                                .retain(|session| !service.session(*session).spaces.is_empty());
                             cx.notify();
                         })
                         .is_err()
@@ -81,15 +83,25 @@ impl PluginRail {
     }
 
     pub(super) fn command_error(&self, session: DiscussSessionId, plugin: &str, command: &str) -> Option<&str> {
-        self.command_errors.get(&(session, plugin.to_owned(), command.to_owned())).map(String::as_str)
+        self.command_errors
+            .get(&(session, plugin.to_owned(), command.to_owned()))
+            .map(String::as_str)
     }
 
-    pub(super) fn set_command_error(&mut self, session: DiscussSessionId, plugin: String, command: String, message: String) {
-        self.command_errors.insert((session, plugin, command), message);
+    pub(super) fn set_command_error(
+        &mut self,
+        session: DiscussSessionId,
+        plugin: String,
+        command: String,
+        message: String,
+    ) {
+        self.command_errors
+            .insert((session, plugin, command), message);
     }
 
     pub(super) fn clear_command_error(&mut self, session: DiscussSessionId, plugin: &str, command: &str) {
-        self.command_errors.remove(&(session, plugin.to_owned(), command.to_owned()));
+        self.command_errors
+            .remove(&(session, plugin.to_owned(), command.to_owned()));
     }
 }
 
@@ -107,34 +119,54 @@ impl ChatPage {
         let mut body = div().flex().flex_col().gap_2();
         for space in &projection.spaces {
             let plugin_id = &space.plugin_id;
-            let buttons = projection.commands.iter().filter(|item| &item.plugin_id == plugin_id).map(|item| {
-                let plugin = plugin_id.clone();
-                let command = item.command.id.clone();
-                let error = self.plugin_rail.command_error(session, &plugin, &command);
-                let icon = if error.is_some() {
-                    Icon::new(IconName::TriangleAlert)
-                } else {
-                    Icon::new(IconName::ChevronRight).when_some(item.command.icon_color, |icon, color| {
-                        icon.text_color(super::plugin_space::palette_tone(color).color(cx))
-                    })
-                };
-                Button::new(["chat-plugin-command", &plugin, &command].join(":"))
-                    .ghost()
-                    .small()
-                    .icon(icon)
-                    .accessibility_label(item.command.label.clone())
-                    .tooltip(error.unwrap_or(&item.command.label).to_owned())
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        page.invoke_plugin_command(session, plugin.clone(), command.clone(), cx);
-                    }))
-                    .into_any_element()
-            }).collect();
+            let buttons = projection
+                .commands
+                .iter()
+                .filter(|item| &item.plugin_id == plugin_id)
+                .map(|item| {
+                    let plugin = plugin_id.clone();
+                    let command = item.command.id.clone();
+                    let error = self.plugin_rail.command_error(session, &plugin, &command);
+                    let icon = if error.is_some() {
+                        Icon::new(IconName::TriangleAlert)
+                    } else {
+                        Icon::new(IconName::ChevronRight).when_some(item.command.icon_color, |icon, color| {
+                            icon.text_color(super::plugin_space::palette_tone(color).color(cx))
+                        })
+                    };
+                    Button::new(["chat-plugin-command", &plugin, &command].join(":"))
+                        .ghost()
+                        .small()
+                        .icon(icon)
+                        .accessibility_label(item.command.label.clone())
+                        .tooltip(error.unwrap_or(&item.command.label).to_owned())
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            page.invoke_plugin_command(session, plugin.clone(), command.clone(), cx);
+                        }))
+                        .into_any_element()
+                })
+                .collect();
             let actions = self.plugin_rail.actions.clone();
-            body = body.child(super::plugin_space::render_space(space, state, buttons, move |plugin, action| {
-                let _ = actions.send((session, plugin.to_owned(), action.to_owned()));
-            }, cx));
-            if self.plugin_rail.errors.get(&session).is_some_and(|errors| errors.contains(plugin_id)) {
-                body = body.child(div().text_color(cx.theme().danger).child(labels::INVOKE_FAILED));
+            body = body.child(super::plugin_space::render_space(
+                space,
+                state,
+                buttons,
+                move |plugin, action| {
+                    let _ = actions.send((session, plugin.to_owned(), action.to_owned()));
+                },
+                cx,
+            ));
+            if self
+                .plugin_rail
+                .errors
+                .get(&session)
+                .is_some_and(|errors| errors.contains(plugin_id))
+            {
+                body = body.child(
+                    div()
+                        .text_color(cx.theme().danger)
+                        .child(labels::INVOKE_FAILED),
+                );
             }
         }
         Some(body)
@@ -148,10 +180,13 @@ impl ChatPage {
         cx: &mut Context<Self>,
     ) {
         let Some(service) = self.bridge.plugins() else { return };
-        self.plugin_rail.clear_command_error(session, &plugin, &command);
+        self.plugin_rail
+            .clear_command_error(session, &plugin, &command);
         let plugin_id = plugin.clone();
         let command_id = command.clone();
-        let task = self.runtime.spawn(async move { service.invoke_command(session, &plugin, &command_id).await });
+        let task = self
+            .runtime
+            .spawn(async move { service.invoke_command(session, &plugin, &command_id).await });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |page, cx| {
@@ -160,12 +195,21 @@ impl ChatPage {
                         cx.emit(super::page::ChatPageEvent::OpenPluginLayers { session, outcome });
                     }
                     Ok(Ok(_)) => {}
-                    Ok(Err(error)) => page.plugin_rail.set_command_error(session, plugin_id, command, error.to_string()),
-                    Err(_) => page.plugin_rail.set_command_error(session, plugin_id, command, crate::labels::plugin_chat::INVOKE_FAILED.into()),
+                    Ok(Err(error)) => {
+                        page.plugin_rail
+                            .set_command_error(session, plugin_id, command, error.to_string())
+                    }
+                    Err(_) => page.plugin_rail.set_command_error(
+                        session,
+                        plugin_id,
+                        command,
+                        crate::labels::plugin_chat::INVOKE_FAILED.into(),
+                    ),
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
         cx.notify();
     }
 

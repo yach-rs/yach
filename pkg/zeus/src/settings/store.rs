@@ -1,8 +1,9 @@
 //! Desktop UI Config sections and their live watches: appearance, reading, terminal, keybindings, shell
 //! state, notification routes and the desktop toggles.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -129,6 +130,113 @@ const WORKSHOP_ORDER_SECTION: &str = "workshop_order";
 const TERMINAL_SECTION: &str = "terminal";
 pub(crate) const NOTIFICATIONS_SECTION: &str = "notifications";
 const MACHINE_NAMES_SECTION: &str = "machine_names";
+const TICKET_FILES_SECTION: &str = "ticket_files";
+const TICKET_FILES_LIMIT: usize = 200;
+static TICKET_FILES_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The selected presentation of a ticket's files.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) enum FilesViewMode {
+    #[default]
+    Tree,
+    Map,
+}
+
+/// Machine-local file presentation and repository-relative collapsed folders.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub(crate) struct TicketFilesState {
+    pub(crate) mode: FilesViewMode,
+    pub(crate) collapsed: BTreeSet<String>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct TicketFilesSettings {
+    tickets: BTreeMap<String, TicketFilesEntry>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct TicketFilesEntry {
+    state: TicketFilesState,
+    last_written: u64,
+}
+
+impl TicketFilesSettings {
+    fn save(&mut self, ticket_id: &str, state: TicketFilesState, now: u64) {
+        if state == TicketFilesState::default() {
+            self.tickets.remove(ticket_id);
+            return;
+        }
+        // Break clock ties and handle clock adjustments without evicting a just-written entry.
+        let last_written = self
+            .tickets
+            .values()
+            .map(|entry| entry.last_written)
+            .max()
+            .map_or(now, |latest| now.max(latest.saturating_add(1)));
+        self.tickets
+            .insert(ticket_id.to_owned(), TicketFilesEntry { state, last_written });
+        while self.tickets.len() > TICKET_FILES_LIMIT {
+            if let Some(oldest) = self
+                .tickets
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_written)
+                .map(|(id, _)| id.clone())
+            {
+                self.tickets.remove(&oldest);
+            }
+        }
+    }
+}
+
+async fn load_ticket_files_settings(bus: &BusRpcContext) -> Result<TicketFilesSettings, ConfigError> {
+    let result = dispatch_get_config_section(
+        bus,
+        GetConfigSectionInput {
+            section: TICKET_FILES_SECTION.to_owned(),
+        },
+    )
+    .await?;
+    Ok(serde_json::from_value(result.value)?)
+}
+
+/// Reads a ticket's remembered view, or the default for an unknown ticket.
+pub(crate) async fn read_ticket_files_state(
+    bus: &BusRpcContext,
+    ticket_id: &str,
+) -> Result<TicketFilesState, ConfigError> {
+    Ok(load_ticket_files_settings(bus)
+        .await?
+        .tickets
+        .remove(ticket_id)
+        .map(|entry| entry.state)
+        .unwrap_or_default())
+}
+
+/// Persists one ticket's view without overwriting other tickets' changes.
+pub(crate) async fn save_ticket_files_state(
+    bus: &BusRpcContext,
+    ticket_id: &str,
+    state: TicketFilesState,
+) -> Result<(), ConfigError> {
+    let _guard = TICKET_FILES_WRITE.lock().await;
+    let mut settings = load_ticket_files_settings(bus).await?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u64::MAX as u128) as u64;
+    settings.save(ticket_id, state, now);
+    dispatch_save_config_section(
+        bus,
+        SaveConfigSectionInput {
+            section: TICKET_FILES_SECTION.to_owned(),
+            value: serde_json::to_value(settings)?,
+        },
+    )
+    .await?;
+    Ok(())
+}
 
 /// The names the user gave paired machines, by lowercase hex machine key.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -602,6 +710,11 @@ pub async fn register(
             registration: SectionRegistration::new::<WorkshopOrderSettings>(WORKSHOP_ORDER_SECTION)?,
         })
         .await?;
+    service
+        .register_section(RegisterSectionInput {
+            registration: SectionRegistration::new::<TicketFilesSettings>(TICKET_FILES_SECTION)?,
+        })
+        .await?;
     let registration = SectionRegistration::new::<ContinueSettings>(CONTINUE_IN_SECTION)?;
     service
         .register_section(RegisterSectionInput { registration })
@@ -1073,6 +1186,36 @@ mod tests {
         load_assistant_reading_with, publish_registered_change, reset_legacy_keybinding_settings,
         save_assistant_reading_with, update_keybinding_settings,
     };
+
+    #[test]
+    fn ticket_files_evicts_oldest_and_refreshes_written_entry() {
+        let mut settings = super::TicketFilesSettings::default();
+        let state = super::TicketFilesState {
+            mode: super::FilesViewMode::Map,
+            ..Default::default()
+        };
+        for index in 0..super::TICKET_FILES_LIMIT {
+            settings.save(&index.to_string(), state.clone(), index as u64);
+        }
+        settings.save("0", state.clone(), 0);
+        settings.save("new", state, 0);
+        assert_eq!(settings.tickets.len(), super::TICKET_FILES_LIMIT);
+        assert!(!settings.tickets.contains_key("1"));
+        assert!(settings.tickets.contains_key("0"));
+        assert!(settings.tickets.contains_key("new"));
+    }
+
+    #[test]
+    fn ticket_files_default_removes_entry() {
+        let mut settings = super::TicketFilesSettings::default();
+        let state = super::TicketFilesState {
+            mode: super::FilesViewMode::Map,
+            ..Default::default()
+        };
+        settings.save("ticket", state, 1);
+        settings.save("ticket", super::TicketFilesState::default(), 2);
+        assert!(!settings.tickets.contains_key("ticket"));
+    }
 
     #[test]
     fn reader_defaults_and_partial_sections_are_backward_compatible() {

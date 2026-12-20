@@ -12,6 +12,7 @@ pub(in crate::project) mod change_registration;
 pub(crate) mod codeowners;
 mod commit_back;
 mod execution_effects;
+mod file_evidence;
 mod git_link;
 mod git_reads;
 mod hook;
@@ -41,6 +42,7 @@ pub(super) use agent_repository::ensure_agent_repository;
 #[cfg(test)]
 pub(crate) use commit_back::WorkspaceService;
 pub(crate) use commit_back::commit_back;
+pub(in crate::project) use file_evidence::read_ticket_file_evidence;
 pub(in crate::project) use git_reads::resolve_comparison_base;
 pub use git_reads::{
     ProjectBranch, ProjectDirtyCount, ProjectGitHistory, ProjectHistoryCommit, ProjectHistoryEvidence,

@@ -88,6 +88,7 @@ struct ArchivedRecord {
     selected: CanvasSelection,
     tab: TicketTab,
     canvas: Entity<CanvasView>,
+    files: Option<Entity<crate::ticket::FilesView>>,
     capture_unavailable: bool,
 }
 
@@ -673,6 +674,7 @@ impl ProjectView {
                                     selected,
                                     tab: TicketTab::Flows,
                                     canvas,
+                                    files: None,
                                     capture_unavailable: false,
                                 };
                                 Self::sync_archived(&mut archived, cx);
@@ -744,6 +746,7 @@ impl ProjectView {
                                 selected,
                                 tab: TicketTab::Flows,
                                 canvas,
+                                files: None,
                                 capture_unavailable: false,
                             };
                             Self::sync_archived(&mut archived, cx);
@@ -774,7 +777,28 @@ impl ProjectView {
             &mut self.records
         {
             archived.tab = tab;
+            if tab == TicketTab::Files && archived.files.is_none() {
+                let ticket_id = archived.detail.view.ticket.id.clone();
+                let domains = self.domains.clone();
+                archived.files = Some(cx.new(|cx| crate::ticket::FilesView::new(ticket_id, domains, cx)));
+            }
+            if let Some(files) = &archived.files {
+                files.update(cx, |files, cx| {
+                    files.set_shown(self.shown && tab == TicketTab::Files, cx)
+                });
+            }
             Self::sync_archived(archived, cx);
+        }
+    }
+
+    pub(super) fn reconcile_archived_files_visibility(&mut self, cx: &mut Context<Self>) {
+        if let Some(RecordsView::Open(_, _, Some(archived)) | RecordsView::ArtifactOpen(_, archived)) =
+            &mut self.records
+            && let Some(files) = &archived.files
+        {
+            files.update(cx, |files, cx| {
+                files.set_shown(self.shown && archived.tab == TicketTab::Files, cx)
+            });
         }
     }
 
@@ -1502,6 +1526,7 @@ impl ProjectView {
         let mut tabs = div().flex().gap_3();
         for (id, text, tab) in [
             ("archived-changes", ticket_labels::CHANGES, TicketTab::Flows),
+            ("archived-files", ticket_labels::FILES_TAB, TicketTab::Files),
             ("archived-context", ticket_labels::CONTEXT, TicketTab::Context),
         ] {
             tabs = tabs.child(
@@ -1511,7 +1536,9 @@ impl ProjectView {
                     .on_click(cx.listener(move |view, _, _, cx| view.select_archived_tab(tab, cx))),
             );
         }
-        let content = if archived.capture_unavailable {
+        let content = if archived.tab == TicketTab::Files {
+            div().children(archived.files.clone()).into_any_element()
+        } else if archived.capture_unavailable {
             div()
                 .child(labels::RECORDS_STAGE_UNAVAILABLE)
                 .into_any_element()
@@ -1690,7 +1717,7 @@ impl ProjectView {
                     .min_h_0()
                     .overflow_y_scroll()
                     .child(content)
-                    .child(sections),
+                    .when(archived.tab != TicketTab::Files, |body| body.child(sections)),
             )
             .into_any_element()
     }

@@ -19,9 +19,9 @@ use super::scripts::{CanvasTab, ProjectCanvasScripts, ScriptSurface};
 use super::sonya_session::{EnsureMode, SonyaScope};
 use super::transfer::PublishedRepositoryPack;
 use super::types::{
-    CaptureCompleter, LandedSnapshotBinding, ProjectError, ProjectMachineKind, ProjectWorkspaceIntent,
-    SessionMessageDestination, SharingAcceptanceEvidence, SharingDecisionEvidence, SharingInvitationReceipt,
-    SharingInvitationResponse,
+    CaptureCompleter, FileEvidenceAttempt, LandedSnapshotBinding, ProjectError, ProjectMachineKind,
+    ProjectWorkspaceIntent, SessionMessageDestination, SharingAcceptanceEvidence, SharingDecisionEvidence,
+    SharingInvitationReceipt, SharingInvitationResponse,
 };
 use super::workbooks::{WorkbookFileRef, WorkbookFileRole, WorkbookLevel};
 use crate::coordination::{
@@ -1091,6 +1091,14 @@ pub enum ProjectRequestPayload {
         flow_id: FlowId,
         execution_id: FlowExecutionId,
     },
+    /// Read Project-owned file evidence for a ticket's attempts.
+    #[privileged(reason = "only Ticket's ticket-wide file aggregate reads this evidence")]
+    #[serde(skip)]
+    ReadTicketFileEvidence {
+        project_id: String,
+        ticket_id: String,
+        attempts: Vec<FileEvidenceAttempt>,
+    },
     #[privileged(reason = "Publishing verifies its execution workspace and local repository")]
     #[serde(skip)]
     ReadPublicationContext {
@@ -1192,10 +1200,10 @@ pub use super::message_responses::{
     SonyaScopeForSessionFoundOutput, SonyaScopeSessionEnsuredOutput, SonyaScopeSessionsListedOutput,
     StageCommittedBackOutput, StageLandingReadOutput, StageReviewWorkspacePreparedOutput, TaskAdoptedOutput,
     TaskCaptureAdmittedOutput, TaskRevisionAppliedOutput, TaskRevisionRestoredOutput,
-    TicketCanvasScriptsUploadedOutput, TicketCommitResolvedOutput, UnpinnedMergeLocationRolledBackOutput,
-    VaultNotePromotedOutput, WorkLocationReadOutput, WorkbookDeletedOutput, WorkbookFileLocatedOutput,
-    WorkbookSavedOutput, WorkbooksListedOutput, WorkbooksResolvedOutput, WorkspaceCancelModeSetOutput,
-    WorkspaceIntentSavedOutput, WorkspaceSetupApprovedOutput, WorkspaceSetupListedOutput,
+    TicketCanvasScriptsUploadedOutput, TicketCommitResolvedOutput, TicketFileEvidenceReadOutput,
+    UnpinnedMergeLocationRolledBackOutput, VaultNotePromotedOutput, WorkLocationReadOutput, WorkbookDeletedOutput,
+    WorkbookFileLocatedOutput, WorkbookSavedOutput, WorkbooksListedOutput, WorkbooksResolvedOutput,
+    WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput, WorkspaceSetupApprovedOutput, WorkspaceSetupListedOutput,
 };
 
 /// Project state changes for application-local observers.
@@ -1221,6 +1229,10 @@ pub enum ProjectBroadcast {
     /// The project's saved ticket order changed.
     TicketOrderChanged {
         project_id: String,
+    },
+    /// Project-owned file evidence for a ticket changed.
+    TicketEvidenceChanged {
+        ticket_id: String,
     },
     /// User-level canvas defaults changed.
     GlobalCanvasChanged,

@@ -11,9 +11,7 @@ use aves::utils::database::connect_database;
 use serde::{Deserialize, Serialize};
 
 use super::delegation::client::DelegationPeer;
-use super::messages::{
-    ApplyMachineUnbindingInput, MachineUnbindingAppliedOutput, dispatch_apply_machine_unbinding,
-};
+use super::messages::{ApplyMachineUnbindingInput, MachineUnbindingAppliedOutput, dispatch_apply_machine_unbinding};
 use super::types::ProjectError;
 use crate::coordination::{MachineUnbound, SourceProof, YachCoordinationSudoService};
 use crate::enclave::{EnclaveManagementService, ReadCertificateAnchorInput, SignMachineUnbindingInput};
@@ -215,11 +213,7 @@ where
     Ok(signed)
 }
 
-async fn deliver_pending<F, Fut>(
-    config: &Path,
-    machine: &str,
-    mut deliver: F,
-) -> Result<(), ProjectError>
+async fn deliver_pending<F, Fut>(config: &Path, machine: &str, mut deliver: F) -> Result<(), ProjectError>
 where
     F: FnMut(String) -> Fut,
     Fut: Future<Output = bool>,
@@ -345,18 +339,34 @@ mod tests {
             effective_at: 20,
             compromised_from: None,
         };
-        create_intent(dir.path(), &body, &["removed-peer".into()]).await.unwrap();
+        create_intent(dir.path(), &body, &["removed-peer".into()])
+            .await
+            .unwrap();
         let machine = serde_json::to_string(&body.machine).unwrap();
         let removed = serde_json::to_string(&MachineId([6; 32])).unwrap();
         let db = open_local_db(dir.path()).await.unwrap();
         let connection = connect_database(&db).await.unwrap();
-        connection.execute(SIGNED, (machine.as_str(), "signed")).await.unwrap();
-        connection.execute(APPLIED, (machine.as_str(),)).await.unwrap();
-        connection.execute("INSERT INTO removed_machines (machine_id, issuer) VALUES (?1, ?2)", (removed, "removed-peer")).await.unwrap();
-
-        deliver_pending(dir.path(), &machine, |_| async { panic!("removed peer must not be contacted") })
+        connection
+            .execute(SIGNED, (machine.as_str(), "signed"))
             .await
             .unwrap();
+        connection
+            .execute(APPLIED, (machine.as_str(),))
+            .await
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO removed_machines (machine_id, issuer) VALUES (?1, ?2)",
+                (removed, "removed-peer"),
+            )
+            .await
+            .unwrap();
+
+        deliver_pending(dir.path(), &machine, |_| async {
+            panic!("removed peer must not be contacted")
+        })
+        .await
+        .unwrap();
         assert_eq!(statuses(dir.path()).await.unwrap()[0].state, "removed");
     }
 

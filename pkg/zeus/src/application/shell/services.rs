@@ -812,8 +812,9 @@ mod test_tasks {
     use std::{future::Future, pin::Pin};
 
     use hades::tasks::{
-        ListTaskSchemaCaptureFieldsInput, SetTaskSchemaCaptureFieldInput, TaskError, TaskSchemaCaptureFieldSetOutput,
-        TaskSchemaCaptureFieldsListedOutput, TaskSudoService,
+        ListTaskSchemaCaptureFieldsInput, ReadTicketFileDeclarationsInput, SetTaskSchemaCaptureFieldInput, TaskError,
+        TaskSchemaCaptureFieldSetOutput, TaskSchemaCaptureFieldsListedOutput, TaskSudoService,
+        TicketFileDeclarationsReadOutput,
     };
 
     pub(super) struct Unavailable;
@@ -834,6 +835,17 @@ mod test_tasks {
             &'a self,
             _: ListTaskSchemaCaptureFieldsInput,
         ) -> Pin<Box<dyn Future<Output = Result<TaskSchemaCaptureFieldsListedOutput, TaskError>> + Send + 'b>>
+        where
+            'a: 'b,
+            Self: 'b,
+        {
+            Box::pin(async { Err(TaskError::ChannelSend) })
+        }
+
+        fn read_ticket_file_declarations<'a, 'b>(
+            &'a self,
+            _: ReadTicketFileDeclarationsInput,
+        ) -> Pin<Box<dyn Future<Output = Result<TicketFileDeclarationsReadOutput, TaskError>> + Send + 'b>>
         where
             'a: 'b,
             Self: 'b,

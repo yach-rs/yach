@@ -539,16 +539,7 @@ pub(super) fn capture_values(schema: &SchemaSnapshot, task: &StageTask) -> Optio
         .payload
         .get(schema.capture_field.as_ref()?)?
         .as_array()?;
-    let paths: Vec<_> = values
-        .iter()
-        .filter_map(Value::as_str)
-        .map(capture_path)
-        .fold(Vec::new(), |mut paths, path| {
-            if !paths.contains(&path) {
-                paths.push(path);
-            }
-            paths
-        });
+    let paths = capture_paths(values);
     if paths.is_empty() {
         return None;
     }
@@ -568,7 +559,7 @@ pub(super) fn capture_values(schema: &SchemaSnapshot, task: &StageTask) -> Optio
 }
 
 /// Resolve the viewer's line-qualified file references to whole-file paths.
-fn capture_path(reference: &str) -> PathBuf {
+fn capture_path(reference: &str) -> String {
     let reference = reference.trim().trim_matches('`');
     for (path, suffix) in reference
         .rsplit_once("#L")
@@ -589,8 +580,20 @@ fn capture_path(reference: &str) -> PathBuf {
             && bounds.next().is_none()
             && !path.is_empty()
         {
-            return PathBuf::from(path);
+            return path.to_owned();
         }
     }
-    PathBuf::from(reference)
+    reference.to_owned()
+}
+
+/// Normalize and deduplicate file references without changing capture admission.
+pub(super) fn capture_paths(values: &[Value]) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for reference in values.iter().filter_map(Value::as_str) {
+        let path = PathBuf::from(capture_path(reference));
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    paths
 }

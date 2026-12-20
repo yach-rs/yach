@@ -131,7 +131,13 @@ pub(super) fn render_space(
         let id = ["plugin-space:", &plugin, ":", &row.path].concat();
         let line = div().flex().flex_col();
         let mut line = match row.node {
-            SpaceNode::Section { title, color, icon_color, collapsible: true, .. } => {
+            SpaceNode::Section {
+                title,
+                color,
+                icon_color,
+                collapsible: true,
+                ..
+            } => {
                 let is_collapsed = collapsed.contains(&row.path);
                 let choices = state.collapsed.clone();
                 let plugin_id = plugin.clone();
@@ -145,8 +151,12 @@ pub(super) fn render_space(
                         .or_default();
                     *value = !*value;
                 });
-                let icon = Icon::new(if is_collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
-                    .when_some(icon_color, |icon, color| icon.text_color(palette_tone(color).color(cx)));
+                let icon = Icon::new(if is_collapsed {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronDown
+                })
+                .when_some(icon_color, |icon, color| icon.text_color(palette_tone(color).color(cx)));
                 let header = div().flex().items_center().child(
                     Button::new(id)
                         .ghost()
@@ -154,7 +164,12 @@ pub(super) fn render_space(
                         .flex_1()
                         .icon(icon)
                         .accessibility_label(title.clone())
-                        .child(div().w_full().when_some(color, |title, color| title.text_color(palette_tone(color).color(cx))).child(title))
+                        .child(
+                            div()
+                                .w_full()
+                                .when_some(color, |title, color| title.text_color(palette_tone(color).color(cx)))
+                                .child(title),
+                        )
                         .on_click(move |_, window, _| {
                             toggle();
                             window.refresh();
@@ -166,24 +181,57 @@ pub(super) fn render_space(
                     header
                 })
             }
-            SpaceNode::Section { title, color, .. } => line.child(div().mt_2().mb_1().font_semibold()
-                .when_some(color, |title, color| title.text_color(palette_tone(color).color(cx))).child(title)),
+            SpaceNode::Section { title, color, .. } => line.child(
+                div()
+                    .mt_2()
+                    .mb_1()
+                    .font_semibold()
+                    .when_some(color, |title, color| title.text_color(palette_tone(color).color(cx)))
+                    .child(title),
+            ),
             SpaceNode::Text { text, tone, color } => {
-                let color = color.map_or_else(|| match tone {
-                    Tone::Normal => cx.theme().foreground,
-                    Tone::Muted => cx.theme().muted_foreground,
-                    Tone::Error => cx.theme().danger,
-                }, |color| palette_tone(color).color(cx));
+                let color = color.map_or_else(
+                    || match tone {
+                        Tone::Normal => cx.theme().foreground,
+                        Tone::Muted => cx.theme().muted_foreground,
+                        Tone::Error => cx.theme().danger,
+                    },
+                    |color| palette_tone(color).color(cx),
+                );
                 line.child(div().text_color(color).child(text))
             }
-            SpaceNode::Row { label, detail, color, detail_color } => {
-                line.child(
-                    div().flex().items_center().justify_between().gap_2().py(gpui::px(2.0)).text_sm()
-                        .child(div().min_w_0().truncate().when_some(color, |label, color| label.text_color(palette_tone(color).color(cx))).child(label))
-                        .children(detail.map(|detail| div().flex_none().text_color(palette_tone(detail_color.unwrap_or(PluginColor::Muted)).color(cx)).child(detail))),
-                )
-            }
-            SpaceNode::Action { id: action_id, label, color } => {
+            SpaceNode::Row {
+                label,
+                detail,
+                color,
+                detail_color,
+            } => line.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .py(gpui::px(2.0))
+                    .text_sm()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .when_some(color, |label, color| label.text_color(palette_tone(color).color(cx)))
+                            .child(label),
+                    )
+                    .children(detail.map(|detail| {
+                        div()
+                            .flex_none()
+                            .text_color(palette_tone(detail_color.unwrap_or(PluginColor::Muted)).color(cx))
+                            .child(detail)
+                    })),
+            ),
+            SpaceNode::Action {
+                id: action_id,
+                label,
+                color,
+            } => {
                 let action = action.clone();
                 let plugin = plugin.clone();
                 line.child(
@@ -191,7 +239,11 @@ pub(super) fn render_space(
                         .outline()
                         .small()
                         .accessibility_label(label.clone())
-                        .child(div().when_some(color, |label, color| label.text_color(palette_tone(color).color(cx))).child(label))
+                        .child(
+                            div()
+                                .when_some(color, |label, color| label.text_color(palette_tone(color).color(cx)))
+                                .child(label),
+                        )
                         .on_click(move |_, _, _| {
                             action(&plugin, &action_id);
                         }),

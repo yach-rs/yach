@@ -39,6 +39,928 @@ use crate::utils::session_attribution::UnresolvedSessionClass;
 use crate::utils::session_enqueue::{EnqueueOutcome, EnqueueRefusal, SessionEligibility, SessionEnqueue};
 use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
 
+struct EvidenceFixture {
+    directory: TempDir,
+    project: std::path::PathBuf,
+    flow: aves::flow::FlowId,
+    execution: aves::flow::FlowExecutionId,
+    base: gix::ObjectId,
+}
+
+fn evidence_commit(
+    repo: &gix::Repository,
+    entries: &[(&str, &[u8])],
+    parent: Option<gix::ObjectId>,
+    message: &str,
+    reference: &str,
+) -> gix::ObjectId {
+    use gix::object::tree::EntryKind;
+    let mut tree = repo
+        .edit_tree(gix::ObjectId::empty_tree(repo.object_hash()))
+        .unwrap();
+    for (path, content) in entries {
+        let blob = repo.write_blob(content).unwrap().detach();
+        tree.upsert(*path, EntryKind::Blob, blob).unwrap();
+    }
+    let tree = tree.write().unwrap().detach();
+    let signature = gix::actor::SignatureRef {
+        name: "Fixture".into(),
+        email: "fixture@example.invalid".into(),
+        time: "1700000000 +0000",
+    };
+    repo.commit_as(signature, signature, reference, message, tree, parent)
+        .unwrap()
+        .detach()
+}
+
+impl EvidenceFixture {
+    async fn new() -> Self {
+        use crate::project::workspace::{
+            RootStore, WorkspaceCancelMode, WorkspaceIntent, WorkspaceIntentSource, WorkspaceOwner, WorkspaceOwnerKind,
+        };
+        let directory = tempfile::tempdir().unwrap();
+        apply_all_migrations(directory.path()).await.unwrap();
+        let project = directory.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let repo = gix::init(&project).unwrap();
+        let base = evidence_commit(
+            &repo,
+            &[("modified", b"old"), ("deleted", b"delete"), ("old-name", b"rename")],
+            None,
+            "base",
+            "HEAD",
+        );
+        let flow = aves::flow::FlowId(Uuid::new_v4());
+        let execution = aves::flow::FlowExecutionId(Uuid::new_v4());
+        let db = open_local_db(directory.path()).await.unwrap();
+        let conn = connect_database(&db).await.unwrap();
+        conn.execute("INSERT INTO tickets (id, project_id, title, state, current_stage, shape_path) VALUES ('ticket', 'project', 'Ticket', '\"active\"', 1, '')", ()).await.unwrap();
+        conn.execute("INSERT INTO ticket_stages (ticket_id, stage_number, definition, status, child_flow_id, execution_id) VALUES ('ticket', 1, '{}', '\"running\"', ?1, ?2)", (flow.to_string(), execution.to_string())).await.unwrap();
+        WorkspaceIntent::save(
+            directory.path(),
+            WorkspaceIntent {
+                flow_id: flow,
+                project_id: Some(ProjectId("project".into())),
+                source: WorkspaceIntentSource::Project {
+                    root: HandedOverProjectRoot::new(&project).unwrap(),
+                },
+                scope: None,
+                agent_identity: None,
+                team: None,
+                cancel_mode: WorkspaceCancelMode::Discard,
+                owner: Some(WorkspaceOwner {
+                    kind: WorkspaceOwnerKind::TicketStage,
+                    reference: flow.to_string(),
+                }),
+                controller: None,
+                review_parent: None,
+                phase_branch: None,
+            },
+        )
+        .await
+        .unwrap();
+        let root = RootStore::record(
+            flow,
+            execution,
+            &project,
+            directory.path(),
+            None,
+            base.to_string(),
+            false,
+        )
+        .unwrap();
+        RootStore::new(directory.path()).save(&root).await.unwrap();
+        Self {
+            directory,
+            project,
+            flow,
+            execution,
+            base,
+        }
+    }
+
+    async fn checkpoint(&self, tip: gix::ObjectId) {
+        let db = open_local_db(self.directory.path()).await.unwrap();
+        let conn = connect_database(&db).await.unwrap();
+        conn.execute("INSERT OR REPLACE INTO workspace_checkpoints (execution_id, change_id, commit_id) VALUES (?1, 'change', ?2)", (self.execution.to_string(), tip.to_string())).await.unwrap();
+    }
+
+    async fn capture(&self, task: &str, commit: gix::ObjectId, at: i64) {
+        let db = open_local_db(self.directory.path()).await.unwrap();
+        let conn = connect_database(&db).await.unwrap();
+        conn.execute("INSERT INTO task_captures (task_id, execution_id, ticket_id, stage_number, capture_index, capture_commit_id, created_at) VALUES (?1, ?2, 'ticket', 1, (SELECT COUNT(*) FROM task_captures WHERE execution_id = ?2), ?3, ?4)", (task, self.execution.to_string(), commit.to_string(), at)).await.unwrap();
+    }
+
+    async fn indexed_landing(&self, tip: gix::ObjectId, capture: serde_json::Value) {
+        use crate::project::types::{ProjectLanding, ProjectWorkIdentity};
+        let digits = b"0123456789abcdef";
+        let mut encoded = String::new();
+        for byte in self.execution.to_string().bytes() {
+            encoded.push(digits[(byte >> 4) as usize] as char);
+            encoded.push(digits[(byte & 15) as usize] as char);
+        }
+        let location = self
+            .directory
+            .path()
+            .join("job_records")
+            .join([encoded, ".parquet".into()].concat());
+        let location = location.to_string_lossy().into_owned();
+        let landing = ProjectLanding {
+            flow_id: self.flow,
+            execution_id: self.execution,
+            record_location: location.clone(),
+            root_id: "root".into(),
+            workspace_path: self.directory.path().to_path_buf(),
+            work: Some(ProjectWorkIdentity {
+                logical: "logical".into(),
+                state: tip.to_string(),
+                physical: "physical".into(),
+                restart: None,
+            }),
+        };
+        let db = open_local_db(self.directory.path()).await.unwrap();
+        let conn = connect_database(&db).await.unwrap();
+        conn.execute("INSERT INTO job_records (execution_id, flow_id, record_location, landing_marker, landed_at, landing_phase, landing_decision, landing_result_json, landing_capture_json, captured_project_id, captured_ticket_id, captured_stage_number) VALUES (?1, ?2, ?3, 1, 1700000000, 'done', 'accepted', ?4, ?5, 'project', 'ticket', 1)", (self.execution.to_string(), self.flow.to_string(), location, serde_json::to_string(&landing).unwrap(), capture.to_string())).await.unwrap();
+    }
+
+    async fn read(&self) -> crate::project::types::TicketFileEvidence {
+        use crate::project::types::FileEvidenceAttempt;
+        crate::project::workspace::read_ticket_file_evidence(
+            &self.project,
+            self.directory.path(),
+            "project",
+            "ticket",
+            vec![FileEvidenceAttempt {
+                stage_number: 1,
+                flow_id: self.flow.to_string(),
+                execution_id: self.execution.to_string(),
+            }],
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn file_evidence_rejects_non_uuid_capture_in_both_chain_paths() {
+    use crate::project::types::ProjectFileNoteReason;
+    for recovered in [false, true] {
+        let fixture = EvidenceFixture::new().await;
+        let repo = gix::open(&fixture.project).unwrap();
+        let tip = evidence_commit(
+            &repo,
+            &[("file", b"work")],
+            Some(fixture.base),
+            "yach-task-capture-v1\n{\"ticket_id\":\"ticket\",\"stage_number\":1,\"task_id\":\"not-a-uuid\"}",
+            "refs/heads/invalid",
+        );
+        fixture.checkpoint(tip).await;
+        if recovered {
+            let db = open_local_db(fixture.directory.path()).await.unwrap();
+            let conn = connect_database(&db).await.unwrap();
+            conn.execute("INSERT INTO task_capture_associations (ticket_id, stage_number, execution_id, landed_commit_id, head_commit_id, base_commit_id, updated_at) VALUES ('ticket', 1, ?1, ?2, ?2, ?3, 1)", (fixture.execution.to_string(), tip.to_string(), fixture.base.to_string())).await.unwrap();
+        } else {
+            fixture.capture("not-a-uuid", tip, 1).await;
+        }
+        let evidence = fixture.read().await;
+        assert!(evidence.edges.is_empty());
+        assert!(
+            evidence
+                .notes
+                .iter()
+                .any(|note| note.reason == ProjectFileNoteReason::UnboundRecord && note.stage_number == Some(1))
+        );
+    }
+}
+
+#[tokio::test]
+async fn file_evidence_distinguishes_missing_checkpoint_from_unreadable_checkpoint() {
+    use crate::project::types::ProjectFileNoteReason;
+    let fixture = EvidenceFixture::new().await;
+    assert!(fixture.read().await.notes.is_empty());
+    let db = open_local_db(fixture.directory.path()).await.unwrap();
+    let conn = connect_database(&db).await.unwrap();
+    conn.execute("DROP TABLE workspace_checkpoints", ())
+        .await
+        .unwrap();
+    let evidence = fixture.read().await;
+    assert!(evidence.edges.is_empty());
+    assert!(
+        evidence
+            .notes
+            .iter()
+            .any(|note| note.reason == ProjectFileNoteReason::RecordUnreadable && note.stage_number == Some(1))
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn file_evidence_refuses_redirected_object_store_paths() {
+    use crate::project::types::ProjectFileNoteReason;
+    use std::os::unix::fs::symlink;
+    for path in ["objects", "objects/pack", "objects/info"] {
+        let fixture = EvidenceFixture::new().await;
+        let target = fixture.directory.path().join("outside");
+        std::fs::create_dir(&target).unwrap();
+        let redirected = fixture.project.join(".git").join(path);
+        if redirected.exists() {
+            std::fs::remove_dir_all(&redirected).unwrap();
+        }
+        symlink(&target, &redirected).unwrap();
+        let evidence = fixture.read().await;
+        assert!(evidence.changes.is_empty() && evidence.edges.is_empty());
+        assert!(
+            evidence
+                .notes
+                .iter()
+                .any(|note| note.reason == ProjectFileNoteReason::UnsupportedRoot)
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn file_evidence_refuses_symlinked_loose_objects() {
+    use std::os::unix::fs::symlink;
+
+    use crate::project::types::ProjectFileNoteReason;
+
+    for redirect_directory in [true, false] {
+        let fixture = EvidenceFixture::new().await;
+        let repo = gix::open(&fixture.project).unwrap();
+        let tip = evidence_commit(
+            &repo,
+            &[("changed", b"work")],
+            Some(fixture.base),
+            "work",
+            "refs/heads/work",
+        );
+        fixture.checkpoint(tip).await;
+        assert!(
+            fixture
+                .read()
+                .await
+                .changes
+                .iter()
+                .any(|change| change.path == "changed")
+        );
+        drop(repo);
+
+        let id = fixture.base.to_string();
+        let fanout = fixture.project.join(".git/objects").join(&id[..2]);
+        let object = fanout.join(&id[2..]);
+        let target = fixture.directory.path().join("outside");
+        if redirect_directory {
+            std::fs::rename(&fanout, &target).unwrap();
+            symlink(&target, &fanout).unwrap();
+        } else {
+            std::fs::rename(&object, &target).unwrap();
+            symlink(&target, &object).unwrap();
+        }
+        let evidence = fixture.read().await;
+        assert!(evidence.changes.is_empty() && evidence.edges.is_empty());
+        assert!(
+            evidence
+                .notes
+                .iter()
+                .any(|note| note.reason == ProjectFileNoteReason::UnsupportedRoot)
+        );
+    }
+}
+
+#[tokio::test]
+async fn file_evidence_finds_indexed_landing_without_ticket_stage_row() {
+    let fixture = EvidenceFixture::new().await;
+    let repo = gix::open(&fixture.project).unwrap();
+    let tip = evidence_commit(
+        &repo,
+        &[("landed", b"work")],
+        Some(fixture.base),
+        "yach-task-capture-v1\n{\"ticket_id\":\"ticket\",\"stage_number\":1,\"task_id\":\"00000000-0000-0000-0000-000000000003\"}",
+        "refs/heads/landed",
+    );
+    fixture.indexed_landing(tip, json!({"Captured": {"project_id":"project", "ticket_id":"ticket", "stage_number":1, "scripts":null, "schemas":{}, "values":{}}})).await;
+    let db = open_local_db(fixture.directory.path()).await.unwrap();
+    let conn = connect_database(&db).await.unwrap();
+    conn.execute("INSERT INTO task_capture_associations (ticket_id, stage_number, execution_id, landed_commit_id, head_commit_id, base_commit_id, updated_at) VALUES ('ticket', 1, ?1, ?2, ?2, ?3, 1700000000)", (fixture.execution.to_string(), tip.to_string(), fixture.base.to_string())).await.unwrap();
+    conn.execute("DELETE FROM ticket_stages WHERE ticket_id = 'ticket'", ())
+        .await
+        .unwrap();
+    let evidence = crate::project::workspace::read_ticket_file_evidence(
+        &fixture.project,
+        fixture.directory.path(),
+        "project",
+        "ticket",
+        vec![],
+    )
+    .await;
+    assert!(evidence.changes.iter().any(|change| change.path == "landed"
+        && change.added
+        && !change.current_attempt
+        && change.state == crate::project::types::ProjectFileState::Completed));
+    assert!(evidence.edges.iter().any(|edge| edge.path == "landed"
+        && edge.task_id == "00000000-0000-0000-0000-000000000003"
+        && edge.at_ms.is_none()));
+    assert!(evidence.notes.is_empty());
+}
+
+#[tokio::test]
+async fn file_evidence_refuses_missing_or_mismatched_landing_associations() {
+    use crate::project::types::ProjectFileNoteReason;
+    let fixture = EvidenceFixture::new().await;
+    let repo = gix::open(&fixture.project).unwrap();
+    let tip = evidence_commit(
+        &repo,
+        &[("landed", b"work")],
+        Some(fixture.base),
+        "landing",
+        "refs/heads/landed",
+    );
+    fixture
+        .indexed_landing(tip, json!({"Absent":{"reason":"Unavailable"}}))
+        .await;
+    let db = open_local_db(fixture.directory.path()).await.unwrap();
+    let conn = connect_database(&db).await.unwrap();
+    let absent = json!({"Captured":{"scripts":null,"schemas":{},"values":{}}}).to_string();
+    conn.execute("UPDATE job_records SET landing_capture_json = ?1", (absent,))
+        .await
+        .unwrap();
+    let evidence = fixture.read().await;
+    assert!(evidence.changes.is_empty() && evidence.edges.is_empty());
+    assert!(
+        evidence
+            .notes
+            .iter()
+            .any(|note| note.reason == ProjectFileNoteReason::AssociationAbsent)
+    );
+    for (project, ticket, stage) in [
+        ("wrong", "ticket", 1),
+        ("project", "wrong", 1),
+        ("project", "ticket", 2),
+    ] {
+        let capture = json!({"Captured":{"project_id":project,"ticket_id":ticket,"stage_number":stage,"scripts":null,"schemas":{},"values":{}}}).to_string();
+        conn.execute("UPDATE job_records SET landing_capture_json = ?1", (capture,))
+            .await
+            .unwrap();
+        let evidence = fixture.read().await;
+        assert!(evidence.changes.is_empty() && evidence.edges.is_empty());
+        assert!(
+            evidence
+                .notes
+                .iter()
+                .any(|note| note.reason == ProjectFileNoteReason::UnboundRecord)
+        );
+    }
+}
+
+#[tokio::test]
+async fn file_evidence_path_limit_keeps_verified_checkpoint_changes() {
+    use crate::project::types::ProjectFileNoteReason;
+    use gix::object::tree::EntryKind;
+    let fixture = EvidenceFixture::new().await;
+    let repo = gix::open(&fixture.project).unwrap();
+    let blob = repo.write_blob(b"content").unwrap().detach();
+    let mut tree = repo
+        .edit_tree(gix::ObjectId::empty_tree(repo.object_hash()))
+        .unwrap();
+    for index in 0..4_010 {
+        tree.upsert(index.to_string().as_str(), EntryKind::Blob, blob)
+            .unwrap();
+    }
+    let tree = tree.write().unwrap().detach();
+    let signature = gix::actor::SignatureRef {
+        name: "Fixture".into(),
+        email: "fixture@example.invalid".into(),
+        time: "0 +0000",
+    };
+    let tip = repo
+        .commit_as(
+            signature,
+            signature,
+            "refs/heads/many",
+            "checkpoint",
+            tree,
+            [fixture.base],
+        )
+        .unwrap()
+        .detach();
+    fixture.checkpoint(tip).await;
+    let evidence = fixture.read().await;
+    assert_eq!(evidence.changes.len(), 4_000);
+    assert!(evidence.changes.iter().all(|change| !change.added));
+    assert!(
+        evidence
+            .notes
+            .iter()
+            .any(|note| note.reason == ProjectFileNoteReason::PathBound)
+    );
+}
+
+#[tokio::test]
+async fn file_evidence_bounds_local_and_transferred_capture_walks() {
+    use crate::project::types::ProjectFileNoteReason;
+    for transferred in [false, true] {
+        let fixture = EvidenceFixture::new().await;
+        let repo = gix::open(&fixture.project).unwrap();
+        let mut parent = fixture.base;
+        for index in 0..513 {
+            let task = Uuid::from_u128(index as u128 + 1).to_string();
+            let identity = json!({"ticket_id":"ticket", "stage_number":1, "task_id":task}).to_string();
+            let message = ["yach-task-capture-v1\n", &identity].concat();
+            let commit = evidence_commit(
+                &repo,
+                &[("work", b"work")],
+                Some(parent),
+                &message,
+                "refs/heads/captures",
+            );
+            if !transferred {
+                fixture.capture(&task, commit, i64::from(index)).await;
+            }
+            parent = commit;
+        }
+        fixture.checkpoint(parent).await;
+        if transferred {
+            let db = open_local_db(fixture.directory.path()).await.unwrap();
+            let conn = connect_database(&db).await.unwrap();
+            conn.execute("INSERT INTO task_capture_associations (ticket_id, stage_number, execution_id, landed_commit_id, head_commit_id, base_commit_id, updated_at) VALUES ('ticket', 1, ?1, ?2, ?2, ?3, 1)", (fixture.execution.to_string(), parent.to_string(), fixture.base.to_string())).await.unwrap();
+        }
+        let evidence = fixture.read().await;
+        assert!(evidence.changes.iter().any(|change| change.path == "work"));
+        assert!(evidence.edges.is_empty());
+        assert!(
+            evidence
+                .notes
+                .iter()
+                .any(|note| note.reason == ProjectFileNoteReason::CommitBound)
+        );
+    }
+}
+
+#[tokio::test]
+async fn file_evidence_reads_checkpoint_changes_and_rename_without_timestamps() {
+    let fixture = EvidenceFixture::new().await;
+    let repo = gix::open(&fixture.project).unwrap();
+    let tip = evidence_commit(
+        &repo,
+        &[
+            ("modified", b"new"),
+            ("new-name", b"rename"),
+            ("binary", b"\0\xff"),
+            ("added", b"added"),
+        ],
+        Some(fixture.base),
+        "checkpoint",
+        "refs/heads/checkpoint",
+    );
+    fixture.checkpoint(tip).await;
+    let evidence = fixture.read().await;
+    let paths: std::collections::BTreeMap<_, _> = evidence
+        .changes
+        .iter()
+        .map(|c| (c.path.as_str(), c.added))
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            ("added", true),
+            ("binary", true),
+            ("deleted", false),
+            ("modified", false),
+            ("new-name", false),
+            ("old-name", false)
+        ]
+        .into_iter()
+        .collect()
+    );
+    assert!(evidence.edges.iter().all(|edge| edge.at_ms.is_none()));
+    assert!(evidence.notes.is_empty());
+}
+
+#[tokio::test]
+async fn file_evidence_reports_both_sides_of_pure_rename_as_changes() {
+    let fixture = EvidenceFixture::new().await;
+    let repo = gix::open(&fixture.project).unwrap();
+    let tip = evidence_commit(
+        &repo,
+        &[("modified", b"old"), ("deleted", b"delete"), ("new-name", b"rename")],
+        Some(fixture.base),
+        "rename",
+        "refs/heads/rename",
+    );
+    fixture.checkpoint(tip).await;
+    let evidence = fixture.read().await;
+    let paths: std::collections::BTreeMap<_, _> = evidence
+        .changes
+        .iter()
+        .map(|change| (change.path.as_str(), change.added))
+        .collect();
+    assert_eq!(
+        paths,
+        [("new-name", false), ("old-name", false)]
+            .into_iter()
+            .collect()
+    );
+    assert!(evidence.notes.is_empty());
+}
+
+#[tokio::test]
+async fn file_evidence_local_and_recovered_edges_have_no_time() {
+    let fixture = EvidenceFixture::new().await;
+    let repo = gix::open(&fixture.project).unwrap();
+    let first = evidence_commit(
+        &repo,
+        &[("one", b"one")],
+        Some(fixture.base),
+        "yach-task-capture-v1\n{\"ticket_id\":\"ticket\",\"stage_number\":1,\"task_id\":\"00000000-0000-0000-0000-000000000001\"}",
+        "refs/heads/first",
+    );
+    let second = evidence_commit(
+        &repo,
+        &[("one", b"one"), ("two", b"two")],
+        Some(first),
+        "yach-task-capture-v1\n{\"ticket_id\":\"ticket\",\"stage_number\":1,\"task_id\":\"00000000-0000-0000-0000-000000000002\"}",
+        "refs/heads/second",
+    );
+    fixture.checkpoint(second).await;
+    fixture
+        .capture("00000000-0000-0000-0000-000000000001", first, 1_700_000_000_123)
+        .await;
+    let db = open_local_db(fixture.directory.path()).await.unwrap();
+    let conn = connect_database(&db).await.unwrap();
+    conn.execute("INSERT INTO task_capture_associations (ticket_id, stage_number, execution_id, landed_commit_id, head_commit_id, base_commit_id, updated_at) VALUES ('ticket', 1, ?1, ?2, ?2, ?3, 1700000000)", (fixture.execution.to_string(), second.to_string(), fixture.base.to_string())).await.unwrap();
+    let evidence = fixture.read().await;
+    assert!(
+        evidence
+            .edges
+            .iter()
+            .any(|edge| edge.task_id == "00000000-0000-0000-0000-000000000001"
+                && edge.path == "one"
+                && edge.at_ms.is_none())
+    );
+    assert!(
+        evidence
+            .edges
+            .iter()
+            .any(|edge| edge.task_id == "00000000-0000-0000-0000-000000000002"
+                && edge.path == "two"
+                && edge.at_ms.is_none())
+    );
+    assert!(evidence.notes.is_empty());
+}
+
+#[tokio::test]
+async fn file_evidence_rejects_invalid_capture_identity_and_missing_or_disconnected_commits() {
+    use crate::project::types::ProjectFileNoteReason;
+    let fixture = EvidenceFixture::new().await;
+    let repo = gix::open(&fixture.project).unwrap();
+    let tip = evidence_commit(
+        &repo,
+        &[("file", b"work")],
+        Some(fixture.base),
+        "not a capture",
+        "refs/heads/work",
+    );
+    fixture.checkpoint(tip).await;
+    fixture
+        .capture("00000000-0000-0000-0000-000000000001", tip, 123)
+        .await;
+    let evidence = fixture.read().await;
+    assert!(evidence.changes.iter().any(|change| change.path == "file") && evidence.edges.is_empty());
+    assert!(
+        evidence
+            .notes
+            .iter()
+            .any(|note| note.reason == ProjectFileNoteReason::UnboundRecord)
+    );
+    let db = open_local_db(fixture.directory.path()).await.unwrap();
+    let conn = connect_database(&db).await.unwrap();
+    for (ticket, stage, task, reference) in [
+        (
+            "other",
+            1,
+            "00000000-0000-0000-0000-000000000001",
+            "refs/heads/mismatch-ticket",
+        ),
+        (
+            "ticket",
+            2,
+            "00000000-0000-0000-0000-000000000001",
+            "refs/heads/mismatch-stage",
+        ),
+        (
+            "ticket",
+            1,
+            "00000000-0000-0000-0000-000000000002",
+            "refs/heads/mismatch-task",
+        ),
+    ] {
+        let identity = json!({"ticket_id": ticket, "stage_number": stage, "task_id": task}).to_string();
+        let message = ["yach-task-capture-v1\n", &identity].concat();
+        let mismatch = evidence_commit(&repo, &[("file", b"work")], Some(fixture.base), &message, reference);
+        conn.execute(
+            "UPDATE task_captures SET capture_commit_id = ?1 WHERE task_id = '00000000-0000-0000-0000-000000000001'",
+            (mismatch.to_string(),),
+        )
+        .await
+        .unwrap();
+        let evidence = fixture.read().await;
+        assert!(evidence.changes.iter().any(|change| change.path == "file") && evidence.edges.is_empty());
+        assert!(
+            evidence
+                .notes
+                .iter()
+                .any(|note| note.reason == ProjectFileNoteReason::UnboundRecord)
+        );
+    }
+    for (ticket, stage) in [("other", 1_i64), ("ticket", 2_i64)] {
+        conn.execute(
+            "UPDATE task_captures SET ticket_id = ?1, stage_number = ?2 WHERE task_id = '00000000-0000-0000-0000-000000000001'",
+            (ticket, stage),
+        )
+        .await
+        .unwrap();
+        let evidence = fixture.read().await;
+        assert!(evidence.changes.iter().any(|change| change.path == "file") && evidence.edges.is_empty());
+        assert!(
+            evidence
+                .notes
+                .iter()
+                .any(|note| note.reason == ProjectFileNoteReason::UnboundRecord)
+        );
+    }
+    conn.execute(
+        "UPDATE task_captures SET ticket_id = 'ticket', stage_number = 1 WHERE task_id = '00000000-0000-0000-0000-000000000001'",
+        (),
+    )
+    .await
+    .unwrap();
+    let disconnected = evidence_commit(&repo, &[("file", b"work")], None, "capture", "refs/heads/disconnected");
+    conn.execute(
+        "UPDATE task_captures SET capture_commit_id = ?1 WHERE task_id = '00000000-0000-0000-0000-000000000001'",
+        (disconnected.to_string(),),
+    )
+    .await
+    .unwrap();
+    let evidence = fixture.read().await;
+    assert!(evidence.changes.iter().any(|change| change.path == "file") && evidence.edges.is_empty());
+    assert!(
+        evidence
+            .notes
+            .iter()
+            .any(|note| note.reason == ProjectFileNoteReason::BrokenChain)
+    );
+    conn.execute("UPDATE task_captures SET capture_commit_id = '1111111111111111111111111111111111111111' WHERE task_id = '00000000-0000-0000-0000-000000000001'", ()).await.unwrap();
+    let evidence = fixture.read().await;
+    assert!(evidence.changes.iter().any(|change| change.path == "file") && evidence.edges.is_empty());
+    assert!(
+        evidence
+            .notes
+            .iter()
+            .any(|note| note.reason == ProjectFileNoteReason::MissingObject)
+    );
+}
+
+#[tokio::test]
+async fn file_evidence_continues_after_missing_tree_but_not_after_path_bound() {
+    use crate::project::workspace::{RootStore, WorkspaceIntent};
+    use crate::project::{FileEvidenceAttempt, ProjectFileNoteReason};
+    use gix::object::tree::EntryKind;
+
+    for limited in [false, true] {
+        let fixture = EvidenceFixture::new().await;
+        let repo = gix::open(&fixture.project).unwrap();
+        let second_flow = aves::flow::FlowId(Uuid::new_v4());
+        let second_execution = aves::flow::FlowExecutionId(Uuid::new_v4());
+        let mut intent = WorkspaceIntent::load(fixture.directory.path(), fixture.flow)
+            .await
+            .unwrap()
+            .unwrap();
+        intent.flow_id = second_flow;
+        intent.owner.as_mut().unwrap().reference = second_flow.to_string();
+        WorkspaceIntent::save(fixture.directory.path(), intent)
+            .await
+            .unwrap();
+        let root = RootStore::record(
+            second_flow,
+            second_execution,
+            &fixture.project,
+            fixture.directory.path(),
+            None,
+            fixture.base.to_string(),
+            false,
+        )
+        .unwrap();
+        RootStore::new(fixture.directory.path())
+            .save(&root)
+            .await
+            .unwrap();
+        let second_tip = evidence_commit(
+            &repo,
+            &[("later", b"work")],
+            Some(fixture.base),
+            "checkpoint",
+            "refs/heads/later",
+        );
+        let db = open_local_db(fixture.directory.path()).await.unwrap();
+        let conn = connect_database(&db).await.unwrap();
+        conn.execute("INSERT INTO ticket_stages (ticket_id, stage_number, definition, status, child_flow_id, execution_id) VALUES ('ticket', 2, '{}', '\"running\"', ?1, ?2)", (second_flow.to_string(), second_execution.to_string())).await.unwrap();
+        conn.execute(
+            "INSERT INTO workspace_checkpoints (execution_id, change_id, commit_id) VALUES (?1, 'change', ?2)",
+            (second_execution.to_string(), second_tip.to_string()),
+        )
+        .await
+        .unwrap();
+        if limited {
+            let blob = repo.write_blob(b"work").unwrap().detach();
+            let mut tree = repo
+                .edit_tree(gix::ObjectId::empty_tree(repo.object_hash()))
+                .unwrap();
+            for index in 0..4_010 {
+                tree.upsert(index.to_string().as_str(), EntryKind::Blob, blob)
+                    .unwrap();
+            }
+            let signature = gix::actor::SignatureRef {
+                name: "Fixture".into(),
+                email: "fixture@example.invalid".into(),
+                time: "0 +0000",
+            };
+            let tip = repo
+                .commit_as(
+                    signature,
+                    signature,
+                    "refs/heads/limited",
+                    "checkpoint",
+                    tree.write().unwrap().detach(),
+                    [fixture.base],
+                )
+                .unwrap()
+                .detach();
+            fixture.checkpoint(tip).await;
+        } else {
+            conn.execute("INSERT INTO workspace_checkpoints (execution_id, change_id, commit_id) VALUES (?1, 'change', '1111111111111111111111111111111111111111')", (fixture.execution.to_string(),)).await.unwrap();
+        }
+        let attempts = vec![
+            FileEvidenceAttempt {
+                stage_number: 1,
+                flow_id: fixture.flow.to_string(),
+                execution_id: fixture.execution.to_string(),
+            },
+            FileEvidenceAttempt {
+                stage_number: 2,
+                flow_id: second_flow.to_string(),
+                execution_id: second_execution.to_string(),
+            },
+        ];
+        let evidence = crate::project::workspace::read_ticket_file_evidence(
+            &fixture.project,
+            fixture.directory.path(),
+            "project",
+            "ticket",
+            attempts,
+        )
+        .await;
+        assert_eq!(evidence.changes.iter().any(|change| change.path == "later"), !limited);
+        let reason = if limited {
+            ProjectFileNoteReason::PathBound
+        } else {
+            ProjectFileNoteReason::MissingObject
+        };
+        assert!(
+            evidence
+                .notes
+                .iter()
+                .any(|note| note.reason == reason && note.stage_number == Some(1))
+        );
+    }
+}
+
+#[tokio::test]
+async fn file_evidence_refuses_mismatched_current_stage_bindings() {
+    use crate::project::types::{FileEvidenceAttempt, ProjectFileNoteReason};
+    let fixture = EvidenceFixture::new().await;
+    let repo = gix::open(&fixture.project).unwrap();
+    let tip = evidence_commit(
+        &repo,
+        &[("file", b"work")],
+        Some(fixture.base),
+        "checkpoint",
+        "refs/heads/work",
+    );
+    fixture.checkpoint(tip).await;
+    let good = FileEvidenceAttempt {
+        stage_number: 1,
+        flow_id: fixture.flow.to_string(),
+        execution_id: fixture.execution.to_string(),
+    };
+    let wrong_flow = FileEvidenceAttempt {
+        flow_id: Uuid::new_v4().to_string(),
+        ..good.clone()
+    };
+    let wrong_execution = FileEvidenceAttempt {
+        execution_id: Uuid::new_v4().to_string(),
+        ..good.clone()
+    };
+    let wrong_stage = FileEvidenceAttempt {
+        stage_number: 2,
+        ..good.clone()
+    };
+    for attempt in [wrong_flow, wrong_execution, wrong_stage] {
+        let evidence = crate::project::workspace::read_ticket_file_evidence(
+            &fixture.project,
+            fixture.directory.path(),
+            "project",
+            "ticket",
+            vec![attempt],
+        )
+        .await;
+        assert!(evidence.changes.is_empty() && evidence.edges.is_empty());
+        assert!(
+            evidence
+                .notes
+                .iter()
+                .any(|note| note.reason == ProjectFileNoteReason::UnboundRecord)
+        );
+    }
+    for (project, ticket) in [("wrong", "ticket"), ("project", "wrong")] {
+        let evidence = crate::project::workspace::read_ticket_file_evidence(
+            &fixture.project,
+            fixture.directory.path(),
+            project,
+            ticket,
+            vec![good.clone()],
+        )
+        .await;
+        assert!(evidence.changes.is_empty() && evidence.edges.is_empty());
+        assert!(
+            evidence
+                .notes
+                .iter()
+                .any(|note| note.reason == ProjectFileNoteReason::UnboundRecord)
+        );
+    }
+}
+
+#[tokio::test]
+async fn file_evidence_bounds_candidates_and_keeps_prior_notes() {
+    use crate::project::types::{FileEvidenceAttempt, ProjectFileNoteReason};
+    use crate::project::workspace::read_ticket_file_evidence;
+
+    let directory = tempfile::tempdir().unwrap();
+    apply_all_migrations(directory.path()).await.unwrap();
+    let project = directory.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    gix::init(&project).unwrap();
+    let attempts = (0..129)
+        .map(|stage_number| FileEvidenceAttempt {
+            stage_number,
+            flow_id: "invalid-flow".into(),
+            execution_id: "invalid-execution".into(),
+        })
+        .collect();
+
+    let evidence = read_ticket_file_evidence(&project, directory.path(), "project", "ticket", attempts).await;
+
+    assert!(evidence.changes.is_empty());
+    assert!(evidence.edges.is_empty());
+    assert_eq!(
+        evidence
+            .notes
+            .iter()
+            .filter(|note| note.reason == ProjectFileNoteReason::AttemptBound)
+            .count(),
+        1
+    );
+    assert_eq!(
+        evidence
+            .notes
+            .iter()
+            .filter(|note| note.reason == ProjectFileNoteReason::UnboundRecord)
+            .count(),
+        128
+    );
+    assert!(
+        evidence
+            .notes
+            .iter()
+            .any(|note| note.reason == ProjectFileNoteReason::UnboundRecord && note.stage_number == Some(0))
+    );
+}
+
+#[tokio::test]
+async fn file_evidence_rejects_unsupported_project_root() {
+    use crate::project::types::ProjectFileNoteReason;
+    use crate::project::workspace::read_ticket_file_evidence;
+
+    let directory = tempfile::tempdir().unwrap();
+    let evidence = read_ticket_file_evidence(directory.path(), directory.path(), "project", "ticket", vec![]).await;
+
+    assert!(evidence.changes.is_empty());
+    assert!(evidence.edges.is_empty());
+    assert_eq!(evidence.notes.len(), 1);
+    assert_eq!(evidence.notes[0].reason, ProjectFileNoteReason::UnsupportedRoot);
+    assert_eq!(evidence.notes[0].stage_number, None);
+}
+
 #[test]
 fn hello_world_readiness_requires_live_session_and_no_launch_failure() {
     use crate::ticket::{

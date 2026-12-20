@@ -23,6 +23,7 @@ mod debate_outcome;
 mod decisions;
 mod domain;
 mod engine;
+mod files;
 mod handle;
 mod history_export;
 mod history_import;
@@ -61,6 +62,7 @@ pub(crate) use compose::configure_graph_agents;
 #[cfg(feature = "qa")]
 pub use compose::single_node as qa_single_node;
 pub use compose::{InstructionEligibility, instruction_eligibility, interactive_child};
+pub use files::{TicketFileEntry, TicketFileNote, TicketFileNoteKind, TicketFileState, TicketFilesAggregate};
 pub use messages::AuthorizeRemoteBuildInput;
 pub use messages::CancelBuildRunInput;
 pub use messages::{
@@ -124,6 +126,7 @@ pub use messages::{
     dispatch_request_messaging_approval, dispatch_retry_review, dispatch_set_stage_placement,
     dispatch_set_upcoming_stages, ticket_operation_descriptors_with_root_error,
 };
+pub use messages::{ReadTicketFilesInput, TicketFilesReadOutput};
 pub use read_model::{
     CurrentFactKind, GateReadView, ReconciliationStatus, ReviewPurpose, ReviewStatus, StagePlacementView, TicketDetail,
     TicketReadView, TicketStageDetail,

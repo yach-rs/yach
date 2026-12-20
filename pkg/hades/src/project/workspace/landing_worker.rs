@@ -147,8 +147,10 @@ pub(crate) async fn run_landing_worker_with_results(
                         continue;
                     }
                     LandingWork::Capture(item) => {
+                        let ticket_id = item.identity.ticket_id.clone();
                         match process_capture(&config_dir, hook.settings(), item).await {
-                            Ok(CaptureOutcome::NoCapture | CaptureOutcome::Captured(_)) => {}
+                            Ok(CaptureOutcome::Captured(_)) => hook.notify_ticket_evidence(&ticket_id).await,
+                            Ok(CaptureOutcome::NoCapture) => {}
                             Err(error) => tracing::debug!(%error, "task capture skipped"),
                         }
                         continue;

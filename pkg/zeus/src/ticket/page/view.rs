@@ -359,6 +359,12 @@ impl TicketPage {
                 frame::TabIcon::Changes,
             ),
             (
+                Tab::Files,
+                "ticket-tab-files",
+                ui_labels::FILES_TAB,
+                frame::TabIcon::Files,
+            ),
+            (
                 Tab::Context,
                 "ticket-tab-context",
                 ui_labels::CONTEXT,
@@ -368,9 +374,22 @@ impl TicketPage {
         .into_iter()
         .enumerate()
         {
+            let focused = self.tab_focus[index].is_focused(window);
             tabs = tabs.child(
                 frame::tab_segment(id, label, icon, true, self.tab == tab, index == 0, cx)
-                    .on_click(cx.listener(move |page, _, _, cx| page.open_tab(tab, cx))),
+                    .track_focus(&self.tab_focus[index])
+                    .when(focused, |item| item.border_1().border_color(cx.theme().primary))
+                    .on_key_down(cx.listener(move |page, event: &gpui::KeyDownEvent, _, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            page.open_tab(tab, cx);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        page.open_tab(tab, cx);
+                        cx.notify();
+                    })),
             );
         }
         let context = command_context(detail);
@@ -946,6 +965,18 @@ impl Render for TicketPage {
             root.child(self.sidebar_line(&detail, cx))
         };
         root = root.children(self.share_panel.clone());
+        if page && self.tab == Tab::Files {
+            return root
+                .child(
+                    div()
+                        .id("ticket-files-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .children(self.files.clone()),
+                )
+                .into_any_element();
+        }
         if page && self.tab == Tab::Context {
             let body = div()
                 .flex_1()

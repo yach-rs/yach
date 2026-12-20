@@ -19,6 +19,7 @@ use super::types::{GlobalUnit, Scope, State, Store, StoreChange};
 use crate::errors::BusError;
 
 type Reading<T, E> = Pin<Box<dyn Future<Output = Result<T, Option<E>>> + Send>>;
+pub(super) const FILES_DETAIL: &str = "files";
 
 /// A referenceable workbook, including the ticket's own pinned workbook.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -396,11 +397,22 @@ impl Store {
     }
 
     pub(super) fn mark_all_queries(&self) {
-        {
+        let files = {
             let mut state = self.state();
+            let files = state
+                .queries
+                .keys()
+                .filter_map(|(_, scope, id, detail)| {
+                    (*scope == Scope::Ticket && detail == FILES_DETAIL).then_some(TicketId(id.clone()))
+                })
+                .collect::<HashSet<_>>();
             Self::mark_queries(&mut state, Scope::Project, None);
             Self::mark_queries(&mut state, Scope::Ticket, None);
             Self::mark_queries(&mut state, Scope::Global, None);
+            files
+        };
+        for ticket_id in files {
+            self.announce(StoreChange::TicketFiles { ticket_id });
         }
         self.announce(StoreChange::All);
         for unit in GlobalUnit::ALL {
@@ -433,16 +445,34 @@ pub mod shared {
         GetStageTaskInput, ListStageTasksInput, StageTaskReadOutput, StageTasksListedOutput, TaskError, TaskId,
         dispatch_get_stage_task, dispatch_list_stage_tasks, task_operation_descriptors_with_root_error,
     };
-    use hades::ticket::TicketId;
+    use hades::ticket::{ReadTicketFilesInput, TicketError, TicketFilesAggregate, TicketId, TicketSudoService};
     use hades::workshop::{
         ListProjectBuildsInput, ProjectBuildsListedOutput, WorkshopError, dispatch_list_project_builds,
         workshop_operation_descriptors_with_root_error,
     };
+    use std::sync::Arc;
 
-    use super::{Held, Scope};
+    use super::{FILES_DETAIL, Held, Scope};
 
     fn ticket(ticket: &TicketId, detail: String) -> (Scope, String, String) {
         (Scope::Ticket, ticket.0.clone(), detail)
+    }
+
+    /// File evidence for a ticket, read using the desktop's existing authority.
+    pub fn ticket_files(
+        ticket_id: &TicketId,
+        service: Arc<dyn TicketSudoService>,
+    ) -> Held<TicketFilesAggregate, TicketError> {
+        let input = ReadTicketFilesInput {
+            ticket_id: ticket_id.clone(),
+        };
+        Held::read_by(ticket(ticket_id, FILES_DETAIL.to_owned()), async move {
+            service
+                .read_ticket_files(input)
+                .await
+                .map(|output| output.files)
+                .map_err(Some)
+        })
     }
 
     /// Every conversation.

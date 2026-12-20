@@ -4,7 +4,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -45,6 +45,63 @@ pub(crate) fn supported_root(root: &Path) -> bool {
         && !metadata.file_type().is_symlink()
         && !git.join("commondir").exists()
         && !git.join("objects/info/alternates").exists()
+}
+
+/// Refuse object-store paths redirected beyond the project's Git directory.
+pub(super) fn supported_evidence_root(root: &Path, deadline: Instant) -> bool {
+    let git = root.join(".git");
+    let Ok(metadata) = std::fs::symlink_metadata(&git) else {
+        return false;
+    };
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return false;
+    }
+    let Ok(git) = git.canonicalize() else { return false };
+    let objects = git.join("objects");
+    let safe_dir = |path: &Path| {
+        std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+            && path
+                .canonicalize()
+                .is_ok_and(|resolved| resolved.starts_with(&git))
+    };
+    if !safe_dir(&objects) || !supported_root(root) {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(&objects) else {
+        return false;
+    };
+    for entry in entries {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        let Ok(entry) = entry else { return false };
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let fanout = name.len() == 2 && name.bytes().all(|b| b.is_ascii_hexdigit());
+        if !fanout && name != "pack" && name != "info" {
+            continue;
+        }
+        let path = entry.path();
+        if !safe_dir(&path) {
+            return false;
+        }
+        let Ok(children) = std::fs::read_dir(path) else {
+            return false;
+        };
+        for child in children {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            let Ok(child) = child else { return false };
+            let Ok(metadata) = std::fs::symlink_metadata(child.path()) else {
+                return false;
+            };
+            if metadata.file_type().is_symlink() {
+                return false;
+            }
+        }
+    }
+    Instant::now() < deadline
 }
 
 /// Bounded working-copy status; unavailable is not an empty working copy.

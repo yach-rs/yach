@@ -15,7 +15,7 @@ use jj_lib::object_id::ObjectId as _;
 use jj_lib::repo::Repo as _;
 use jj_lib::repo_path::RepoPathBuf;
 use jj_lib::settings::UserSettings;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
 use turso::Connection;
 
@@ -26,6 +26,7 @@ use crate::project::delegation::read_by_flow;
 use crate::project::delegation::{self, DelegationPhase, DelegationPurpose};
 use crate::project::messages::{CaptureDelegatedTaskInput, CaptureTaskInput, TaskCaptureAdmittedOutput};
 use crate::project::types::{CaptureCompleter, ProjectError};
+use crate::tasks::TaskId;
 use crate::utils::database::open_local_db;
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 
@@ -35,6 +36,18 @@ const LIST: &str = include_str!("queries/task_capture_list.sql");
 const CLOSE_GET: &str = include_str!("queries/task_capture_close_get.sql");
 const CLOSE_SET: &str = include_str!("queries/task_capture_close_set.sql");
 const STAGE_EXECUTION: &str = include_str!("queries/task_capture_stage_execution.sql");
+const CAPTURE_VERSION: &str = "yach-task-capture-v1\n";
+
+#[derive(Deserialize)]
+pub(super) struct CaptureOrigin {
+    pub(super) ticket_id: String,
+    pub(super) stage_number: u32,
+    pub(super) task_id: TaskId,
+}
+
+pub(super) fn decode_capture_description(description: &str) -> Option<CaptureOrigin> {
+    serde_json::from_str(description.strip_prefix(CAPTURE_VERSION)?).ok()
+}
 
 impl Actor {
     /// Resolves and admits capture without reading the workspace or contacting a peer.
@@ -401,7 +414,7 @@ async fn capture_files_async(
 
 fn capture_description(identity: &CaptureIdentity) -> Result<String, WorkspaceError> {
     let json = serde_json::to_string(identity).map_err(capture_error)?;
-    Ok(["yach-task-capture-v1\n", &json].concat())
+    Ok([CAPTURE_VERSION, &json].concat())
 }
 
 fn capture_error(error: impl std::error::Error + Send + Sync + 'static) -> WorkspaceError {

@@ -7,10 +7,10 @@ use crate::utils::events::YachBroadcast;
 
 use super::handle;
 use super::messages::{
-    ListTaskSchemaCaptureFieldsInput, SetTaskSchemaCaptureFieldInput, TaskBroadcast,
-    TaskPrivilegedListTaskSchemaCaptureFields, TaskPrivilegedSetTaskSchemaCaptureField, TaskRequest,
-    TaskRequestPayload, TaskSchemaCaptureFieldSetOutput, TaskSchemaCaptureFieldsListedOutput,
-    TaskSudoServicePrivilegeMapping,
+    ListTaskSchemaCaptureFieldsInput, ReadTicketFileDeclarationsInput, SetTaskSchemaCaptureFieldInput, TaskBroadcast,
+    TaskPrivilegedListTaskSchemaCaptureFields, TaskPrivilegedReadTicketFileDeclarations,
+    TaskPrivilegedSetTaskSchemaCaptureField, TaskRequest, TaskRequestPayload, TaskSchemaCaptureFieldSetOutput,
+    TaskSchemaCaptureFieldsListedOutput, TaskSudoServicePrivilegeMapping, TicketFileDeclarationsReadOutput,
 };
 use super::types::TaskError;
 
@@ -24,10 +24,11 @@ aves::domain! {
     transport = TaskError
     transport_error_path = SharedInfraError
     target = "ticket_tasks";
-    // Capture designation is user-only; the remaining Task operations stay public.
+    // Capture designations and their derived declarations stay off the agent surface.
     pub service TaskSudoService {
         SetTaskSchemaCaptureField => TaskSchemaCaptureFieldSet,
         ListTaskSchemaCaptureFields => TaskSchemaCaptureFieldsListed,
+        ReadTicketFileDeclarations => TicketFileDeclarationsRead,
     }
     outbound TaskBroadcast => TaskBroadcast {
         TasksChanged { ticket_id } => TasksChanged { ticket_id },

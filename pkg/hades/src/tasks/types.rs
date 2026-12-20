@@ -93,6 +93,18 @@ pub struct TaskSchemaCaptureField {
     pub field_name: String,
 }
 
+/// A task's declared paths and local-clock timestamps in milliseconds.
+/// The update time reflects any task change, not necessarily a file-list revision.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskFileDeclaration {
+    pub task_id: String,
+    pub stage_number: u32,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub paths: Vec<String>,
+}
+
 /// An authored list entry with object-valued fields.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]

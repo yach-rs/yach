@@ -144,6 +144,7 @@ pub(crate) use messages::PrepareStageReviewWorkspaceInput;
 pub use messages::PromoteVaultNoteInput;
 pub use messages::ReadDelegationForFlowInput;
 pub(crate) use messages::ReadDelegationReviewInput;
+pub(crate) use messages::ReadTicketFileEvidenceInput;
 pub use messages::ReplaceMissingResearcherSessionInput;
 pub(crate) use messages::ResolveTicketCommitInput;
 pub use messages::SetProjectArchivedInput;
@@ -255,6 +256,7 @@ pub(crate) use types::SessionMessageSource;
 pub(crate) use types::StageReviewWorkspace;
 pub use types::{CaptureCompleter, LandedLineAttribution, LandedSnapshotBinding};
 pub use types::{CommitInstructions, Project, ProjectLandingState, ProjectWorkspaceIntent};
+pub(crate) use types::{FileEvidenceAttempt, ProjectFileNoteReason, ProjectFileState, TicketFileEvidence};
 pub use types::{
     MemberMachineCertificationState, MemberParticipationStatus, ProjectChecksRead, ProjectMachineKind,
     ProjectMyCollectiveParticipation, ProjectSharingNotice, ProjectSharingState,

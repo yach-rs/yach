@@ -105,6 +105,9 @@ use super::messages::{
     ProjectPrivilegedReadPublicationContext, ProjectPrivilegedReadPublicationRecords, PublicationContextReadOutput,
     PublicationRecordsReadOutput, ReadPublicationContextInput, ReadPublicationRecordsInput,
 };
+use super::messages::{
+    ProjectPrivilegedReadTicketFileEvidence, ReadTicketFileEvidenceInput, TicketFileEvidenceReadOutput,
+};
 use super::messages::{ProjectPrivilegedSetProjectArchived, SetProjectArchivedInput};
 use super::messages::{ProjectPrivilegedSetProjectVaultRoot, ProjectVaultRootSetOutput, SetProjectVaultRootInput};
 use super::messages::{ProjectPrivilegedStartRuntime, RuntimeStartedOutput, StartRuntimeInput};
@@ -183,6 +186,7 @@ aves::domain! {
         CleanupMergeBack => MergeBackCleanedUp,
         PrepareStageReviewWorkspace => StageReviewWorkspacePrepared,
         ReadStageLanding => StageLandingRead,
+        ReadTicketFileEvidence => TicketFileEvidenceRead,
         LandExecution => LandingExecuted,
         ReadWorkLocation => WorkLocationRead,
         CaptureTask => TaskCaptureAdmitted,
@@ -201,6 +205,7 @@ aves::domain! {
         ProjectRenamed { project_id, name } => ProjectRenamed { project_id, name },
         ProjectChanged { project_id } => ProjectChanged { project_id },
         TicketOrderChanged { project_id } => TicketOrderChanged { project_id },
+        TicketEvidenceChanged { ticket_id } => TicketEvidenceChanged { ticket_id },
         GlobalCanvasChanged => GlobalCanvasChanged,
     }
 }

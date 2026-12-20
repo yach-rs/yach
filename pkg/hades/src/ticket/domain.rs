@@ -49,6 +49,7 @@ use super::messages::{
 use super::messages::{
     PublicationContextReadOutput, ReadPublicationContextInput, TicketPrivilegedReadPublicationContext,
 };
+use super::messages::{ReadTicketFilesInput, TicketFilesReadOutput, TicketPrivilegedReadTicketFiles};
 use super::messages::{ReadWorkbookMessageInput, TicketPrivilegedReadWorkbookMessage, WorkbookMessageReadOutput};
 use super::types::TicketError;
 use crate::gate::GateSudoService;
@@ -70,6 +71,7 @@ aves::domain! {
         ListArchivedTickets => ArchivedTicketsListed,
         ShareArchivedTicket => ArchivedTicketShared,
         ReadArchivedTicket => ArchivedTicketRead,
+        ReadTicketFiles => TicketFilesRead,
         SetTakeoffOverride => TakeoffOverrideSet,
         ResolveMergeBackSession => MergeBackSessionResolved,
         RerunMergeBack => MergeBackRerun,
@@ -175,6 +177,7 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for TicketDomain {
             let identity = facade.reader::<dyn DiscussIdentityService>();
             let project = facade.reader::<dyn crate::project::ProjectSudoService>();
             let documents = facade.reader::<dyn crate::documents::DocumentsSudoService>();
+            let tasks = facade.reader::<dyn crate::tasks::TaskSudoService>();
             let debate_lifecycle = facade.reader::<dyn corv::DebateNodeLifecycleService>();
             let debate_operator = facade.reader::<dyn corv::DebateOperatorService>();
             let enqueue = facade
@@ -198,6 +201,7 @@ impl DomainDescriptorFactory<EventBus<YachBroadcast>> for TicketDomain {
                     discuss,
                     project,
                     documents: Some(documents),
+                    tasks: Some(tasks),
                 },
             );
             Box::pin(async move {

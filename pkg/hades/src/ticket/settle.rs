@@ -413,6 +413,17 @@ async fn stored_disposition(
     Ok(Some((decision, effect, basis)))
 }
 
+/// Read an execution's stored landing outcome without changing settlement.
+pub(super) async fn landing_outcome(
+    config_dir: &Path,
+    execution_id: FlowExecutionId,
+) -> Result<Option<LandingOutcome>, TicketError> {
+    stored_disposition(config_dir, execution_id)
+        .await?
+        .map(|(decision, _, _)| parse_outcome(&decision))
+        .transpose()
+}
+
 fn parse_outcome(label: &str) -> Result<LandingOutcome, TicketError> {
     match label {
         "accepted" => Ok(LandingOutcome::Accepted),

@@ -960,6 +960,36 @@ impl Actor {
                 .await;
                 let _ = request.reply_to.send(result);
             });
+        } else if let ProjectRequestPayload::ReadTicketFileEvidence {
+            project_id,
+            ticket_id,
+            attempts,
+        } = &request.payload
+        {
+            let prepared = match self.load_project(project_id).await {
+                Ok(Some(project)) => project.local_root().map(|root| root.to_path_buf()),
+                Ok(None) => Err(ProjectError::NotFound),
+                Err(error) => Err(error),
+            };
+            let (project_id, ticket_id, attempts) = (project_id.clone(), ticket_id.clone(), attempts.clone());
+            let config_dir = self.config_dir.clone();
+            reads.spawn(async move {
+                let result = match prepared {
+                    Ok(root) => {
+                        let evidence = super::workspace::read_ticket_file_evidence(
+                            &root,
+                            &config_dir,
+                            &project_id,
+                            &ticket_id,
+                            attempts,
+                        )
+                        .await;
+                        Ok(ProjectResponse::TicketFileEvidenceRead { evidence })
+                    }
+                    Err(error) => Err(error),
+                };
+                let _ = request.reply_to.send(result);
+            });
         } else if let ProjectRequestPayload::ReadLandingColumns { flow_id, execution_id } = &request.payload {
             // Decoding a landing record is a file read; keep it off the mailbox like the other reads.
             let (flow_id, execution_id) = (*flow_id, *execution_id);

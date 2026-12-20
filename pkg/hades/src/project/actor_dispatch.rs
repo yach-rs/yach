@@ -1,5 +1,5 @@
 use super::actor::Actor;
-use super::messages::{ProjectRequestPayload, ProjectResponse};
+use super::messages::{ProjectBroadcast, ProjectRequestPayload, ProjectResponse};
 use super::sharing_work::SharingDecisionWork;
 use super::sonya_session::{
     list_researcher_sessions, list_scope_sessions, replace_missing_researcher_session, scope_for_session,
@@ -41,6 +41,12 @@ impl Actor {
             }
             ProjectRequestPayload::PurgePreservedSource { ticket_id } => {
                 super::workspace::preserved::purge::purge(&self.config_dir, &ticket_id.0).await?;
+                let _ = self
+                    .broadcasts
+                    .send(ProjectBroadcast::TicketEvidenceChanged {
+                        ticket_id: ticket_id.0.clone(),
+                    })
+                    .await;
                 Ok(ProjectResponse::PreservedSourcePurged {})
             }
             ProjectRequestPayload::RegisterPrivateArchive {
@@ -589,7 +595,9 @@ impl Actor {
                 .await?;
                 Ok(ProjectResponse::TaskCaptureAdmitted)
             }
-            ProjectRequestPayload::ResolveTicketCommit { .. } | ProjectRequestPayload::ReadLandingColumns { .. } => {
+            ProjectRequestPayload::ResolveTicketCommit { .. }
+            | ProjectRequestPayload::ReadLandingColumns { .. }
+            | ProjectRequestPayload::ReadTicketFileEvidence { .. } => {
                 unreachable!()
             }
             ProjectRequestPayload::ReadCurrentScripts { project_id } => self.read_current_scripts(project_id).await,

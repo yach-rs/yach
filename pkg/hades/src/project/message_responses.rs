@@ -39,7 +39,7 @@ use super::types::{
     ProjectChecksRead, ProjectCommitBack, ProjectLandingState, ProjectMyCollectiveParticipation,
     ProjectRecordDependency, ProjectSharingNotice, ProjectSharingState, ProjectSlotDefinition, ProjectTaskView,
     ProjectTicketCommit, PublicationProjectContext, SessionMessageReply, SharingIdentityProof, SharingReceipt,
-    StageReviewWorkspace,
+    StageReviewWorkspace, TicketFileEvidence,
 };
 use super::workbooks::{ResolvedWorkbooks, Workbook, WorkbookFileRef};
 use super::workspace::WorkspaceSetupCommand;
@@ -435,6 +435,9 @@ pub enum ProjectResponse {
     },
     StageLandingRead {
         state: ProjectLandingState,
+    },
+    TicketFileEvidenceRead {
+        evidence: TicketFileEvidence,
     },
     LandingExecuted,
     TaskCaptureAdmitted,

@@ -625,6 +625,7 @@ pub(super) async fn ensure_reconciliation(
             text,
             images: Vec::new(),
             resource_links: Vec::new(),
+            audio: Vec::new(),
         })
         .await
     {
@@ -1119,6 +1120,7 @@ impl InteractiveServices {
                 text: instruction.to_owned(),
                 images: Vec::new(),
                 resource_links: Vec::new(),
+                audio: Vec::new(),
             })
             .await
         {
@@ -1156,6 +1158,7 @@ impl InteractiveServices {
                 text: prompt.to_owned(),
                 images: Vec::new(),
                 resource_links: Vec::new(),
+                audio: Vec::new(),
             })
             .await
         {

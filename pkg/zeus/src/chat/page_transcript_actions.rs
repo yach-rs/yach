@@ -11,6 +11,7 @@ use hades::utils::ticket_link::YachLink;
 use hermes::SessionSnapshot;
 use tokio::sync::oneshot;
 
+use crate::chat::voice_service::{SpeechEnd, VoiceServices, VoiceToken};
 use crate::chat::{
     page::ChatPage,
     page_surface::session_title,
@@ -19,7 +20,117 @@ use crate::chat::{
 };
 use crate::labels::chat as labels;
 
+#[derive(Default)]
+pub(super) struct SpeakingState {
+    current: Option<(TurnIdentity, VoiceToken)>,
+    sequence: u64,
+}
+
+impl SpeakingState {
+    fn stop(&mut self) -> bool {
+        self.current.take().is_some()
+    }
+
+    fn start(&mut self, identity: TurnIdentity, utterances: Option<Vec<String>>) -> Option<(VoiceToken, Vec<String>)> {
+        let utterances = utterances.filter(|items| !items.is_empty())?;
+        self.sequence = self.sequence.wrapping_add(1);
+        let token = VoiceToken(self.sequence);
+        self.current = Some((identity, token));
+        Some((token, utterances))
+    }
+
+    fn complete(&mut self, token: VoiceToken) -> bool {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|(_, current)| *current == token)
+        {
+            self.stop()
+        } else {
+            false
+        }
+    }
+}
+
 impl ChatPage {
+    pub(super) fn stop_read_aloud(&mut self, cx: &mut Context<Self>) {
+        if self.speaking.stop() {
+            if let Some(speech) = VoiceServices::global(cx).speech {
+                speech.stop();
+            }
+            cx.notify();
+        }
+    }
+
+    pub(in crate::chat) fn read_aloud(&mut self, id: DiscussSessionId, identity: TurnIdentity, cx: &mut Context<Self>) {
+        if self.current_session() != Some(id) {
+            return;
+        }
+        if self
+            .speaking
+            .current
+            .as_ref()
+            .is_some_and(|(current, _)| *current == identity)
+        {
+            self.stop_read_aloud(cx);
+            return;
+        }
+        let utterances = self
+            .transcripts
+            .get(&id)
+            .and_then(|transcript| transcript.turn_utterances(&identity));
+        self.stop_read_aloud(cx);
+        if utterances.is_none() {
+            return;
+        }
+        let Some(speech) = VoiceServices::global(cx)
+            .speech
+            .filter(|speech| speech.available())
+        else {
+            self.speech_error = Some(labels::READ_ALOUD_UNAVAILABLE);
+            cx.notify();
+            return;
+        };
+        self.speech_error = None;
+        let Some((token, utterances)) = self.speaking.start(identity, utterances) else {
+            return;
+        };
+        let (sender, receiver) = oneshot::channel();
+        speech.speak(
+            token,
+            utterances,
+            Box::new(move |token, end| {
+                let _ = sender.send((token, end));
+            }),
+        );
+        cx.spawn(async move |weak, cx| {
+            if let Ok((token, end)) = receiver.await {
+                let _ = weak.update(cx, |page, cx| {
+                    if page.speaking.complete(token) {
+                        if end == SpeechEnd::Failed {
+                            page.speech_error = Some(labels::READ_ALOUD_FAILED);
+                        }
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(in crate::chat) fn read_latest_aloud(&mut self, cx: &mut Context<Self>) {
+        if self.speaking.current.is_some() {
+            self.stop_read_aloud(cx);
+        } else if let Some(id) = self.current_session()
+            && let Some(identity) = self
+                .transcripts
+                .get(&id)
+                .and_then(|transcript| transcript.latest_speakable_turn())
+        {
+            self.read_aloud(id, identity, cx);
+        }
+    }
     pub(super) fn rename_input(
         &mut self,
         id: DiscussSessionId,
@@ -278,6 +389,7 @@ impl ChatPage {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(markdown));
                     }
                 }
+                TranscriptUiAction::ReadAloud(identity) => page.read_aloud(id, identity, cx),
             });
         })
     }
@@ -292,6 +404,16 @@ impl ChatPage {
             reading: self.surface.assistant_reading.clone(),
             assistant_name: session.map_or_else(|| labels::DEFAULT_AGENT_NAME.to_owned(), labels::agent_display_name),
             turn_active: self.active_transcript_sessions.contains(&id),
+            speech_available: VoiceServices::global(cx)
+                .speech
+                .as_ref()
+                .is_some_and(|speech| speech.available()),
+            speaking: self.speaking.current.as_ref().and_then(|(identity, _)| {
+                let owner = match identity {
+                    TurnIdentity::Live { session, .. } | TurnIdentity::Persisted { session, .. } => *session,
+                };
+                (owner == id).then(|| identity.clone())
+            }),
             image_dir: session
                 .and_then(|session| self.image_dirs.get(&session.agent_name))
                 .cloned(),
@@ -317,5 +439,61 @@ impl ChatPage {
                 .view
                 .update(cx, |composer, cx| composer.send_text(&text, cx));
         }
+    }
+}
+
+#[cfg(test)]
+mod voice_tests {
+    use super::SpeakingState;
+    use crate::chat::view_model::{TranscriptProjection, TurnIdentity};
+    use corv::DiscussSessionId;
+
+    fn identity(position: i64) -> TurnIdentity {
+        TurnIdentity::Persisted {
+            session: DiscussSessionId::new(),
+            position,
+        }
+    }
+
+    #[test]
+    fn speech_starts_only_on_action_and_navigation_stops_it() {
+        let mut state = SpeakingState::default();
+        assert!(state.current.is_none());
+        assert!(!state.stop());
+        let (token, _) = state
+            .start(identity(1), Some(vec!["hello".into()]))
+            .unwrap();
+        assert!(state.stop());
+        assert!(!state.complete(token));
+        assert!(state.current.is_none());
+    }
+
+    #[test]
+    fn replacement_stops_old_playback_and_ignores_its_completion() {
+        let mut state = SpeakingState::default();
+        let (first, _) = state
+            .start(identity(1), Some(vec!["first".into()]))
+            .unwrap();
+        assert!(state.stop());
+        let (second, _) = state
+            .start(identity(2), Some(vec!["second".into()]))
+            .unwrap();
+        assert!(!state.complete(first));
+        assert!(state.complete(second));
+        assert!(state.current.is_none());
+    }
+
+    #[test]
+    fn stale_or_empty_reply_never_starts_playback() {
+        let mut state = SpeakingState::default();
+        let stale = identity(1);
+        let projection = TranscriptProjection::default();
+        assert!(
+            state
+                .start(stale.clone(), projection.turn_utterances(&stale))
+                .is_none()
+        );
+        assert!(state.start(stale, Some(Vec::new())).is_none());
+        assert!(state.current.is_none());
     }
 }

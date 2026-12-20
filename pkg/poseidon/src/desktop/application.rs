@@ -21,7 +21,7 @@ use zeus::labels::diagnostics;
 use zeus::settings::{ConfigWatches, load_config, register as register_config};
 use zeus::utils::desktop_action::{DesktopAction, TrayControls};
 
-use super::bridges::{Bridges, NotificationWatches};
+use super::bridges::{Bridges, NotificationWatches, voice::voice_services};
 use super::cli::Commands;
 use super::logs::APP_IDENTIFIER;
 use super::{
@@ -178,6 +178,7 @@ impl Services {
                 self.credential_supply.clone(),
                 self.roots.clone(),
             ),
+            voice_services(),
         )
     }
 

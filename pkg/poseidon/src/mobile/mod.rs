@@ -12,6 +12,7 @@ mod notifications;
 mod pairing;
 mod platform;
 mod proof;
+mod voice;
 
 use std::io::Error;
 use std::path::PathBuf;

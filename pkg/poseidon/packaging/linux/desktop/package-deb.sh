@@ -9,7 +9,7 @@ Architecture: amd64
 Maintainer: Yach
 Section: devel
 Priority: optional
-Depends: git, libc6 (>= 2.43), libgcc-s1, libstdc++6, libdbus-1-3, libfontconfig1, libfreetype6, libudev1, libvulkan1, libwayland-client0, libx11-6, libxcb1, libxcb-render0, libxcb-shape0, libxcb-xfixes0, libxkbcommon0, libxkbcommon-x11-0
+Depends: git, libc6 (>= 2.43), libgcc-s1, libstdc++6, libdbus-1-3, libfontconfig1, libfreetype6, libudev1, libvulkan1, libwayland-client0, libx11-6, libxcb1, libxcb-render0, libxcb-shape0, libxcb-xfixes0, libxkbcommon0, libxkbcommon-x11-0, libasound2
 Description: The loop orchestrator for those who craft code
  Guide people and coding agents through project work using your existing harnesses.
 EOF

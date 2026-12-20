@@ -29,6 +29,7 @@ import {
 import {
     ChatView,
     ChatViewModel,
+    ChatVoice,
     ChatPickerKind,
     MentionEdit,
 } from "views/chat.slint";
@@ -90,6 +91,7 @@ export component MobileApp inherits Window {
     in property <ProjectViewModel> project-model;
     in property <TicketViewModel> ticket-model;
     in property <ChatViewModel> chat-model;
+    in property <ChatVoice> chat-voice;
     in-out property <bool> chat-approval-waiting;
     in-out property <bool> chat-approval-lowered;
     in-out property <string> chat-approval-result;
@@ -172,6 +174,12 @@ export component MobileApp inherits Window {
     callback chat-send(string);
     callback chat-cancel-turn();
     callback chat-attach();
+    callback chat-voice-press();
+    callback chat-voice-release();
+    callback chat-voice-toggle();
+    callback chat-voice-cancel();
+    callback chat-voice-mode(string);
+    callback chat-read-aloud(string);
     callback chat-remove-attachment(string);
     callback chat-queue-send-now(string);
     callback chat-queue-edit(string, string);
@@ -330,6 +338,11 @@ export component MobileApp inherits Window {
         open-me => { root.open-me(); }
 
         back-scope := FocusScope {
+            capture-key-pressed(event) => {
+                if event.text == Key.Escape && stack.current-view == MobileView.chat && root.chat-voice.state != "" && root.chat-voice.state != "idle" { root.chat-voice-cancel(); accept }
+                else if event.text == Key.Escape && stack.current-view == MobileView.chat && root.chat-voice.speaking-row != "" { root.chat-read-aloud(root.chat-voice.speaking-row); accept }
+                else { reject }
+            }
             key-pressed(event) => { if event.text == Key.Back && root.can-go-back { root.go-back(); accept } else { reject } }
             if stack.current-view == MobileView.dashboard: DashboardView {
                 avatar: root.dashboard-avatar;
@@ -413,6 +426,13 @@ export component MobileApp inherits Window {
                 }
                 draft <=> root.chat-draft;
                 model: root.chat-model;
+                voice: root.chat-voice;
+                voice-press => { root.chat-voice-press(); }
+                voice-release => { root.chat-voice-release(); }
+                voice-toggle => { root.chat-voice-toggle(); }
+                voice-cancel => { root.chat-voice-cancel(); }
+                voice-mode(mode) => { root.chat-voice-mode(mode); }
+                read-aloud(id) => { if root.chat-voice.speech-available { root.chat-read-aloud(id); } }
                 current-tab: stack.current.chat-tab;
                 has-overview: stack.current.ticket-id != "";
                 overview-title: root.ticket-model.project == "" ? root.ticket-model.title : root.ticket-model.project + " · " + root.ticket-model.title;

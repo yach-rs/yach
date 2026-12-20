@@ -64,6 +64,8 @@
           # keyboard
           libxkbcommon
           libxkbcommon.dev
+          alsa-lib
+          alsa-lib.dev
 
           # usb
           udev

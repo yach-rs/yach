@@ -63,6 +63,7 @@ pub(crate) enum Part {
     },
     Resource(String),
     Image,
+    Audio,
 }
 
 /// A consecutive activity run, or one non-activity part at its original position.
@@ -165,6 +166,7 @@ fn saved_parts(content: &Value) -> Vec<Part> {
                     .as_str()
                     .map(|text| Part::Code(text.to_owned())),
                 Some("image") => Some(Part::Image),
+                Some("audio") => Some(Part::Audio),
                 Some("content") => serde_json::from_value::<ContentBlock>(part.get("block")?.clone())
                     .ok()
                     .and_then(|block| content_part(block, false)),
@@ -426,6 +428,7 @@ fn content_part(content: ContentBlock, thought: bool) -> Option<Part> {
         ContentBlock::Text(text) if thought => Some(Part::Thought(text.text)),
         ContentBlock::Text(text) => Some(Part::Text(text.text)),
         ContentBlock::Image(_) => Some(Part::Image),
+        ContentBlock::Audio(_) => Some(Part::Audio),
         ContentBlock::ResourceLink(link) => Some(Part::Resource(link.name)),
         ContentBlock::Resource(resource) => match resource.resource {
             EmbeddedResourceResource::TextResourceContents(text) => Some(Part::Code(text.text)),
@@ -467,6 +470,25 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn audio_content_is_a_voice_message_boundary() {
+        let block: ContentBlock =
+            serde_json::from_value(json!({"type":"audio", "data":"YQ==", "mimeType":"audio/wav"})).unwrap();
+        assert_eq!(content_part(block, false), Some(Part::Audio));
+        let parts = saved_parts(&json!({"parts":[{"kind":"audio"}]}));
+        assert_eq!(parts, [Part::Audio]);
+        assert!(matches!(
+            segments(&parts, false).as_slice(),
+            [Segment::Other(Part::Audio)]
+        ));
+        let mut live = LiveTurns::default();
+        update(
+            &mut live,
+            json!({"sessionUpdate":"user_message_chunk", "content":{"type":"audio", "data":"", "mimeType":"audio/wav"}}),
+        );
+        assert_eq!(live.turns[0].parts, [Part::Audio]);
+    }
 
     fn update(turns: &mut LiveTurns, update: Value) {
         turns.update(&json!({"sessionId": "session", "update": update}), 0);

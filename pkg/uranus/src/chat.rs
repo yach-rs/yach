@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use crate::chat_pickers::Pickers;
 use crate::chat_questions::{decision, request_id};
+use crate::chat_speech::utterances_for_row;
 use crate::chat_transcript::{LiveTurns, Part, Role, Segment, Status, Turn, TurnId, saved_turn, segments};
 use crate::common::{
     Eligibility, HostStatus, Nested, Rows, cached, chat_mark, eligibility_reason, eligible, load_status, relative_time,
@@ -232,6 +233,29 @@ mod activity_tests {
     use super::*;
 
     #[test]
+    fn speakable_requires_completed_assistant_prose() {
+        let mut turn = Turn {
+            id: TurnId::Saved { position: 1 },
+            role: Role::Assistant,
+            status: Status::Complete,
+            parts: vec![
+                Part::Code("code".into()),
+                Part::Thought("thinking".into()),
+                Part::Text("`code`".into()),
+            ],
+            at_ms: None,
+        };
+        assert!(!speakable(&turn));
+        turn.parts.push(Part::Text("Hello there.".into()));
+        assert!(speakable(&turn));
+        turn.status = Status::Streaming;
+        assert!(!speakable(&turn));
+        turn.status = Status::Complete;
+        turn.role = Role::User;
+        assert!(!speakable(&turn));
+    }
+
+    #[test]
     fn mixed_prose_keeps_ticket_links_as_rows() {
         let color = slint::Color::default();
         let blocks = chat_markdown("Before [Hello](yach://ticket/t-1/chat) after", color, color);
@@ -346,6 +370,21 @@ type MarkdownCache = HashMap<TurnId, (String, [slint::Color; 2], ModelRc<crate::
 static REPLY_MARKER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A\s*§\d+§[ \t]+").expect("valid chat marker pattern"));
 
+fn speakable(turn: &Turn) -> bool {
+    if turn.role != Role::Assistant || turn.status != Status::Complete {
+        return false;
+    }
+    let prose: Vec<_> = turn
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            Part::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    !utterances_for_row(&prose).is_empty()
+}
+
 fn turn_row(app: &MobileApp, turn: &Turn, connected: bool, agent: &str, cache: &mut MarkdownCache) -> crate::ChatTurn {
     let labels = app.global::<crate::MobileLabels>();
     let text = turn
@@ -408,6 +447,7 @@ fn turn_row(app: &MobileApp, turn: &Turn, connected: bool, agent: &str, cache: &
         markdown,
         copy_text: text.as_ref().into(),
         can_save: connected && relay.is_none() && turn.prompt_text().is_some(),
+        speakable: speakable(turn),
         active: turn.status == Status::Streaming,
         status: match &turn.status {
             Status::Stopped(message) | Status::Failed(message) => message.clone().into(),
@@ -724,6 +764,12 @@ fn segment_rows(
                 Segment::Activity(parts) => (parts, true, false),
                 Segment::Other(part @ Part::Tool { delegation: true, .. }) => (std::slice::from_ref(part), false, true),
                 Segment::Other(part) => {
+                    if matches!(part, Part::Audio) {
+                        return crate::ChatSegment {
+                            kind: "voice-message".into(),
+                            ..Default::default()
+                        };
+                    }
                     let raw = match part {
                         Part::Text(text) | Part::Code(text) | Part::Resource(text) => text.as_str(),
                         _ => "",
@@ -1276,6 +1322,7 @@ impl Chat {
         }
         self.picker_items.set_vec(choices);
         view.picker_items = ModelRc::from(self.picker_items.clone());
+        crate::chat_voice_bind::project_voice(app, session, view.agent.as_str(), &live);
         app.set_chat_model(view);
     }
 }

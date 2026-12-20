@@ -55,6 +55,20 @@ export struct MentionEdit { draft: string, caret: int }
 
 export struct ChatQueueItem { id: string, text: string, claimed: bool }
 export struct ChatAttachment { id: string, name: string, has-thumbnail: bool, thumbnail: image }
+export struct ChatVoice {
+    available: bool,
+    direct-offered: bool,
+    dictation-offered: bool,
+    mode: string,
+    state: string,
+    destination: string,
+    elapsed: string,
+    error: string,
+    speech-available: bool,
+    speaking-row: string,
+    speech-failure-row: string,
+    speech-failure: string,
+}
 export struct ChatViewModel {
     session-id: string,
     read-only: bool,
@@ -113,6 +127,13 @@ component ChatMenuRow inherits HeaderMenuRow { }
 
 export component ChatView inherits Rectangle {
     in property <ChatViewModel> model;
+    in property <ChatVoice> voice;
+    callback voice-press();
+    callback voice-release();
+    callback voice-toggle();
+    callback voice-cancel();
+    callback voice-mode(string);
+    callback read-aloud(string);
     in-out property <int> current-tab: 0;
     in property <bool> has-overview;
     in property <string> overview-title;
@@ -429,6 +450,11 @@ export component ChatView inherits Rectangle {
                                 }
                                 if turn.id != "" && (turn.kind == ChatTurnKind.agent || turn.text != "" || turn.segments.length > 0 || turn.status != ""): TranscriptRow {
                                     turn: turn;
+                                    speech-available: root.voice.speech-available;
+                                    speaking-row: root.voice.speaking-row;
+                                    speech-failure-row: root.voice.speech-failure-row;
+                                    speech-failure: root.voice.speech-failure;
+                                    read-aloud(id) => { if root.voice.speech-available { root.read-aloud(id); } }
                                     thinking-preference: root.model.thinking-preference;
                                     tool-preference: root.model.tool-preference;
                                     subagent-preference: root.model.subagent-preference;
@@ -626,6 +652,65 @@ export component ChatView inherits Rectangle {
                                 }
                             }
                             if root.model.transcript-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+                            if root.voice.available: VerticalLayout {
+                                spacing: 3px;
+
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    if root.voice.direct-offered && root.voice.dictation-offered: MobileButton {
+                                        label: MobileLabels.chat-voice-direct;
+                                        style: root.voice.mode != "dictation" ? ButtonStyle.filled : ButtonStyle.quiet;
+                                        enabled: root.voice.state == "" || root.voice.state == "idle";
+                                        clicked => { root.voice-mode("direct"); }
+                                    }
+                                    if root.voice.direct-offered && root.voice.dictation-offered: MobileButton {
+                                        label: MobileLabels.chat-voice-dictation;
+                                        style: root.voice.mode == "dictation" ? ButtonStyle.filled : ButtonStyle.quiet;
+                                        enabled: root.voice.state == "" || root.voice.state == "idle";
+                                        clicked => { root.voice-mode("dictation"); }
+                                    }
+                                    if !root.voice.direct-offered || !root.voice.dictation-offered: UText {
+                                        text: root.voice.mode == "dictation" ? MobileLabels.chat-voice-dictation : MobileLabels.chat-voice-direct;
+                                        color: MobileTheme.foreground;
+                                    }
+                                }
+
+                                UText {
+                                    text: MobileLabels.chat-voice-destination + root.voice.destination;
+                                    color: MobileTheme.muted;
+                                    wrap: word-wrap;
+                                }
+
+                                UText {
+                                    text: root.voice.mode == "dictation" ? MobileLabels.chat-voice-insert-hint : MobileLabels.chat-voice-send-hint;
+                                    color: MobileTheme.muted;
+                                    wrap: word-wrap;
+                                }
+
+                                if root.voice.mode == "dictation": UText {
+                                    text: MobileLabels.chat-voice-vendor;
+                                    color: MobileTheme.muted;
+                                    wrap: word-wrap;
+                                }
+                                if root.voice.state != "" && root.voice.state != "idle": HorizontalLayout {
+                                    UText {
+                                        text: (root.voice.state == "requesting" ? MobileLabels.chat-voice-requesting : root.voice.state == "recording" ? MobileLabels.chat-voice-recording : MobileLabels.chat-voice-finishing) + " " + root.voice.elapsed;
+                                        color: MobileTheme.foreground;
+                                        horizontal-stretch: 1;
+                                    }
+
+                                    MobileButton {
+                                        label: MobileLabels.common-cancel;
+                                        style: ButtonStyle.quiet;
+                                        clicked => { root.voice-cancel(); }
+                                    }
+                                }
+                            }
+                            if root.voice.error != "": UText {
+                                text: root.voice.error == "denied" ? MobileLabels.chat-voice-denied : root.voice.error == "unavailable" ? MobileLabels.chat-voice-unavailable : root.voice.error == "limit" ? MobileLabels.chat-voice-limit : root.voice.error == "send-failed" ? MobileLabels.chat-voice-send-failed : root.voice.error == "stale" ? MobileLabels.chat-voice-stale : MobileLabels.chat-voice-failed;
+                                color: MobileTheme.failed;
+                                wrap: word-wrap;
+                            }
                             composer-card := UCard {
                                 property <length> draft-inset: 12px;
                                 property <length> cursor-bottom: 0px;
@@ -797,6 +882,36 @@ export component ChatView inherits Rectangle {
                                     icon: MobileIcons.add;
                                     enabled: root.model.attach-enabled;
                                     clicked => { root.attach(); }
+                                }
+                                if root.voice.available: UInteractiveBase {
+                                    width: MobileTheme.touch-target;
+                                    height: MobileTheme.touch-target;
+                                    border-width: self.has-tab-focus ? 1px : 0px;
+                                    border-color: MobileTheme.blue;
+                                    accessible-role: button;
+                                    accessible-label: MobileLabels.chat-microphone;
+                                    accessible-action-default => { root.voice-toggle(); }
+                                    pointer-event(event) => {
+                                        if event.kind == down { root.voice-press(); }
+                                        else if event.kind == up { root.voice-release(); }
+                                        else if event.kind == cancel { root.voice-cancel(); }
+                                    }
+                                    clicked => {}
+                                    key-pressed(event) => {
+                                        if event.text == Key.Space || event.text == Key.Return { root.voice-toggle(); accept }
+                                        else if event.text == Key.Escape { root.voice-cancel(); accept }
+                                        else { reject }
+                                    }
+
+                                    UText {
+                                        text: MobileLabels.chat-microphone;
+                                        color: MobileTheme.foreground;
+                                        font-size: 12px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        width: parent.width;
+                                        height: parent.height;
+                                    }
                                 }
 
                                 if !root.model.reconnect-visible: ComposerIconButton {

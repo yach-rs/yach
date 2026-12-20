@@ -24,14 +24,25 @@ use hermes::{BridgeError, DiscussBridge, SessionIssue, SessionRevision, SessionS
 
 use crate::settings::store::ReadingScope;
 use {
-    crate::application::theme::ticket_heading, crate::chat::EmbeddedAction, crate::chat::composer::Composer,
-    crate::chat::reading::AssistantReadingView, crate::chat::transcript::HistoryLoad,
-    crate::chat::transcript::TranscriptControls, crate::chat::transcript::TranscriptPane,
-    crate::chat::view_model::TranscriptProjection, crate::chat::view_model::TurnIdentity,
-    crate::commands::CommandContext, crate::components::Button, crate::components::file_viewer::ViewerHost,
-    crate::components::layout::info_bar, crate::components::layout::page_header, crate::labels::chat as labels,
-    crate::project::flyover::ProjectFlyover, crate::settings::store::AssistantReadingSettings,
-    crate::ticket::TicketFlyover, crate::workshop::WorkshopDestination,
+    crate::application::theme::ticket_heading,
+    crate::chat::EmbeddedAction,
+    crate::chat::composer::{Composer, VoiceAvailability},
+    crate::chat::reading::AssistantReadingView,
+    crate::chat::transcript::HistoryLoad,
+    crate::chat::transcript::TranscriptControls,
+    crate::chat::transcript::TranscriptPane,
+    crate::chat::view_model::TranscriptProjection,
+    crate::chat::view_model::TurnIdentity,
+    crate::commands::CommandContext,
+    crate::components::Button,
+    crate::components::file_viewer::ViewerHost,
+    crate::components::layout::info_bar,
+    crate::components::layout::page_header,
+    crate::labels::chat as labels,
+    crate::project::flyover::ProjectFlyover,
+    crate::settings::store::AssistantReadingSettings,
+    crate::ticket::TicketFlyover,
+    crate::workshop::WorkshopDestination,
 };
 
 mod agent_menu;
@@ -181,6 +192,8 @@ pub(crate) struct ChatPage {
     pub(super) agent_menu: Entity<AgentMenu>,
     pub(super) agent_config_option_id: Option<String>,
     pub(super) composers: HashMap<DiscussSessionId, ComposerEntry>,
+    pub(super) speaking: super::page_transcript_actions::SpeakingState,
+    pub(super) speech_error: Option<&'static str>,
     selecting_provider: bool,
     session_before_new_session: Option<DiscussSessionId>,
     launch_error: Option<Arc<BridgeError>>,
@@ -349,6 +362,27 @@ impl ChatPage {
         // A tab not shown since launch has no input yet; make it now so it can take focus.
         let composer = self.ensure_composer(id, window, cx);
         composer.update(cx, |composer, cx| composer.focus_input(window, cx));
+    }
+
+    pub(in crate::chat) fn toggle_voice_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.selected_debate.is_some()
+            || self.selecting_provider
+            || self.requested_session.is_some()
+            || self.requested_session_missing
+            || self.surface.fullscreen.is_some()
+            || self.panel_full
+        {
+            return;
+        }
+        let Some(id) = self.session_id else { return };
+        if self.read_only(id) || self.is_disconnected(id) || !self.session_attached(id) {
+            return;
+        }
+        if let Some(entry) = self.composers.get(&id) {
+            entry
+                .view
+                .update(cx, |composer, cx| composer.toggle_voice(window, cx));
+        }
     }
 
     fn session_attached(&self, id: DiscussSessionId) -> bool {
@@ -566,10 +600,34 @@ impl ChatPage {
             .clone();
         let history = pane.cached(StyleRefinement::default().flex_1().min_w_0().h_full());
         let disconnected = self.is_disconnected(id);
+        let services = crate::chat::voice_service::VoiceServices::global(cx);
+        let destination = self
+            .session_info(id)
+            .map_or_else(|| labels::DEFAULT_AGENT_NAME.to_owned(), labels::agent_display_name);
+        let availability = || {
+            voice_availability(
+                self.bridge
+                    .read_session(id, |session| session.direct_audio_available())
+                    .ok()
+                    .flatten(),
+                !disconnected,
+                services
+                    .capture
+                    .as_ref()
+                    .is_some_and(|service| service.available()),
+                services
+                    .dictation
+                    .as_ref()
+                    .is_some_and(|service| service.available()),
+                destination.clone(),
+            )
+        };
+        let voice = availability();
         if let Some(composer) = self.composers.get(&id) {
-            composer
-                .view
-                .update(cx, |composer, cx| composer.set_connection_available(!disconnected, cx));
+            composer.view.update(cx, |composer, cx| {
+                composer.set_connection_available(!disconnected, cx);
+                composer.set_voice_availability(voice, cx);
+            });
         }
         let has_provider_session = self.session_info(id).is_some_and(|session| {
             session
@@ -579,11 +637,13 @@ impl ChatPage {
         });
         // The message input renders only once this window is attached to the session's worker.
         let attached = self.session_attached(id);
+        let voice = availability();
         let composer_view = attached.then(|| {
             let composer = self.ensure_composer(id, window, cx);
             composer.update(cx, |composer, cx| {
                 composer.set_read_only(read_only, cx);
                 composer.set_connection_available(!disconnected, cx);
+                composer.set_voice_availability(voice, cx);
             });
             composer
         });
@@ -651,6 +711,20 @@ impl ChatPage {
         content = content.child(body).children(requests);
         content = content.child(self.render_input_area(id, composer_view, attached, has_provider_session, cx));
         (content.into_any_element(), detached)
+    }
+}
+
+fn voice_availability(
+    direct_capability: Option<bool>,
+    connection: bool,
+    capture: bool,
+    dictation: bool,
+    destination: String,
+) -> VoiceAvailability {
+    VoiceAvailability {
+        direct: direct_capability.unwrap_or(false) && connection && capture,
+        dictation,
+        destination,
     }
 }
 
@@ -739,6 +813,9 @@ impl Render for ChatPage {
                         .child(error.to_string());
                 }
             }
+            if let Some(error) = self.speech_error {
+                view = view.child(error);
+            }
             let column = self.reading_column(view.pb(px(crate::components::layout::PAGE_PADDING)), sidebar);
             let page = div()
                 .size_full()
@@ -823,6 +900,9 @@ impl Render for ChatPage {
             page = page
                 .child(labels::SESSION_ACTION_FAILED)
                 .child(error.clone());
+        }
+        if let Some(error) = self.speech_error {
+            page = page.child(error);
         }
         if self.provider_save_failed {
             page = page.child(crate::labels::just_do_it::PROVIDER_SAVE_FAILED);
@@ -955,8 +1035,25 @@ fn dismiss_local_after_provider_ack<T, E>(
 
 #[cfg(test)]
 mod tests {
-    use super::dismiss_local_after_provider_ack;
+    use super::{dismiss_local_after_provider_ack, voice_availability};
     use hermes::BridgeError;
+
+    #[test]
+    fn voice_availability_requires_current_capability_connection_and_capture() {
+        let check =
+            |capability, connection, capture| voice_availability(capability, connection, capture, true, "Agent".into());
+        // Hermes owns the resync, record and worker checks represented by this capability.
+        for capability in [None, Some(false)] {
+            assert!(!check(capability, true, true).direct);
+        }
+        assert!(!check(Some(true), false, true).direct);
+        assert!(!check(Some(true), true, false).direct);
+        let available = check(Some(true), true, true);
+        assert!(available.direct);
+        assert!(available.dictation);
+        assert_eq!(available.destination, "Agent");
+        assert!(!voice_availability(Some(true), true, true, false, String::new()).dictation);
+    }
 
     #[test]
     fn provider_removal_failure_does_not_dismiss_local_bridge_state() {

@@ -29,6 +29,16 @@ pub(in crate::chat) struct IndicatorWindow {
 impl ChatPage {
     /// Tell this retained occurrence whether its host currently displays it.
     pub(crate) fn set_workspace_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if !shown {
+            if let Some(id) = self.session_id
+                && let Some(composer) = self.composers.get(&id)
+            {
+                composer
+                    .view
+                    .update(cx, |composer, cx| composer.cancel_voice(cx));
+            }
+            self.stop_read_aloud(cx);
+        }
         self.allowance.shown = shown;
         if shown {
             self.allowance.selected = None;

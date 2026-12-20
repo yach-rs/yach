@@ -25,6 +25,32 @@ public final class YachActivity extends NativeActivity {
     private static native void navigateBack();
     private static native void networkChanged();
     private static native boolean openNotification(String host, String target);
+    private static native void voiceEvent(long token, int event);
+
+    static void notifyVoice(long token, int event) { voiceEvent(token, event); }
+
+    public int voicePermission(int kind) { return VoiceBridge.permission(this, kind); }
+    public int voiceRequestPermission(long token, int kind) { return VoiceBridge.requestPermission(this, token, kind); }
+    public boolean voiceCaptureAvailable() { return VoiceBridge.captureAvailable(this); }
+    public boolean voiceDictationAvailable() { return VoiceBridge.dictationAvailable(this); }
+    public boolean voiceSpeechAvailable() { return VoiceBridge.speechAvailable(this); }
+    public int voiceStartCapture(long token) { return VoiceBridge.startCapture(this, token); }
+    public Object[] voiceFinishCapture(long token) { return VoiceBridge.finishCapture(token); }
+    public int voiceStartDictation(long token) { return VoiceBridge.startDictation(this, token); }
+    public Object[] voiceFinishDictation(long token) { return VoiceBridge.finishDictation(token); }
+    public void voiceCancel(long token) { VoiceBridge.cancel(token); }
+    public int voiceSpeak(long token, String text) { return VoiceBridge.speak(this, token, text); }
+    public void voiceStopSpeech() { VoiceBridge.stopSpeech(); }
+
+    @Override protected void onPause() {
+        super.onPause();
+        voiceEvent(0, 0);
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        VoiceBridge.permissionResult(request, results);
+    }
     private static final String NOTIFICATION_CHANNEL = "connected-host";
     private static final String NOTIFICATION_TARGET = "me.yach.mobile.NOTIFICATION_TARGET";
     private static final String NOTIFICATION_HOST = "me.yach.mobile.NOTIFICATION_HOST";

@@ -1,6 +1,7 @@
 //! In-process bus subscriptions and Discuss stream ownership.
 
 mod notifications;
+pub(crate) mod voice;
 
 use std::sync::Arc;
 

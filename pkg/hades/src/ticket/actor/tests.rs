@@ -2611,6 +2611,7 @@ async fn remote_cancel_does_not_block_another_ticket_operation_and_failure_is_un
     let (project, mut project_requests) = crate::project::recording_test_service();
     let readers = crate::ticket::handle::ServiceReaders {
         documents: None,
+        tasks: None,
         gate: ServiceReader::from_published_test_service(crate::gate::unavailable_test_service()),
         discuss: ServiceReader::from_published_test_service(Arc::new(UnusedDiscuss)),
         project: ServiceReader::from_published_test_service(project),

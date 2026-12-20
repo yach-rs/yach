@@ -455,7 +455,9 @@ mod tests {
         antigravity.display_provider = "antigravity-acp".into();
         antigravity.api_provider = Some("google".into());
         antigravity.fetched_at = Some("2026-12-19T16:31:31Z".into());
-        let entries = [antigravity, weekly_reading("codex", "codex-acp", "openai")];
+        let mut codex = weekly_reading("codex", "codex-acp", "openai");
+        codex.fetched_at = antigravity.fetched_at.clone();
+        let entries = [antigravity, codex];
         let now = super::parse_time("2026-12-19T16:32:00Z")
             .unwrap()
             .timestamp_millis();

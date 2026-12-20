@@ -142,8 +142,7 @@ Compare with @README.md [path=docs/README.md] and @Plan [workbookId=<workbook-id
 
 ## Related
 
-- [Chat session lifecycle](../architecture/chat-session-lifecycle.md)
-- [Chat voice](../architecture/chat-voice.md)
+- [Chat session lifecycle](../architecture/chat-session-lifecycle.md) and [Chat voice](../architecture/chat-voice.md)
 - [Chat UI owner rules](../../../pkg/zeus/src/chat/AGENTS.md)
 - [Bridge rules](../../../pkg/poseidon/src/desktop/bridges/AGENTS.md)
 - [Assistant reading preferences](../concepts/assistant-reading-preferences.md)

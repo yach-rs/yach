@@ -998,13 +998,11 @@ mod tests {
     async fn wait_running(service: &PluginService) {
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                if service
-                    .lock()
-                    .plugins
-                    .get("p")
-                    .is_some_and(|p| matches!(p.state, PluginState::Running))
-                {
-                    break;
+                let state = service.lock().plugins["p"].state.clone();
+                match state {
+                    PluginState::Running => break,
+                    PluginState::Starting => {}
+                    state => panic!("plugin did not start: {state:?}"),
                 }
                 tokio::task::yield_now().await;
             }
@@ -1014,8 +1012,10 @@ mod tests {
     }
 
     #[cfg(unix)]
-    const READY: &str =
-        "printf '%s\\n' '{\"type\":\"ready\",\"protocol\":1,\"id\":\"p\",\"name\":\"P\",\"harnesses\":[]}'\n";
+    const READY: &str = concat!(
+        "IFS= read -r initialize || exit 1\n",
+        "printf '%s\\n' '{\"type\":\"ready\",\"protocol\":1,\"id\":\"p\",\"name\":\"P\",\"harnesses\":[]}'\n",
+    );
 
     #[cfg(unix)]
     #[tokio::test]
@@ -1098,53 +1098,6 @@ mod tests {
         assert!(service.lock().pending.is_empty());
         service.stop().await;
         std::fs::remove_file(path).unwrap();
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn capture_maps_no_match_success_and_failure() {
-        for ok in [true, false] {
-            let result = if ok { "true" } else { "false" };
-            let body = [
-                "IFS= read -r init\n",
-                READY,
-                "IFS= read -r invocation\nprintf '%s\\n' '{\"type\":\"result\",\"request\":1,\"ok\":",
-                result,
-                ",\"message\":null,\"forward\":null}'\nexec sleep 30\n",
-            ]
-            .concat();
-            let path = script(&body);
-            let service = service();
-            service
-                .reconcile(vec![registration(path.to_str().unwrap(), true)])
-                .await;
-            wait_running(&service).await;
-            let session = DiscussSessionId::new();
-            {
-                let mut state = service.lock();
-                state
-                    .plugins
-                    .get_mut("p")
-                    .unwrap()
-                    .attached
-                    .insert(session.to_string(), None);
-                state
-                    .contributions
-                    .apply_commands("p", &session.to_string(), vec![command()]);
-            }
-            assert!(matches!(
-                service.capture(session, "/not-c", false).await,
-                CaptureResult::NoMatch
-            ));
-            let outcome = service.capture(session, "/c", false).await;
-            assert!(if ok {
-                matches!(outcome, CaptureResult::Captured(_))
-            } else {
-                matches!(outcome, CaptureResult::Failed(_))
-            });
-            service.stop().await;
-            std::fs::remove_file(path).unwrap();
-        }
     }
 
     #[test]

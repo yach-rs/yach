@@ -418,7 +418,7 @@ export component ChatView inherits Rectangle {
                                 if !self.loaded || self.conversation == "" || self.turn-count <= 1 {
                                     return;
                                 }
-                                if self.positioned != self.conversation || self.following-bottom {
+                                if self.positioned != self.conversation {
                                     self.ensure-row-visible(self.turn-count - 1, ScrollBehavior.instant);
                                     self.positioned = self.conversation;
                                     self.following-bottom = true;
@@ -939,7 +939,6 @@ export component ChatView inherits Rectangle {
                                 if root.model.reconnect-visible: ComposerIconButton {
                                     label: root.model.transcript-status == LoadStatus.unavailable ? MobileLabels.chat-reconnect : MobileLabels.common-retry;
                                     icon: MobileIcons.reconnect;
-                                    busy: true;
                                     clicked => { root.retry-transcript(); }
                                 }
                             }
@@ -1217,9 +1216,9 @@ export component ChatView inherits Rectangle {
                 }
 
                 if root.current-tab == 0: ChatMenuRow {
-                    label: MobileLabels.chat-reset;
-                    icon: MobileIcons.reset;
-                    enabled: root.model.reset-enabled;
+                    label: MobileLabels.chat-reconnect;
+                    icon: MobileIcons.reconnect;
+                    enabled: root.model.reset-enabled && root.model.action-status != LoadStatus.loading;
                     clicked => { session-menu.close(); root.reset(); }
                 }
 

@@ -23,12 +23,11 @@ use crate::{
     labels::chat as labels,
 };
 
-/// Modes permitted by the current recipient, and the named destination.
+/// Modes available in the current conversation.
 #[derive(Default)]
 pub(in crate::chat) struct VoiceAvailability {
     pub direct: bool,
     pub dictation: bool,
-    pub destination: String,
 }
 
 impl VoiceAvailability {
@@ -549,8 +548,12 @@ impl Composer {
             return None;
         }
         let mode = self.voice.mode;
+        let can_switch_mode = self.voice.availability.direct && self.voice.availability.dictation;
+        if !can_switch_mode && mode == Mode::Direct && !self.voice.is_active() {
+            return None;
+        }
         let mut row = div().flex().items_center().gap_2();
-        if self.voice.availability.direct && self.voice.availability.dictation {
+        if can_switch_mode {
             row = row.child(
                 Button::new("voice-mode")
                     .label(if mode == Mode::Direct {
@@ -571,15 +574,8 @@ impl Composer {
                     })),
             );
         }
-        row = row.child(if mode == Mode::Direct {
-            labels::VOICE_HOLD_DIRECT
-        } else {
-            labels::VOICE_HOLD_DICTATION
-        });
         if mode == Mode::Dictation {
             row = row.child(labels::VOICE_VENDOR_NOTE);
-        } else {
-            row = row.child(labels::voice_destination(&self.voice.availability.destination));
         }
         match self.voice.hold {
             Hold::Idle => {}

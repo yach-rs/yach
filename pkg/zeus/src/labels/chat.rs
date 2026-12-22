@@ -954,9 +954,6 @@ pub(crate) const VOICE_MIC_TOOLTIP: &str = "Record a voice message";
 pub(crate) const VOICE_MODE_DIRECT: &str = "Voice message";
 pub(crate) const VOICE_MODE_DICTATION: &str = "Dictate";
 pub(crate) const VOICE_MODE_SELECT: &str = "Voice mode";
-pub(crate) const VOICE_HOLD_DIRECT: &str = "Hold to record. Release sends the audio to the agent.";
-pub(crate) const VOICE_HOLD_DICTATION: &str =
-    "Hold to dictate. Release inserts the text into your draft; nothing is sent.";
 pub(crate) const VOICE_VENDOR_NOTE: &str = "Your system's speech service may process dictated audio.";
 pub(crate) const VOICE_REQUESTING: &str = "Waiting for microphone permission. Hold again once allowed.";
 pub(crate) const VOICE_RECORDING: &str = "Recording";
@@ -979,11 +976,6 @@ pub(crate) const VOICE_REFUSED_SIZE: &str = "The recording is too large to send.
 pub(crate) const VOICE_REFUSED_NOT_READY: &str = "The agent isn't ready for voice messages.";
 pub(crate) const VOICE_REFUSED_UNAVAILABLE: &str = "This agent doesn't accept voice messages.";
 pub(crate) const VOICE_STALE: &str = "The conversation changed, so the recording was discarded.";
-
-/// Name the destination before a voice message is sent.
-pub(crate) fn voice_destination(agent: &str) -> String {
-    format!("Release to send to {agent}")
-}
 
 /// Show the recording's elapsed time and limit as minutes and seconds.
 pub(crate) fn voice_elapsed(elapsed_seconds: u64, limit_seconds: u64) -> String {

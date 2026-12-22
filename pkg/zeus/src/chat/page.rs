@@ -601,9 +601,6 @@ impl ChatPage {
         let history = pane.cached(StyleRefinement::default().flex_1().min_w_0().h_full());
         let disconnected = self.is_disconnected(id);
         let services = crate::chat::voice_service::VoiceServices::global(cx);
-        let destination = self
-            .session_info(id)
-            .map_or_else(|| labels::DEFAULT_AGENT_NAME.to_owned(), labels::agent_display_name);
         let availability = || {
             voice_availability(
                 self.bridge
@@ -619,7 +616,6 @@ impl ChatPage {
                     .dictation
                     .as_ref()
                     .is_some_and(|service| service.available()),
-                destination.clone(),
             )
         };
         let voice = availability();
@@ -719,12 +715,10 @@ fn voice_availability(
     connection: bool,
     capture: bool,
     dictation: bool,
-    destination: String,
 ) -> VoiceAvailability {
     VoiceAvailability {
         direct: direct_capability.unwrap_or(false) && connection && capture,
         dictation,
-        destination,
     }
 }
 
@@ -1040,8 +1034,7 @@ mod tests {
 
     #[test]
     fn voice_availability_requires_current_capability_connection_and_capture() {
-        let check =
-            |capability, connection, capture| voice_availability(capability, connection, capture, true, "Agent".into());
+        let check = |capability, connection, capture| voice_availability(capability, connection, capture, true);
         // Hermes owns the resync, record and worker checks represented by this capability.
         for capability in [None, Some(false)] {
             assert!(!check(capability, true, true).direct);
@@ -1051,8 +1044,7 @@ mod tests {
         let available = check(Some(true), true, true);
         assert!(available.direct);
         assert!(available.dictation);
-        assert_eq!(available.destination, "Agent");
-        assert!(!voice_availability(Some(true), true, true, false, String::new()).dictation);
+        assert!(!voice_availability(Some(true), true, true, false).dictation);
     }
 
     #[test]

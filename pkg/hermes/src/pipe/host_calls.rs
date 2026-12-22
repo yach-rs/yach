@@ -696,7 +696,7 @@ impl PipeHost {
                 CallSuccess::SessionCancelled
             }
             Call::ResetSession { session } => {
-                bridge.reset_session(session).await?;
+                bridge.restart_conversation(session).await?;
                 CallSuccess::SessionReset
             }
             Call::Enqueue {

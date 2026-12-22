@@ -430,24 +430,31 @@ impl Interaction {
             MobileView::Project => app.get_current_project_id().to_string(),
             _ => return,
         };
-        if let Ok(mut rows) = self.visible.lock() {
-            if rows.list.as_ref() != Some(&list) {
+        let changed = if let Ok(mut rows) = self.visible.lock() {
+            let list_changed = rows.list.as_ref() != Some(&list);
+            if list_changed {
                 *rows = Visible {
                     list: Some(list),
                     ..Default::default()
                 };
             }
             let room = rows.tickets.len() + rows.sessions.len() < MAX_VISIBLE;
-            if !visible {
-                rows.tickets.remove(ticket);
-                rows.sessions.remove(session);
+            let subjects_changed = if !visible {
+                rows.tickets.remove(ticket) | rows.sessions.remove(session)
             } else if room && !ticket.is_empty() {
-                rows.tickets.insert(ticket.to_owned());
+                rows.tickets.insert(ticket.to_owned())
             } else if room && !session.is_empty() {
-                rows.sessions.insert(session.to_owned());
-            }
+                rows.sessions.insert(session.to_owned())
+            } else {
+                false
+            };
+            list_changed || subjects_changed
+        } else {
+            false
+        };
+        if changed {
+            self.follow_marks();
         }
-        self.follow_marks();
     }
 
     /// Redraws the views whenever the selected host's store changes, and asks again for

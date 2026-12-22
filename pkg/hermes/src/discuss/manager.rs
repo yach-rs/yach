@@ -1547,30 +1547,42 @@ impl DiscussBridge {
 
     /// Use the conversation-menu recovery: drop this worker and reattach the same saved session.
     async fn reconnect_after_expired_permission(&self, id: DiscussSessionId) {
-        let Some(bus) = &self.bus_requests else {
-            return;
-        };
-        if self.is_harness_driven(id).await {
-            return;
+        if let Err(error) = self.restart_conversation(id).await
+            && !matches!(*error, BridgeError::HarnessDrivenSession)
+        {
+            let _ = self.record_command_failure(id, &error);
         }
-        let Ok(sessions) = dispatch_list_sessions(bus, ListSessionsInput {}).await else {
-            tracing::warn!(%id, "Could not look up the conversation for permission recovery");
-            return;
-        };
-        let Some(saved) = sessions
+    }
+
+    /// Restarts the worker for a saved conversation without replacing its history or queue.
+    pub(crate) async fn restart_conversation(&self, id: DiscussSessionId) -> Result<(), Arc<BridgeError>> {
+        let bus = self
+            .bus_requests
+            .as_ref()
+            .ok_or(BridgeError::ServiceUnavailable)?;
+        self.require_active_ticket_session(bus, id).await?;
+        if self.is_harness_driven(id).await {
+            return Err(BridgeError::HarnessDrivenSession.into());
+        }
+        let sessions = dispatch_list_sessions(bus, ListSessionsInput {})
+            .await
+            .map_err(BridgeError::from)?;
+        let saved = sessions
             .sessions
             .iter()
             .find(|session| session.discuss_session_id == id)
-        else {
-            return;
-        };
+            .filter(|session| {
+                session
+                    .acp_session_id
+                    .as_deref()
+                    .is_some_and(|id| !id.is_empty())
+            })
+            .ok_or(BridgeError::StateUnavailable)?;
         if let Err(error) = self.reset_session(id).await {
             tracing::warn!(%id, %error, "Could not cancel the conversation worker; reconnecting anyway");
         }
         let (_, error) = self.reconnect_saved_session(bus, id, saved).await;
-        if let Some(error) = error {
-            let _ = self.record_command_failure(id, &error);
-        }
+        error.map_or(Ok(()), Err)
     }
 
     pub async fn answer_elicitation(&self, input: AnswerElicitationInput) -> Result<(), BridgeError> {

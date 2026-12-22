@@ -7,6 +7,7 @@ import { ChatMark, StateMark } from "types.slint";
 export component SubjectHeader inherits HorizontalLayout {
     in property <string> title;
     in property <string> subtitle;
+    in property <image> leading-logo;
     in property <string> menu-label;
     in property <bool> chat;
     in property <bool> back-glyph-focus: !root.chat;
@@ -45,6 +46,13 @@ export component SubjectHeader inherits HorizontalLayout {
             padding-left: 10px;
             padding-right: 10px;
             spacing: 8px;
+
+            if root.leading-logo.width > 0: Image {
+                width: 32px;
+                height: 32px;
+                source: root.leading-logo;
+                image-fit: contain;
+            }
 
             if root.chat: ChatState {
                 width: 8px;

@@ -1,0 +1,327 @@
+// Slide: bind current-pane (zero-based) and pane-count; place children at
+// pane-x(index), using pane-width and pane-height for their dimensions.
+// next-pane() and previous-pane() wrap; pane-changed(index), swiped(),
+// next-pane-requested(), and previous-pane-requested() report navigation.
+// Supply title, subtitle, leading-logo, menu-label, shortcut-label and
+// shortcut-icon, plus optional chat, back-glyph-focus, chat-mark, ticket-mark,
+// sending and subagent-count; back() and title-menu-opened() report actions.
+// menu-open is in-out. tiles and menu-rows supply the title menu; their
+// selections emit tile-clicked(index) and menu-row-clicked(index).
+// Set swipe-blocked when a child owns the gesture at press-y (absolute).
+import { ScrollView } from "std-widgets.slint";
+import {
+    UInteractiveBase,
+    UPopover,
+    UText,
+} from "../../vendor/sleek-ui/widgets.slint";
+import { MobileTheme } from "../theme.slint";
+import { HeaderMenuRow, MobileGlyph, MobileIcons } from "buttons.slint";
+import { SubjectHeader } from "subject-header.slint";
+import { ChatMark, StateMark } from "types.slint";
+
+export struct SlideTile { icon: string, label: string }
+export struct SlideMenuRow {
+    label: string,
+    enabled: bool,
+    reason: string,
+    has-chevron: bool,
+    icon: string,
+    danger: bool,
+    selected: bool,
+    hidden: bool
+}
+
+export component Slide inherits Rectangle {
+    in-out property <int> current-pane: 0;
+    in property <int> pane-count;
+    in property <[SlideTile]> tiles;
+    in property <[SlideMenuRow]> menu-rows;
+    in-out property <bool> menu-open;
+    private property <bool> popup-open: menu.is-open;
+    in property <string> title;
+    in property <string> subtitle;
+    in property <image> leading-logo;
+    in property <string> menu-label;
+    in property <string> shortcut-label;
+    in property <string> shortcut-icon;
+    in property <bool> chat;
+    in property <bool> back-glyph-focus: !root.chat;
+    in property <ChatMark> chat-mark;
+    in property <StateMark> ticket-mark;
+    in property <bool> sending;
+    in property <int> subagent-count;
+    in property <bool> swipe-blocked;
+    in property <bool> wrap: true;
+    in property <bool> bare;
+    out property <length> press-y: pane-swipe.absolute-position.y + pane-swipe.pressed-position.y;
+    out property <length> pane-width: pane-swipe.width;
+    out property <length> pane-height: pane-swipe.height;
+    callback back();
+    callback title-menu-opened();
+    callback pane-changed(int);
+    callback swiped();
+    callback next-pane-requested();
+    callback previous-pane-requested();
+    callback tile-clicked(int);
+    callback menu-row-clicked(int);
+
+    public pure function pane-x(index: int) -> length {
+        let distance = index + pane-swipe.wrap-offset - pane-swipe.position + pane-swipe.drag-offset;
+        return (root.wrap && root.pane-count > 2 && distance < -(root.pane-count - 2) ? distance + root.pane-count
+            : root.wrap && root.pane-count > 2 && distance > root.pane-count - 2 ? distance - root.pane-count : distance) * root.pane-width;
+    }
+    public function select-pane(index: int) {
+        if index >= 0 && index < root.pane-count && index != root.current-pane {
+            root.current-pane = index;
+            root.pane-changed(index);
+        }
+    }
+    public function next-pane() {
+        if root.pane-count > 1 && (root.wrap || root.current-pane < root.pane-count - 1) {
+            root.next-pane-requested();
+            if root.current-pane >= root.pane-count - 1 {
+                pane-swipe.wrap-offset += root.pane-count;
+                root.select-pane(0);
+            } else { root.select-pane(root.current-pane + 1); }
+        }
+    }
+    public function previous-pane() {
+        if root.pane-count > 1 && (root.wrap || root.current-pane > 0) {
+            root.previous-pane-requested();
+            if root.current-pane <= 0 {
+                pane-swipe.wrap-offset -= root.pane-count;
+                root.select-pane(root.pane-count - 1);
+            } else { root.select-pane(root.current-pane - 1); }
+        }
+    }
+
+    background: MobileTheme.canvas;
+    changed menu-open => { if root.menu-open && !root.bare { menu.show(); } else { menu.close(); } }
+    changed popup-open => { if !root.popup-open { root.menu-open = false; } }
+    changed bare => { if root.bare { root.menu-open = false; menu.close(); } }
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+
+        header := SubjectHeader {
+            visible: !root.bare;
+            height: root.bare ? 0px : 56px;
+            title: root.title;
+            subtitle: root.subtitle;
+            leading-logo: root.leading-logo;
+            chat: root.chat;
+            back-glyph-focus: root.back-glyph-focus;
+            chat-mark: root.chat-mark;
+            ticket-mark: root.ticket-mark;
+            sending: root.sending;
+            subagent-count: root.subagent-count;
+            menu-label: root.menu-label;
+            show-shortcut: root.pane-count > 1 && (root.wrap || root.current-pane < root.pane-count - 1);
+            shortcut-label: root.shortcut-label;
+            shortcut-icon: root.shortcut-icon;
+            back => { root.back(); }
+            open-menu => { if !root.bare { root.menu-open = true; root.title-menu-opened(); } }
+            open-shortcut => { root.next-pane(); }
+        }
+
+        pane-pointer := TouchArea {
+            vertical-stretch: 1;
+
+            pane-swipe := SwipeGestureHandler {
+                width: parent.width;
+                height: parent.height;
+                private property <int> wrap-offset;
+                private property <float> position: root.current-pane + self.wrap-offset;
+                private property <float> drag-offset;
+                private property <length> travel: clamp(self.current-position.x - self.pressed-position.x,
+                    root.pane-count > 1 && (root.wrap || root.current-pane < root.pane-count - 1) ? -self.width : 0px,
+                    root.pane-count > 1 && (root.wrap || root.current-pane > 0) ? self.width : 0px);
+                private property <length> commit-distance: min(64px, self.width / 5);
+                private property <length> pointer-dx: abs(pane-pointer.mouse-x - self.pressed-position.x);
+                private property <length> pointer-dy: abs(pane-pointer.mouse-y - self.pressed-position.y);
+                private property <bool> horizontal-intent: self.pointer-dx >= 12px && self.pointer-dx >= self.pointer-dy * 1.5;
+                animate position {
+                    duration: 200ms;
+                    easing: ease-out;
+                }
+                states [
+                    dragging when self.swiping: {
+                        drag-offset: self.travel / max(1px, self.width);
+                        out {
+                            animate drag-offset {
+                                duration: 200ms;
+                                easing: ease-out;
+                            }
+                        }
+                    }
+                ]
+                handle-swipe-left: !root.bare && root.pane-count > 1 && (root.wrap || root.current-pane < root.pane-count - 1) && !root.swipe-blocked && self.horizontal-intent;
+                handle-swipe-right: !root.bare && root.pane-count > 1 && (root.wrap || root.current-pane > 0) && !root.swipe-blocked && self.horizontal-intent;
+                swiped => {
+                    root.swiped();
+                    if self.travel < -self.commit-distance { root.next-pane(); }
+                    else if self.travel > self.commit-distance { root.previous-pane(); }
+                }
+
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    clip: true;
+                    @children
+                }
+            }
+        }
+    }
+
+    menu := UPopover {
+        width: root.width - 24px;
+        height: min(panel-content.preferred-height, max(0px, root.height - self.y - 12px));
+        x: 12px;
+        y: header.y + header.height + 4px;
+        close-policy: close-on-click-outside;
+
+        panel := ScrollView {
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+            content-width: self.visible-width;
+            content-height: panel-content.preferred-height;
+
+            panel-content := VerticalLayout {
+                width: panel.visible-width;
+                height: self.preferred-height;
+                padding: 4px;
+                spacing: 0px;
+                alignment: start;
+
+                pane-nav := ScrollView {
+                    height: 72px;
+                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                    vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                    content-width: max(self.visible-width, root.tiles.length * 64px + max(0, root.tiles.length - 1) * 6px);
+                    content-height: self.visible-height;
+                    init => {
+                        let center = root.current-pane * 70px + 32px;
+                        self.content-x = -clamp(center - self.visible-width / 2, 0px, max(0px, self.content-width - self.visible-width));
+                    }
+
+                    HorizontalLayout {
+                        width: pane-nav.content-width;
+                        height: 64px;
+                        spacing: 6px;
+                        alignment: start;
+                        accessible-role: tab-list;
+                        accessible-item-count: root.tiles.length;
+                        for tile[index] in root.tiles: nav-tile := UInteractiveBase {
+                            private property <bool> active: root.current-pane == index;
+                            width: 64px;
+                            border-radius: 4px;
+                            border-width: 1px;
+                            border-color: self.active || self.has-tab-focus ? MobileTheme.blue : MobileTheme.edge;
+                            background: self.active || self.pressed ? MobileTheme.floating : MobileTheme.inset;
+                            accessible-role: tab;
+                            accessible-label: tile.label;
+                            accessible-item-index: index;
+                            accessible-item-selectable: true;
+                            accessible-item-selected: self.active;
+                            accessible-action-default => { self.clicked(); }
+                            clicked => { root.menu-open = false; root.select-pane(index); root.tile-clicked(index); }
+
+                            VerticalLayout {
+                                alignment: center;
+                                padding-left: 2px;
+                                padding-right: 2px;
+                                spacing: 3px;
+
+                                HorizontalLayout {
+                                    alignment: center;
+
+                                    MobileGlyph {
+                                        width: 15px;
+                                        height: 15px;
+                                        commands: tile.icon;
+                                        fill: nav-tile.active ? MobileTheme.blue : MobileTheme.muted;
+                                    }
+                                }
+
+                                UText {
+                                    text: tile.label;
+                                    horizontal-alignment: center;
+                                    font-size: 11px;
+                                    font-weight: nav-tile.active ? 700 : 400;
+                                    color: nav-tile.active ? MobileTheme.blue : MobileTheme.foreground;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                for row[index] in root.menu-rows: Rectangle {
+                    visible: !row.hidden;
+                    height: row.hidden ? 0px : MobileTheme.touch-target;
+                    if row.icon != "" || row.danger || row.selected: menu-row := HeaderMenuRow {
+                        width: parent.width;
+                        height: parent.height;
+                        label: row.label;
+                        icon: row.icon;
+                        danger: row.danger;
+                        destination: row.selected;
+                        selected: row.selected;
+                        reason: row.reason;
+                        enabled: row.enabled;
+                        clicked => { if self.enabled { root.menu-open = false; root.menu-row-clicked(index); } }
+                        if row.has-chevron: MobileGlyph {
+                            x: menu-row.width - self.width - 6px;
+                            y: (menu-row.height - self.height) / 2;
+                            commands: MobileIcons.command;
+                            fill: MobileTheme.muted;
+                        }
+                    }
+                    if row.icon == "" && !row.danger && !row.selected: UInteractiveBase {
+                        width: parent.width;
+                        height: parent.height;
+                        enabled: row.enabled;
+                        accessible-role: button;
+                        accessible-label: row.label;
+                        accessible-description: row.reason;
+                        accessible-action-default => { if self.enabled { self.clicked(); } }
+                        clicked => { if self.enabled { root.menu-open = false; root.menu-row-clicked(index); } }
+
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            spacing: 8px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+
+                                Text {
+                                    text: row.label;
+                                    color: row.enabled ? MobileTheme.foreground : MobileTheme.muted;
+                                    font-family: MobileTheme.default-interface;
+                                    font-size: 16px;
+                                    overflow: elide;
+                                }
+
+                                if row.reason != "": Text {
+                                    text: row.reason;
+                                    color: MobileTheme.muted;
+                                    font-family: MobileTheme.default-interface;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                }
+                            }
+
+                            if row.has-chevron: MobileGlyph {
+                                commands: MobileIcons.command;
+                                fill: MobileTheme.muted;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

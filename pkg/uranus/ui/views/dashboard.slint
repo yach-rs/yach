@@ -8,7 +8,11 @@ import {
 } from "../../vendor/sleek-ui/widgets.slint";
 import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
-import { MobileGlyph, MobileIcons } from "../components/buttons.slint";
+import {
+    MobileGlyph,
+    MobileIconButton,
+    MobileIcons,
+} from "../components/buttons.slint";
 import {
     ChatMark,
     LoadStatus,
@@ -136,6 +140,7 @@ export component DashboardView inherits Rectangle {
     in property <bool> refreshing;
     in property <bool> refresh-failed;
     callback open-me();
+    callback open-workshop();
     callback open-project(string);
     callback open-ticket(string, string);
     callback retry();
@@ -174,6 +179,13 @@ export component DashboardView inherits Rectangle {
                         accessible-role: image;
                         accessible-label: MobileLabels.dashboard-machine-disconnected;
                     }
+                }
+
+                MobileIconButton {
+                    label: MobileLabels.workshop-title;
+                    icon: MobileIcons.wrench;
+                    quiet: true;
+                    clicked => { root.open-workshop(); }
                 }
 
                 VerticalLayout {

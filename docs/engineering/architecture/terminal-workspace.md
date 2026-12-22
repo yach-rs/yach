@@ -1,9 +1,11 @@
 ---
 title: Terminal Workspace
 type: architecture
-updated: 2026-11-19
+updated: 2026-12-22
 references:
   - pkg/zeus/src/terminal/mod.rs
+  - pkg/zeus/src/terminal/mechanism.rs
+  - pkg/zeus/src/terminal/headless.rs
   - pkg/zeus/src/terminal/page.rs
   - pkg/zeus/src/terminal/session.rs
   - pkg/zeus/src/terminal/view.rs
@@ -27,7 +29,7 @@ references:
 
 # Terminal Workspace
 
-The Terminal is one application-wide native workspace. It runs one shell as a PTY child, feeds its output into a Rio terminal grid, and paints that grid with GPUI. It is a regular shell workspace: it has no backend domain, no MCP surface, and no project-scoped working directory. The shell always starts in the user's home directory.
+The Terminal is one application-wide native workspace. It runs one shell as a PTY child, feeds its output into a Rio terminal grid, and paints that grid with GPUI. It is a regular shell workspace: it has no backend domain, no MCP surface, and no project-scoped working directory. The desktop shell's working directory is resolved by `resolve_launch` from settings and `SHELL`; the headless adapter receives the caller's working directory from the pipe host. A failed start or child exit has no implicit recovery — a new shell starts only when the user explicitly selects Terminal again or opens a new project terminal.
 
 Usage and operator steps: [Terminal workspace guide](../guides/terminal-workspace.md).
 
@@ -35,17 +37,21 @@ Usage and operator steps: [Terminal workspace guide](../guides/terminal-workspac
 
 | Module | Owns |
 |---|---|
+| `terminal/mechanism.rs` | Shared PTY and grid ownership: `TerminalMechanism` (PTY child + Rio machine), `SessionEvent`/`SessionReply`, and `ScreenSnapshot` conversion used by both desktop and headless |
+| `terminal/session.rs` | Desktop wrapper around `TerminalMechanism`: `TerminalSession::spawn`, `SessionEvent` listener, and the `TerminalView` GPUI entity wiring |
 | `terminal/page.rs` | Retained page: settings load, session start, Starting/Running/Ended/Failed |
-| `terminal/session.rs` | PTY machine, grid, Rio listener, `SessionEvent`, `TerminalError` |
 | `terminal/view.rs` | GPUI entity: event loop, keys, mouse, selection, scroll, IME |
 | `terminal/paint.rs` | Cell metrics, grid resize from bounds, cell painting, OSC-aware colors |
 | `terminal/keys.rs` | Keystroke to PTY bytes |
 | `terminal/launch.rs` | Shell and initial-command resolution (pure functions) |
+| `terminal/headless.rs` | Headless adapter around `TerminalMechanism`: `headless_terminal_factory`, dedicated event thread, and screen snapshot conversion for pipe-bound terminals |
 | `application/theme/terminal.rs` | Kit theme colors and mono font to terminal RGB |
 | `zeus/src/settings.rs` | `TerminalSettings` and registration of the `terminal` section |
 | `config/settings/terminal.rs` | Settings area that edits the `terminal` section |
 
 The terminal stack is Yach-owned code. It depends on `rio-vt` `=0.5.32` from crates.io (pinned in the root `Cargo.toml`). Parts of `terminal/` are adapted from gpui-rio 0.1.0, Apache-2.0, with attribution headers in `session.rs`, `view.rs`, `paint.rs`, and `keys.rs`. gpui-rio is a reference only: there is no vendored copy and no dependency on it.
+
+Both the desktop wrapper (`session.rs`) and the headless adapter (`headless.rs`) share `TerminalMechanism` from `mechanism.rs` for PTY and grid ownership. The desktop wrapper adds the GPUI view event loop and shell integration; the headless adapter adds a dedicated event thread and pipe-bound snapshot conversion.
 
 ## Page lifecycle
 
@@ -142,6 +148,10 @@ Display text comes from `application/labels/terminal.rs`. The page shows the err
 - Windows was intentionally not compiled for this work. No native Windows check was run.
 - The terminal has not been exercised in a live GPUI QA run. No measured performance or idle-cost claims are made.
 
+## Display limitations
+
+Wide glyphs (characters exceeding one cell width) are displayed but may overlap adjacent cells; the grid does not reflow to accommodate them. This is distinct from the per-cell byte cap (`MAX_TERMINAL_CELL_BYTES = 16`), which limits how many UTF-8 bytes fit in one cell. Oversize glyphs are a display artefact, not a data truncation.
+
 ## Related
 
 - [Terminal workspace guide](../guides/terminal-workspace.md)
@@ -149,3 +159,16 @@ Display text comes from `application/labels/terminal.rs`. The page shows the err
 - [Overlay Lifecycle](overlay-lifecycle.md)
 - [Appearance Runtime](appearance-runtime.md)
 - [Root AGENTS.md](../../../AGENTS.md): native frontend rules
+
+## Zeus headless terminal
+
+`pkg/zeus/src/terminal/headless.rs` provides `headless_terminal_factory`, which creates a `TerminalFactory` for the host's pipe-bound terminals. Unlike the interactive `TerminalPage`, the headless factory:
+
+- Reads terminal settings on each `start` call via `load_terminal_settings` (blocking on the runtime), then clears `initial_command` before resolving the shell.
+- Spawns the shell in the caller-supplied `working_directory`, not the user's home.
+- Holds the `TerminalMechanism` in an `Arc<Mutex<Option<...>>>`; a dedicated thread processes `SessionEvent`s from Rio and forwards them to a broadcast channel.
+- Converts `ScreenSnapshot` to `TerminalSnapshot` by merging adjacent cells with identical style into `TerminalRun`s, preserving cursor position and shape.
+
+The headless session implements `TerminalSession` with bounded operations: `write` encodes named keys via `named_key_bytes` using the current grid mode; `resize` updates the grid size; `screen` reads the current snapshot; `subscribe` returns the broadcast receiver; `close` drops the mechanism.
+
+This is the mechanism the pipe host uses to serve remote terminal calls (`OpenTerminal`, `TerminalInput`, etc.) from mobile clients. The interactive Terminal workspace (`terminal/page.rs`) uses a different lifecycle (retained page, GPUI view, shell in home directory).

@@ -14,7 +14,7 @@ use aves::utils::buffers::DEFAULT_BUFFER_SIZE;
 use hades::app::{ProfileRoots, YachBackend, YachHarnessPlug, YachStartOptions};
 use hades::utils::credentials::{CredentialOwner, CredentialSupplyState};
 use hades::utils::pair::recover_pending_adoption;
-use hermes::{PeerProof, PipeBridge, PipeHostServices};
+use hermes::{BuildLinkBridge, PeerProof, PipeBridge, PipeHostServices};
 use zeus::UserInterfaceInputs;
 use zeus::app::{WindowRunOptions, WindowServices, run_yach_window};
 use zeus::labels::diagnostics;
@@ -144,6 +144,11 @@ impl Services {
                 bridge: bridges.discuss(),
                 store: bridges.store(),
                 roots: roots.clone(),
+                terminal_factory: zeus::headless_terminal_factory(
+                    app.harness_connection().bus_requests,
+                    Handle::current(),
+                ),
+                build_links: BuildLinkBridge::new(app.workshop_sudo_service(), app.harness_connection().bus_requests),
             })
         {
             tracing::error!(%error, "Could not install peer pipe host");

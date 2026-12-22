@@ -1,7 +1,7 @@
 ---
 title: Build Management
 type: architecture
-updated: 2026-12-20
+updated: 2026-12-22
 references:
   - pkg/hades/src/ticket/build_runs.rs
   - pkg/hades/src/ticket/build_grants.rs
@@ -147,4 +147,14 @@ Fallback is distinct and origin-bound, based on the recorded failed category (`T
 - An inconclusive StartAttempted journal row may wait for the hourly executor sweep. A concurrent duplicate claim can deny a same-session caller until the owner row exists. Only a case-insensitive receiver can merge case-colliding directory entries.
 - The Hermes Machine cache can be stale between broadcasts; the chooser refreshes on machine notifications.
 
+## Related
+
 Related: [Ticket domain](ticket-domain.md), [Workshop domain](workshop-domain.md), [Ticket–Flow integration](ticket-flow-integration.md).
+
+## Mobile build editor
+
+`pkg/uranus/src/workshop_builds.rs` holds the mobile build editor as a retained draft (`WorkshopBuilds` struct). The editor retains unsaved changes until an explicit Save; Save sends the whole `BuildPayload` (name + steps), not just the revision. A `dirty` flag tracks local edits but does not gate Save — the host always receives the full current payload.
+
+**Projects · N** (the project assignment flyup) requires a saved, clean draft: `can_assign()` returns true only when `id.is_some() && revision.is_some() && !dirty`. Link carries the revision (`LinkBuild { revision }`); unlink does not (`UnlinkBuild`). Rename is draft-only until Save commits the new name to the host.
+
+The editor requires `HostFeatures.builds` before sending any build operation; a host that doesn't advertise builds returns `CallError::Unsupported`.

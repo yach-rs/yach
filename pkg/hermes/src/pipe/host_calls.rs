@@ -6,6 +6,7 @@ use std::{
     sync::Arc,
 };
 
+use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
 use aves::config::{GetConfigSectionInput, dispatch_get_config_section};
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
@@ -30,7 +31,12 @@ use hades::ticket::{
 use hades::utils::config::load_provider_image_dirs;
 use hades::utils::response_template::{ResponseContext, expand};
 
+use super::payloads::HostFeatures;
+use super::terminal::ConnectionGuard;
+use super::terminal_registry::TerminalRegistry;
 use super::types::{BlameSource, Call, CallReply, CallRequest, CallResult, CallSuccess};
+use super::workshop::{BuildLinkBridge, WorkshopCalls};
+use super::{repository, terminal_calls};
 use crate::{DiscussBridge, Store};
 
 async fn voice_call(
@@ -217,7 +223,16 @@ pub(crate) struct PipeHost {
     pub(crate) bridge: DiscussBridge,
     pub(crate) store: Store,
     pub(crate) roots: ProfileRoots,
+    pub(crate) terminals: TerminalRegistry,
+    pub(crate) build_links: BuildLinkBridge,
 }
+
+pub(super) const HOST_FEATURES: HostFeatures = HostFeatures {
+    project: true,
+    scope_sessions: true,
+    builds: true,
+    machine_names: true,
+};
 
 /// A failed call. Its cause is logged here on the host; the client learns only that it failed.
 struct Failed;
@@ -372,9 +387,15 @@ impl PipeHost {
     }
 
     /// Runs one call for a peer the pipe has already authorized.
-    pub(crate) async fn handle(&self, request: CallRequest, remote_builds: bool) -> CallReply {
+    pub(crate) async fn handle(
+        &self,
+        request: CallRequest,
+        remote_builds: bool,
+        peer: &MachineIssuerId,
+        guard: Arc<dyn ConnectionGuard>,
+    ) -> CallReply {
         let (correlation_id, generation) = (request.correlation_id, request.generation);
-        let result = match self.call(request.call, remote_builds).await {
+        let result = match self.call(request.call, remote_builds, peer, guard).await {
             Ok(mut success) => {
                 if !remote_builds {
                     match &mut success {
@@ -391,6 +412,7 @@ impl PipeHost {
             correlation_id,
             generation,
             result,
+            features: Some(HOST_FEATURES),
         }
     }
 
@@ -444,9 +466,36 @@ impl PipeHost {
         Ok(())
     }
 
-    async fn call(&self, call: Call, remote_builds: bool) -> Result<CallSuccess, Failed> {
+    async fn call(
+        &self,
+        call: Call,
+        remote_builds: bool,
+        peer: &MachineIssuerId,
+        guard: Arc<dyn ConnectionGuard>,
+    ) -> Result<CallSuccess, Failed> {
         let (ticket, bridge) = (&self.ticket, &self.bridge);
         Ok(match call {
+            Call::ReadNamedMachines {} => {
+                let status = dispatch_read_machine_status(&self.requests, ReadMachineStatusInput {})
+                    .await?
+                    .status;
+                let section = dispatch_get_config_section(
+                    &self.requests,
+                    GetConfigSectionInput {
+                        section: "machine_names".to_owned(),
+                    },
+                )
+                .await?;
+                let names: std::collections::BTreeMap<String, String> = serde_json::from_value(
+                    section
+                        .value
+                        .get("names")
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!({})),
+                )?;
+                let names = admitted_names(&status.peers.admitted_remote_machines, &names);
+                CallSuccess::NamedMachines { status, names }
+            }
             Call::ListChatFiles {
                 session,
                 project_id,
@@ -733,7 +782,72 @@ impl PipeHost {
                 CallSuccess::QueueRetried
             }
             Call::Blame { source, relative_path } => self.blame(source, relative_path).await?,
+            Call::OpenTerminal {
+                app_run,
+                project_id,
+                size,
+            } => terminal_calls::open(self, &self.terminals, peer, guard.clone(), &app_run, &project_id, size).await,
+            Call::TerminalInput {
+                app_run,
+                session,
+                items,
+            } => terminal_calls::input(&self.terminals, peer, guard.as_ref(), &app_run, &session, &items),
+            Call::ResizeTerminal { app_run, session, size } => {
+                terminal_calls::resize(&self.terminals, peer, guard.as_ref(), &app_run, &session, size)
+            }
+            Call::CloseTerminal { app_run } => terminal_calls::close(&self.terminals, peer, guard.as_ref(), &app_run),
+            Call::ListRepositoryFolder { project_id, folder } => {
+                repository::list_repository_folder(self, project_id, folder).await?
+            }
+            Call::ReadRepositoryFile { project_id, path } => {
+                repository::read_repository_file(self, project_id, path).await?
+            }
+            Call::ListLinkedPhaseSets { project_id } => repository::list_linked_phase_sets(self, project_id).await?,
+            call @ (Call::EnsureScopeSession { .. }
+            | Call::OpenResearcherSession { .. }
+            | Call::ListBuildLinks { .. }
+            | Call::SaveBuild { .. }
+            | Call::DeleteBuild { .. }
+            | Call::LinkBuild { .. }
+            | Call::UnlinkBuild { .. }) => {
+                WorkshopCalls::new(&self.requests, &self.roots, &self.store, &self.build_links)
+                    .handle(call)
+                    .await
+                    .map_err(|()| Failed)?
+            }
         })
+    }
+}
+
+fn admitted_names(
+    admitted: &[String],
+    names: &std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeMap<String, String> {
+    admitted
+        .iter()
+        .filter_map(|key| {
+            let key = key.to_ascii_lowercase();
+            names.get(&key).map(|name| (key.clone(), name.clone()))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod machine_name_tests {
+    use std::collections::BTreeMap;
+
+    use super::admitted_names;
+
+    #[test]
+    fn only_admitted_machine_names_are_returned_case_insensitively() {
+        let names = BTreeMap::from([
+            ("abc".to_owned(), "Laptop".to_owned()),
+            ("other".to_owned(), "Private".to_owned()),
+        ]);
+        assert_eq!(
+            admitted_names(&["ABC".to_owned(), "unnamed".to_owned()], &names),
+            BTreeMap::from([("abc".to_owned(), "Laptop".to_owned())])
+        );
     }
 }
 

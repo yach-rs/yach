@@ -20,8 +20,9 @@ use {
 /// The group each tab registers so its close control shows on hover.
 const TAB_GROUP: &str = "chat-tab";
 
-/// Every conversation tab has this one width; longer titles truncate.
+/// Tabs share the available width, truncating their titles before the strip scrolls.
 const TAB_WIDTH: f32 = 200.0;
+const TAB_MIN_WIDTH: f32 = 88.0;
 
 #[derive(Default)]
 pub(super) struct TabState {
@@ -496,7 +497,6 @@ impl ChatPage {
             .h_full()
             .flex()
             .min_w_0()
-            .flex_1()
             .overflow_x_scroll();
         for (index, id) in self.tabs.settings.open_tabs.clone().into_iter().enumerate() {
             if self.workshop_owns_session(id) {
@@ -566,8 +566,8 @@ impl ChatPage {
                 .group(TAB_GROUP)
                 .h_full()
                 .w(px(TAB_WIDTH))
+                .min_w(px(TAB_MIN_WIDTH))
                 .flex()
-                .flex_shrink_0()
                 .items_center()
                 .gap_2()
                 .pl_3()
@@ -646,8 +646,8 @@ impl ChatPage {
                     .id(("debate-tab", index))
                     .h_full()
                     .w(px(TAB_WIDTH))
+                    .min_w(px(TAB_MIN_WIDTH))
                     .flex()
-                    .flex_shrink_0()
                     .items_center()
                     .gap_2()
                     .pl_3()
@@ -689,27 +689,27 @@ impl ChatPage {
                     .child(close),
             );
         }
+        // Keep the add button outside the scroll area.
+        let add = div()
+            .h_full()
+            .w(px(31.0)) // Match the page header's content height, excluding its bottom rule.
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .border_r_1()
+            .border_color(border)
+            .child(
+                Button::new("chat-new-tab")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Plus)
+                    .accessibility_label(labels::NEW_CHAT)
+                    .tooltip(labels::NEW_CHAT)
+                    .on_click(cx.listener(|page, _, window, cx| page.open_new_chat_dialog(window, cx))),
+            );
+        let strip = div().h_full().flex().flex_1().min_w_0().child(tabs).child(add);
         // Dashboard, then All conversations, with no rule between them; the tabs start after a rule.
-        tabs = tabs.child(
-            div()
-                .h_full()
-                .w(px(31.0)) // Match the page header's content height, excluding its bottom rule.
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .border_r_1()
-                .border_color(border)
-                .child(
-                    Button::new("chat-new-tab")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Plus)
-                        .accessibility_label(labels::NEW_CHAT)
-                        .tooltip(labels::NEW_CHAT)
-                        .on_click(cx.listener(|page, _, window, cx| page.open_new_chat_dialog(window, cx))),
-                ),
-        );
         let mut row = div()
             .w_full()
             .h_full()
@@ -724,7 +724,7 @@ impl ChatPage {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ChatPageEvent::OpenDashboard))),
             )
             .child(div().flex_shrink_0().child(self.render_sessions(cx)))
-            .child(tabs.ml_1().border_l_1().border_color(border));
+            .child(strip.ml_1().border_l_1().border_color(border));
         if let Some(error) = &self.tabs.error {
             row = row.child(labels::TABS_FAILED).child(error.to_string());
         } else if self.tabs.task_failed {

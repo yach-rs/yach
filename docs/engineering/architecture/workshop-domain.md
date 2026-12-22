@@ -2,7 +2,7 @@
 title: Workshop Domain
 description: Yach bus domain for the user's personal Work lab; five rooms, one researcher each, trials, immutable revisions, and linked application into projects.
 type: architecture
-updated: 2026-11-27
+updated: 2026-12-22
 references:
   - pkg/hades/src/workshop/domain.rs
   - pkg/hades/src/workshop/handle.rs
@@ -149,3 +149,30 @@ These are recorded decisions, not defects being fixed:
 - [User domain](user-domain.md) — Bill awards.
 - [Tasks domain](tasks-domain.md) — stage task schemas, lists and eligibility at linking.
 - [Build management](build-management.md) — build payloads, project links and availability.
+
+## Mobile Workshop access and conversation pairs
+
+Workshop on mobile (`pkg/uranus/src/workshop.rs`) is gated by `Workshop::destination`, which checks `UserState::workshop_visible()` and, for protected destinations, `tabs_unlocked()`. A locked user state shows `Unavailable(Locked)`; a host read error shows `Unavailable(HostError)`.
+
+Workshop has four researcher conversation pairs, each backed by its own `DiscussSession`:
+
+| Researcher | Room | Scope |
+|---|---|---|
+| Sonya | Application | `sonya_scope::application_session` (global, no project root required; falls back to Sonya's local root when the project has no local binding) |
+| Vera | Stages | `sonya_scope::researcher_session(WorkshopRoom::Stages)` (project-scoped) |
+| Clara | Context | `sonya_scope::researcher_session(WorkshopRoom::Context)` (project-scoped) |
+| Mira | Terrain | `sonya_scope::researcher_session(WorkshopRoom::Terrain)` (project-scoped) |
+
+Each researcher pairs with a listing/editor tab on the shared slide:
+
+| Tab index | View | Paired researcher |
+|---|---|---|
+| 0 | Chat transcript | Sonya / Vera / Clara / Mira (scope selected per conversation) |
+| 4 | Commands | Sonya (saved responses, `WorkshopCommandsView`) |
+| 5 | Builds | Vera (build steps, `WorkshopBuildsView`) |
+| 6 | Vaults | Clara (knowledge documents, `WorkshopVaultsView`) |
+| 7 | Machines | Mira (machine status, `WorkshopMachinesView`) |
+
+Each researcher's session is resolved lazily on first open via `workshop_pane_changed`. The session is cached per host binding; a host change (reproof or reselection) invalidates all four cached sessions. A session that fails to open shows `ErrorWithRetry(HostReason::...)`; a definite failure is retried via `retry_workshop`, but an `OutcomeUnknown` result is not retried.
+
+The shared slide is navigated by the Home wrench (dashboard navigation) and the tab bar; tab 0 shows the chat transcript for the currently selected conversation.

@@ -1,0 +1,223 @@
+// WorkshopView and WorkshopViewModel are the shell and model for Workshop.
+// WorkshopActions is bound by workshop::bind; pane and tab indexes are Sonya,
+// Vera, Clara, Mira (0..3).
+import { MobileLabels } from "../labels.slint";
+import { MobileTheme } from "../theme.slint";
+import { MobileIcons } from "../components/buttons.slint";
+import { Slide } from "../components/slide.slint";
+import {
+    ErrorLine,
+    LoadingLine,
+    OutcomeUnknownLine,
+    ReasonLine,
+} from "../components/status.slint";
+import { LoadStatus, Reason } from "../components/types.slint";
+import { PromptSheet } from "../components/sheets.slint";
+import {
+    ChatView,
+    ChatViewModel,
+    ChatVoice,
+    ChatPickerKind,
+    MentionEdit,
+} from "chat.slint";
+import { ChatFieldKind } from "chat-questions.slint";
+
+export struct WorkshopViewModel {
+    sonya-status: LoadStatus,
+    sonya-reason: Reason,
+    researchers-status: LoadStatus,
+    researchers-reason: Reason,
+    rename-enabled: bool,
+    reset-enabled: bool,
+    conversation-status: LoadStatus,
+    conversation-reason: Reason,
+}
+
+export global WorkshopActions {
+    callback back();
+    callback pane-changed(int);
+    callback open-tab(int);
+    callback rename(int);
+    callback reset(int);
+    callback retry(int);
+}
+
+export component WorkshopView inherits Rectangle {
+    in property <WorkshopViewModel> model;
+    in property <ChatViewModel> chat-model;
+    in property <ChatVoice> voice;
+    in-out property <string> draft;
+    callback voice-press();
+    callback voice-release();
+    callback voice-toggle();
+    callback voice-cancel();
+    callback voice-mode(string);
+    callback read-aloud(string);
+    callback rename(string);
+    callback reset();
+    callback load-earlier(string);
+    callback retry-transcript();
+    callback retry-action();
+    callback save-response(string, string);
+    callback copy-message(string);
+    callback open-link(string);
+    callback message-details(string);
+    callback toggle-subagents(string);
+    callback send(string);
+    callback cancel-turn();
+    callback attach();
+    callback remove-attachment(string);
+    callback queue-send-now(string);
+    callback queue-edit(string, string);
+    callback queue-delete(string);
+    callback retry-queue();
+    callback picker-opened(ChatPickerKind);
+    callback picker-search(ChatPickerKind, string);
+    pure callback slash-query(string) -> string;
+    pure callback mention-query(string, int) -> string;
+    pure callback mention-edit(string, int, string) -> MentionEdit;
+    callback picker-selected(ChatPickerKind, string);
+    callback config-selected(string, string);
+    callback picker-retry(ChatPickerKind);
+    callback permission-answer(string, string);
+    callback question-answer(string, ChatFieldKind, string);
+    callback question-toggle(string, string, bool);
+    callback question-back(string);
+    callback question-decline(string);
+    private property <bool> rename-open;
+    private property <string> rename-value;
+    in-out property <int> selected-pane: 0;
+    private property <bool> available: root.selected-pane == 0
+        ? root.model.sonya-status == LoadStatus.populated
+        : root.model.researchers-status == LoadStatus.populated;
+    pure function agent(index: int) -> string {
+        return index == 0 ? MobileLabels.workshop-agent-sonya : index == 1 ? MobileLabels.workshop-agent-vera
+            : index == 2 ? MobileLabels.workshop-agent-clara : MobileLabels.workshop-agent-mira;
+    }
+    pure function icon(index: int) -> string {
+        return index == 0 ? MobileIcons.chat : index == 1 ? MobileIcons.task
+            : index == 2 ? MobileIcons.book : MobileIcons.cube;
+    }
+    background: MobileTheme.canvas;
+
+    slide := Slide {
+        current-pane <=> root.selected-pane;
+        pane-count: 4;
+        title: root.agent(root.selected-pane);
+        subtitle: root.selected-pane == 0 ? MobileLabels.workshop-tab-app : root.selected-pane == 1 ? MobileLabels.workshop-tab-work
+            : root.selected-pane == 2 ? MobileLabels.workshop-tab-context : MobileLabels.workshop-tab-machines;
+        menu-label: MobileLabels.chat-session-menu;
+        shortcut-label: root.agent(Math.mod(root.selected-pane + 1, 4));
+        shortcut-icon: root.icon(Math.mod(root.selected-pane + 1, 4));
+        tiles: [
+            { label: root.agent(0), icon: root.icon(0) },
+            { label: root.agent(1), icon: root.icon(1) },
+            { label: root.agent(2), icon: root.icon(2) },
+            { label: root.agent(3), icon: root.icon(3) }
+        ];
+        menu-rows: [
+            {
+                label: root.selected-pane == 0 ? MobileLabels.workshop-tab-commands : root.selected-pane == 1 ? MobileLabels.workshop-tab-builds : root.selected-pane == 2 ? MobileLabels.workshop-tab-vaults : MobileLabels.workshop-tab-machines,
+                icon: root.model.researchers-status == LoadStatus.populated ? root.icon(root.selected-pane) : "",
+                enabled: root.model.researchers-status == LoadStatus.populated,
+                reason: root.model.researchers-status == LoadStatus.populated ? "" : root.model.researchers-status == LoadStatus.loading ? MobileLabels.common-loading : root.model.researchers-reason == Reason.locked ? MobileLabels.host-locked : MobileLabels.reason-host-error,
+                has-chevron: true
+            },
+            {
+                label: MobileLabels.workshop-menu-rename,
+                icon: MobileIcons.pencil,
+                enabled: root.available && root.model.rename-enabled && root.chat-model.rename-enabled
+            },
+            {
+                label: MobileLabels.workshop-menu-reset,
+                icon: MobileIcons.reset,
+                enabled: root.available && root.model.reset-enabled && root.chat-model.reset-enabled
+            }
+        ];
+        back => { WorkshopActions.back(); }
+        pane-changed(index) => { WorkshopActions.pane-changed(index); }
+        menu-row-clicked(index) => {
+            if index == 0 { WorkshopActions.open-tab(root.selected-pane); }
+            else if index == 1 { root.rename-value = ""; root.rename-open = true; }
+            else if index == 2 { root.reset(); }
+        }
+        for index in 4: Rectangle {
+            x: slide.pane-x(index);
+            width: slide.pane-width;
+            height: slide.pane-height;
+            visible: self.x > -self.width && self.x < self.width;
+            background: transparent;
+
+            VerticalLayout {
+                alignment: start;
+                if (index == 0 ? root.model.sonya-status : root.model.researchers-status) == LoadStatus.loading: LoadingLine { }
+                if (index == 0 ? root.model.sonya-status : root.model.researchers-status) == LoadStatus.unavailable: ReasonLine {
+                    reason: index == 0 ? root.model.sonya-reason : root.model.researchers-reason;
+                }
+                if index == root.selected-pane && root.available && root.model.conversation-status == LoadStatus.loading: LoadingLine { }
+                if index == root.selected-pane && root.available && root.model.conversation-status == LoadStatus.unavailable: ReasonLine {
+                    reason: root.model.conversation-reason;
+                }
+                if index == root.selected-pane && root.available && root.model.conversation-status == LoadStatus.error-with-retry: ErrorLine {
+                    retry => { WorkshopActions.retry(index); }
+                }
+                if index == root.selected-pane && root.available && root.model.conversation-status == LoadStatus.error-with-retry: ReasonLine {
+                    reason: root.model.conversation-reason;
+                }
+                if index == root.selected-pane && root.available && root.model.conversation-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+                if index == root.selected-pane && root.available && root.model.conversation-status == LoadStatus.populated: ChatView {
+                    vertical-stretch: 1;
+                    embedded: true;
+                    model: root.chat-model;
+                    voice: root.voice;
+                    draft <=> root.draft;
+                    voice-press => { root.voice-press(); }
+                    voice-release => { root.voice-release(); }
+                    voice-toggle => { root.voice-toggle(); }
+                    voice-cancel => { root.voice-cancel(); }
+                    voice-mode(mode) => { root.voice-mode(mode); }
+                    read-aloud(id) => { root.read-aloud(id); }
+                    rename(value) => { root.rename(value); }
+                    reset => { root.reset(); }
+                    load-earlier(cursor) => { root.load-earlier(cursor); }
+                    retry-transcript => { root.retry-transcript(); }
+                    retry-action => { root.retry-action(); }
+                    save-response(id, name) => { root.save-response(id, name); }
+                    copy-message(id) => { root.copy-message(id); }
+                    open-link(link) => { root.open-link(link); }
+                    message-details(id) => { root.message-details(id); }
+                    toggle-subagents(id) => { root.toggle-subagents(id); }
+                    send(text) => { root.send(text); }
+                    cancel-turn => { root.cancel-turn(); }
+                    attach => { root.attach(); }
+                    remove-attachment(id) => { root.remove-attachment(id); }
+                    queue-send-now(id) => { root.queue-send-now(id); }
+                    queue-edit(id, text) => { root.queue-edit(id, text); }
+                    queue-delete(id) => { root.queue-delete(id); }
+                    retry-queue => { root.retry-queue(); }
+                    picker-opened(kind) => { root.picker-opened(kind); }
+                    picker-search(kind, text) => { root.picker-search(kind, text); }
+                    slash-query(text) => { return root.slash-query(text); }
+                    mention-query(text, caret) => { return root.mention-query(text, caret); }
+                    mention-edit(text, caret, value) => { return root.mention-edit(text, caret, value); }
+                    picker-selected(kind, id) => { root.picker-selected(kind, id); }
+                    config-selected(option, value) => { root.config-selected(option, value); }
+                    picker-retry(kind) => { root.picker-retry(kind); }
+                    permission-answer(id, option) => { root.permission-answer(id, option); }
+                    question-answer(id, kind, value) => { root.question-answer(id, kind, value); }
+                    question-toggle(id, option, checked) => { root.question-toggle(id, option, checked); }
+                    question-back(id) => { root.question-back(id); }
+                    question-decline(id) => { root.question-decline(id); }
+                }
+            }
+        }
+    }
+
+    if root.rename-open: PromptSheet {
+        title: MobileLabels.chat-rename-prompt;
+        value <=> root.rename-value;
+        can-submit: root.rename-value != "";
+        submit(value) => { root.rename-open = false; root.rename(value); }
+        cancel => { root.rename-open = false; }
+    }
+}

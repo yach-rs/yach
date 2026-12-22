@@ -2,7 +2,7 @@
 title: Project Vaults
 description: How Yach registers per-project Kea vaults, the Kea operations that accept a vault selector, how Yach's Files and Workshop Vault surfaces search and browse them, the repository browse boundary, the lazy lifecycle, and the remote boundary for Knowledge operations.
 type: architecture
-updated: 2026-12-01
+updated: 2026-12-22
 references:
   - pkg/hades/src/project/vaults.rs
   - pkg/hades/src/project/promotion.rs
@@ -114,3 +114,9 @@ Important: that allowlist matches operation names only. Those operations accept 
 
 - [Documents domain](documents-domain.md) — filing into the project vault.
 - [Context bundles guide](../guides/context-bundles.md) — Project Context and Workshop Vault surfaces.
+
+## Mobile host requirements
+
+Mobile vault access requires a host that advertises the `project` feature flag (`HostFeatures.project`). Both Project Files (`pkg/uranus/src/project_files.rs::open`) and Workshop Vault (`pkg/uranus/src/workshop_vaults.rs::open`) call `client.discover_features()` before loading any vault content. A host that returns `features.project == false` shows `Unavailable(Unsupported)`; an unanswered probe shows `Unavailable(SupportUnknown)`. Neither retries silently.
+
+Opening a vault pane reads once; there is no live refresh on subsequent vault changes. A retry re-reads from the host. Search is vault-only (project vault or personal vault, never both). Repository browsing is lazy and bounded (500 entries, stack-based walk order). Path eligibility is checked independently for each file. The shared viewer handles both vault documents and repository files; missing roots, oversize files, and I/O errors are distinct outcomes.

@@ -315,8 +315,9 @@ fn worker(path: PathBuf, receiver: mpsc::Receiver<Control>, available: Arc<Atomi
             receiver.try_recv().ok()
         };
         for control in first.into_iter().chain(receiver.try_iter()) {
-            // An unfinished command cannot be cancelled on the same protocol stream.
-            if pending.is_some() && connection.is_some() {
+            // A submitted message can keep playing after disconnect, so wait for
+            // its reply and cancel it on the same connection.
+            if pending.is_some() && !matches!(pending, Some(Pending::Data)) && connection.is_some() {
                 connection = None;
                 pending = None;
                 message_id = None;
@@ -634,6 +635,47 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(3)).unwrap(),
             (VoiceToken(7), SpeechEnd::Finished)
         );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn stop_cancels_while_data_reply_is_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("socket");
+        let listener = UnixListener::bind(&path).unwrap();
+        let (queued, wait) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            handshake(&mut reader);
+            assert_eq!(read_line(&mut reader), "SPEAK\r\n");
+            reply(&mut reader, "230 OK\r\n");
+            assert_eq!(read_line(&mut reader), "first\r\n");
+            assert_eq!(read_line(&mut reader), ".\r\n");
+            queued.send(()).unwrap();
+            resume.recv().unwrap();
+            reply(&mut reader, "225-9\r\n225 OK\r\n");
+            assert_eq!(read_line(&mut reader), "CANCEL self\r\n");
+            reply(&mut reader, "200 OK\r\n");
+            assert_eq!(read_line(&mut reader), "QUIT\r\n");
+        });
+        let client = SpeechDispatcher::start(path);
+        let (tx, rx) = mpsc::channel();
+        client.speak(
+            VoiceToken(2),
+            vec!["first".into(), "second".into()],
+            Box::new(move |token, end| {
+                tx.send((token, end)).unwrap();
+            }),
+        );
+        wait.recv_timeout(Duration::from_secs(3)).unwrap();
+        client.stop();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+            (VoiceToken(2), SpeechEnd::Stopped)
+        );
+        release.send(()).unwrap();
         server.join().unwrap();
     }
 

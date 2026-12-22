@@ -21804,6 +21804,7 @@ dependencies = [
  "agent-client-protocol",
  "aves",
  "aves-corv",
+ "aves-kea",
  "base64 0.23.1",
  "hades",
  "hermes",

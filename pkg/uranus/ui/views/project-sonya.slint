@@ -1,0 +1,117 @@
+import { LoadStatus, Reason } from "../components/types.slint";
+import {
+    ErrorLine,
+    LoadingLine,
+    OutcomeUnknownLine,
+    ReasonLine,
+} from "../components/status.slint";
+import { MobileLabels } from "../labels.slint";
+import {
+    ChatView,
+    ChatViewModel,
+    ChatVoice,
+    ChatPickerKind,
+    MentionEdit,
+} from "chat.slint";
+import { ChatFieldKind } from "chat-questions.slint";
+
+export struct ProjectSonyaModel { status: LoadStatus, reason: Reason, error: string }
+
+export component ProjectSonyaPane inherits VerticalLayout {
+    in property <ProjectSonyaModel> model;
+    in property <ChatViewModel> chat-model;
+    in property <ChatVoice> voice;
+    in-out property <string> draft;
+    callback retry();
+    callback rename(string);
+    callback reset();
+    callback load-earlier(string);
+    callback retry-transcript();
+    callback retry-action();
+    callback save-response(string, string);
+    callback copy-message(string);
+    callback open-link(string);
+    callback message-details(string);
+    callback toggle-subagents(string);
+    callback send(string);
+    callback cancel-turn();
+    callback attach();
+    callback remove-attachment(string);
+    callback queue-send-now(string);
+    callback queue-edit(string, string);
+    callback queue-delete(string);
+    callback retry-queue();
+    callback picker-opened(ChatPickerKind);
+    callback picker-search(ChatPickerKind, string);
+    pure callback slash-query(string) -> string;
+    pure callback mention-query(string, int) -> string;
+    pure callback mention-edit(string, int, string) -> MentionEdit;
+    callback picker-selected(ChatPickerKind, string);
+    callback config-selected(string, string);
+    callback picker-retry(ChatPickerKind);
+    callback permission-answer(string, string);
+    callback question-answer(string, ChatFieldKind, string);
+    callback question-toggle(string, string, bool);
+    callback question-back(string);
+    callback question-decline(string);
+    callback voice-press();
+    callback voice-release();
+    callback voice-toggle();
+    callback voice-cancel();
+    callback voice-mode(string);
+    callback read-aloud(string);
+
+    if root.model.status == LoadStatus.idle || root.model.status == LoadStatus.loading: LoadingLine { }
+    if root.model.status == LoadStatus.error-with-retry: ErrorLine {
+        message: root.model.error == "" ? MobileLabels.common-error : root.model.error;
+        retry => { root.retry(); }
+    }
+    if root.model.status == LoadStatus.error-with-retry || root.model.status == LoadStatus.unavailable: ReasonLine {
+        reason: root.model.reason;
+    }
+    if root.model.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+    if root.model.status == LoadStatus.populated: ChatView {
+        vertical-stretch: 1;
+        embedded: true;
+        model: root.chat-model;
+        draft <=> root.draft;
+        voice: root.voice;
+        rename(value) => { root.rename(value); }
+        reset => { root.reset(); }
+        load-earlier(cursor) => { root.load-earlier(cursor); }
+        retry-transcript => { root.retry-transcript(); }
+        retry-action => { root.retry-action(); }
+        save-response(id, name) => { root.save-response(id, name); }
+        copy-message(id) => { root.copy-message(id); }
+        open-link(link) => { root.open-link(link); }
+        message-details(id) => { root.message-details(id); }
+        toggle-subagents(id) => { root.toggle-subagents(id); }
+        send(text) => { root.send(text); }
+        cancel-turn => { root.cancel-turn(); }
+        attach => { root.attach(); }
+        remove-attachment(id) => { root.remove-attachment(id); }
+        queue-send-now(id) => { root.queue-send-now(id); }
+        queue-edit(id, text) => { root.queue-edit(id, text); }
+        queue-delete(id) => { root.queue-delete(id); }
+        retry-queue => { root.retry-queue(); }
+        picker-opened(kind) => { root.picker-opened(kind); }
+        picker-search(kind, text) => { root.picker-search(kind, text); }
+        slash-query(text) => { return root.slash-query(text); }
+        mention-query(text, caret) => { return root.mention-query(text, caret); }
+        mention-edit(text, caret, value) => { return root.mention-edit(text, caret, value); }
+        picker-selected(kind, id) => { root.picker-selected(kind, id); }
+        config-selected(option, value) => { root.config-selected(option, value); }
+        picker-retry(kind) => { root.picker-retry(kind); }
+        permission-answer(id, option) => { root.permission-answer(id, option); }
+        question-answer(id, kind, value) => { root.question-answer(id, kind, value); }
+        question-toggle(id, option, checked) => { root.question-toggle(id, option, checked); }
+        question-back(id) => { root.question-back(id); }
+        question-decline(id) => { root.question-decline(id); }
+        voice-press => { root.voice-press(); }
+        voice-release => { root.voice-release(); }
+        voice-toggle => { root.voice-toggle(); }
+        voice-cancel => { root.voice-cancel(); }
+        voice-mode(mode) => { root.voice-mode(mode); }
+        read-aloud(id) => { root.read-aloud(id); }
+    }
+}

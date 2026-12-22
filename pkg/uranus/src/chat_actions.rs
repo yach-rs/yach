@@ -14,6 +14,7 @@ use hades::ticket::{
     ChildSource, CloseReason, CurrentFactText, EntryStatus, InteractiveSessionState, MergeBackState,
     SequenceDefinition, TicketId, TicketState,
 };
+use hades::user::{Researcher, WorkshopRoom};
 use hades::utils::ticket_link::YachLink;
 use hermes::{Call, CallSuccess, PipeClient, Scope};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Weak};
@@ -21,12 +22,13 @@ use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Weak};
 use crate::MobileApp;
 use crate::chat::{OpenChat, StagedImage};
 use crate::common::{HostReason, HostStatus};
-use crate::file::{File, FileContent, FileViewerRequest, SourceLine};
+use crate::file::{self, File, FileViewerRequest};
 use crate::shell::{
     Interaction, PENDING_STAGE_CHAT, PickFailed, PickedImage, SCREENS, call_status, chat, host_call, host_store,
     open_ticket, outcome, reshow, with_chat,
 };
 use crate::store;
+use crate::workshop::Workshop;
 
 /// The most images one draft stages.
 const MAX_STAGED: usize = 8;
@@ -100,12 +102,71 @@ pub(crate) fn accept_submission(app: &MobileApp, open: &mut OpenChat, id: uuid::
 }
 
 impl Interaction {
+    fn open_workshop_link(&self, app: &MobileApp, room: WorkshopRoom) {
+        let Some(client) = self.client() else {
+            with_chat(app, |open| {
+                open.outcome = HostStatus::Unavailable(HostReason::TransportUnavailable)
+            });
+            return;
+        };
+        let Some(binding) = client.proven_binding() else {
+            with_chat(app, |open| {
+                open.outcome = HostStatus::Unavailable(HostReason::TransportUnavailable)
+            });
+            return;
+        };
+        let Some(instance) = chat(|open| open.instance) else {
+            return;
+        };
+        let entry = app.get_stack_entry_id();
+        let state = self.state.clone();
+        let generation = state.snapshot().generation;
+        let _ = app.as_weak().upgrade_in_event_loop(move |app| {
+            let snapshot = state.snapshot();
+            if app.get_stack_entry_id() != entry
+                || snapshot.generation != generation
+                || snapshot.generation != binding.generation
+                || snapshot.connection != hermes::ConnectionPhase::ConnectedProof
+                || !snapshot
+                    .selected_host
+                    .is_some_and(|host| host.id == binding.host)
+                || client.proven_binding().as_ref() != Some(&binding)
+                || chat(|open| open.instance) != Some(instance)
+            {
+                return;
+            }
+            let held = client.store().and_then(|store| store.user_state());
+            let access = match &held {
+                Some(Err(())) => HostStatus::Unavailable(HostReason::HostError),
+                _ => Workshop::destination(
+                    held.as_ref()
+                        .and_then(|value| value.as_ref().ok())
+                        .map(AsRef::as_ref),
+                    true,
+                ),
+            };
+            if access != HostStatus::Populated {
+                with_chat(&app, |open| open.outcome = access);
+                return;
+            }
+            let agent = match room.researcher() {
+                Researcher::Phases => "Vera",
+                Researcher::Context => "Clara",
+                Researcher::Machines => "Mira",
+            };
+            app.invoke_open_workshop_agent(agent.into());
+        });
+    }
+
     fn open_chat_link(&self, app: &MobileApp, link: String) {
         if let Ok(destination) = link.parse::<YachLink>() {
             let (ticket, conversation) = match destination {
                 YachLink::Ticket(ticket) => (ticket, false),
                 YachLink::TicketConversation(ticket) => (ticket, true),
-                YachLink::WorkshopRoom(_) => return,
+                YachLink::WorkshopRoom(room) => {
+                    self.open_workshop_link(app, room);
+                    return;
+                }
             };
             let Some(client) = self.client() else {
                 with_chat(app, |open| {
@@ -278,20 +339,7 @@ impl Interaction {
                     }
                 }
                 Ok(CallSuccess::ChatFile { content }) => {
-                    file.content = Some(if file.title.ends_with(".md") {
-                        FileContent::Markdown(content)
-                    } else {
-                        FileContent::Source {
-                            lines: content
-                                .lines()
-                                .zip(1..)
-                                .map(|(text, number)| SourceLine {
-                                    text: text.to_owned(),
-                                    number,
-                                })
-                                .collect(),
-                        }
-                    });
+                    file.content = Some(file::content(&file.title, content));
                     HostStatus::Populated
                 }
                 Ok(_) => HostStatus::ErrorWithRetry(HostReason::HostError),

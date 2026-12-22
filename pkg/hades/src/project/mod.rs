@@ -53,6 +53,7 @@ pub(crate) mod knowledge_summary;
 mod message_responses;
 mod messages;
 mod received_changes;
+mod received_reviews;
 mod records;
 mod remote_build;
 mod remote_changes;
@@ -60,7 +61,19 @@ mod remote_records;
 mod removal;
 mod repository_tree;
 mod shared_records;
+pub use messages::{
+    AcceptReceivedReviewFilesInput, AddReceivedReviewNoteInput, ReadReceivedReviewInput,
+    ReceivedReviewFilesAcceptedOutput, ReceivedReviewNoteAddedOutput, ReceivedReviewReadOutput,
+    ReceivedReviewRegistrationRetriedOutput, ReceivedReviewSubmittedOutput, RetryReceivedReviewRegistrationInput,
+    SubmitReceivedReviewInput,
+};
 pub use received_changes::ReceivedChange;
+pub use received_reviews::{
+    ReceivedFileDiff, ReceivedFileReview, ReceivedFileSection, ReceivedFileSectionContent, ReceivedPathEntry,
+    ReceivedReviewAcceptance, ReceivedReviewAnchor, ReceivedReviewDraft, ReceivedReviewNote, ReceivedReviewRead,
+    ReceivedReviewRegistration, ReceivedReviewRegistrationOutcome, ReceivedReviewRegistrationState, ReceivedReviewSeen,
+    ReceivedReviewSide, ReceivedReviewWriteOutcome, received_change_paths, received_file_diff,
+};
 pub use shared_records::{ReceivedAttestation, ReceivedCacheState, ReceivedStory, ReceivedStoryNotice};
 mod rotation_delivery;
 pub use removal::RemovalStatus;
@@ -82,6 +95,11 @@ mod workbooks;
 pub(crate) mod workspace;
 mod workspace_ops;
 pub use records::{ExecutionDisposition, ProjectExecutionRecord, PublicationAttestation, PublicationSnapshot};
+pub use types::{
+    LiveReviewBasis, ReviewBasis, ReviewBasisState, ReviewBasisUnavailable, ReviewCommitPair, ReviewDiffLine,
+    ReviewDiffLineKind, ReviewDiffOutcome, ReviewDiffSection, ReviewEntryKind, ReviewEntryState, ReviewFileDiff,
+    ReviewHunk, ReviewLandingDelta, ReviewPathDelta, ReviewRecordedLanding, ReviewSectionEvidence, ReviewTaskLink,
+};
 pub use workspace::{ProjectBranch, ProjectDirtyCount, ProjectGitHistory, ProjectHistoryCommit, ProjectRefComparison};
 pub use workspace::{RecordColumnError, RecordColumns};
 
@@ -103,6 +121,7 @@ pub use messages::{
     SonyaScopeSessionEnsuredOutput, SonyaScopeSessionsListedOutput, WorkbooksListedOutput,
 };
 pub use messages::{ReadPublicationContextInput, ReadPublicationRecordsInput};
+pub use messages::{ReadReviewBasisInput, ReadReviewFileDiffInput, ReviewBasisReadOutput, ReviewFileDiffReadOutput};
 pub use profile_history_transfer::{
     ProjectDecision, ProjectImportEntry, ProjectImportOutcome, ProjectMapping, TicketImportCounts,
 };
@@ -261,11 +280,11 @@ pub(crate) use messages::{ReadCurrentScriptsInput, ReadLandingColumnsInput};
 pub use messages::{ResolveCanvasScriptInput, dispatch_resolve_canvas_script};
 pub use scripts::{CanvasTab, ResolvedCanvasScript, ScriptSurface};
 pub use scripts::{CanvasTabScripts, CapturedCanvasScripts, ProjectCanvasScripts, ProjectFlyoverSection};
+pub use types::FileEvidenceAttempt;
 pub(crate) use types::SessionMessageSource;
 pub(crate) use types::StageReviewWorkspace;
 pub use types::{CaptureCompleter, LandedLineAttribution, LandedSnapshotBinding};
 pub use types::{CommitInstructions, Project, ProjectLandingState, ProjectWorkspaceIntent};
-pub(crate) use types::{FileEvidenceAttempt, ProjectFileNoteReason, ProjectFileState, TicketFileEvidence};
 pub use types::{
     MemberMachineCertificationState, MemberParticipationStatus, ProjectChecksRead, ProjectMachineKind,
     ProjectMyCollectiveParticipation, ProjectSharingNotice, ProjectSharingState,
@@ -274,6 +293,8 @@ pub use types::{
     ProjectError, ProjectRecordDependency, ProjectSlotDefinition, ProjectTaskOutcome, ProjectTaskView,
     ProjectTicketCommit, validate_slot_value,
 };
+pub use types::{ProjectFileNote, ProjectFileNoteReason};
+pub(crate) use types::{ProjectFileState, TicketFileEvidence};
 pub use types::{
     SessionMessageDestination, SessionMessageOutcome, SessionMessageRefusal, SessionMessageReply, TicketMessageOutcome,
 };

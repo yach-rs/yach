@@ -1,5 +1,8 @@
 use super::actor::Actor;
 use super::messages::{ProjectBroadcast, ProjectRequest, ProjectRequestPayload, ProjectResponse};
+use super::received_reviews::{
+    self, ReceivedFileReview, ReceivedReviewAcceptance, ReceivedReviewBinding, ReceivedReviewWriteOutcome,
+};
 use super::sharing_work::SharingDecisionWork;
 use super::sonya_session::{
     list_researcher_sessions, list_scope_sessions, replace_missing_researcher_session, scope_for_session,
@@ -8,11 +11,183 @@ use super::types::ProjectError;
 use super::workspace::{JobRecordStore, WorkspaceError};
 use super::{agent_project, removal, rotation_delivery};
 use crate::enclave::AcceptRotationInput;
+use crate::ticket::LOCAL_USER_KEY;
 use aves::runtime::ServiceReader;
 use std::path::Path;
 use tokio::task::JoinSet;
+use uuid::Uuid;
 
 impl Actor {
+    pub(super) fn spawn_received_review(&self, request: ProjectRequest, reads: &mut JoinSet<()>) {
+        let data_dir = self.config_dir.clone();
+        let context = self.context.clone();
+        let peer = self.delegation_peer.clone();
+        let hook = self.workspace_hook.clone();
+        let broadcasts = self.broadcasts.clone();
+        reads.spawn(async move {
+            let result = async {
+                let _guard = received_reviews::REVIEW_OPERATION_LOCK.lock().await;
+                if let ProjectRequestPayload::RetryReceivedReviewRegistration { registration_id } = &request.payload {
+                    let hook = hook
+                        .as_ref()
+                        .ok_or(WorkspaceError::LandingHandoffUnavailable)?;
+                    let previous = received_reviews::read_registration(&data_dir, *registration_id).await?;
+                    let id = hook.retry_received_registration(*registration_id).await?;
+                    let registration = match received_reviews::read_registration(&data_dir, id).await {
+                        Ok(registration) => registration,
+                        Err(error) => {
+                            tracing::warn!(%error, registration_id = %id, "received review retry read deferred");
+                            received_reviews::ReceivedReviewRegistration {
+                                registration_id: id,
+                                review_id: previous.review_id,
+                                state: if id == *registration_id {
+                                    received_reviews::ReceivedReviewRegistrationState::PendingSigning
+                                } else {
+                                    received_reviews::ReceivedReviewRegistrationState::None
+                                },
+                                outcome: None,
+                                signed_record: None,
+                                pin: None,
+                            }
+                        }
+                    };
+                    return Ok(ProjectResponse::ReceivedReviewRegistrationRetried { registration });
+                }
+                let (domain, change_id, seen) = match &request.payload {
+                    ProjectRequestPayload::ReadReceivedReview { domain, change_id } => (*domain, *change_id, None),
+                    ProjectRequestPayload::AcceptReceivedReviewFiles {
+                        domain,
+                        change_id,
+                        seen,
+                        ..
+                    }
+                    | ProjectRequestPayload::AddReceivedReviewNote {
+                        domain,
+                        change_id,
+                        seen,
+                        ..
+                    }
+                    | ProjectRequestPayload::SubmitReceivedReview {
+                        domain,
+                        change_id,
+                        seen,
+                        ..
+                    } => (*domain, *change_id, Some(seen)),
+                    _ => unreachable!(),
+                };
+                let (current, project_id, artifact) =
+                    received_reviews::read_review(&data_dir, &context, peer.as_ref(), domain, change_id).await?;
+                if seen.is_none() {
+                    return Ok(ProjectResponse::ReceivedReviewRead {
+                        draft: current.draft,
+                        coverage: current.coverage,
+                        submitted: current.submitted,
+                        registrations: current.registrations,
+                        committed_height: current.committed_height,
+                        artifact_digest: current.artifact_digest,
+                        paths: received_reviews::received_change_paths(&artifact),
+                        artifact,
+                    });
+                }
+                let seen = seen.expect("write requests carry revision evidence");
+                if seen.committed_height != current.committed_height || seen.artifact_digest != current.artifact_digest
+                {
+                    let outcome = ReceivedReviewWriteOutcome::Stale { current };
+                    return Ok(match request.payload {
+                        ProjectRequestPayload::AcceptReceivedReviewFiles { .. } => {
+                            ProjectResponse::ReceivedReviewFilesAccepted { outcome }
+                        }
+                        ProjectRequestPayload::AddReceivedReviewNote { .. } => {
+                            ProjectResponse::ReceivedReviewNoteAdded { outcome }
+                        }
+                        ProjectRequestPayload::SubmitReceivedReview { .. } => {
+                            ProjectResponse::ReceivedReviewSubmitted { outcome }
+                        }
+                        _ => unreachable!(),
+                    });
+                }
+                let binding = ReceivedReviewBinding {
+                    domain,
+                    change_id,
+                    committed_height: current.committed_height,
+                    artifact_digest: current.artifact_digest.clone(),
+                };
+                let at_ms = chrono::Utc::now().timestamp_millis();
+                let result = match request.payload {
+                    ProjectRequestPayload::AcceptReceivedReviewFiles { paths, note, .. } => {
+                        let acceptances: Vec<_> = paths
+                            .into_iter()
+                            .map(|path| ReceivedReviewAcceptance {
+                                path,
+                                author: LOCAL_USER_KEY.to_owned(),
+                                at_ms,
+                            })
+                            .collect();
+                        received_reviews::accept(
+                            &data_dir,
+                            &context,
+                            peer.as_ref(),
+                            &binding,
+                            &acceptances,
+                            note.as_deref(),
+                        )
+                        .await?;
+                        ProjectResponse::ReceivedReviewFilesAccepted {
+                            outcome: ReceivedReviewWriteOutcome::Applied,
+                        }
+                    }
+                    ProjectRequestPayload::AddReceivedReviewNote { note, .. } => {
+                        received_reviews::add_note(&data_dir, &context, peer.as_ref(), &binding, &note).await?;
+                        ProjectResponse::ReceivedReviewNoteAdded {
+                            outcome: ReceivedReviewWriteOutcome::Applied,
+                        }
+                    }
+                    ProjectRequestPayload::SubmitReceivedReview { verdict, summary, .. } => {
+                        let hook = hook
+                            .as_ref()
+                            .ok_or(WorkspaceError::LandingHandoffUnavailable)?;
+                        let review = ReceivedFileReview {
+                            chain: serde_json::to_string(&domain)?,
+                            change_id,
+                            committed_height: current.committed_height.to_string(),
+                            artifact_digest: current.artifact_digest,
+                            reviewer: LOCAL_USER_KEY.to_owned(),
+                            at_ms,
+                            verdict,
+                            summary,
+                            coverage: current.coverage,
+                            notes: current.draft.notes,
+                            acceptances: current.draft.acceptances,
+                        };
+                        received_reviews::submit_received_review(
+                            received_reviews::ReceivedReviewSubmissionEnv {
+                                hook,
+                                data_dir: &data_dir,
+                                context: &context,
+                                peer: peer.as_ref(),
+                                broadcasts: &broadcasts,
+                            },
+                            &project_id,
+                            Uuid::new_v4(),
+                            &review,
+                        )
+                        .await?;
+                        ProjectResponse::ReceivedReviewSubmitted {
+                            outcome: ReceivedReviewWriteOutcome::Applied,
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+                let _ = broadcasts
+                    .send(ProjectBroadcast::ReceivedReviewChanged { project_id, change_id })
+                    .await;
+                Ok(result)
+            }
+            .await;
+            let _ = request.reply_to.send(result);
+        });
+    }
+
     pub(super) async fn route_remote_build(&self, request: ProjectRequest, reads: &mut JoinSet<()>) {
         match &request.payload {
             ProjectRequestPayload::ListBuildTargets { .. } => self.spawn_list_build_targets(request, reads).await,
@@ -123,7 +298,10 @@ impl Actor {
                 }
                 Ok(ProjectResponse::ArchiveChangeRegistered {})
             }
-            ProjectRequestPayload::ReadLandedFile { .. } | ProjectRequestPayload::ReadLandedAttribution { .. } => {
+            ProjectRequestPayload::ReadLandedFile { .. }
+            | ProjectRequestPayload::ReadLandedAttribution { .. }
+            | ProjectRequestPayload::ReadReviewBasis { .. }
+            | ProjectRequestPayload::ReadReviewFileDiff { .. } => {
                 unreachable!()
             }
             ProjectRequestPayload::EnsureSonyaScopeSession { .. } => unreachable!(),
@@ -187,6 +365,11 @@ impl Actor {
             | ProjectRequestPayload::OpenReceivedStory { .. }
             | ProjectRequestPayload::DeleteReceivedStory { .. } => Err(ProjectError::SharedRecordPending),
             ProjectRequestPayload::ListReceivedChanges { .. }
+            | ProjectRequestPayload::ReadReceivedReview { .. }
+            | ProjectRequestPayload::AcceptReceivedReviewFiles { .. }
+            | ProjectRequestPayload::AddReceivedReviewNote { .. }
+            | ProjectRequestPayload::SubmitReceivedReview { .. }
+            | ProjectRequestPayload::RetryReceivedReviewRegistration { .. }
             | ProjectRequestPayload::OpenReceivedChange { .. }
             | ProjectRequestPayload::ReadReceivedChange { .. }
             | ProjectRequestPayload::DismissReceivedChangeNotice { .. }

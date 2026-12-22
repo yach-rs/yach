@@ -159,8 +159,6 @@ impl ProjectView {
                 view.shared_stories.opening_change = false;
                 match result {
                     Ok(Ok(output)) => {
-                        view.shared_stories.change = Some(output.artifact.clone());
-                        view.shared_stories.opened_change = Some(change_id);
                         if let Some(row) = view
                             .shared_stories
                             .changes
@@ -168,6 +166,12 @@ impl ProjectView {
                             .find(|row| row.change_id == change_id)
                         {
                             row.cache_state = ReceivedCacheState::Ready;
+                            cx.emit(super::ProjectViewEvent::OpenReceivedChange {
+                                project_id: view.project_id.clone(),
+                                domain: row.domain,
+                                change_id,
+                                artifact: output.artifact.clone(),
+                            });
                         }
                     }
                     Ok(Err(error)) => view.shared_stories.change_error = Some((change_id, error)),

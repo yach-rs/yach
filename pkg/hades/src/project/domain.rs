@@ -9,6 +9,14 @@ use crate::utils::events::YachBroadcast;
 
 use super::handle;
 use super::messages::{
+    AcceptReceivedReviewFilesInput, AddReceivedReviewNoteInput, ProjectPrivilegedAcceptReceivedReviewFiles,
+    ProjectPrivilegedAddReceivedReviewNote, ProjectPrivilegedReadReceivedReview,
+    ProjectPrivilegedRetryReceivedReviewRegistration, ProjectPrivilegedSubmitReceivedReview, ReadReceivedReviewInput,
+    ReceivedReviewFilesAcceptedOutput, ReceivedReviewNoteAddedOutput, ReceivedReviewReadOutput,
+    ReceivedReviewRegistrationRetriedOutput, ReceivedReviewSubmittedOutput, RetryReceivedReviewRegistrationInput,
+    SubmitReceivedReviewInput,
+};
+use super::messages::{
     AcknowledgeDelegatedTrialInput, ConfirmConnectionInput, ConnectionConfirmedOutput,
     ProjectPrivilegedAcknowledgeDelegatedTrial, ProjectPrivilegedConfirmConnection,
     ProjectPrivilegedReadDelegatedTrial, ReadDelegatedTrialInput,
@@ -111,6 +119,10 @@ use super::messages::{
     PublicationRecordsReadOutput, ReadPublicationContextInput, ReadPublicationRecordsInput,
 };
 use super::messages::{
+    ProjectPrivilegedReadReviewBasis, ProjectPrivilegedReadReviewFileDiff, ReadReviewBasisInput,
+    ReadReviewFileDiffInput, ReviewBasisReadOutput, ReviewFileDiffReadOutput,
+};
+use super::messages::{
     ProjectPrivilegedReadTicketFileEvidence, ReadTicketFileEvidenceInput, TicketFileEvidenceReadOutput,
 };
 use super::messages::{ProjectPrivilegedSetProjectArchived, SetProjectArchivedInput};
@@ -133,12 +145,19 @@ aves::domain! {
     authorization_hook = authorize_project_request;
 
     pub service ProjectSudoService {
+        ReadReceivedReview => ReceivedReviewRead,
+        AcceptReceivedReviewFiles => ReceivedReviewFilesAccepted,
+        AddReceivedReviewNote => ReceivedReviewNoteAdded,
+        SubmitReceivedReview => ReceivedReviewSubmitted,
+        RetryReceivedReviewRegistration => ReceivedReviewRegistrationRetried,
         PublishCollaboratorChange => CollaboratorChangePublished,
         PurgePreservedSource => PreservedSourcePurged,
         RegisterPrivateArchive => PrivateArchiveRegistered,
         RegisterArchiveChange => ArchiveChangeRegistered,
         ReadLandedFile => LandedFileRead,
         ReadLandedAttribution => LandedAttributionRead,
+        ReadReviewBasis => ReviewBasisRead,
+        ReadReviewFileDiff => ReviewFileDiffRead,
         ConfirmConnection => ConnectionConfirmed,
         ApplyTaskRevision => TaskRevisionApplied,
         RestoreTaskRevision => TaskRevisionRestored,
@@ -212,6 +231,7 @@ aves::domain! {
         ProjectCreated { project_id } => ProjectCreated { project_id },
         ProjectRenamed { project_id, name } => ProjectRenamed { project_id, name },
         ProjectChanged { project_id } => ProjectChanged { project_id },
+        ReceivedReviewChanged { project_id, change_id } => ReceivedReviewChanged { project_id, change_id },
         TicketOrderChanged { project_id } => TicketOrderChanged { project_id },
         TicketEvidenceChanged { ticket_id } => TicketEvidenceChanged { ticket_id },
         GlobalCanvasChanged => GlobalCanvasChanged,

@@ -46,6 +46,9 @@ pub(crate) async fn run_landing_worker_with_results(
     if let Err(error) = hook.reconcile_change_registrations().await {
         tracing::warn!(%error, "change registration startup reconciliation deferred");
     }
+    if let Err(error) = hook.reconcile_received_registrations().await {
+        tracing::warn!(%error, "received review startup reconciliation deferred");
+    }
     if let Err(error) = super::preserved::sweep::sweep(&config_dir, hook.settings()).await {
         tracing::warn!(%error, "preserved source startup recovery deferred");
     }
@@ -77,6 +80,9 @@ pub(crate) async fn run_landing_worker_with_results(
                 }
                 if let Err(error) = hook.reconcile_change_registrations().await {
                     tracing::warn!(%error, "change registration recovery deferred");
+                }
+                if let Err(error) = hook.reconcile_received_registrations().await {
+                    tracing::warn!(%error, "received review recovery deferred");
                 }
                 if let Some(worker) = &removal {
                     if let Err(error) = crate::project::removal::recover(
@@ -119,6 +125,9 @@ pub(crate) async fn run_landing_worker_with_results(
                 if let Err(error) = hook.reconcile_change_registrations().await {
                     tracing::warn!(%error, "change registration maintenance reconciliation deferred");
                 }
+                if let Err(error) = hook.reconcile_received_registrations().await {
+                    tracing::warn!(%error, "received review maintenance reconciliation deferred");
+                }
                 if let Err(error) = hook.reconcile_execution_effects().await {
                     tracing::warn!(%error, "execution-chain maintenance reconciliation deferred");
                 }
@@ -134,6 +143,9 @@ pub(crate) async fn run_landing_worker_with_results(
                     LandingWork::ReconcileChanges => {
                         if let Err(error) = hook.reconcile_change_registrations().await {
                             tracing::warn!(%error, "change registration reconciliation deferred");
+                        }
+                        if let Err(error) = hook.reconcile_received_registrations().await {
+                            tracing::warn!(%error, "received review reconciliation deferred");
                         }
                         continue;
                     }

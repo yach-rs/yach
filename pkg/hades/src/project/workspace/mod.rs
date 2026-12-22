@@ -34,6 +34,7 @@ pub(super) use publish::PublishedRecord;
 pub(in crate::project) use publish::publish_collaborator_archive;
 mod record;
 mod retention;
+pub(in crate::project) mod review_basis;
 mod roots;
 mod setup;
 pub(super) mod task_attribution;

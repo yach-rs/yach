@@ -18,6 +18,52 @@ DELETE FROM ticket_document_versions;
 DELETE FROM ticket_documents;
 DELETE FROM ticket_bundle_slots;
 DELETE FROM ticket_bundle_pins;
+DROP TRIGGER ticket_file_review_no_update;
+DROP TRIGGER ticket_file_review_no_delete;
+DROP TRIGGER ticket_file_review_submitted_notes_no_update;
+DROP TRIGGER ticket_file_review_submitted_notes_no_delete;
+DROP TRIGGER ticket_file_review_submitted_acceptances_no_update;
+DROP TRIGGER ticket_file_review_submitted_acceptances_no_delete;
+DROP TRIGGER ticket_file_review_submitted_reasons_no_update;
+DROP TRIGGER ticket_file_review_submitted_reasons_no_delete;
+DELETE FROM ticket_file_review_submitted_reasons;
+DELETE FROM ticket_file_review_submitted_acceptances;
+DELETE FROM ticket_file_review_submitted_notes;
+DELETE FROM ticket_file_reviews;
+DELETE FROM ticket_file_review_draft_notes;
+DELETE FROM ticket_file_review_draft_acceptances;
+CREATE TRIGGER ticket_file_review_no_update BEFORE UPDATE ON ticket_file_reviews
+BEGIN
+    SELECT RAISE(ABORT, 'submitted file review is immutable');
+END;
+CREATE TRIGGER ticket_file_review_no_delete BEFORE DELETE ON ticket_file_reviews
+BEGIN
+    SELECT RAISE(ABORT, 'submitted file review is permanent');
+END;
+CREATE TRIGGER ticket_file_review_submitted_notes_no_update BEFORE UPDATE ON ticket_file_review_submitted_notes
+BEGIN
+    SELECT RAISE(ABORT, 'submitted file review note is immutable');
+END;
+CREATE TRIGGER ticket_file_review_submitted_notes_no_delete BEFORE DELETE ON ticket_file_review_submitted_notes
+BEGIN
+    SELECT RAISE(ABORT, 'submitted file review note is permanent');
+END;
+CREATE TRIGGER ticket_file_review_submitted_acceptances_no_update BEFORE UPDATE ON ticket_file_review_submitted_acceptances
+BEGIN
+    SELECT RAISE(ABORT, 'submitted file review acceptance is immutable');
+END;
+CREATE TRIGGER ticket_file_review_submitted_acceptances_no_delete BEFORE DELETE ON ticket_file_review_submitted_acceptances
+BEGIN
+    SELECT RAISE(ABORT, 'submitted file review acceptance is permanent');
+END;
+CREATE TRIGGER ticket_file_review_submitted_reasons_no_update BEFORE UPDATE ON ticket_file_review_submitted_reasons
+BEGIN
+    SELECT RAISE(ABORT, 'submitted file review reason is immutable');
+END;
+CREATE TRIGGER ticket_file_review_submitted_reasons_no_delete BEFORE DELETE ON ticket_file_review_submitted_reasons
+BEGIN
+    SELECT RAISE(ABORT, 'submitted file review reason is permanent');
+END;
 DELETE FROM tickets;
 DELETE FROM gate_decisions;
 DELETE FROM job_record_recipients;

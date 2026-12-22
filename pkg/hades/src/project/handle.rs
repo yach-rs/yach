@@ -461,6 +461,7 @@ async fn wake_change_registrations(
     loop {
         match events.recv().await {
             Ok(YachBroadcast::User(crate::user::UserBroadcast::StateChanged))
+            | Ok(YachBroadcast::Coordination(CoordinationBroadcast::ChainAdvanced { .. }))
             | Err(broadcast::error::RecvError::Lagged(_)) => {
                 let Some(sender) = sender.upgrade() else { break };
                 let _ = sender.send(crate::project::workspace::LandingWork::ReconcileChanges);

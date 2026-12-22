@@ -277,7 +277,8 @@ impl Actor {
                 TicketRequestPayload::GetTicketDetail { .. }
                 | TicketRequestPayload::ListTicketViews { .. }
                 | TicketRequestPayload::GetTicketRecord { .. }
-                | TicketRequestPayload::ReadTicketFiles { .. } => {
+                | TicketRequestPayload::ReadTicketFiles { .. }
+                | TicketRequestPayload::ReadTicketFileReview { .. } => {
                     self.start_record_read(request, &mut work.operations).await;
                     return;
                 }
@@ -443,6 +444,13 @@ impl Actor {
                     self.start_my_work(request, &mut work.operations);
                     return;
                 }
+                TicketRequestPayload::AttributedMyFileReviews { .. }
+                | TicketRequestPayload::SetFileReviewAcceptance { .. }
+                | TicketRequestPayload::AddFileReviewNote { .. }
+                | TicketRequestPayload::SubmitFileReview { .. } => {
+                    self.start_file_review(request, &mut work.operations);
+                    return;
+                }
                 TicketRequestPayload::AttributedAwaitBuildResult { .. } => {
                     self.await_build_result(request, &mut work.operations);
                     return;
@@ -551,6 +559,7 @@ impl Actor {
                 }),
                 TicketRequestPayload::GetTicketRecord { .. } => unreachable!(),
                 TicketRequestPayload::ReadTicketFiles { .. } => unreachable!(),
+                TicketRequestPayload::ReadTicketFileReview { .. } => unreachable!(),
                 TicketRequestPayload::ListTicketViews { .. } => unreachable!(),
                 TicketRequestPayload::GetTicketDetail { .. } => unreachable!(),
                 TicketRequestPayload::SetUpcomingStages { .. } => unreachable!(),
@@ -669,6 +678,11 @@ impl Actor {
                 | TicketRequestPayload::AuthorizeRemoteBuild { .. } => unreachable!(),
                 TicketRequestPayload::RunBuild { .. } => Err(TicketError::BuildAttributionDenied),
                 TicketRequestPayload::MyWork => Err(TicketError::CallerUnverified),
+                TicketRequestPayload::MyFileReviews => Err(TicketError::CallerUnverified),
+                TicketRequestPayload::AttributedMyFileReviews { .. }
+                | TicketRequestPayload::SetFileReviewAcceptance { .. }
+                | TicketRequestPayload::AddFileReviewNote { .. }
+                | TicketRequestPayload::SubmitFileReview { .. } => unreachable!(),
                 TicketRequestPayload::MyAllocation => Err(TicketError::CallerUnverified),
                 TicketRequestPayload::AwaitBuildResult { .. } => Err(TicketError::BuildAttributionDenied),
                 TicketRequestPayload::AttributedAwaitBuildResult { .. } => unreachable!(),

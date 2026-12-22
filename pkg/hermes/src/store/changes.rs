@@ -14,7 +14,7 @@ use hades::user::UserBroadcast;
 use hades::utils::events::YachBroadcast;
 use hades::workshop::WorkshopBroadcast;
 
-use super::queries::FILES_DETAIL;
+use super::queries::{FILE_REVIEW_DETAIL, FILES_DETAIL};
 use super::reads::read_orders;
 use super::types::{FLOWS_KEY, GlobalUnit, Scope, State, Store, StoreChange, orders};
 
@@ -84,7 +84,10 @@ impl Store {
                 {
                     let mut state = self.state();
                     for ((_, scope, id, detail), query) in &mut state.queries {
-                        if *scope == Scope::Ticket && *id == ticket_id && detail == FILES_DETAIL {
+                        if *scope == Scope::Ticket
+                            && *id == ticket_id
+                            && (detail == FILES_DETAIL || detail == FILE_REVIEW_DETAIL)
+                        {
                             query.stale = true;
                             query.version = query.version.wrapping_add(1);
                         }
@@ -172,6 +175,9 @@ impl Store {
                 self.mark_projects_stale();
             }
             YachBroadcast::Project(ProjectBroadcast::GlobalCanvasChanged) => self.mark_projects_stale(),
+            YachBroadcast::Project(ProjectBroadcast::ReceivedReviewChanged { project_id, .. }) => {
+                self.invalidate(Scope::Project, &project_id);
+            }
             YachBroadcast::Ticket(TicketBroadcast::TicketCreated { ticket_id, .. }) => {
                 self.read_ticket(ticket_id, true)
             }
@@ -258,11 +264,11 @@ mod tests {
     use aves::{auth::Jwt, bus::BusRpcContext, utils::test_support::MockBus};
     use hades::project::ProjectBroadcast;
     use hades::tasks::TaskBroadcast;
-    use hades::ticket::{TicketBroadcast, TicketFilesAggregate, TicketId};
+    use hades::ticket::{TicketBroadcast, TicketFileReviewAggregate, TicketFilesAggregate, TicketId};
     use hades::utils::events::YachBroadcast;
     use tokio::sync::{broadcast, oneshot};
 
-    use super::{FILES_DETAIL, Scope, Store, StoreChange};
+    use super::{FILE_REVIEW_DETAIL, FILES_DETAIL, Scope, Store, StoreChange};
     use crate::store::builds::LiveLogs;
     use crate::store::host::Reads;
     use crate::store::types::{Inner, QueryKey, State};
@@ -294,11 +300,26 @@ mod tests {
         )
     }
 
+    fn review_key(id: &str) -> QueryKey {
+        (
+            TypeId::of::<TicketFileReviewAggregate>(),
+            Scope::Ticket,
+            id.to_owned(),
+            FILE_REVIEW_DETAIL.to_owned(),
+        )
+    }
+
     #[tokio::test]
     async fn evidence_changes_only_the_named_files_answer() {
         let store = store();
         let mut changes = store.subscribe();
-        let keys = [key("a", FILES_DETAIL), key("a", "other"), key("b", FILES_DETAIL)];
+        let keys = [
+            key("a", FILES_DETAIL),
+            review_key("a"),
+            key("a", "other"),
+            key("b", FILES_DETAIL),
+            review_key("b"),
+        ];
         for key in &keys {
             store.state().queries.entry(key.clone()).or_default();
         }
@@ -307,12 +328,82 @@ mod tests {
         }));
         let state = store.state();
         assert!(state.queries[&keys[0]].stale);
-        assert!(!state.queries[&keys[1]].stale);
+        assert!(state.queries[&keys[1]].stale);
         assert!(!state.queries[&keys[2]].stale);
+        assert!(!state.queries[&keys[3]].stale);
+        assert!(!state.queries[&keys[4]].stale);
         assert!(state.tickets.is_empty());
         drop(state);
         assert!(matches!(changes.try_recv(), Ok(StoreChange::TicketFiles { ticket_id }) if ticket_id.0 == "a"));
         assert!(changes.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn ticket_write_invalidation_stales_review_only_for_its_owner() {
+        let store = store();
+        let own = review_key("a");
+        let other = review_key("b");
+        store.state().queries.entry(own.clone()).or_default();
+        store.state().queries.entry(other.clone()).or_default();
+        let mut changes = store.subscribe();
+        store.invalidate(Scope::Ticket, "a");
+        let state = store.state();
+        assert!(state.queries[&own].stale);
+        assert!(!state.queries[&other].stale);
+        drop(state);
+        assert!(matches!(changes.try_recv(), Ok(StoreChange::TicketQueries { ticket_id, .. }) if ticket_id.0 == "a"));
+    }
+
+    #[tokio::test]
+    async fn invalidated_review_answer_is_read_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::store::queries::Held;
+
+        let store = store();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let question = || {
+            let reads = Arc::clone(&reads);
+            Held::read_by(
+                (Scope::Ticket, "a".to_owned(), FILE_REVIEW_DETAIL.to_owned()),
+                async move { Ok::<_, Option<()>>(reads.fetch_add(1, Ordering::SeqCst) + 1) },
+            )
+        };
+        assert_eq!(*question().ask(&store).await.unwrap(), 1);
+        assert_eq!(*question().ask(&store).await.unwrap(), 1);
+        store.invalidate(Scope::Ticket, "a");
+        assert_eq!(*question().ask(&store).await.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn received_review_is_held_until_registration_or_local_write() {
+        use crate::store::queries::Held;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let store = store();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let question = || {
+            let reads = Arc::clone(&reads);
+            Held::read_by(
+                (
+                    Scope::Project,
+                    "project".to_owned(),
+                    "received-file-review:chain:change".to_owned(),
+                ),
+                async move { Ok::<_, Option<()>>(reads.fetch_add(1, Ordering::SeqCst) + 1) },
+            )
+        };
+        assert_eq!(*question().ask(&store).await.unwrap(), 1);
+        assert_eq!(*question().ask(&store).await.unwrap(), 1);
+        let mut changes = store.subscribe();
+        store.apply_event(YachBroadcast::Project(ProjectBroadcast::ReceivedReviewChanged {
+            project_id: "project".into(),
+            change_id: uuid::Uuid::nil(),
+        }));
+        assert!(matches!(changes.try_recv(), Ok(StoreChange::Project(id)) if id == "project"));
+        assert_eq!(*question().ask(&store).await.unwrap(), 2);
+        store.invalidate(Scope::Project, "project");
+        assert_eq!(*question().ask(&store).await.unwrap(), 3);
     }
 
     #[tokio::test]

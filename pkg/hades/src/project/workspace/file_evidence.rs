@@ -34,12 +34,12 @@ fn note(output: &mut TicketFileEvidence, reason: ProjectFileNoteReason, stage: O
     });
 }
 
-struct ReadContext<'a> {
-    repo: &'a gix::Repository,
-    root: &'a Path,
-    directory: &'a Path,
-    project: &'a str,
-    ticket: &'a str,
+pub(super) struct ReadContext<'a> {
+    pub(super) repo: &'a gix::Repository,
+    pub(super) root: &'a Path,
+    pub(super) directory: &'a Path,
+    pub(super) project: &'a str,
+    pub(super) ticket: &'a str,
 }
 
 /// Reads only durable, bound execution identities and their recorded trees.
@@ -206,6 +206,42 @@ async fn bind_and_resolve_attempt(
     budget: &mut ReadBudget,
     output: &mut TicketFileEvidence,
 ) -> bool {
+    let Some(binding) = bind_attempt(context, connection, attempt, current, output).await else {
+        return false;
+    };
+    let BoundAttempt { base, tip, state, head } = binding;
+    match whole_attempt_changes(context, (base, tip), state, attempt, current, budget, output) {
+        Ok(false) => {}
+        Ok(true) => return true,
+        Err(()) => return false,
+    }
+    read_capture_chain(
+        context,
+        connection,
+        attempt,
+        current,
+        budget,
+        output,
+        (base, state, head),
+    )
+    .await
+}
+
+/// Recorded pair after validating the attempt and its association.
+pub(super) struct BoundAttempt {
+    pub(super) base: gix::ObjectId,
+    pub(super) tip: gix::ObjectId,
+    pub(super) state: ProjectFileState,
+    pub(super) head: Option<String>,
+}
+
+async fn bind_identity(
+    context: &ReadContext<'_>,
+    connection: &turso::Connection,
+    attempt: &FileEvidenceAttempt,
+    current: bool,
+    output: &mut TicketFileEvidence,
+) -> Option<(ProjectLandingState, Option<String>, Option<String>)> {
     let ReadContext {
         root,
         directory,
@@ -219,7 +255,7 @@ async fn bind_and_resolve_attempt(
         uuid::Uuid::parse_str(&attempt.execution_id),
     ) else {
         note(output, ProjectFileNoteReason::UnboundRecord, stage);
-        return false;
+        return None;
     };
     let flow = FlowId(flow);
     let execution = FlowExecutionId(execution);
@@ -230,7 +266,7 @@ async fn bind_and_resolve_attempt(
         Ok(value) => value,
         Err(_) => {
             note(output, ProjectFileNoteReason::RecordUnreadable, stage);
-            return false;
+            return None;
         }
     };
     let frozen = super::landing::frozen_record(directory, flow, execution)
@@ -249,13 +285,13 @@ async fn bind_and_resolve_attempt(
             } => {
                 if p != project || t != ticket || *s != attempt.stage_number {
                     note(output, ProjectFileNoteReason::UnboundRecord, stage);
-                    return false;
+                    return None;
                 }
                 bound = true;
             }
             _ => {
                 note(output, ProjectFileNoteReason::AssociationAbsent, stage);
-                return false;
+                return None;
             }
         }
     }
@@ -278,13 +314,13 @@ async fn bind_and_resolve_attempt(
             || tuple != Some((Some(attempt.flow_id.clone()), Some(attempt.execution_id.clone())))
         {
             note(output, ProjectFileNoteReason::UnboundRecord, stage);
-            return false;
+            return None;
         }
         bound = true;
     }
     if !bound {
         note(output, ProjectFileNoteReason::AssociationAbsent, stage);
-        return false;
+        return None;
     }
     let intent = WorkspaceIntent::load(directory, flow).await.ok().flatten();
     if intent
@@ -300,7 +336,7 @@ async fn bind_and_resolve_attempt(
             }))
     {
         note(output, ProjectFileNoteReason::UnboundRecord, stage);
-        return false;
+        return None;
     }
     let local_root = match RootStore::new(directory)
         .load_execution(flow, execution)
@@ -309,7 +345,7 @@ async fn bind_and_resolve_attempt(
         Ok(root) => root,
         Err(_) => {
             note(output, ProjectFileNoteReason::UnboundRecord, stage);
-            return false;
+            return None;
         }
     };
     if local_root.as_ref().is_some_and(|r| r.project_root != root)
@@ -322,39 +358,30 @@ async fn bind_and_resolve_attempt(
         })
     {
         note(output, ProjectFileNoteReason::UnboundRecord, stage);
-        return false;
+        return None;
     }
-    resolve_attempt(
-        context,
-        connection,
-        attempt,
-        current,
-        budget,
-        output,
-        (
-            landing,
-            local_root.map(|root| root.commit_id),
-            record.map(|record| record.root.commit_id.clone()),
-        ),
-    )
-    .await
+    Some((
+        landing,
+        local_root.map(|root| root.commit_id),
+        record.map(|record| record.root.commit_id.clone()),
+    ))
 }
 
-async fn resolve_attempt(
+/// Bind an attempt to its durable base and landing or checkpoint.
+pub(super) async fn bind_attempt(
     context: &ReadContext<'_>,
     connection: &turso::Connection,
     attempt: &FileEvidenceAttempt,
     current: bool,
-    budget: &mut ReadBudget,
     output: &mut TicketFileEvidence,
-    (landing, local_base, recorded_base): (ProjectLandingState, Option<String>, Option<String>),
-) -> bool {
+) -> Option<BoundAttempt> {
+    let (landing, local_base, recorded_base) = bind_identity(context, connection, attempt, current, output).await?;
     let ticket = context.ticket;
     let stage = Some(attempt.stage_number);
     let (state, tip) = match landing {
         ProjectLandingState::Landed { landing } => match landing.work {
             Some(work) => (ProjectFileState::Completed, work.state),
-            None => return false,
+            None => return None,
         },
         _ => {
             let checkpoint: Result<Option<String>, turso::Error> = async {
@@ -369,14 +396,14 @@ async fn resolve_attempt(
             .await;
             match checkpoint {
                 Ok(Some(tip)) => (ProjectFileState::InProgress, tip),
-                Ok(None) if local_base.is_some() => return false,
+                Ok(None) if local_base.is_some() => return None,
                 Ok(None) => {
                     note(output, ProjectFileNoteReason::NoLocalRecord, stage);
-                    return false;
+                    return None;
                 }
                 Err(_) => {
                     note(output, ProjectFileNoteReason::RecordUnreadable, stage);
-                    return false;
+                    return None;
                 }
             }
         }
@@ -399,7 +426,7 @@ async fn resolve_attempt(
         e == &attempt.execution_id && state == ProjectFileState::Completed && landed != &tip
     }) {
         note(output, ProjectFileNoteReason::UnboundRecord, stage);
-        return false;
+        return None;
     }
     let associated = association.filter(|(e, _, _, _)| e == &attempt.execution_id);
     let base = associated
@@ -409,31 +436,22 @@ async fn resolve_attempt(
         .or(recorded_base);
     let Some(base) = base else {
         note(output, ProjectFileNoteReason::BaseUnresolved, stage);
-        return false;
+        return None;
     };
     let (Ok(base_id), Ok(tip_id)) = (
         gix::ObjectId::from_hex(base.as_bytes()),
         gix::ObjectId::from_hex(tip.as_bytes()),
     ) else {
         note(output, ProjectFileNoteReason::BaseUnresolved, stage);
-        return false;
+        return None;
     };
     let head = associated.as_ref().and_then(|a| a.2.clone());
-    match whole_attempt_changes(context, (base_id, tip_id), state, attempt, current, budget, output) {
-        Ok(false) => {}
-        Ok(true) => return true,
-        Err(()) => return false,
-    }
-    read_capture_chain(
-        context,
-        connection,
-        attempt,
-        current,
-        budget,
-        output,
-        (base_id, state, head),
-    )
-    .await
+    Some(BoundAttempt {
+        base: base_id,
+        tip: tip_id,
+        state,
+        head,
+    })
 }
 
 async fn read_capture_chain(

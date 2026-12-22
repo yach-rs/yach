@@ -21,6 +21,8 @@ pub(crate) enum Overlay {
     TopbarMenu,
     /// The selected fixed delivery ticket's retained summary surface.
     TicketFlyover,
+    /// A linked task over the Files review.
+    TaskFlyover,
     /// The selected project's retained overview.
     ProjectFlyover,
     /// The user's global daily briefing.
@@ -220,12 +222,12 @@ pub(crate) fn transition_element(
     match (overlay_type, phase.expect("transition phase checked above")) {
         // The palette slides its own panel; sliding its anchor too stacks two motions.
         (Overlay::TopbarMenu | Overlay::CommandPalette, _) => element.into_any_element(),
-        (Overlay::TicketFlyover | Overlay::ProjectFlyover, TransitionPhase::Entering) => element
+        (Overlay::TicketFlyover | Overlay::ProjectFlyover | Overlay::TaskFlyover, TransitionPhase::Entering) => element
             .with_animation(identity, animation, move |element, progress| {
                 element.left(px(width.as_f32() * (1.0 - progress)))
             })
             .into_any_element(),
-        (Overlay::TicketFlyover | Overlay::ProjectFlyover, TransitionPhase::Exiting) => element
+        (Overlay::TicketFlyover | Overlay::ProjectFlyover | Overlay::TaskFlyover, TransitionPhase::Exiting) => element
             .with_animation(identity, animation, move |element, progress| {
                 element.left(px(width.as_f32() * progress))
             })

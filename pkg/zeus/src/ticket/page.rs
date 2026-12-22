@@ -11,6 +11,7 @@ use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip};
 use tokio::sync::watch;
 
 use super::context_wall::{ContextEvent, ContextWall};
+use super::files_diff::OpenTask;
 use super::tasks::TaskGraph;
 
 use crate::application::shell::services::{attribution_loader, file_loader, reader_settings, stored_room_links};
@@ -91,6 +92,8 @@ pub(crate) struct TicketPage {
     canvas: Entity<CanvasView>,
     context_wall: Entity<ContextWall>,
     files: Option<Entity<super::FilesView>>,
+    _files_observer: Option<Subscription>,
+    open_task_flyover: Option<OpenTask>,
     /// The selected stage's reviews, made again when another stage is selected.
     reviews: Option<(u32, Entity<ReviewsRail>, Subscription)>,
     /// The full page's file viewer; the flyover hands documents to its host instead.
@@ -134,6 +137,10 @@ pub(crate) struct TicketPage {
 impl EventEmitter<TicketPageEvent> for TicketPage {}
 
 impl TicketPage {
+    pub(crate) fn on_open_task_flyover(&mut self, callback: OpenTask) {
+        self.open_task_flyover = Some(callback);
+    }
+
     fn interactive(&self) -> bool {
         self.detail
             .as_ref()
@@ -220,6 +227,7 @@ impl TicketPage {
             }
         });
         let mut page = Self {
+            open_task_flyover: None,
             ticket_id,
             domains,
             bridge,
@@ -241,6 +249,7 @@ impl TicketPage {
             canvas,
             context_wall,
             files: None,
+            _files_observer: None,
             reviews: None,
             viewer: ViewerHost::default(),
             reading,
@@ -942,13 +951,32 @@ impl TicketPage {
         self.stage_rename = None;
         self.tab = tab;
         if tab == Tab::Files && self.surface == CanvasSurface::Page && self.files.is_none() {
-            self.files = Some(cx.new(|cx| super::FilesView::new(self.ticket_id.clone(), self.domains.clone(), cx)));
+            let callback = self.open_task_flyover.clone();
+            self.files = Some(cx.new(|cx| {
+                let mut files = super::FilesView::new(
+                    self.ticket_id.clone(),
+                    self.domains.clone(),
+                    Some(self.bridge.clone()),
+                    cx,
+                );
+                files.open_task = callback;
+                files
+            }));
+            if let Some(files) = &self.files {
+                self._files_observer = Some(cx.observe(files, |_, _, cx| cx.notify()));
+            }
         }
         if let Some(files) = &self.files {
             files.update(cx, |files, cx| files.set_shown(self.shown && tab == Tab::Files, cx));
         }
         self.reconcile_session_visibility(cx);
         self.sync_canvas(cx);
+    }
+
+    fn files_submission(&self) -> Option<Entity<super::FilesView>> {
+        (self.tab == Tab::Files)
+            .then(|| self.files.clone())
+            .flatten()
     }
 
     pub(crate) fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {

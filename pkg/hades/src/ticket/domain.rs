@@ -10,6 +10,10 @@ use crate::utils::session_enqueue::SessionEnqueueHandle;
 
 use super::handle;
 use super::messages::{
+    AddFileReviewNoteInput, FileReviewWrittenOutput, SetFileReviewAcceptanceInput, SubmitFileReviewInput,
+    TicketPrivilegedAddFileReviewNote, TicketPrivilegedSetFileReviewAcceptance, TicketPrivilegedSubmitFileReview,
+};
+use super::messages::{
     AppendRemoteBuildOutputInput, BuildAdmissionConfirmedOutput, BuildAllowedMachineClearedOutput,
     BuildAllowedMachineSetOutput, BuildDefaultClearedOutput, BuildDefaultSetOutput, ClaimRemoteBuildRunInput,
     ClearBuildAllowedMachineInput, ClearBuildDefaultInput, ConfirmBuildAdmissionInput, FallbackBuildAsUserInput,
@@ -62,6 +66,7 @@ use super::messages::{
 use super::messages::{
     PublicationContextReadOutput, ReadPublicationContextInput, TicketPrivilegedReadPublicationContext,
 };
+use super::messages::{ReadTicketFileReviewInput, TicketFileReviewReadOutput, TicketPrivilegedReadTicketFileReview};
 use super::messages::{ReadTicketFilesInput, TicketFilesReadOutput, TicketPrivilegedReadTicketFiles};
 use super::messages::{ReadWorkbookMessageInput, TicketPrivilegedReadWorkbookMessage, WorkbookMessageReadOutput};
 use super::types::TicketError;
@@ -85,6 +90,10 @@ aves::domain! {
         ShareArchivedTicket => ArchivedTicketShared,
         ReadArchivedTicket => ArchivedTicketRead,
         ReadTicketFiles => TicketFilesRead,
+        ReadTicketFileReview => TicketFileReviewRead,
+        SetFileReviewAcceptance => FileReviewWritten,
+        AddFileReviewNote => FileReviewWritten,
+        SubmitFileReview => FileReviewWritten,
         SetTakeoffOverride => TakeoffOverrideSet,
         ResolveMergeBackSession => MergeBackSessionResolved,
         RerunMergeBack => MergeBackRerun,

@@ -266,6 +266,17 @@ pub(super) async fn open(
     domain: DomainId,
     id: Uuid,
 ) -> Result<CollaboratorArtifact, ProjectError> {
+    Ok(open_bound(data_dir, context, peer, domain, id).await?.0)
+}
+
+/// Open a change alongside the committed height and ciphertext digest that bind it.
+pub(super) async fn open_bound(
+    data_dir: &Path,
+    context: &BusRpcContext,
+    peer: Option<&DelegationPeer>,
+    domain: DomainId,
+    id: Uuid,
+) -> Result<(CollaboratorArtifact, u64, String), ProjectError> {
     let mut row = cached(data_dir, domain)
         .await?
         .into_iter()
@@ -274,6 +285,10 @@ pub(super) async fn open(
     if row.record.change.format_version != FORMAT_VERSION {
         return Err(ProjectError::SharedRecordMismatch);
     }
+    let height = row.record.height.0;
+    let digest = blake3::Hash::from_bytes(row.record.change.blob.0)
+        .to_hex()
+        .to_string();
     let committed = dispatch_list_changes(context, ListChangesInput { domain })
         .await
         .map_err(coordination_error)?
@@ -286,7 +301,7 @@ pub(super) async fn open(
     }
     if row.ready {
         match decrypt(context, &row).await {
-            Ok(artifact) => return Ok(artifact),
+            Ok(artifact) => return Ok((artifact, height, digest)),
             Err(ProjectError::SharingMachine(_)) => {}
             Err(error) => return Err(error),
         }
@@ -379,7 +394,7 @@ pub(super) async fn open(
         let artifact = decrypt(context, &row).await?;
         row.ready = true;
         store(data_dir, &row).await?;
-        return Ok(artifact);
+        return Ok((artifact, height, digest));
     }
     Err(ProjectError::SharedRecordPending)
 }

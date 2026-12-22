@@ -167,7 +167,13 @@ impl Render for YachUserInterface {
             Some(
                 Overlay::ApplicationSettings | Overlay::KeyboardShortcuts | Overlay::Myself | Overlay::Celebration,
             ) => false,
-            Some(Overlay::TopbarMenu | Overlay::TicketFlyover | Overlay::ProjectFlyover | Overlay::MyDay) => true,
+            Some(
+                Overlay::TopbarMenu
+                | Overlay::TicketFlyover
+                | Overlay::ProjectFlyover
+                | Overlay::TaskFlyover
+                | Overlay::MyDay,
+            ) => true,
         };
 
         let visible = workspace_visible && self.gallery.is_none();

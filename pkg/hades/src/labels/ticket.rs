@@ -29,3 +29,6 @@ pub(crate) const DESTINATION_MISSING: &str = "No merge-back destination branch i
 pub(crate) const OVERRIDE_MISSING: &str = "The selected merge-back destination branch does not exist";
 /// Imported ticket history is read-only.
 pub(crate) const HISTORY_ONLY: &str = "Imported ticket history cannot be resumed or changed.";
+pub(crate) const FILE_REVIEW_RECORD_INVALID: &str = "The stored file review record is invalid.";
+pub(crate) const FILE_REVIEW_SUBMISSION_INVALID: &str =
+    "The file review submission does not match its review revision.";

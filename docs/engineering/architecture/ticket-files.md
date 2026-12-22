@@ -1,8 +1,8 @@
 ---
 title: Ticket Files
-description: Ticket-wide file evidence aggregation, bounded project reads, and the read-only Tree and Map presentation on the ticket page.
+description: Task evidence, four presentation modes, and bounded object-store diffs on the ticket page.
 type: architecture
-updated: 2026-12-20
+updated: 2026-12-22
 references:
   - pkg/hades/src/ticket/files.rs
   - pkg/hades/src/ticket/record_levels.rs
@@ -13,19 +13,14 @@ references:
   - pkg/hermes/src/store/changes.rs
   - pkg/zeus/src/ticket/files_view.rs
   - pkg/zeus/src/ticket/files_model.rs
+  - pkg/zeus/src/ticket/files_review.rs
+  - pkg/zeus/src/ticket/files_feedback.rs
+  - pkg/zeus/src/ticket/files_overview.rs
   - pkg/zeus/src/components/project_store.rs
   - pkg/zeus/src/settings/store.rs
-  - pkg/zeus/src/ticket/page.rs
-  - pkg/zeus/src/labels/tickets_ui.rs
-  - pkg/zeus/src/project/page.rs
-  - pkg/zeus/src/components/marks.rs
-  - pkg/hades/src/project/workspace/hook.rs
-  - pkg/hades/src/project/workspace/landing_worker.rs
-  - pkg/hades/src/project/actor_dispatch.rs
-  - pkg/hades/src/project/workspace/git_reads.rs
 ---
 
-Ticket Files joins task declarations and project workspace evidence into one per-file state list, then presents it read-only in Tree or Map form on the ticket page.
+Ticket Files joins task declarations and project workspace evidence into one per-file state list, then presents it in Overview, Tree, Map, or Feedback mode on the ticket page.
 
 ## Aggregation
 
@@ -53,9 +48,7 @@ The evidence reader has an 8-second cooperative deadline, with caps of 128 candi
 
 **Degraded evidence.** `ProjectFileNoteReason` maps to `TicketFileNoteKind`: `MissingObject`, `BaseUnresolved`, `RecordUnreadable`, `UnsupportedRoot`, `BrokenChain` → `EvidenceUnreadable`; `AttemptBound`, `CommitBound`, `TreeBound`, `PathBound`, `TimeBound` → `EvidenceCutShort`; `NoLocalRecord` → `NoRecordedEvidence`; `UnboundRecord`, `AssociationAbsent` → `CoverageUnknown`. A broken chain in the capture sequence stops further capture reads, but the whole-attempt paths already collected remain readable.
 
-**Exact renames.** A deleted blob re-added with the **same object id and entry kind** is paired into one `Renamed` change. Both the rename source and destination paths are emitted in the change list.
-
-**Cut-short unpaired additions.** When the diff stops early (path, tree or time bound), an unpaired `Added` at the boundary is not marked `added` — it is a partial observation, not a confirmed new file.
+**Exact renames.** A deleted blob re-added with the **same object id and entry kind** is paired into one `Renamed` change.
 
 ## Fold
 
@@ -65,14 +58,18 @@ The evidence reader has an 8-second cooperative deadline, with caps of 128 candi
 
 **Earlier state.** `earlier_state` is set only when the chronology graph proves one execution strictly preceded another and they disagree on state. Any ambiguity — a cycle, or multiple conflicting proofs yielding different states — returns `None`.
 
+## Review basis
+
+See [Ticket File Review](ticket-file-review.md) for the landed and live review basis, `compose_unit`, and object-store diffs. Ticket Files focuses on the task-evidence fold; Ticket File Review focuses on the reviewer's judgment.
+
 ## Invalidation
 
-The Hermes held question `ticket_files` is keyed by `Scope::Ticket, ticket_id, "files"`. It receives the desktop `TicketSudoService` explicitly — agents never reach it.
+The Hermes held question `ticket_files` is keyed by `Scope::Ticket, ticket_id, "files"`. The review aggregate uses `FILE_REVIEW_DETAIL = "file-review"` as the detail key.
 
 `StoreChange::TicketFiles` is the narrow Files invalidation. It is emitted by:
 
-- `ProjectBroadcast::TicketEvidenceChanged` — emitted by Project after a checkpoint save (workspace hook), a captured-commit persistence (landing worker, via the hook's broadcast sender), or a successful preserved-source purge (actor dispatch).
-- `mark_all_queries` (in `queries.rs`) — marks held queries stale and re-announces `StoreChange::TicketFiles` only for tickets that have a held Files query; invalidation is scoped, not a full reset.
+- `ProjectBroadcast::TicketEvidenceChanged` — emitted by Project after a checkpoint save (workspace hook), a captured-commit persistence (landing worker, via the hook's broadcast sender), or a successful preserved-source purge (actor dispatch). The Hermes `apply_event` handler marks both `FILES_DETAIL` and `FILE_REVIEW_DETAIL` queries stale for the named ticket.
+- `mark_all_queries` (in `queries.rs`) — marks held queries stale and re-announces `StoreChange::TicketFiles` only for tickets that have a held Files or FileReview query; invalidation is scoped, not a full reset.
 
 Normal `StoreChange::Ticket` (from `TicketBroadcast`) and `StoreChange::TicketQueries` also notify Files units, as does a full reload. Tasks and Ticket broadcasts alone do not emit `TicketFiles`.
 
@@ -80,29 +77,49 @@ Normal `StoreChange::Ticket` (from `TicketBroadcast`) and `StoreChange::TicketQu
 
 Files sits between Work and Context and is created lazily on first open. Live Files renders only on the desktop ticket page, not the flyover. The archived ticket frame hosts Files even without an archived canvas capture. There is no mobile Files surface.
 
-**Read-only.** Both Tree and Map are display-only; there is no edit, add, or remove action on files.
+**Read-only.** Underlying files are read-only; landed review actions in Overview, Tree and Map write review records, not files. Feedback owns the draft note input and accept/submit actions.
+
+**Four modes.** The segmented control switches between Overview, Tree, Map, and Feedback. Mode is persisted in `TicketFilesState` alongside `collapsed` folders.
+
+**Overview.** `render_overview` in `files_overview.rs` shows two group lists — by-kind (Rust, SQL, Markdown, Other via `file_viewer::language`) and by-folder — sharing one tree, selection, and landed review basis. Each group row has **Accept all** (opens inline optional note and confirmation) and **Feedback** buttons when landed; Space selects files, Enter expands the group. A notes section appears below on a landed basis.
 
 **Tree.** A virtualized `uniform_list` over `visible_nodes`, bounded to `min(rows, 12) × 32px`. The model caps paths at `MAX_PATH_DEPTH = 64` segments and `MAX_NODES = 100 000`; excess entries set `omitted` and are skipped. Single-child folder chains are compressed into one row. The tree is built once per new aggregate; `visible_nodes` recomputes on collapse changes.
 
 **Map.** `layout_map` produces `MapFrame`s with fractional extents; all cells in shown frames are mounted (no virtualization). A "Show more" link reveals the next 24 frames; keyboard navigation auto-expands. There is no Map scroll-to-focus — the view grows `map_shown` to include the focused frame instead. Layout recomputes on mode or collapse change.
 
+**Feedback.** See [Ticket File Review § Feedback pane](ticket-file-review.md#feedback-pane) for the feedback lifecycle.
+
+**Follow live.** Follow live switches to checkpoint content and hides landed actions while retaining the landed basis.
+
 **Keyboard.** Tree: up/down (or j/k) move focus, right expands a folder, left collapses or moves to parent, enter toggles. Map: arrow keys move to the nearest item by center distance within a row, or the nearest row vertically; enter toggles folders/segments.
 
 **State cues.** Planned is a solid dot using Upcoming (theme magenta); In progress is a solid dot using Running (theme cyan); Completed is an unringed ✓ in the primary color (ApprovalDue), representing accepted work, not a check result. Tint precedence is In progress, Planned, then Completed; zero or one task uses step 1, and five or more use step 5. `is_new` shows a green `+` — a "new" indicator, not a passing mark. The map cell's left band shows the proven `earlier_state` when present.
 
-**Empty and partial.** An empty files list with no notes shows `FILES_EMPTY` ("No files yet."). Notes are summarized as `FILES_EVIDENCE_UNAVAILABLE` ("Some file evidence is unavailable.") with a tooltip listing each note. Omitted entries show `FILES_ENTRIES_OMITTED` ("Some entries were left out because the file list is too large or too deep."). A load failure shows `FILES_LOAD_FAILED` ("Files could not be loaded.") with Retry.
+**Empty and partial.** An empty files list with no notes shows `FILES_EMPTY`. Notes are summarized as `FILES_EVIDENCE_UNAVAILABLE` with a tooltip listing each note. Omitted entries show `FILES_ENTRIES_OMITTED`. A load failure shows `FILES_LOAD_FAILED` with Retry.
+
+## Task detail
+
+A verified hunk-header task link opens existing task detail in a right flyover over the diff.
+
+## Known limits
+
+- Overlapping `read_ticket_files` calls for the same ticket are not deduplicated; each refresh triggers a new aggregate read.
+- Large views (>100k nodes) set `omitted` and skip excess entries; the tree is not virtualized beyond the visible window.
+- Feedback pane: Shift+A with no note text succeeds without a scoped count; abandoned diff reads can overlap.
+- Backend frozen coverage does not fold UI model omissions.
 
 ## Remembered state
 
-`TicketFilesState { mode, collapsed }` is persisted in the Config `ticket_files` section (`settings/store.rs`). The store remembers at most `TICKET_FILES_LIMIT = 200` tickets, evicting the **oldest by `last_written`** (no read touch — this is oldest-write, not LRU). A default state removes the entry. Saves are serialized through a single mutex.
+`TicketFilesState { mode, collapsed }` is persisted in Config `ticket_files`. The store remembers at most 200 tickets, evicting the oldest by `last_written` (oldest-write, not LRU). Saves are serialized through a single mutex.
 
 ## Usage
 
 ```text
 Ticket page → Files tab
-  Tree view: ↑/↓ navigate, ←/→ collapse/expand, Enter toggle
-  Map view:  arrow keys navigate, Enter toggle folder/segment
-  Segmented control switches Tree ↔ Map
+  Segmented control: Overview | Tree | Map | Feedback
+  Tree:  ↑/↓ navigate, ←/→ collapse/expand, Enter toggle
+  Map:   arrow keys navigate, Enter toggle folder/segment
+  Follow live toggle appears when landed basis + running flow
 ```
 
 ## Components
@@ -113,19 +130,18 @@ Ticket page → Files tab
 | Aggregate | `ticket/files.rs` | Off-mailbox fold of declarations and evidence |
 | Declarations | `tasks/file_declarations.rs` | Schema-designated capture field, unsafe-path count |
 | Evidence | `project/workspace/file_evidence.rs` | Bounded git-tree diff with cooperative budget |
-| Types | `project/types.rs` | `TicketFileEvidence`, `ProjectFileChange`, `ProjectTaskEdge` |
-| Held question | `hermes/store/queries.rs` | `ticket_files` keyed by ticket + `"files"` |
-| Invalidation | `hermes/store/queries.rs`, `hermes/store/changes.rs` | `mark_all_queries`, `TicketEvidenceChanged` → `StoreChange::TicketFiles` |
-| Broadcast | `project/workspace/hook.rs`, `landing_worker.rs`, `actor_dispatch.rs` | `notify_ticket_evidence` after checkpoint/capture/purge |
-| View | `zeus/ticket/files_view.rs` | Retained view, keyboard, Tree and Map render |
-| Model | `zeus/ticket/files_model.rs` | Tree build per aggregate, map layout, visible rows |
-| Store watch | `zeus/components/project_store.rs` | `watch_ticket_files` unit, `notify_ticket_files` |
-| Config | `zeus/settings/store.rs` | `TicketFilesState`, 200-entry oldest-write eviction |
-| Labels | `zeus/labels/tickets_ui.rs` | Verbatim UI text and note formatting |
+| Held question | `hermes/store/queries.rs` | `ticket_files`, `ticket_file_review` keyed by ticket |
+| Invalidation | `hermes/store/changes.rs` | `TicketEvidenceChanged` → `StoreChange::TicketFiles` |
+| Broadcast | `project/workspace/hook.rs`, `landing_worker.rs` | `notify_ticket_evidence` after checkpoint/capture/purge |
+| View | `zeus/ticket/files_view.rs` | Retained view, four modes, Follow live |
+| Feedback | `zeus/ticket/files_feedback.rs` | Draft note input, accept/submit |
+| Overview | `zeus/ticket/files_overview.rs` | By-kind and by-folder groups |
+| Model | `zeus/ticket/files_model.rs` | Tree build per aggregate, map layout |
+| Store watch | `zeus/components/project_store.rs` | `watch_ticket_files` unit |
+| Config | `zeus/settings/store.rs` | `TicketFilesState`, 200-entry eviction |
 
 ## Related
 
+- [Ticket file review](ticket-file-review.md)
 - [Ticket domain](ticket-domain.md)
-- [Ticket archives](ticket-archives.md)
 - [Tasks domain](../../../pkg/hades/src/tasks/AGENTS.md)
-- [Workspace rules](../../../pkg/hades/src/project/workspace/AGENTS.md)

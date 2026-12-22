@@ -601,14 +601,19 @@ pub(super) async fn forward(
                     }
                 });
             }
-            TicketRequestPayload::MyWork => {
+            TicketRequestPayload::MyWork | TicketRequestPayload::MyFileReviews => {
+                let reviews = matches!(payload, TicketRequestPayload::MyFileReviews);
                 let identity = identity.clone();
                 let actor = actor.clone();
                 let config = config.clone();
                 tokio::spawn(async move {
                     match attribute(projection, &identity, config).await {
                         Ok(caller) => {
-                            let payload = TicketRequestPayload::AttributedMyWork { caller };
+                            let payload = if reviews {
+                                TicketRequestPayload::AttributedMyFileReviews { caller }
+                            } else {
+                                TicketRequestPayload::AttributedMyWork { caller }
+                            };
                             if let Err(error) = actor.send(TicketRequest { payload, reply_to }).await {
                                 let _ = error.0.reply_to.send(Err(TicketError::CallerUnverified));
                             }

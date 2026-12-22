@@ -17,6 +17,7 @@ pub mod diagnostics;
 pub(crate) mod discuss_settings;
 pub mod errors;
 pub(crate) mod files_reading;
+pub(crate) mod files_review;
 pub(crate) mod first_touch;
 pub(crate) mod harness_list;
 pub(crate) mod harness_panel;

@@ -411,6 +411,10 @@ impl TicketPage {
             .items_center()
             .gap_2()
             .when(self.interactive(), |actions| actions.child(self.continuation.clone()))
+            .children(
+                self.files_submission()
+                    .and_then(|files| super::super::files_view::FilesView::submission_action(&files, cx)),
+            )
             .child(share);
         let toolbar = frame::toolbar(
             cx,

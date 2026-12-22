@@ -1,0 +1,265 @@
+import { ScrollView } from "std-widgets.slint";
+import { UInput, USwitch } from "../../vendor/sleek-ui/widgets.slint";
+import { MobileTheme } from "../theme.slint";
+import { MobileLabels } from "../labels.slint";
+import {
+    HeaderMenuRow,
+    MobileButton,
+    MobileIconButton,
+    MobileIcons,
+} from "../components/buttons.slint";
+import { SharedRow } from "../components/rows.slint";
+import { PromptSheet, ConfirmationDialog } from "../components/sheets.slint";
+import {
+    LoadingLine,
+    OutcomeUnknownLine,
+    ReasonLine,
+} from "../components/status.slint";
+import { ButtonStyle, LoadStatus, Reason } from "../components/types.slint";
+
+export struct WorkshopBuildRow { id: string, name: string, detail: string }
+export struct WorkshopBuildStep { interpreter: string, command: string, directory: string, timeout: string }
+export struct WorkshopBuildProject { id: string, name: string, detail: string, linked: bool }
+export struct WorkshopBuildsModel {
+    status: LoadStatus,
+    reason: Reason,
+    editing: bool,
+    assigning: bool,
+    name: string,
+    search: string,
+    rows: [WorkshopBuildRow],
+    steps: [WorkshopBuildStep],
+    projects: [WorkshopBuildProject],
+    project-count: int,
+    can-assign: bool,
+    existing: bool,
+    busy: bool,
+}
+
+export global WorkshopBuildsActions {
+    in-out property <WorkshopBuildsModel> model;
+    callback search(string);
+    callback new-build();
+    callback select(string);
+    callback edit-name(string);
+    callback edit-step(int, int, string);
+    callback add-step();
+    callback move-step(int, int);
+    callback cancel();
+    callback save();
+    callback delete-build();
+    callback projects();
+    callback toggle-project(string, bool);
+    callback retry();
+}
+
+export component WorkshopBuildsView inherits Rectangle {
+    in-out property <WorkshopBuildsModel> model <=> WorkshopBuildsActions.model;
+    private property <bool> menu-open;
+    private property <bool> rename-open;
+    private property <bool> delete-open;
+    private property <string> rename-value;
+    background: MobileTheme.canvas;
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+        if root.model.status == LoadStatus.loading: LoadingLine { }
+        if root.model.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+        if root.model.status == LoadStatus.unavailable: ReasonLine {
+            reason: root.model.reason;
+        }
+        if root.model.status == LoadStatus.error-with-retry: VerticalLayout {
+            ReasonLine {
+                reason: root.model.reason;
+            }
+
+            MobileButton {
+                label: MobileLabels.common-retry;
+                clicked => { WorkshopBuildsActions.retry(); }
+            }
+        }
+        if root.model.status == LoadStatus.populated && !root.model.editing: VerticalLayout {
+            spacing: 8px;
+
+            MobileButton {
+                label: MobileLabels.common-new;
+                clicked => { WorkshopBuildsActions.new-build(); }
+            }
+
+            UInput {
+                text: root.model.search;
+                placeholder: MobileLabels.common-search;
+                edited => { WorkshopBuildsActions.search(self.text); }
+            }
+
+            ScrollView {
+                content-width: self.visible-width;
+                content-height: build-rows.preferred-height;
+
+                build-rows := VerticalLayout {
+                    width: parent.visible-width;
+                    height: self.preferred-height;
+                    for row in root.model.rows: SharedRow {
+                        item: { title: row.name, detail: row.detail, opens: true };
+                        opened => { WorkshopBuildsActions.select(row.id); }
+                    }
+                }
+            }
+        }
+        if (root.model.status == LoadStatus.populated || root.model.status == LoadStatus.error-with-retry || root.model.status == LoadStatus.outcome-unknown) && root.model.editing && !root.model.assigning: VerticalLayout {
+            spacing: 8px;
+
+            HorizontalLayout {
+                UInput {
+                    text: root.model.name;
+                    enabled: !root.model.busy;
+                    placeholder: MobileLabels.build-name;
+                    edited => { WorkshopBuildsActions.edit-name(self.text); }
+                }
+
+                MobileIconButton {
+                    label: MobileLabels.common-rename;
+                    icon: MobileIcons.more-vertical;
+                    quiet: true;
+                    enabled: !root.model.busy;
+                    clicked => { root.menu-open = !root.menu-open; }
+                }
+            }
+
+            if root.menu-open && !root.model.busy: VerticalLayout {
+                HeaderMenuRow {
+                    label: MobileLabels.common-rename;
+                    icon: MobileIcons.pencil;
+                    clicked => { root.menu-open = false; root.rename-value = root.model.name; root.rename-open = true; }
+                }
+
+                if root.model.existing: HeaderMenuRow {
+                    label: MobileLabels.common-delete;
+                    icon: MobileIcons.trash;
+                    danger: true;
+                    clicked => { root.menu-open = false; root.delete-open = true; }
+                }
+            }
+            if root.rename-open && !root.model.busy: PromptSheet {
+                title: MobileLabels.common-rename;
+                value <=> root.rename-value;
+                can-submit: self.value != "";
+                submit(value) => { root.rename-open = false; WorkshopBuildsActions.edit-name(value); }
+                cancel => { root.rename-open = false; }
+            }
+            if root.delete-open && !root.model.busy && root.model.existing: ConfirmationDialog {
+                message: MobileLabels.common-delete;
+                confirm-label: MobileLabels.common-delete;
+                confirmed => { root.delete-open = false; WorkshopBuildsActions.delete-build(); }
+                cancelled => { root.delete-open = false; }
+            }
+
+            ScrollView {
+                content-width: self.visible-width;
+                content-height: step-list.preferred-height;
+
+                step-list := VerticalLayout {
+                    width: parent.visible-width;
+                    height: self.preferred-height;
+                    spacing: 8px;
+                    for step[index] in root.model.steps: VerticalLayout {
+                        spacing: 4px;
+
+                        UInput {
+                            text: step.interpreter;
+                            enabled: !root.model.busy;
+                            placeholder: MobileLabels.build-step-interpreter;
+                            edited => { WorkshopBuildsActions.edit-step(index, 0, self.text); }
+                        }
+
+                        UInput {
+                            text: step.command;
+                            enabled: !root.model.busy;
+                            placeholder: MobileLabels.build-step-command;
+                            edited => { WorkshopBuildsActions.edit-step(index, 1, self.text); }
+                        }
+
+                        UInput {
+                            text: step.directory;
+                            enabled: !root.model.busy;
+                            placeholder: MobileLabels.build-step-directory;
+                            edited => { WorkshopBuildsActions.edit-step(index, 2, self.text); }
+                        }
+
+                        UInput {
+                            text: step.timeout;
+                            enabled: !root.model.busy;
+                            placeholder: MobileLabels.build-step-timeout;
+                            edited => { WorkshopBuildsActions.edit-step(index, 3, self.text); }
+                        }
+
+                        HorizontalLayout {
+                            MobileButton {
+                                label: MobileLabels.build-move-up;
+                                enabled: !root.model.busy && index > 0;
+                                clicked => { WorkshopBuildsActions.move-step(index, -1); }
+                            }
+
+                            MobileButton {
+                                label: MobileLabels.build-move-down;
+                                enabled: !root.model.busy && index + 1 < root.model.steps.length;
+                                clicked => { WorkshopBuildsActions.move-step(index, 1); }
+                            }
+                        }
+                    }
+                    MobileButton {
+                        label: MobileLabels.build-add-step;
+                        enabled: !root.model.busy;
+                        clicked => { WorkshopBuildsActions.add-step(); }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                MobileButton {
+                    label: MobileLabels.common-cancel;
+                    enabled: !root.model.busy;
+                    clicked => { root.menu-open = false; root.rename-open = false; root.delete-open = false; WorkshopBuildsActions.cancel(); }
+                }
+
+                MobileButton {
+                    label: MobileLabels.common-save;
+                    enabled: !root.model.busy && !root.rename-open && !root.delete-open;
+                    clicked => { root.menu-open = false; WorkshopBuildsActions.save(); }
+                }
+
+                MobileButton {
+                    label: MobileLabels.common-projects-count + root.model.project-count;
+                    style: ButtonStyle.filled;
+                    enabled: root.model.can-assign && !root.model.busy && !root.rename-open && !root.delete-open;
+                    reason: MobileLabels.build-save-first;
+                    clicked => { root.menu-open = false; WorkshopBuildsActions.projects(); }
+                }
+            }
+        }
+        if (root.model.status == LoadStatus.populated || root.model.status == LoadStatus.error-with-retry) && root.model.assigning: VerticalLayout {
+            for project in root.model.projects: HorizontalLayout {
+                SharedRow {
+                    horizontal-stretch: 1;
+                    item: { title: project.name, detail: project.detail, opens: false };
+                }
+
+                USwitch {
+                    accessible-label: project.name;
+                    checked: project.linked;
+                    enabled: !root.model.busy;
+                    changed checked => {
+                        if self.checked != project.linked {
+                            WorkshopBuildsActions.toggle-project(project.id, self.checked);
+                        }
+                    }
+                }
+            }
+            MobileButton {
+                label: MobileLabels.common-back;
+                clicked => { WorkshopBuildsActions.projects(); }
+            }
+        }
+    }
+}

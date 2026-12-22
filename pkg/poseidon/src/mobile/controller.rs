@@ -29,6 +29,7 @@ use uranus::{
     restore_mobile_preferences, set_screen,
 };
 
+use super::app_run::AppRun;
 use super::bridges::{self, ScanOutcome};
 use super::labels;
 use super::pairing::{LivePairing, PairingFailure, PairingFlow, PairingServices, PairingState};
@@ -151,9 +152,10 @@ impl<S: PairingServices + Send + 'static> PairingSteps<S> {
 }
 
 /// Binds the views through Uranus, installs the lifecycle callbacks and runs the controller.
-pub(super) fn start(app: &MobileApp, session: MobileSession, runtime: &Handle) -> JoinHandle<()> {
+pub(super) fn start(app: &MobileApp, session: MobileSession, runtime: &Handle, app_run: AppRun) -> JoinHandle<()> {
     uranus::install_fonts();
     let interaction = Interaction::new(runtime.clone());
+    interaction.set_app_run(app_run.identity());
     let (tx, rx) = mpsc::unbounded_channel();
     let send = tx.clone();
     let reconnect = tx.clone();
@@ -210,7 +212,7 @@ pub(super) fn start(app: &MobileApp, session: MobileSession, runtime: &Handle) -
     app.on_me_switch_host(move |host| {
         let _ = send.send(Action::SwitchHost(host.to_string()));
     });
-    runtime.spawn(run(session, app.as_weak(), rx, tx, interaction, network))
+    runtime.spawn(run(session, app.as_weak(), rx, tx, interaction, network, app_run))
 }
 
 struct MobileVoice {
@@ -531,6 +533,7 @@ fn start_proof(
                 delay = (delay * 2).min(Duration::from_secs(30));
                 continue;
             }
+            state.touch();
             if !quiet && generation.load(Ordering::SeqCst) == current {
                 let celebrate = claim_celebration(&data_dir);
                 let _ = ui.upgrade_in_event_loop(move |app| {
@@ -556,6 +559,7 @@ async fn boot(
     tx: &mpsc::UnboundedSender<Action>,
     generation: &Arc<AtomicU64>,
     interaction: &Interaction,
+    app_run: &AppRun,
 ) -> Option<(Arc<PipeBridge>, Option<hermes::PipeClient>)> {
     let state = interaction.state();
     listeners.shutdown().await;
@@ -587,16 +591,18 @@ async fn boot(
     let client = backend
         .pairing_owner()
         .map(|owner| {
-            hermes::PipeClient::new(
+            hermes::PipeClient::new_with_app_run(
                 state.clone(),
                 (*pipe).clone(),
                 machine,
                 owner,
                 backend.auth_sudo_service(),
                 backend.harness_connection().bus_requests,
+                app_run.identity(),
             )
         })
         .filter(|client| client.install_consumer().is_ok());
+    app_run.set_client(client.clone());
     if let Some(client) = client.clone() {
         listeners.spawn(super::notifications::run(
             session.context.clone(),
@@ -612,7 +618,7 @@ async fn boot(
     }
     match read_paired_host(&data_dir) {
         Ok(Some(host)) => {
-            state.select_host(hermes::SelectedHost {
+            interaction.select_host(hermes::SelectedHost {
                 display_name: host.to_string(),
                 id: host,
             });
@@ -673,6 +679,7 @@ async fn run(
     tx: mpsc::UnboundedSender<Action>,
     interaction: Interaction,
     mut network: mpsc::Receiver<()>,
+    app_run: AppRun,
 ) {
     let state = interaction.state().clone();
     let mut tasks = JoinSet::new();
@@ -687,6 +694,7 @@ async fn run(
         &tx,
         &generation,
         &interaction,
+        &app_run,
     )
     .await;
     interaction.set_client(pipe.as_ref().and_then(|(_, client)| client.clone()));
@@ -714,9 +722,10 @@ async fn run(
                         while tasks.join_next().await.is_some() {}
                         pipe = None;
                         interaction.set_client(None);
+                        app_run.set_client(None);
                         match session.stop().await {
                             Ok(_) => {
-                                pipe = boot(&session, &ui, &mut tasks, &mut listeners, &tx, &generation, &interaction).await;
+                                pipe = boot(&session, &ui, &mut tasks, &mut listeners, &tx, &generation, &interaction, &app_run).await;
                                 interaction.set_client(pipe.as_ref().and_then(|(_, client)| client.clone()));
                             }
                             Err(error) => failure(&ui, labels::pairing_step_failed(labels::STEP_RESTART, &error)),
@@ -827,6 +836,7 @@ async fn run(
                         &tx,
                         &generation,
                         &interaction,
+                        &app_run,
                     )
                     .await;
                     interaction.set_client(pipe.as_ref().and_then(|(_, client)| client.clone()));
@@ -847,7 +857,7 @@ async fn run(
                 if write_paired_host(&data_dir, &host).is_err() {
                     continue;
                 }
-                state.select_host(hermes::SelectedHost {
+                interaction.select_host(hermes::SelectedHost {
                     display_name: host.to_string(),
                     id: host,
                 });

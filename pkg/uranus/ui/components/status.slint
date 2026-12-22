@@ -15,6 +15,12 @@ export component ReasonLine inherits Text {
         : root.reason == Reason.timed-out ? MobileLabels.reason-timed-out
         : root.reason == Reason.stale-generation ? MobileLabels.reason-stale
         : root.reason == Reason.transport-unavailable ? MobileLabels.reason-transport-unavailable
+        : root.reason == Reason.too-large ? MobileLabels.files-too-large
+        : root.reason == Reason.not-available ? MobileLabels.files-not-available
+        : root.reason == Reason.capacity-refused ? MobileLabels.terminal-capacity-refused
+        : root.reason == Reason.unsupported ? MobileLabels.host-unsupported
+        : root.reason == Reason.support-unknown ? MobileLabels.host-support-unknown
+        : root.reason == Reason.locked ? MobileLabels.host-locked
         : MobileLabels.reason-highlight-unknown;
     color: MobileTheme.muted;
     font-family: MobileTheme.default-interface;

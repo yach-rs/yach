@@ -6,14 +6,19 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use aves::auth::MachineIssuerId;
 use corv::DiscussSessionId;
 use hades::documents::DocumentId;
 use hades::reviews::ReviewId;
 use hades::tasks::TaskId;
 use hades::ticket::{TicketId, TicketReadView, TicketState};
-use hermes::{BusError, CallError, ChatSubject, HostSelection, Operations, PipeClient, Snapshot, Store};
+use hermes::{
+    BusError, CallError, ChatSubject, HostSelection, Operations, PipeClient, Snapshot, Store, TerminalAppRun,
+    TerminalSessionId,
+};
 use slint::{ComponentHandle, Weak};
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::RecvError;
@@ -24,10 +29,15 @@ use crate::common::{HostReason as Reason, HostStatus};
 use crate::ticket::OpenTicket;
 use crate::{ChatPickerKind, MobileApp, MobileView, store};
 use crate::{chat, chat_pages, dashboard, file, me, project, ticket};
+use crate::{
+    project_files, project_sonya, project_terminal, workshop, workshop_builds, workshop_commands, workshop_machines,
+    workshop_vaults,
+};
 
 thread_local! {
     pub(crate) static SCREENS: RefCell<Screens> = RefCell::new(Screens::default());
     static CLIENT: RefCell<Option<PipeClient>> = const { RefCell::new(None) };
+    static WORKSHOP_ACCESS: RefCell<Option<(u64, i32, HostStatus)>> = const { RefCell::new(None) };
     /// The stage a Ticket tap opened a conversation for: ticket, session and stage.
     pub(crate) static PENDING_STAGE_CHAT: RefCell<Option<(TicketId, DiscussSessionId, u32)>> = const { RefCell::new(None) };
 }
@@ -249,6 +259,8 @@ pub(crate) fn call_status(result: Result<(), CallError>) -> HostStatus {
     match result {
         Ok(()) => HostStatus::Populated,
         Err(CallError::OutcomeUnknown) => HostStatus::OutcomeUnknown,
+        Err(CallError::Unsupported) => HostStatus::ErrorWithRetry(Reason::Unsupported),
+        Err(CallError::SupportUnknown) => HostStatus::Unavailable(Reason::SupportUnknown),
         Err(CallError::NotAuthorized) => HostStatus::ErrorWithRetry(Reason::NotAuthorized),
         Err(CallError::StaleGeneration) => HostStatus::ErrorWithRetry(Reason::StaleGeneration),
         Err(CallError::TransportUnavailable | CallError::NotReady) => {
@@ -258,7 +270,7 @@ pub(crate) fn call_status(result: Result<(), CallError>) -> HostStatus {
     }
 }
 
-fn bus_status(result: Result<(), BusError>) -> HostStatus {
+pub(crate) fn bus_status(result: Result<(), BusError>) -> HostStatus {
     match result {
         Ok(()) => HostStatus::Populated,
         Err(BusError::Transport(_) | BusError::Wire(_)) => HostStatus::OutcomeUnknown,
@@ -289,10 +301,24 @@ pub(crate) fn ticket_operations() -> Operations {
     hades::ticket::ticket_operation_descriptors_with_root_error()
 }
 
+/// The host terminal retained independently of a pipe-client lifetime.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FollowedTerminal {
+    pub(crate) host: MachineIssuerId,
+    pub(crate) project_id: String,
+    pub(crate) session: TerminalSessionId,
+    pub(crate) app_run: TerminalAppRun,
+    pub(crate) ended: bool,
+}
+
 /// The phone's interactivity: the host selection, and the client for the selected host once one is connected.
 #[derive(Clone)]
 pub struct Interaction {
     pub(crate) state: HostSelection,
+    app_run: Arc<Mutex<Option<TerminalAppRun>>>,
+    terminal: Arc<Mutex<Option<FollowedTerminal>>>,
+    terminal_revision: Arc<AtomicU64>,
+    client_revision: Arc<AtomicU64>,
     client: Arc<Mutex<Option<PipeClient>>>,
     hosts: Arc<Mutex<Vec<String>>>,
     visible: Arc<Mutex<Visible>>,
@@ -305,6 +331,10 @@ impl Interaction {
     pub fn new(runtime: Handle) -> Self {
         Self {
             state: HostSelection::default(),
+            app_run: Arc::default(),
+            terminal: Arc::default(),
+            terminal_revision: Arc::default(),
+            client_revision: Arc::default(),
             client: Arc::new(Mutex::new(None)),
             hosts: Arc::default(),
             visible: Arc::default(),
@@ -316,6 +346,29 @@ impl Interaction {
     /// The state the views show and the client fills.
     pub fn state(&self) -> &HostSelection {
         &self.state
+    }
+
+    /// Supplies the application-run identity shared by all clients of this launch.
+    pub fn set_app_run(&self, app_run: TerminalAppRun) {
+        if let Ok(mut slot) = self.app_run.lock() {
+            *slot = Some(app_run);
+        }
+    }
+
+    pub(crate) fn app_run(&self) -> Option<TerminalAppRun> {
+        self.app_run.lock().ok()?.clone()
+    }
+
+    /// Selects a host, retaining a terminal only when it belongs to that host.
+    pub fn select_host(&self, host: hermes::SelectedHost) -> Option<u64> {
+        let generation = self.state.select_host(host.clone())?;
+        if let Ok(mut terminal) = self.terminal.lock()
+            && terminal.as_ref().is_some_and(|held| held.host != host.id)
+        {
+            *terminal = None;
+            self.terminal_revision.fetch_add(1, Ordering::SeqCst);
+        }
+        Some(generation)
     }
 
     /// Opens a notification target only in the matching host's connected workspace.
@@ -363,6 +416,110 @@ impl Interaction {
     pub fn set_client(&self, client: Option<PipeClient>) {
         if let Ok(mut slot) = self.client.lock() {
             *slot = client;
+            self.client_revision.fetch_add(1, Ordering::SeqCst);
+        }
+        self.state.touch();
+    }
+
+    /// Retains an opened session for this host and follows it after proof.
+    pub(crate) fn follow_terminal(&self, project_id: String, session: TerminalSessionId, app_run: TerminalAppRun) {
+        let Some(host) = self.state.snapshot().selected_host.map(|host| host.id) else {
+            return;
+        };
+        if let Ok(mut terminal) = self.terminal.lock() {
+            *terminal = Some(FollowedTerminal {
+                host,
+                project_id,
+                session,
+                app_run,
+                ended: false,
+            });
+            self.terminal_revision.fetch_add(1, Ordering::SeqCst);
+        }
+        self.state.touch();
+    }
+
+    /// Returns the retained session only while its host remains selected.
+    pub(crate) fn followed_terminal(&self) -> Option<FollowedTerminal> {
+        let selected = self.state.snapshot().selected_host.map(|host| host.id);
+        let mut terminal = self.terminal.lock().ok()?;
+        if terminal
+            .as_ref()
+            .is_some_and(|held| selected.as_ref() != Some(&held.host))
+        {
+            *terminal = None;
+        }
+        terminal.clone()
+    }
+
+    /// Releases the local follow without closing the host's application-run terminals.
+    pub(crate) fn release_terminal(&self) {
+        if let Ok(mut terminal) = self.terminal.lock() {
+            *terminal = None;
+            self.terminal_revision.fetch_add(1, Ordering::SeqCst);
+        }
+        self.run(|client| async move { client.unfollow_terminal().await });
+        self.state.touch();
+    }
+
+    async fn follow_retained_terminal(self) {
+        let mut updates = self.state.subscribe();
+        let mut followed = None;
+        loop {
+            let snapshot = updates.borrow_and_update().clone();
+            let terminal = self.followed_terminal();
+            if let (Some(terminal), Some(client)) = (terminal, self.client()) {
+                if !terminal.ended
+                    && snapshot.connection == hermes::ConnectionPhase::ConnectedProof
+                    && client.proven_binding().is_some_and(|binding| {
+                        binding.host == terminal.host && binding.generation == snapshot.generation
+                    })
+                {
+                    let key = (
+                        snapshot.generation,
+                        self.client_revision.load(Ordering::SeqCst),
+                        self.terminal_revision.load(Ordering::SeqCst),
+                        terminal.session.clone(),
+                        terminal.app_run.clone(),
+                    );
+                    if followed.as_ref() != Some(&key) {
+                        let result = client.follow_terminal(terminal.session.clone()).await;
+                        followed = Some(key);
+                        if matches!(
+                            result,
+                            Err(CallError::NotAuthorized | CallError::Unsupported | CallError::Host)
+                        ) {
+                            self.end_terminal(&terminal);
+                        }
+                    }
+                    if client
+                        .terminal_live(&terminal.session)
+                        .is_some_and(|live| live.ended || live.refused.is_some())
+                    {
+                        self.end_terminal(&terminal);
+                    }
+                }
+            } else {
+                followed = None;
+            }
+            if updates.changed().await.is_err() {
+                break;
+            }
+        }
+    }
+
+    fn end_terminal(&self, expected: &FollowedTerminal) {
+        if self
+            .state
+            .snapshot()
+            .selected_host
+            .is_some_and(|host| host.id == expected.host)
+            && let Ok(mut terminal) = self.terminal.lock()
+            && terminal.as_ref() == Some(expected)
+            && let Some(terminal) = terminal.as_mut()
+        {
+            terminal.ended = true;
+            self.state.touch();
         }
     }
 
@@ -376,6 +533,7 @@ impl Interaction {
 
     /// Installs every view callback and keeps the views following the state.
     pub fn bind(&self, app: &MobileApp, platform: Platform) {
+        SCREENS.with(|screens| screens.borrow_mut().interaction = Some(self.clone()));
         self.follow_state(app);
         let reconnect_host = platform.reconnect_host.clone();
         app.on_dashboard_refresh(move || reconnect_host());
@@ -394,6 +552,12 @@ impl Interaction {
         self.bind_chat_pickers(app);
         self.bind_questions(app);
         self.bind_pages(app);
+        project_terminal::bind(app, self.clone());
+        workshop_commands::bind(self, app);
+        workshop_builds::bind(app, self);
+        workshop_machines::bind(app, self);
+        workshop_vaults::bind(self, app);
+        self.bind_mobile_surfaces(app);
     }
 
     pub(crate) fn client(&self) -> Option<PipeClient> {
@@ -469,7 +633,15 @@ impl Interaction {
                         _ => {
                             self.state.touch();
                             let this = self.clone();
-                            let _ = app.upgrade_in_event_loop(move |app| this.refresh(&app));
+                            let _ = app.upgrade_in_event_loop(move |app| {
+                                if app.get_current_view() == MobileView::Workshop && app.get_current_chat_tab() == 5 {
+                                    workshop_builds::refresh(&this, &app);
+                                }
+                                if app.get_current_view() == MobileView::Project {
+                                    this.load_project_sets(&app, app.get_current_project_id().to_string());
+                                }
+                                this.refresh(&app);
+                            });
                         }
                     },
                     changed = updates.changed() => {
@@ -487,6 +659,7 @@ impl Interaction {
     }
 
     fn follow_state(&self, app: &MobileApp) {
+        self.runtime.spawn(self.clone().follow_retained_terminal());
         let mut updates = self.state.subscribe();
         let weak = app.as_weak();
         let this = self.clone();
@@ -505,8 +678,33 @@ impl Interaction {
                     SCREENS.with(|screens| {
                         let mut screens = screens.borrow_mut();
                         screens.hosts = hosts;
-                        screens.show(&app, snapshot, client);
+                        screens.show(&app, snapshot.clone(), client.clone());
                     });
+                    if app.get_current_view() == MobileView::Workshop {
+                        workshop_commands::refresh(&app);
+                        let pane = app.get_current_chat_tab();
+                        if pane < 4 {
+                            let state = client
+                                .as_ref()
+                                .and_then(PipeClient::store)
+                                .and_then(|store| store.user_state())
+                                .and_then(Result::ok);
+                            let access = workshop::Workshop::destination(state.as_deref(), pane != 0);
+                            let changed = WORKSHOP_ACCESS.with(|last| {
+                                let mut last = last.borrow_mut();
+                                let next = (snapshot.generation, pane, access);
+                                if *last == Some(next) {
+                                    false
+                                } else {
+                                    *last = Some(next);
+                                    true
+                                }
+                            });
+                            if changed {
+                                this.workshop_pane_changed(&app, pane);
+                            }
+                        }
+                    }
                     Self::advance_chat_approval(&app);
                 });
                 if shown.is_err() || updates.changed().await.is_err() {
@@ -558,10 +756,36 @@ impl Interaction {
                     }
                 }
             }
-            MobileView::Dashboard => self.close_chat(),
+            MobileView::Dashboard => {
+                project_sonya::close(self);
+                project_files::close();
+                project_terminal::close(self, app);
+                self.close_workshop();
+                workshop_commands::close(app);
+                workshop_builds::close();
+                workshop_vaults::close();
+            }
             MobileView::Project => {
-                self.close_chat();
                 SCREENS.with(|screens| screens.borrow_mut().project.open = Some(project.to_string()));
+                self.load_project_sets(app, project.to_string());
+                self.open_project_pane(app, app.get_current_chat_tab());
+            }
+            MobileView::Workshop => {
+                let pane = app.get_current_chat_tab();
+                if pane < 4 {
+                    workshop_commands::close(app);
+                    workshop_builds::close();
+                    workshop_vaults::close();
+                    self.open_workshop(app, pane);
+                } else {
+                    self.close_workshop();
+                    match pane {
+                        4 => workshop_commands::open(app),
+                        5 => workshop_builds::open(self, app),
+                        6 => workshop_vaults::open(self, app),
+                        _ => {}
+                    }
+                }
             }
             MobileView::FileViewer => {
                 let document = app
@@ -570,7 +794,12 @@ impl Interaction {
                     .ok()
                     .filter(|_| !ticket.is_empty());
                 SCREENS.with(|screens| {
-                    screens.borrow_mut().file.open = document.map(|document| (TicketId(ticket.to_string()), document));
+                    if let Some(id) = document {
+                        screens.borrow_mut().file.open = Some(file::FileSource::Filed {
+                            ticket: TicketId(ticket.to_string()),
+                            id,
+                        });
+                    }
                 });
             }
             MobileView::Me => {}
@@ -598,13 +827,21 @@ impl Interaction {
             )
         });
         let weak = app.as_weak();
+        let entry = app.get_stack_entry_id();
         let Some(client) = self.client() else { return };
         let state = self.state.clone();
+        let generation = state.snapshot().generation;
         self.runtime.spawn(async move {
             let Some(store) = client.store() else { return };
             match (view, ticket, file) {
                 (MobileView::Project, ..) => {
                     let _ = tokio::join!(store::scopes().ask(&store), store::sessions().ask(&store),);
+                }
+                (MobileView::Workshop, ..) => {
+                    let _ = tokio::join!(store::scopes().ask(&store), store::sessions().ask(&store));
+                    if let Some(binding) = client.proven_binding() {
+                        let _ = workshop_machines::refresh(&client, &store, &binding).await;
+                    }
                 }
                 (MobileView::Chat, Some((ticket, stage, drilled, setup)), _) => {
                     if let Some(project) = setup {
@@ -664,7 +901,7 @@ impl Interaction {
                         }
                     }
                 }
-                (MobileView::FileViewer, _, Some((ticket, document))) => {
+                (MobileView::FileViewer, _, Some(file::FileSource::Filed { ticket, id: document })) => {
                     if store::document(&ticket, DocumentId(document))
                         .ask(&store)
                         .await
@@ -675,6 +912,22 @@ impl Interaction {
                             .ask(&store)
                             .await;
                     }
+                }
+                (MobileView::FileViewer, _, Some(source)) => {
+                    let answer = file::read(&client, &source).await;
+                    let state = state.clone();
+                    let _ = weak.upgrade_in_event_loop(move |app| {
+                        if app.get_stack_entry_id() != entry || state.snapshot().generation != generation {
+                            return;
+                        }
+                        SCREENS.with(|screens| {
+                            let mut screens = screens.borrow_mut();
+                            if screens.file.open.as_ref() == Some(&source) {
+                                screens.file.fetched = Some(answer);
+                            }
+                        });
+                        reshow(&app);
+                    });
                 }
                 _ => return,
             }
@@ -704,6 +957,12 @@ impl Interaction {
         });
         app.on_open_file(move |_, _| opened());
         let (this, weak) = (self.clone(), app.as_weak());
+        app.on_open_workshop(move |_| {
+            if let Some(app) = weak.upgrade() {
+                this.open_current(&app);
+            }
+        });
+        let (this, weak) = (self.clone(), app.as_weak());
         let reread = move || {
             if let Some(store) = host_store() {
                 store.refresh();
@@ -717,7 +976,16 @@ impl Interaction {
             let reread = reread.clone();
             move |_| reread()
         });
-        app.on_project_retry(move |_| reread());
+        let (sonya, weak) = (self.clone(), app.as_weak());
+        app.on_project_retry(move |section| {
+            if section == crate::ProjectSection::Manage {
+                if let Some(app) = weak.upgrade() {
+                    crate::project_sonya::retry(&sonya, &app);
+                }
+            } else {
+                reread();
+            }
+        });
         let (this, weak) = (self.clone(), app.as_weak());
         app.on_file_retry(move || {
             if let Some(app) = weak.upgrade() {
@@ -743,6 +1011,101 @@ impl Interaction {
             });
         });
     }
+
+    fn open_project_pane(&self, app: &MobileApp, pane: i32) {
+        project_sonya::close(self);
+        project_files::close();
+        match pane {
+            1 => project_sonya::open(self, app),
+            2 => project_files::open(self, app),
+            3 => project_terminal::activate(app),
+            _ => self.close_chat(),
+        }
+    }
+
+    fn bind_mobile_surfaces(&self, app: &MobileApp) {
+        let (this, weak) = (self.clone(), app.as_weak());
+        app.on_project_pane_changed(move |pane| {
+            if let Some(app) = weak.upgrade() {
+                this.open_project_pane(&app, pane);
+            }
+        });
+        let (this, weak) = (self.clone(), app.as_weak());
+        app.on_project_files_search(move |query| {
+            if let Some(app) = weak.upgrade() {
+                project_files::search(&this, &app, query.to_string());
+            }
+        });
+        let (this, weak) = (self.clone(), app.as_weak());
+        app.on_project_files_activate(move |path, target, directory, repository| {
+            if let Some(app) = weak.upgrade() {
+                project_files::activate(&this, &app, path.to_string(), target.to_string(), directory, repository);
+            }
+        });
+        let (this, weak) = (self.clone(), app.as_weak());
+        app.on_project_files_retry(move || {
+            if let Some(app) = weak.upgrade() {
+                project_files::open(&this, &app);
+            }
+        });
+        let (this, weak) = (self.clone(), app.as_weak());
+        app.on_project_files_retry_folder(move |path| {
+            if let Some(app) = weak.upgrade() {
+                project_files::retry_folder(&this, &app, path.to_string());
+            }
+        });
+        let weak = app.as_weak();
+        app.on_open_workshop_agent(move |agent| {
+            let allowed = host_store()
+                .and_then(|store| store.user_state())
+                .and_then(Result::ok)
+                .is_some_and(|state| {
+                    workshop::Workshop::destination(Some(state.as_ref()), true) == HostStatus::Populated
+                });
+            if !allowed {
+                return;
+            }
+            let pane = match agent.to_lowercase().as_str() {
+                "sonya" => 0,
+                "vera" => 1,
+                "clara" => 2,
+                "mira" => 3,
+                _ => return,
+            };
+            if let Some(app) = weak.upgrade() {
+                app.invoke_navigate_workshop(pane);
+            }
+        });
+        let back = app.as_weak();
+        let (this, pane_app) = (self.clone(), app.as_weak());
+        let tab_app = app.as_weak();
+        let (retry_this, retry_app) = (self.clone(), app.as_weak());
+        workshop::bind(
+            app,
+            move || {
+                if let Some(app) = back.upgrade() {
+                    app.invoke_go_back();
+                }
+            },
+            move |pane| {
+                if let Some(app) = pane_app.upgrade() {
+                    this.workshop_pane_changed(&app, pane);
+                }
+            },
+            move |pane| {
+                if let Some(app) = tab_app.upgrade() {
+                    app.invoke_navigate_workshop_tab(pane);
+                }
+            },
+            |_| {},
+            |_| {},
+            move |pane| {
+                if let Some(app) = retry_app.upgrade() {
+                    retry_this.retry_workshop(&app, pane);
+                }
+            },
+        );
+    }
 }
 
 /// Whether a ticket is still being worked and belongs in a list of live tickets.
@@ -762,6 +1125,9 @@ pub(crate) struct Screens {
     pub(super) chat_pages: chat_pages::ChatPages,
     pub(crate) file: file::File,
     pub(crate) me: me::Me,
+    interaction: Option<Interaction>,
+    workshop: workshop::Workshop,
+    workshop_machines: workshop_machines::WorkshopMachines,
     /// The machines this phone may select as its host, as the platform shell last listed them.
     pub(crate) hosts: Vec<String>,
 }
@@ -798,10 +1164,31 @@ impl Screens {
         let held = store.as_ref();
         let marks = client.as_ref().map(PipeClient::marks).unwrap_or_default();
         self.dashboard.show(app, &snapshot, held, &marks);
-        app.set_project_model(match &self.project.open {
-            Some(project) => self.project.model(app, project, held, &marks, connected),
+        let mut project_model = match &self.project.open {
+            Some(project) => self
+                .project
+                .model(app, project, held, &marks, connected, &snapshot),
             None => Default::default(),
-        });
+        };
+        project_model.sonya = project_sonya::model();
+        project_model.files = project_files::model();
+        app.set_project_model(project_model);
+        app.set_workshop_model(self.workshop.model(held));
+        if let Some(interaction) = &self.interaction {
+            app.set_workshop_vaults_model(workshop_vaults::model(interaction));
+        }
+        let (machine_status, machine_rows) = self.workshop_machines.model(
+            app,
+            held,
+            client
+                .as_ref()
+                .and_then(PipeClient::proven_binding)
+                .as_ref(),
+        );
+        let (machine_status, machine_reason) = crate::common::status_reason(&machine_status);
+        app.set_workshop_machine_status(machine_status);
+        app.set_workshop_machine_reason(machine_reason);
+        app.set_workshop_machine_rows(machine_rows);
         app.set_ticket_model(self.ticket.model(app, held, connected));
         app.set_me_model(self.me.model(app, &snapshot, held, &self.hosts));
         self.chat
@@ -815,9 +1202,19 @@ impl Screens {
             connected,
         );
         app.set_file_model(match self.file.open.clone() {
-            Some((ticket, document)) => {
+            Some(file::FileSource::Filed { ticket, id: document }) => {
                 let shown = file::filed(held, &ticket, document);
                 self.file.model(&shown, &self.me.preferences.reading)
+            }
+            Some(_) => {
+                if let Some(shown) = self.file.fetched.clone() {
+                    self.file.model(&shown, &self.me.preferences.reading)
+                } else {
+                    crate::FileViewerModel {
+                        status: crate::LoadStatus::Loading,
+                        ..Default::default()
+                    }
+                }
             }
             None => {
                 self.file.clear();

@@ -25,6 +25,16 @@ pub use discuss::{
 pub use errors::BridgeError;
 pub use errors::PipeError;
 pub use errors::{BusError, CallError, ReopenError};
+pub use pipe::payloads::{
+    BuildLinkSummary, HostFeatures, RepositoryEntry, RepositoryUnavailable, ScopeSelection, TerminalAppRun,
+    TerminalCursor, TerminalCursorShape, TerminalInputItem, TerminalNamedKey, TerminalRefusal, TerminalRow,
+    TerminalRun, TerminalSessionId, TerminalSize, TerminalSnapshot, TerminalStyle,
+};
+pub use pipe::terminal::{
+    ConnectionGuard, MAX_TERMINAL_CELL_BYTES, MAX_TERMINAL_COLUMNS, MAX_TERMINAL_INPUT_BYTES, MAX_TERMINAL_INPUT_ITEMS,
+    MAX_TERMINAL_ROWS, MAX_TERMINAL_SESSIONS_PER_PEER, MAX_TERMINAL_SNAPSHOT_BYTES, TerminalEvent, TerminalFactory,
+    TerminalOpenFailure, TerminalSession,
+};
 pub use pipe::types::{
     BlameSource, BuildOutput, Call, CallReply, CallRequest, CallResult, CallSuccess, ChatMark, ChatSubject,
     ConnectionSnapshot, DecisionId, FeedError, FeedMessage, FeedRefusal, FeedSelection, FeedUpdate, HostBinding,
@@ -32,8 +42,9 @@ pub use pipe::types::{
     TranscriptUpdate, WireAttachment,
 };
 pub use pipe::{
-    ApplicationFrame, ChatLive, ChatWorkspaceFiles, ConnectionPhase, HostSelection, PeerProof, PipeAttempt, PipeBridge,
-    PipeClient, PipeHostServices, SelectedHost, Snapshot, list_chat_workspace_files, notify_review_finalized,
+    ApplicationFrame, BuildLinkBridge, ChatLive, ChatWorkspaceFiles, ConnectionPhase, HostSelection, PeerProof,
+    PipeAttempt, PipeBridge, PipeClient, PipeHostServices, SelectedHost, Snapshot, TerminalLive,
+    list_chat_workspace_files, notify_review_finalized,
 };
 pub use plugins::{
     CaptureFailure, CaptureOutcome, CaptureResult, ChoiceLayer, ChoiceOption, ClaimStatus, ClaimWinner,

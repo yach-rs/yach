@@ -16,12 +16,14 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 use super::client_calls::PipeClient;
+use super::payloads::{TerminalSessionId, TerminalSnapshot};
 use super::transport::{ApplicationFrame, PipeConnection, PipeLoss};
 use super::types::{
     BuildOutput, ChatMark, ChatSubject, ConnectionSnapshot, FeedMessage, FeedRefusal, FeedSelection, FeedUpdate,
     NotificationSignal, QueueEntry, QueueResult, SignalUpdate, TranscriptCursor, TranscriptUpdate,
 };
 use crate::discuss::DiscussBridge;
+use crate::errors::CallError;
 use crate::store::{RemoteHost, Scope, Store};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -170,6 +172,21 @@ struct BuildFeed {
     output: Option<BuildOutput>,
 }
 
+/// Latest host state of the followed terminal.
+#[derive(Clone, Debug, Default)]
+pub struct TerminalLive {
+    pub snapshot: Option<TerminalSnapshot>,
+    pub ended: bool,
+    pub oversize: bool,
+    pub refused: Option<FeedRefusal>,
+}
+
+struct TerminalFeed {
+    session: TerminalSessionId,
+    subscription: Uuid,
+    live: TerminalLive,
+}
+
 /// What the host reports for the open conversation beside its events: its queue, its mark,
 /// and a refusal when the host would not feed it.
 #[derive(Clone, Debug, Default)]
@@ -202,6 +219,7 @@ pub(super) struct Following {
     bridge: DiscussBridge,
     chat: Option<ChatFeeds>,
     build: Option<BuildFeed>,
+    terminal: Option<TerminalFeed>,
     marks: Option<MarkFeed>,
 }
 
@@ -274,6 +292,72 @@ impl Following {
 }
 
 impl PipeClient {
+    /// Follow one host terminal, replacing the previously followed terminal.
+    pub async fn follow_terminal(&self, session: TerminalSessionId) -> Result<(), CallError> {
+        let binding = self.proven_binding().ok_or(CallError::NotReady)?;
+        let connection = self.project_connection().await?;
+        if self.proven_binding().as_ref() != Some(&binding) {
+            return Err(CallError::StaleGeneration);
+        }
+        let messages: Vec<_> = {
+            let mut following = self.following.lock().map_err(|_| CallError::NotReady)?;
+            let current = following.as_mut().ok_or(CallError::NotReady)?;
+            if current
+                .terminal
+                .as_ref()
+                .is_some_and(|feed| feed.session == session)
+            {
+                return Ok(());
+            }
+            let subscription = Uuid::new_v4();
+            let previous = current.terminal.replace(TerminalFeed {
+                session: session.clone(),
+                subscription,
+                live: TerminalLive::default(),
+            });
+            previous
+                .map(|feed| current.unsubscribe(feed.subscription))
+                .into_iter()
+                .chain([FeedMessage::Subscribe {
+                    generation: current.generation,
+                    subscription,
+                    selection: FeedSelection::Terminal {
+                        app_run: self.app_run.clone(),
+                        session,
+                    },
+                }])
+                .collect()
+        };
+        for message in messages {
+            connection
+                .send_application(ApplicationFrame::Feed(message))
+                .await
+                .map_err(|_| CallError::TransportUnavailable)?;
+        }
+        Ok(())
+    }
+
+    /// Stop following the current terminal without closing its session.
+    pub async fn unfollow_terminal(&self) {
+        let messages = self
+            .following
+            .lock()
+            .ok()
+            .and_then(|mut following| {
+                let current = following.as_mut()?;
+                let feed = current.terminal.take()?;
+                Some(vec![current.unsubscribe(feed.subscription)])
+            })
+            .unwrap_or_default();
+        self.send_feeds(messages).await;
+    }
+
+    /// Read the retained screen, end, oversize and refusal state.
+    pub fn terminal_live(&self, session: &TerminalSessionId) -> Option<TerminalLive> {
+        let following = self.following.lock().ok()?;
+        let feed = following.as_ref()?.terminal.as_ref()?;
+        (feed.session == *session).then(|| feed.live.clone())
+    }
     /// The store of the selected host's projects and tickets, the same one desktop reads.
     /// `None` until the host's broadcast feed is live after the first proof.
     pub fn store(&self) -> Option<Store> {
@@ -495,6 +579,7 @@ impl PipeClient {
                         bridge: DiscussBridge::new(None, None),
                         chat: None,
                         build: None,
+                        terminal: None,
                         marks: None,
                     });
                 }
@@ -589,6 +674,31 @@ impl PipeClient {
             if let FeedUpdate::Notification(signal) = update {
                 let _ = self.notifications.send((generation, signal.clone()));
             }
+            return;
+        }
+        if let Some(terminal) = current
+            .terminal
+            .as_mut()
+            .filter(|feed| feed.subscription == subscription)
+        {
+            match update {
+                FeedUpdate::TerminalScreen { session, snapshot } if *session == terminal.session => {
+                    terminal.live.snapshot = Some(snapshot.clone());
+                    terminal.live.ended = false;
+                    terminal.live.oversize = false;
+                }
+                FeedUpdate::TerminalOversize { session } if *session == terminal.session => {
+                    terminal.live.oversize = true;
+                    terminal.live.ended = false;
+                }
+                FeedUpdate::TerminalEnded { session } if *session == terminal.session => {
+                    terminal.live.ended = true;
+                    terminal.live.oversize = false;
+                }
+                _ => return,
+            }
+            drop(following);
+            self.state.touch();
             return;
         }
         let chat = current
@@ -771,6 +881,14 @@ impl PipeClient {
     /// Records the host's refusal to feed the open conversation.
     pub(super) fn refuse_followed(&self, subscription: Uuid, refusal: FeedRefusal) {
         let refused = self.following.lock().is_ok_and(|mut following| {
+            if let Some(terminal) = following
+                .as_mut()
+                .and_then(|current| current.terminal.as_mut())
+                .filter(|feed| feed.subscription == subscription)
+            {
+                terminal.live.refused = Some(refusal);
+                return true;
+            }
             following
                 .as_mut()
                 .and_then(|current| current.chat.as_mut())
@@ -872,6 +990,31 @@ impl PipeClient {
             }
             self.keep_calls_of(generation, host);
             *active = Some((generation, host.clone(), connection));
+        }
+        let has_terminal = self.following.lock().is_ok_and(|following| {
+            following
+                .as_ref()
+                .is_some_and(|current| current.terminal.is_some())
+        });
+        if has_terminal && let Ok(connection) = self.project_connection().await {
+            let message = self.following.lock().ok().and_then(|mut following| {
+                let current = following.as_mut()?;
+                let terminal = current.terminal.as_mut()?;
+                terminal.subscription = Uuid::new_v4();
+                Some(FeedMessage::Subscribe {
+                    generation,
+                    subscription: terminal.subscription,
+                    selection: FeedSelection::Terminal {
+                        app_run: self.app_run.clone(),
+                        session: terminal.session.clone(),
+                    },
+                })
+            });
+            if let Some(message) = message {
+                let _ = connection
+                    .send_application(ApplicationFrame::Feed(message))
+                    .await;
+            }
         }
         true
     }

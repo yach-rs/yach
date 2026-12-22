@@ -1,0 +1,115 @@
+import { ScrollView } from "std-widgets.slint";
+import { MobileTheme } from "../theme.slint";
+import { MobileGlyph } from "../components/buttons.slint";
+import { RowDivider } from "../components/rows.slint";
+import {
+    ErrorLine,
+    LoadingLine,
+    OutcomeUnknownLine,
+    ReasonLine,
+    StateDot,
+} from "../components/status.slint";
+import {
+    LoadStatus,
+    MobileRow,
+    Reason,
+    StateMark,
+} from "../components/types.slint";
+import { UText } from "../../vendor/sleek-ui/widgets.slint";
+
+export global WorkshopMachinesActions {
+    callback retry();
+}
+
+// Navigation is owned by the surrounding Workshop shell.
+export component WorkshopMachinesView inherits Rectangle {
+    in property <[MobileRow]> rows;
+    in property <LoadStatus> status;
+    in property <Reason> reason;
+    background: MobileTheme.canvas;
+
+    scroll := ScrollView {
+        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+        content-width: self.visible-width;
+        content-height: body.preferred-height;
+
+        body := VerticalLayout {
+            width: scroll.visible-width;
+            height: self.preferred-height;
+            padding-left: 16px;
+            padding-right: 16px;
+            alignment: start;
+            if root.status == LoadStatus.idle || root.status == LoadStatus.loading: LoadingLine { }
+            if root.status == LoadStatus.unavailable || root.status == LoadStatus.error-with-retry: ReasonLine {
+                reason: root.reason;
+            }
+            if root.status == LoadStatus.error-with-retry: ErrorLine {
+                retry => { WorkshopMachinesActions.retry(); }
+            }
+            if root.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+            if root.status == LoadStatus.populated: VerticalLayout {
+                for row in root.rows: Rectangle {
+                    min-height: 64px;
+
+                    HorizontalLayout {
+                        spacing: 12px;
+
+                        Rectangle {
+                            width: 16px;
+                            if row.mark == StateMark.active: StateDot {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                mark: row.mark;
+                            }
+                            if row.mark != StateMark.active: Path {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 12px;
+                                height: 12px;
+                                viewbox-width: 12;
+                                viewbox-height: 12;
+                                commands: "M6 1 A5 5 0 0 1 10 3 M11 6 A5 5 0 0 1 9 10 M6 11 A5 5 0 0 1 2 9 M1 6 A5 5 0 0 1 3 2";
+                                fill: transparent;
+                                stroke: MobileTheme.waiting;
+                                stroke-width: 1px;
+                            }
+                        }
+
+                        Rectangle {
+                            width: 24px;
+
+                            MobileGlyph {
+                                y: (parent.height - self.height) / 2;
+                                fill: MobileTheme.blue;
+                                commands: "M208,40H48A24,24,0,0,0,24,64V176a24,24,0,0,0,24,24H208a24,24,0,0,0,24-24V64A24,24,0,0,0,208,40Zm8,136a8,8,0,0,1-8,8H48a8,8,0,0,1-8-8V64a8,8,0,0,1,8-8H208a8,8,0,0,1,8,8Zm-48,48a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,224Z";
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+
+                            UText {
+                                text: row.title;
+                                overflow: elide;
+                            }
+
+                            UText {
+                                text: row.detail;
+                                color: MobileTheme.muted;
+                                font-size: 12px;
+                                overflow: elide;
+                            }
+                        }
+                    }
+
+                    RowDivider {
+                        y: parent.height - self.height;
+                        width: parent.width;
+                    }
+                }
+            }
+        }
+    }
+}

@@ -246,7 +246,8 @@ pub(crate) use messages::{ReadProjectGitHistoryInput, dispatch_read_project_git_
 pub use messages::{RenameProjectInput, dispatch_rename_project};
 pub use messages::{RespondToSharingInvitationInput, dispatch_respond_to_sharing_invitation};
 pub use repository_tree::{
-    RepositoryEntry, RepositoryEntryKind, directory as repository_directory, tree as repository_tree,
+    RepositoryEntry, RepositoryEntryKind, RepositoryPathUnavailable, bounded_directory as bounded_repository_directory,
+    directory as repository_directory, eligible_file as eligible_repository_file, tree as repository_tree,
 };
 pub use types::SharingInvitationResponse;
 pub use workbooks::{

@@ -1,0 +1,131 @@
+import { ScrollView } from "std-widgets.slint";
+import { UInput } from "../../vendor/sleek-ui/widgets.slint";
+import { MobileTheme } from "../theme.slint";
+import { MobileLabels } from "../labels.slint";
+import { LoadStatus, Reason } from "../components/types.slint";
+import { MobileGlyph, MobileIcons } from "../components/buttons.slint";
+import { RowDivider, SectionHeading } from "../components/rows.slint";
+import {
+    EmptyLine,
+    ErrorLine,
+    LoadingLine,
+    OutcomeUnknownLine,
+    ReasonLine,
+} from "../components/status.slint";
+
+export struct WorkshopVaultRow {
+    path: string,
+    target: string,
+    title: string,
+    depth: int,
+    directory: bool,
+    expanded: bool,
+}
+export struct WorkshopVaultsModel {
+    status: LoadStatus,
+    reason: Reason,
+    query: string,
+    content-status: LoadStatus,
+    content-reason: Reason,
+    rows: [WorkshopVaultRow],
+}
+export global WorkshopVaultsActions {
+    callback search(string);
+    callback activate(string, string, bool);
+    callback retry();
+}
+
+export component WorkshopVaultsView inherits Rectangle {
+    in property <WorkshopVaultsModel> model;
+    background: MobileTheme.canvas;
+
+    scroll := ScrollView {
+        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+        content-width: self.visible-width;
+        content-height: body.preferred-height;
+
+        body := VerticalLayout {
+            width: scroll.visible-width;
+            height: self.preferred-height;
+            padding: 16px;
+            spacing: 16px;
+            if root.model.status == LoadStatus.loading || root.model.status == LoadStatus.idle: LoadingLine { }
+            if root.model.status == LoadStatus.unavailable: ReasonLine {
+                reason: root.model.reason;
+            }
+            if root.model.status == LoadStatus.error-with-retry: ErrorLine {
+                retry => { WorkshopVaultsActions.retry(); }
+            }
+            if root.model.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+            if root.model.status == LoadStatus.populated: VerticalLayout {
+                spacing: 16px;
+
+                UInput {
+                    accessible-label: MobileLabels.files-search;
+                    placeholder: MobileLabels.files-search;
+                    clearable: true;
+                    text: root.model.query;
+                    changed text => { if self.text != root.model.query { WorkshopVaultsActions.search(self.text); } }
+                }
+
+                SectionHeading {
+                    title: MobileLabels.files-vault;
+                    label-size: 18px;
+                }
+
+                if root.model.content-status == LoadStatus.loading || root.model.content-status == LoadStatus.idle: LoadingLine { }
+                if root.model.content-status == LoadStatus.unavailable: ReasonLine {
+                    reason: root.model.content-reason;
+                }
+                if root.model.content-status == LoadStatus.error-with-retry: ErrorLine {
+                    retry => { WorkshopVaultsActions.retry(); }
+                }
+                if root.model.content-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+                if root.model.content-status == LoadStatus.populated && root.model.rows.length == 0: EmptyLine {
+                    message: root.model.query == "" ? MobileLabels.vault-empty : MobileLabels.vault-search-empty;
+                }
+                for row in root.model.rows: VerticalLayout {
+                    visible: root.model.content-status == LoadStatus.populated;
+
+                    Rectangle {
+                        min-height: MobileTheme.touch-target;
+
+                        HorizontalLayout {
+                            padding-left: row.depth * 16px;
+                            spacing: 8px;
+
+                            Text {
+                                text: row.directory ? (row.expanded ? "⌄" : "›") : "";
+                                width: 16px;
+                                color: MobileTheme.muted;
+                                vertical-alignment: center;
+                            }
+
+                            MobileGlyph {
+                                commands: row.directory ? MobileIcons.folder : MobileIcons.book;
+                                fill: MobileTheme.muted;
+                            }
+
+                            Text {
+                                text: row.title;
+                                font-family: MobileTheme.default-code;
+                                color: MobileTheme.foreground;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                        }
+
+                        TouchArea {
+                            accessible-role: button;
+                            accessible-label: row.title;
+                            clicked => { WorkshopVaultsActions.activate(row.path, row.target, row.directory); }
+                        }
+                    }
+
+                    RowDivider { }
+                }
+            }
+        }
+    }
+}

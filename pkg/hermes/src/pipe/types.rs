@@ -18,11 +18,17 @@ use hades::gate::StageRunBasis;
 use hades::project::{BlameResult, BuildTargetMachine, ProjectError};
 use hades::reviews::{DecisionKind, FindingId, Review, ReviewId, ReviewSchemaId};
 use hades::ticket::{BuildChoice, BuildRun, Ticket, TicketId};
+use hades::user::WorkshopRoom;
 use hades::utils::events::YachBroadcast;
+use hades::workshop::BuildPayload;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error as ThisError;
 use uuid::Uuid;
 
+use super::payloads::{
+    BuildLinkSummary, HostFeatures, RepositoryEntry, RepositoryUnavailable, ScopeSelection, TerminalAppRun,
+    TerminalInputItem, TerminalRefusal, TerminalSessionId, TerminalSize, TerminalSnapshot,
+};
 use crate::discuss::QueuedAttachment;
 use crate::{ConnectionRecord, SessionSnapshot, VoiceAdmissionRefusal, VoiceAttachment};
 
@@ -120,6 +126,7 @@ pub enum BlameSource {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Call {
+    ReadNamedMachines {},
     ListChatFiles {
         session: DiscussSessionId,
         project_id: Option<String>,
@@ -251,11 +258,67 @@ pub enum Call {
         source: BlameSource,
         relative_path: String,
     },
+    OpenTerminal {
+        app_run: TerminalAppRun,
+        project_id: String,
+        size: TerminalSize,
+    },
+    TerminalInput {
+        app_run: TerminalAppRun,
+        session: TerminalSessionId,
+        items: Vec<TerminalInputItem>,
+    },
+    ResizeTerminal {
+        app_run: TerminalAppRun,
+        session: TerminalSessionId,
+        size: TerminalSize,
+    },
+    CloseTerminal {
+        app_run: TerminalAppRun,
+    },
+    ListRepositoryFolder {
+        project_id: String,
+        folder: String,
+    },
+    ReadRepositoryFile {
+        project_id: String,
+        path: String,
+    },
+    ListLinkedPhaseSets {
+        project_id: String,
+    },
+    EnsureScopeSession {
+        scope: ScopeSelection,
+    },
+    OpenResearcherSession {
+        room: WorkshopRoom,
+    },
+    ListBuildLinks {},
+    SaveBuild {
+        work_item_id: Option<Uuid>,
+        payload: BuildPayload,
+    },
+    DeleteBuild {
+        work_item_id: Uuid,
+    },
+    LinkBuild {
+        work_item_id: Uuid,
+        project_id: String,
+        revision: i64,
+    },
+    UnlinkBuild {
+        work_item_id: Uuid,
+        project_id: String,
+    },
 }
 
 /// The payload returned by a successful call.
 #[derive(Serialize, Deserialize)]
 pub enum CallSuccess {
+    NamedMachines {
+        status: aves::machine::MachineStatus,
+        names: BTreeMap<String, String>,
+    },
     ChatFiles {
         files: super::host_calls::ChatWorkspaceFiles,
     },
@@ -323,6 +386,48 @@ pub enum CallSuccess {
     Blame {
         result: BlameResult,
     },
+    TerminalOpened {
+        session: TerminalSessionId,
+        size: TerminalSize,
+        max_columns: u16,
+        max_rows: u16,
+    },
+    TerminalRefused {
+        refusal: TerminalRefusal,
+    },
+    TerminalAccepted,
+    RepositoryFolder {
+        entries: Vec<RepositoryEntry>,
+        truncated: bool,
+    },
+    RepositoryFile {
+        content: String,
+    },
+    RepositoryFileTooLarge {
+        limit: u64,
+    },
+    RepositoryUnavailable {
+        reason: RepositoryUnavailable,
+    },
+    ScopeSession {
+        session: DiscussSessionId,
+    },
+    ResearcherSession {
+        session: DiscussSessionId,
+    },
+    BuildLinks {
+        links: Vec<BuildLinkSummary>,
+    },
+    LinkedPhaseSets {
+        sets: Vec<hades::workshop::LinkedStageSet>,
+    },
+    BuildSaved {
+        work_item_id: Uuid,
+    },
+    BuildDeleted,
+    BuildLinked {
+        link: BuildLinkSummary,
+    },
 }
 
 /// A reply always retains the caller's identity and generation.
@@ -331,6 +436,8 @@ pub struct CallReply {
     pub correlation_id: Uuid,
     pub generation: u64,
     pub result: CallResult,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<HostFeatures>,
 }
 
 /// Closed outcomes for a call.
@@ -349,15 +456,26 @@ impl CallRequest {
             correlation_id: self.correlation_id,
             generation: self.generation,
             result,
+            features: None,
         }
     }
 
     /// Rejects paths which cannot be confined to a project root.
     fn validate(&self) -> Result<(), ProjectError> {
-        if let Call::Blame { relative_path, .. } = &self.call {
+        let relative_path = match &self.call {
+            Call::Blame { relative_path, .. } => Some(relative_path),
+            Call::ReadRepositoryFile { path, .. } => Some(path),
+            Call::ListRepositoryFolder { folder, .. } if !folder.is_empty() => Some(folder),
+            _ => None,
+        };
+        if let Some(relative_path) = relative_path {
             let path = Path::new(relative_path);
             if path.as_os_str().is_empty()
-                || relative_path.contains(['\\', ':'])
+                || relative_path.contains(['\\', ':', '\0'])
+                || (!matches!(&self.call, Call::Blame { .. })
+                    && relative_path
+                        .split('/')
+                        .any(|part| part.is_empty() || part == "." || part == ".."))
                 || !path
                     .components()
                     .all(|part| matches!(part, Component::Normal(_)))
@@ -459,6 +577,10 @@ pub enum FeedSelection {
     BuildOutput {
         ticket: TicketId,
         run: Uuid,
+    },
+    Terminal {
+        app_run: TerminalAppRun,
+        session: TerminalSessionId,
     },
     /// The host's work-domain broadcasts, which keep a following store current.
     Broadcasts,
@@ -734,6 +856,16 @@ pub enum FeedUpdate {
         run: Uuid,
         tail: BuildOutput,
     },
+    TerminalScreen {
+        session: TerminalSessionId,
+        snapshot: TerminalSnapshot,
+    },
+    TerminalEnded {
+        session: TerminalSessionId,
+    },
+    TerminalOversize {
+        session: TerminalSessionId,
+    },
 }
 
 /// A ticket can have no current chat; project conversations have a session identity.
@@ -834,9 +966,331 @@ fn validate_feed(message: &FeedMessage) -> Result<(), FeedError> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::payloads::{
+        MAX_TERMINAL_CELL_BYTES, MAX_TERMINAL_COLUMNS, MAX_TERMINAL_ROWS, MAX_TERMINAL_SNAPSHOT_BYTES, TerminalCursor,
+        TerminalCursorShape, TerminalNamedKey, TerminalRow, TerminalRun, TerminalStyle,
+    };
     use super::*;
     use crate::DiscussBridge;
+    use aves::machine::types::{MachineInventory, MachineRecord, MachineStatus, OnlineState, PeerAvailability};
     use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    #[test]
+    fn paired_host_calls_and_successes_round_trip() {
+        let id = Uuid::nil();
+        let session = TerminalSessionId("terminal".into());
+        let app_run = TerminalAppRun("run".into());
+        let size = TerminalSize { columns: 80, rows: 24 };
+        let project = String::from("project");
+        let calls = vec![
+            Call::ReadNamedMachines {},
+            Call::OpenTerminal {
+                app_run: app_run.clone(),
+                project_id: project.clone(),
+                size,
+            },
+            Call::TerminalInput {
+                app_run: app_run.clone(),
+                session: session.clone(),
+                items: vec![
+                    TerminalInputItem::Text("a".into()),
+                    TerminalInputItem::Key(TerminalNamedKey::Return),
+                    TerminalInputItem::Text("b".into()),
+                ],
+            },
+            Call::ResizeTerminal {
+                app_run: app_run.clone(),
+                session: session.clone(),
+                size,
+            },
+            Call::CloseTerminal { app_run },
+            Call::ListRepositoryFolder {
+                project_id: project.clone(),
+                folder: String::new(),
+            },
+            Call::ReadRepositoryFile {
+                project_id: project.clone(),
+                path: "src/main.rs".into(),
+            },
+            Call::ListLinkedPhaseSets {
+                project_id: project.clone(),
+            },
+            Call::EnsureScopeSession {
+                scope: ScopeSelection::Project {
+                    project_id: project.clone(),
+                },
+            },
+            Call::OpenResearcherSession {
+                room: WorkshopRoom::Build,
+            },
+            Call::ListBuildLinks {},
+            Call::SaveBuild {
+                work_item_id: Some(id),
+                payload: BuildPayload {
+                    payload_version: 1,
+                    name: "build".into(),
+                    steps: vec![],
+                },
+            },
+            Call::DeleteBuild { work_item_id: id },
+            Call::LinkBuild {
+                work_item_id: id,
+                project_id: project.clone(),
+                revision: 1,
+            },
+            Call::UnlinkBuild {
+                work_item_id: id,
+                project_id: project.clone(),
+            },
+        ];
+        for call in calls {
+            let request = CallRequest {
+                correlation_id: id,
+                generation: 1,
+                call,
+            };
+            let bytes = encode(&request).unwrap();
+            let decoded = decode_request(&bytes).unwrap();
+            assert_eq!(
+                serde_json::to_value(&request).unwrap(),
+                serde_json::to_value(decoded).unwrap()
+            );
+        }
+        let link = BuildLinkSummary {
+            id: "build".into(),
+            project_id: project,
+            revision: 1,
+            pending_revision: Some(2),
+            pending_reason: None,
+        };
+        let discuss = DiscussSessionId::new();
+        let machine_key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+        let successes = vec![
+            CallSuccess::NamedMachines {
+                status: MachineStatus {
+                    inventory: MachineInventory {
+                        local: MachineRecord {
+                            machine_key: machine_key.into(),
+                            name: "host".into(),
+                        },
+                    },
+                    transport_identity: machine_key.parse().unwrap(),
+                    peers: PeerAvailability {
+                        admitted_remote_machines: vec!["peer-key".into()],
+                        online: OnlineState::Unavailable,
+                    },
+                },
+                names: BTreeMap::from([("peer-key".into(), "Peer machine".into())]),
+            },
+            CallSuccess::TerminalOpened {
+                session,
+                size,
+                max_columns: 80,
+                max_rows: 24,
+            },
+            CallSuccess::TerminalRefused {
+                refusal: TerminalRefusal::Capacity,
+            },
+            CallSuccess::TerminalAccepted,
+            CallSuccess::RepositoryFolder {
+                entries: vec![RepositoryEntry {
+                    name: "a".into(),
+                    path: "a".into(),
+                    is_directory: false,
+                }],
+                truncated: true,
+            },
+            CallSuccess::RepositoryFile {
+                content: "contents".into(),
+            },
+            CallSuccess::RepositoryFileTooLarge { limit: 42 },
+            CallSuccess::RepositoryUnavailable {
+                reason: RepositoryUnavailable::NotFound,
+            },
+            CallSuccess::ScopeSession { session: discuss },
+            CallSuccess::ResearcherSession { session: discuss },
+            CallSuccess::BuildLinks {
+                links: vec![link.clone()],
+            },
+            CallSuccess::LinkedPhaseSets {
+                sets: vec![hades::workshop::LinkedStageSet {
+                    work_item_id: "set".into(),
+                    name: "set".into(),
+                    revision: 1,
+                    stages: vec![],
+                    publication: None,
+                }],
+            },
+            CallSuccess::BuildSaved { work_item_id: id },
+            CallSuccess::BuildDeleted,
+            CallSuccess::BuildLinked { link },
+        ];
+        for success in successes {
+            let bytes = encode(&success).unwrap();
+            let decoded: CallSuccess = decode(&bytes).unwrap();
+            if let CallSuccess::NamedMachines { status, names } = &decoded {
+                assert_eq!(status.inventory.local.name, "host");
+                assert_eq!(status.peers.admitted_remote_machines, ["peer-key"]);
+                assert_eq!(names.get("peer-key").map(String::as_str), Some("Peer machine"));
+            }
+            assert_eq!(
+                serde_json::to_value(success).unwrap(),
+                serde_json::to_value(decoded).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn reply_features_are_optional_and_independent() {
+        let mut reply = CallRequest {
+            correlation_id: Uuid::nil(),
+            generation: 1,
+            call: Call::ListBuildLinks {},
+        }
+        .reply(CallResult::HostError);
+        let legacy = encode(&reply).unwrap();
+        assert!(decode_reply(&legacy).unwrap().features.is_none());
+        assert!(
+            serde_json::from_slice::<serde_json::Value>(&legacy)
+                .unwrap()
+                .get("features")
+                .is_none()
+        );
+        reply.features = Some(HostFeatures {
+            project: false,
+            scope_sessions: false,
+            builds: true,
+            machine_names: false,
+        });
+        assert_eq!(decode_reply(&encode(&reply).unwrap()).unwrap().features, reply.features);
+    }
+
+    #[test]
+    fn repository_paths_are_confined_and_only_folder_accepts_empty() {
+        for path in ["", "../a", "/a", "a/../b", "a/./b", "a//b", "a\\b", "C:a", "./a"] {
+            let request = CallRequest {
+                correlation_id: Uuid::nil(),
+                generation: 1,
+                call: Call::ReadRepositoryFile {
+                    project_id: "p".into(),
+                    path: path.into(),
+                },
+            };
+            assert!(decode_request(&encode(&request).unwrap()).is_err(), "{path}");
+        }
+        for folder in ["../a", "/a", "a/../b", "a/./b", "a//b", "a\\b", "C:a", "./a"] {
+            let request = CallRequest {
+                correlation_id: Uuid::nil(),
+                generation: 1,
+                call: Call::ListRepositoryFolder {
+                    project_id: "p".into(),
+                    folder: folder.into(),
+                },
+            };
+            assert!(decode_request(&encode(&request).unwrap()).is_err(), "{folder}");
+        }
+        for folder in ["", "src/nested"] {
+            let request = CallRequest {
+                correlation_id: Uuid::nil(),
+                generation: 1,
+                call: Call::ListRepositoryFolder {
+                    project_id: "p".into(),
+                    folder: folder.into(),
+                },
+            };
+            assert!(decode_request(&encode(&request).unwrap()).is_ok());
+        }
+    }
+
+    #[test]
+    fn maximum_terminal_snapshot_fits_with_escaped_cells_and_full_styles() {
+        let size = TerminalSize {
+            columns: MAX_TERMINAL_COLUMNS,
+            rows: MAX_TERMINAL_ROWS,
+        };
+        let style = TerminalStyle {
+            foreground: Some(15),
+            background: Some(15),
+            bold: true,
+            italic: true,
+            underline: true,
+            inverse: true,
+            dim: true,
+        };
+        let runs = (0..size.columns)
+            .map(|column| TerminalRun {
+                text: "\u{0001}".repeat(MAX_TERMINAL_CELL_BYTES),
+                style: TerminalStyle {
+                    foreground: Some(14 + (column % 2) as u8),
+                    ..style
+                },
+            })
+            .collect();
+        let snapshot = TerminalSnapshot {
+            size,
+            rows: vec![TerminalRow { runs }; usize::from(size.rows)],
+            cursor: TerminalCursor {
+                row: size.rows - 1,
+                column: size.columns - 1,
+                shown: true,
+                shape: TerminalCursorShape::Underline,
+            },
+        };
+        assert!(serde_json::to_vec(&snapshot).unwrap().len() <= MAX_TERMINAL_SNAPSHOT_BYTES);
+        // JSON spells false one byte longer than true, so also bound that encoding.
+        let mut longest = snapshot.clone();
+        longest.cursor.shown = false;
+        for row in &mut longest.rows {
+            for run in &mut row.runs {
+                run.style.foreground = None;
+                run.style.background = None;
+                run.style.bold = false;
+                run.style.italic = false;
+                run.style.underline = false;
+                run.style.inverse = false;
+                run.style.dim = false;
+            }
+        }
+        assert!(serde_json::to_vec(&longest).unwrap().len() <= MAX_TERMINAL_SNAPSHOT_BYTES);
+        assert!(MAX_TERMINAL_SNAPSHOT_BYTES < MAX_FEED_BYTES);
+        let session = TerminalSessionId("terminal".into());
+        let selection = FeedMessage::Subscribe {
+            generation: 1,
+            subscription: Uuid::nil(),
+            selection: FeedSelection::Terminal {
+                app_run: TerminalAppRun("run".into()),
+                session: session.clone(),
+            },
+        };
+        let screen = FeedMessage::Update {
+            generation: 1,
+            subscription: Uuid::nil(),
+            update: FeedUpdate::TerminalScreen {
+                session: session.clone(),
+                snapshot,
+            },
+        };
+        let ended = FeedMessage::Update {
+            generation: 1,
+            subscription: Uuid::nil(),
+            update: FeedUpdate::TerminalEnded {
+                session: session.clone(),
+            },
+        };
+        let oversize = FeedMessage::Update {
+            generation: 1,
+            subscription: Uuid::nil(),
+            update: FeedUpdate::TerminalOversize { session },
+        };
+        for message in [selection, screen, ended, oversize] {
+            let encoded = encode_feed(&message).unwrap();
+            let decoded = decode_feed(&encoded).unwrap();
+            assert_eq!(
+                serde_json::to_value(message).unwrap(),
+                serde_json::to_value(decoded).unwrap()
+            );
+        }
+    }
 
     #[test]
     fn voice_wire_is_solo_and_fits_the_call_bound() {

@@ -10,6 +10,7 @@ use aves::flow::{FlowError, FlowExecutionId, FlowExecutionStatus, FlowId, FlowTi
 use aves::machine::MachineError;
 use aves::runtime::GeneratedCallError;
 use aves::utils::database::DatabaseError;
+use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -464,6 +465,21 @@ pub struct ProjectTaskView {
     /// Machine currently owning the task scheduler.
     #[serde(default)]
     pub owner_machine: Option<String>,
+}
+
+impl ProjectTaskView {
+    /// Returns the next firing as Unix milliseconds, if it can be read.
+    pub fn next_fire_millis(&self) -> Option<i64> {
+        self.next_fire_at
+            .as_ref()
+            .and_then(|time| serde_json::to_value(time).ok())
+            .and_then(|value| {
+                value
+                    .as_str()
+                    .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+            })
+            .map(|time| time.timestamp_millis())
+    }
 }
 
 /// A named project-defined schema for a ticket value.

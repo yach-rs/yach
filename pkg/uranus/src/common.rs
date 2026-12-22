@@ -18,6 +18,12 @@ pub(crate) enum HostReason {
     HostError,
     StaleGeneration,
     TransportUnavailable,
+    TooLarge,
+    NotAvailable,
+    Capacity,
+    Unsupported,
+    SupportUnknown,
+    Locked,
 }
 
 /// How a read or an action on the host went.
@@ -57,6 +63,12 @@ pub(crate) fn reason_value(reason: HostReason) -> Reason {
         HostReason::HostError => Reason::HostError,
         HostReason::StaleGeneration => Reason::StaleGeneration,
         HostReason::TransportUnavailable => Reason::TransportUnavailable,
+        HostReason::TooLarge => Reason::TooLarge,
+        HostReason::NotAvailable => Reason::NotAvailable,
+        HostReason::Capacity => Reason::CapacityRefused,
+        HostReason::Unsupported => Reason::Unsupported,
+        HostReason::SupportUnknown => Reason::SupportUnknown,
+        HostReason::Locked => Reason::Locked,
     }
 }
 

@@ -26,3 +26,4 @@ pub use chat::voice_service::{
     CaptureOutcome, DictationOutcome, LimitHit, PermissionState, SpeechEnd, VoiceCapture, VoiceDictation, VoiceDone,
     VoiceRefusal, VoiceServices, VoiceSpeech, VoiceToken,
 };
+pub use terminal::headless_terminal_factory;

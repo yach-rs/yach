@@ -288,17 +288,12 @@ export component YachLinkRow inherits VerticalLayout {
             }
         }
 
-        if !root.block.link-room && !root.block.link-unavailable: MobileButton {
-            label: root.block.link-chat ? MobileLabels.chat-link-open-chat : MobileLabels.chat-link-open-ticket;
+        if !root.block.link-unavailable: MobileButton {
+            label: root.block.link-chat || root.block.link-room ? MobileLabels.chat-link-open-chat : MobileLabels.chat-link-open-ticket;
             clicked => { root.open-link(root.block.yach-link); }
         }
     }
 
-    if root.block.link-room: UText {
-        text: MobileLabels.chat-link-workshop-unavailable;
-        color: MobileTheme.muted;
-        wrap: word-wrap;
-    }
     if root.block.link-unavailable: UText {
         text: MobileLabels.chat-link-no-conversation;
         color: MobileTheme.muted;

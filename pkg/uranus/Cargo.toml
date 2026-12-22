@@ -18,6 +18,7 @@ aves = { workspace = true }
 corv = { workspace = true }
 hades = { workspace = true }
 hermes = { workspace = true }
+kea = { workspace = true }
 
 # exernal
 agent-client-protocol = { workspace = true }

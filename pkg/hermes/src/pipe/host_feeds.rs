@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use aves::auth::MachineIssuerId;
 use corv::DiscussStreamEvent;
 use hades::ticket::{ReadBuildRunInput, TicketError, TicketId};
 use hades::utils::events::YachBroadcast;
@@ -12,6 +13,8 @@ use tokio::sync::mpsc::{self, Receiver};
 use uuid::Uuid;
 
 use super::host_calls::PipeHost;
+use super::terminal::ConnectionGuard;
+use super::terminal_calls;
 use super::types::{
     BuildOutput, ChatMark, ChatSubject, ConnectionSnapshot, DecisionId, FeedError, FeedSelection, FeedUpdate,
     IdleEvidence, NotificationSignal, QueueEntry, SignalSnapshot, SignalUpdate, TranscriptCursor, TranscriptUpdate,
@@ -22,7 +25,15 @@ impl PipeHost {
     /// Starts one feed for a peer the pipe has already authorized. The producer stops when
     /// the pipe drops the receiver. It resumes only valid cursors, reconciles signals,
     /// requires affirmative Idle evidence and starts build output with a tail.
-    pub(crate) async fn subscribe(&self, selection: FeedSelection) -> Result<Receiver<FeedUpdate>, FeedError> {
+    pub(crate) async fn subscribe(
+        &self,
+        selection: FeedSelection,
+        peer: &MachineIssuerId,
+        guard: &dyn ConnectionGuard,
+    ) -> Result<Receiver<FeedUpdate>, FeedError> {
+        if let FeedSelection::Terminal { app_run, session } = &selection {
+            return terminal_calls::subscribe(&self.terminals, peer, guard, app_run, session);
+        }
         if let FeedSelection::BuildOutput { ticket, run } = &selection {
             let output = self
                 .ticket
@@ -412,7 +423,9 @@ impl PipeHost {
                         }
                     }
                 }
-                FeedSelection::BuildOutput { .. } | FeedSelection::Broadcasts => return,
+                FeedSelection::BuildOutput { .. } | FeedSelection::Broadcasts | FeedSelection::Terminal { .. } => {
+                    return;
+                }
             }
             tokio::select! {
                 _ = sender.closed() => return,

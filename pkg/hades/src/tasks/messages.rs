@@ -10,8 +10,8 @@ use crate::ticket::{ProjectId, TicketId};
 use super::domain::TaskDomain;
 use super::types::{
     StageTask, StageTaskDetail, StageTaskSetup, StageTasks, TaskCompleter, TaskEntryDependency, TaskError, TaskField,
-    TaskId, TaskList, TaskListEntry, TaskListId, TaskPlanId, TaskProgress, TaskSchema, TaskSchemaCaptureField,
-    TaskSchemaId, TaskSetupIssue,
+    TaskFileDeclaration, TaskId, TaskList, TaskListEntry, TaskListId, TaskPlanId, TaskProgress, TaskSchema,
+    TaskSchemaCaptureField, TaskSchemaId, TaskSetupIssue,
 };
 
 type TaskPayload = BTreeMap<String, Value>;
@@ -37,6 +37,10 @@ pub enum TaskRequestPayload {
     #[privileged(reason = "only the user may designate a schema revision's capture field")]
     #[serde(skip)]
     ListTaskSchemaCaptureFields {},
+    /// Read declarations for Ticket's file aggregate, derived from user-only capture designations.
+    #[privileged(reason = "only Ticket's file aggregate may read paths derived from capture designations")]
+    #[serde(skip)]
+    ReadTicketFileDeclarations { ticket_id: TicketId },
     /// Create or revise a task schema; omit id to create one.
     #[operation(name = "saveTaskSchema", kind = "mutation", response = TaskSchemaSavedOutput, response_variant = "TaskSchemaSaved")]
     SaveTaskSchema {
@@ -134,8 +138,8 @@ pub enum TaskRequestPayload {
 )]
 mod responses {
     use super::{
-        StageTask, StageTaskDetail, StageTasks, TaskList, TaskListId, TaskSchema, TaskSchemaCaptureField, TaskSchemaId,
-        TaskSetupIssue,
+        StageTask, StageTaskDetail, StageTasks, TaskFileDeclaration, TaskList, TaskListId, TaskSchema,
+        TaskSchemaCaptureField, TaskSchemaId, TaskSetupIssue,
     };
     use serde::{Deserialize, Serialize};
 
@@ -144,22 +148,58 @@ mod responses {
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub enum TaskResponse {
         TaskSchemaCaptureFieldSet {},
-        TaskSchemaCaptureFieldsListed { fields: Vec<TaskSchemaCaptureField> },
-        TaskSchemaSaved { schema: TaskSchema },
-        TaskListSaved { list: TaskList },
-        TaskSchemaAttachmentsSet { schema: TaskSchema },
-        TaskSchemaDeleted { schema_id: TaskSchemaId },
-        TaskListDeleted { list_id: TaskListId },
-        TaskSchemasListed { schemas: Vec<TaskSchema> },
-        TaskListsListed { lists: Vec<TaskList> },
-        TaskSetupEligibilityChecked { issues: Vec<TaskSetupIssue> },
-        StageTasksListed { tasks: StageTasks },
-        StageTaskAdded { task: StageTask },
-        TaskProgressSet { task: StageTask },
-        StageTaskRead { detail: StageTaskDetail },
-        TaskPayloadSet { task: StageTask },
-        TaskEdited { task: StageTask },
-        WorkbookReferencesCounted { count: u64 },
+        TaskSchemaCaptureFieldsListed {
+            fields: Vec<TaskSchemaCaptureField>,
+        },
+        TicketFileDeclarationsRead {
+            declarations: Vec<TaskFileDeclaration>,
+            omitted_paths: u32,
+        },
+        TaskSchemaSaved {
+            schema: TaskSchema,
+        },
+        TaskListSaved {
+            list: TaskList,
+        },
+        TaskSchemaAttachmentsSet {
+            schema: TaskSchema,
+        },
+        TaskSchemaDeleted {
+            schema_id: TaskSchemaId,
+        },
+        TaskListDeleted {
+            list_id: TaskListId,
+        },
+        TaskSchemasListed {
+            schemas: Vec<TaskSchema>,
+        },
+        TaskListsListed {
+            lists: Vec<TaskList>,
+        },
+        TaskSetupEligibilityChecked {
+            issues: Vec<TaskSetupIssue>,
+        },
+        StageTasksListed {
+            tasks: StageTasks,
+        },
+        StageTaskAdded {
+            task: StageTask,
+        },
+        TaskProgressSet {
+            task: StageTask,
+        },
+        StageTaskRead {
+            detail: StageTaskDetail,
+        },
+        TaskPayloadSet {
+            task: StageTask,
+        },
+        TaskEdited {
+            task: StageTask,
+        },
+        WorkbookReferencesCounted {
+            count: u64,
+        },
     }
 }
 
@@ -168,7 +208,7 @@ pub use responses::{
     TaskListSavedOutput, TaskListsListedOutput, TaskPayloadSetOutput, TaskProgressSetOutput, TaskResponse,
     TaskSchemaAttachmentsSetOutput, TaskSchemaCaptureFieldSetOutput, TaskSchemaCaptureFieldsListedOutput,
     TaskSchemaDeletedOutput, TaskSchemaSavedOutput, TaskSchemasListedOutput, TaskSetupEligibilityCheckedOutput,
-    WorkbookReferencesCountedOutput,
+    TicketFileDeclarationsReadOutput, WorkbookReferencesCountedOutput,
 };
 
 /// Outbound task changes.

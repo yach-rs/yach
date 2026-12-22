@@ -22,6 +22,7 @@ const CATALOG: &[BroadcastDomain] = &[
     BroadcastDomain {
         key: "Discuss",
         variants: &[
+            "SessionConnection",
             "ServerStarted",
             "ServerStopped",
             "SessionReady",

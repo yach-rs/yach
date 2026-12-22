@@ -7,6 +7,7 @@ use aves::flow::{FlowDefinition, FlowExecutionId, FlowId, FlowTimestamp};
 use corv::{DiscussSessionId, SessionLaunchConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -15,25 +16,28 @@ use super::canvas::ProjectCanvasContext;
 use super::delegation::DelegationManifest;
 use super::doc_inspector::ProjectVaultSelection;
 use super::domain::ProjectDomain;
+use super::received_reviews::{ReceivedReviewNote, ReceivedReviewSeen};
+use super::remote_build::{AdmissionRecord, RemoteReportNotice};
 use super::scripts::{CanvasTab, ProjectCanvasScripts, ScriptSurface};
 use super::sonya_session::{EnsureMode, SonyaScope};
 use super::transfer::PublishedRepositoryPack;
 use super::types::{
-    CaptureCompleter, LandedSnapshotBinding, ProjectError, ProjectMachineKind, ProjectWorkspaceIntent,
-    SessionMessageDestination, SharingAcceptanceEvidence, SharingDecisionEvidence, SharingInvitationReceipt,
-    SharingInvitationResponse,
+    CaptureCompleter, FileEvidenceAttempt, LandedSnapshotBinding, ProjectError, ProjectMachineKind,
+    ProjectWorkspaceIntent, SessionMessageDestination, SharingAcceptanceEvidence, SharingDecisionEvidence,
+    SharingInvitationReceipt, SharingInvitationResponse,
 };
 use super::workbooks::{WorkbookFileRef, WorkbookFileRole, WorkbookLevel};
 use crate::coordination::{
     ChangeRegistered, MachineBound, MachineUnbound, ScopedPublicationKey, ShareScope, SharingNoticeKey,
 };
+use crate::ticket::FileReviewVerdict;
 use crate::utils::broadcast_selector::BroadcastSelector;
 
 use crate::enclave::certificates::{Anchor, RotationLink};
 use crate::project::workspace::WorkspaceCancelMode;
 use crate::tasks::TaskId;
 use crate::ticket::CollaboratorArtifact;
-use crate::ticket::{ProjectId, TicketId};
+use crate::ticket::{BuildOutputFrame, BuildTarget, ProjectId, TicketId};
 use crate::user::WorkshopRoom;
 
 /// Project actor request routed over the application bus.
@@ -180,6 +184,9 @@ pub struct ExecutorDelegation {
     pub project_id: String,
 }
 
+// Keep the map's type arguments out of the bus macro's field splitting.
+type BuildAnswers = BTreeMap<String, String>;
+
 /// Public project operations and an internal validation operation.
 #[aves::bus_requests(
     marker = ProjectDomain,
@@ -232,6 +239,25 @@ pub enum ProjectRequestPayload {
         path: PathBuf,
         snapshot: String,
         binding: Option<LandedSnapshotBinding>,
+    },
+    /// Read the recorded landed basis or one bound running attempt.
+    #[privileged(reason = "Only the user's viewer may read landed review content")]
+    #[serde(skip)]
+    ReadReviewBasis {
+        ticket_id: TicketId,
+        project_id: String,
+        attempts: Vec<FileEvidenceAttempt>,
+    },
+    /// Read a path only for a pair issued by the ticket's review basis.
+    #[privileged(reason = "Only the user's viewer may read landed review content")]
+    #[serde(skip)]
+    ReadReviewFileDiff {
+        ticket_id: TicketId,
+        project_id: String,
+        path: String,
+        base_commit: String,
+        landed_commit: String,
+        running: Option<FileEvidenceAttempt>,
     },
     /// Queue a text message to an eligible session in the caller's project.
     #[operation(name = "queueSessionMessage", kind = "mutation", response = SessionMessageResultOutput, response_variant = "SessionMessageResult")]
@@ -366,6 +392,43 @@ pub enum ProjectRequestPayload {
         key: ScopedPublicationKey,
         execution_id: FlowExecutionId,
     },
+    /// Read local received-review state.
+    #[privileged(reason = "received review drafts are available only to the user")]
+    #[serde(skip)]
+    ReadReceivedReview { domain: DomainId, change_id: Uuid },
+    /// Accept received files and optionally add file notes.
+    #[privileged(reason = "only the user may review received changes")]
+    #[serde(skip)]
+    AcceptReceivedReviewFiles {
+        domain: DomainId,
+        change_id: Uuid,
+        seen: ReceivedReviewSeen,
+        paths: Vec<String>,
+        note: Option<String>,
+    },
+    /// Add an anchored note to a received review.
+    #[privileged(reason = "only the user may review received changes")]
+    #[serde(skip)]
+    AddReceivedReviewNote {
+        domain: DomainId,
+        change_id: Uuid,
+        seen: ReceivedReviewSeen,
+        note: ReceivedReviewNote,
+    },
+    /// Submit a received review.
+    #[privileged(reason = "only the user may submit received reviews")]
+    #[serde(skip)]
+    SubmitReceivedReview {
+        domain: DomainId,
+        change_id: Uuid,
+        seen: ReceivedReviewSeen,
+        verdict: FileReviewVerdict,
+        summary: String,
+    },
+    /// Retry a refused received-review registration.
+    #[privileged(reason = "only the user may retry received-review registration")]
+    #[serde(skip)]
+    RetryReceivedReviewRegistration { registration_id: Uuid },
     /// List collaborator changes available in a shared project.
     #[operation(name = "listReceivedChanges", kind = "query", response = ReceivedChangesListedOutput, response_variant = "ReceivedChangesListed")]
     ListReceivedChanges { project_id: String },
@@ -674,7 +737,86 @@ pub enum ProjectRequestPayload {
         execution_id: FlowExecutionId,
         build_id: Option<Uuid>,
         build_name: Option<String>,
+        #[serde(default)]
+        session_id: Option<DiscussSessionId>,
+        #[serde(default)]
+        answers: BuildAnswers,
+        #[serde(default)]
+        target: Option<BuildTarget>,
     },
+    /// Admit an authority record at the executor.
+    #[operation(name = "admitRemoteBuild", kind = "mutation", response = RemoteBuildAdmittedOutput, response_variant = "RemoteBuildAdmitted")]
+    AdmitRemoteBuild { requester: String, record: AdmissionRecord },
+    /// Confirm the authority's admission state.
+    #[operation(name = "confirmRemoteBuildAdmission", kind = "query", response = RemoteBuildAdmissionConfirmedOutput, response_variant = "RemoteBuildAdmissionConfirmed")]
+    ConfirmRemoteBuildAdmission { requester: String, run_id: Uuid },
+    /// Begin staging a previously admitted build.
+    #[operation(name = "beginRemoteBuildStaging", kind = "mutation", response = RemoteBuildStagingBegunOutput, response_variant = "RemoteBuildStagingBegun")]
+    BeginRemoteBuildStaging { requester: String, run_id: Uuid },
+    /// Append a workspace staging chunk.
+    #[operation(name = "stageRemoteBuildChunk", kind = "mutation", response = RemoteBuildChunkStagedOutput, response_variant = "RemoteBuildChunkStaged")]
+    StageRemoteBuildChunk {
+        requester: String,
+        run_id: Uuid,
+        offset: u64,
+        bytes: Vec<u8>,
+    },
+    /// Complete workspace staging.
+    #[operation(name = "completeRemoteBuildStaging", kind = "mutation", response = RemoteBuildStagingCompletedOutput, response_variant = "RemoteBuildStagingCompleted")]
+    CompleteRemoteBuildStaging {
+        requester: String,
+        run_id: Uuid,
+        total_length: u64,
+        digest: String,
+    },
+    /// Start a staged build.
+    #[operation(name = "startRemoteBuild", kind = "mutation", response = RemoteBuildStartedOutput, response_variant = "RemoteBuildStarted")]
+    StartRemoteBuild { requester: String, run_id: Uuid },
+    /// Abandon a staged build.
+    #[operation(name = "abandonRemoteBuild", kind = "mutation", response = RemoteBuildAbandonedOutput, response_variant = "RemoteBuildAbandoned")]
+    AbandonRemoteBuild { requester: String, run_id: Uuid },
+    /// Read a build and its output streams.
+    #[operation(name = "readRemoteBuild", kind = "query", response = RemoteBuildReadOutput, response_variant = "RemoteBuildRead")]
+    ReadRemoteBuild {
+        requester: String,
+        run_id: Uuid,
+        stdout_from: u64,
+        stderr_from: u64,
+        limit: u32,
+    },
+    /// Request cancellation of a build.
+    #[operation(name = "cancelRemoteBuild", kind = "mutation", response = RemoteBuildCancelAnsweredOutput, response_variant = "RemoteBuildCancelAnswered")]
+    CancelRemoteBuild { requester: String, run_id: Uuid },
+    /// Release a completed build.
+    #[operation(name = "releaseRemoteBuild", kind = "mutation", response = RemoteBuildReleasedOutput, response_variant = "RemoteBuildReleased")]
+    ReleaseRemoteBuild { requester: String, run_id: Uuid },
+    /// Report output and state to the authority.
+    #[operation(name = "reportRemoteBuild", kind = "mutation", response = RemoteBuildReportedOutput, response_variant = "RemoteBuildReported")]
+    ReportRemoteBuild {
+        requester: String,
+        run_id: Uuid,
+        frames: Vec<BuildOutputFrame>,
+        notice: Option<RemoteReportNotice>,
+    },
+    /// Run a build in the delegated source workspace.
+    #[operation(name = "runDelegatedWorkspaceBuild", kind = "mutation", response = DelegatedWorkspaceBuildAcceptedOutput, response_variant = "DelegatedWorkspaceBuildAccepted")]
+    RunDelegatedWorkspaceBuild { requester: String, record: AdmissionRecord },
+    /// List machines available as build targets.
+    #[operation(name = "listBuildTargets", kind = "query", response = BuildTargetsListedOutput, response_variant = "BuildTargetsListed")]
+    ListBuildTargets {},
+    #[privileged(reason = "Ticket records authoritative build admission")]
+    #[serde(skip)]
+    RecordBuildAdmission { record: AdmissionRecord },
+    #[privileged(reason = "Ticket dispatches an admitted build")]
+    #[serde(skip)]
+    DispatchRemoteBuild {
+        run_id: Uuid,
+        #[serde(default)]
+        record: Option<AdmissionRecord>,
+    },
+    #[privileged(reason = "Ticket requests cancellation of an admitted build")]
+    #[serde(skip)]
+    RequestRemoteBuildCancel { run_id: Uuid },
     /// Admit a capture from the controller of an adopted execution.
     #[operation(name = "captureDelegatedTask", kind = "mutation", response = TaskCaptureAdmittedOutput, response_variant = "TaskCaptureAdmitted")]
     CaptureDelegatedTask {
@@ -699,6 +841,12 @@ pub enum ProjectRequestPayload {
         execution_id: FlowExecutionId,
         build_id: Option<Uuid>,
         build_name: Option<String>,
+        #[serde(default)]
+        session_id: Option<DiscussSessionId>,
+        #[serde(default)]
+        answers: BuildAnswers,
+        #[serde(default)]
+        target: Option<BuildTarget>,
     },
     /// Publishes a pack only for the requester and roots in the frozen delegation grant.
     #[operation(name = "fetchRepositoryPack", kind = "mutation", response = RepositoryPackPublishedOutput, response_variant = "RepositoryPackPublished")]
@@ -1091,6 +1239,14 @@ pub enum ProjectRequestPayload {
         flow_id: FlowId,
         execution_id: FlowExecutionId,
     },
+    /// Read Project-owned file evidence for a ticket's attempts.
+    #[privileged(reason = "only Ticket's ticket-wide file aggregate reads this evidence")]
+    #[serde(skip)]
+    ReadTicketFileEvidence {
+        project_id: String,
+        ticket_id: String,
+        attempts: Vec<FileEvidenceAttempt>,
+    },
     #[privileged(reason = "Publishing verifies its execution workspace and local repository")]
     #[serde(skip)]
     ReadPublicationContext {
@@ -1153,15 +1309,15 @@ pub enum ProjectRequestPayload {
 }
 
 pub use super::message_responses::{
-    AddressedSharingStatusReadOutput, ArchiveChangeRegisteredOutput, BranchChangedOutput,
-    BuildAuthorizationGrantedOutput, BuildRunAuthorizedOutput, CanvasScriptResolvedOutput,
+    AddressedSharingStatusReadOutput, ArchiveChangeRegisteredOutput, BranchChangedOutput, BuildAdmissionRecordedOutput,
+    BuildAuthorizationGrantedOutput, BuildRunAuthorizedOutput, BuildTargetsListedOutput, CanvasScriptResolvedOutput,
     CollaboratorChangePublishedOutput, CommitInstructionsReadOutput, CommitInstructionsSetOutput,
     ConnectionConfirmedOutput, CurrentScriptsReadOutput, DelegatedExecutionRecordOpenedOutput,
-    DelegatedExecutionRecordsListedOutput, DelegatedStageLandedOutput, DelegationForFlowReadOutput,
-    DelegationReviewReadOutput, DelegationUpdatedOutput, DirectMergeAppliedOutput, DirectMergeLocationPreparedOutput,
-    DocumentWorkbooksSetOutput, ExecutionRecordOpenedOutput, ExecutionRecordsListedOutput,
-    ExecutorDelegationsListedOutput, GlobalCanvasScriptsUploadedOutput, HelloWorldPreparedOutput,
-    KnownProjectRegisteredOutput, KnownProjectsListedOutput, LandedAttributionReadOutput,
+    DelegatedExecutionRecordsListedOutput, DelegatedStageLandedOutput, DelegatedWorkspaceBuildAcceptedOutput,
+    DelegationForFlowReadOutput, DelegationReviewReadOutput, DelegationUpdatedOutput, DirectMergeAppliedOutput,
+    DirectMergeLocationPreparedOutput, DocumentWorkbooksSetOutput, ExecutionRecordOpenedOutput,
+    ExecutionRecordsListedOutput, ExecutorDelegationsListedOutput, GlobalCanvasScriptsUploadedOutput,
+    HelloWorldPreparedOutput, KnownProjectRegisteredOutput, KnownProjectsListedOutput, LandedAttributionReadOutput,
     LandedExecutionReleasedOutput, LandedFileReadOutput, LandingColumnsReadOutput, LandingExecutedOutput,
     MachineRemovalStartedOutput, MachineRemovalsListedOutput, MachineUnbindingAppliedOutput,
     MemberMachineRegisteredOutput, MergeBackCleanedUpOutput, MergeBackEligibilityReadOutput,
@@ -1179,10 +1335,16 @@ pub use super::message_responses::{
     ProjectUserCopyComparedOutput, ProjectVaultFoundOutput, ProjectVaultRootSetOutput, ProjectsListedOutput,
     PublicationContextReadOutput, PublicationRecordsReadOutput, ReceivedChangeDeletedOutput,
     ReceivedChangeNoticeDismissedOutput, ReceivedChangeOpenedOutput, ReceivedChangeReadOutput,
-    ReceivedChangesListedOutput, ReceivedStoriesListedOutput, ReceivedStoryDeletedOutput,
-    ReceivedStoryNoticeDismissedOutput, ReceivedStoryNoticesListedOutput, ReceivedStoryOpenedOutput,
-    RecordDependencyCheckedOutput, RepositoryPackPublishedOutput, ResearcherProjectEnsuredOutput,
-    ResearcherSessionsListedOutput, RotatedCertificatesAppliedOutput, RotationDeliveriesListedOutput,
+    ReceivedChangesListedOutput, ReceivedReviewFilesAcceptedOutput, ReceivedReviewNoteAddedOutput,
+    ReceivedReviewReadOutput, ReceivedReviewRegistrationRetriedOutput, ReceivedReviewSubmittedOutput,
+    ReceivedStoriesListedOutput, ReceivedStoryDeletedOutput, ReceivedStoryNoticeDismissedOutput,
+    ReceivedStoryNoticesListedOutput, ReceivedStoryOpenedOutput, RecordDependencyCheckedOutput,
+    RemoteBuildAbandonedOutput, RemoteBuildAdmissionConfirmedOutput, RemoteBuildAdmittedOutput,
+    RemoteBuildCancelAnsweredOutput, RemoteBuildCancelRequestedOutput, RemoteBuildChunkStagedOutput,
+    RemoteBuildDispatchedOutput, RemoteBuildReadOutput, RemoteBuildReleasedOutput, RemoteBuildReportedOutput,
+    RemoteBuildStagingBegunOutput, RemoteBuildStagingCompletedOutput, RemoteBuildStartedOutput,
+    RepositoryPackPublishedOutput, ResearcherProjectEnsuredOutput, ResearcherSessionsListedOutput,
+    ReviewBasisReadOutput, ReviewFileDiffReadOutput, RotatedCertificatesAppliedOutput, RotationDeliveriesListedOutput,
     RuntimeStartedOutput, SessionMessageResultOutput, ShareGrantSetOutput, SharedChangeEnvelopeReadOutput,
     SharedChangeOpenedOutput, SharedChangesListedOutput, SharedRecipientEnvelopeReadOutput, SharedStoriesListedOutput,
     SharedStoryOpenedOutput, SharingAcceptanceSubmittedOutput, SharingAcceptancesListedOutput,
@@ -1192,10 +1354,10 @@ pub use super::message_responses::{
     SonyaScopeForSessionFoundOutput, SonyaScopeSessionEnsuredOutput, SonyaScopeSessionsListedOutput,
     StageCommittedBackOutput, StageLandingReadOutput, StageReviewWorkspacePreparedOutput, TaskAdoptedOutput,
     TaskCaptureAdmittedOutput, TaskRevisionAppliedOutput, TaskRevisionRestoredOutput,
-    TicketCanvasScriptsUploadedOutput, TicketCommitResolvedOutput, UnpinnedMergeLocationRolledBackOutput,
-    VaultNotePromotedOutput, WorkLocationReadOutput, WorkbookDeletedOutput, WorkbookFileLocatedOutput,
-    WorkbookSavedOutput, WorkbooksListedOutput, WorkbooksResolvedOutput, WorkspaceCancelModeSetOutput,
-    WorkspaceIntentSavedOutput, WorkspaceSetupApprovedOutput, WorkspaceSetupListedOutput,
+    TicketCanvasScriptsUploadedOutput, TicketCommitResolvedOutput, TicketFileEvidenceReadOutput,
+    UnpinnedMergeLocationRolledBackOutput, VaultNotePromotedOutput, WorkLocationReadOutput, WorkbookDeletedOutput,
+    WorkbookFileLocatedOutput, WorkbookSavedOutput, WorkbooksListedOutput, WorkbooksResolvedOutput,
+    WorkspaceCancelModeSetOutput, WorkspaceIntentSavedOutput, WorkspaceSetupApprovedOutput, WorkspaceSetupListedOutput,
 };
 
 /// Project state changes for application-local observers.
@@ -1203,7 +1365,7 @@ pub use super::message_responses::{
 pub enum ProjectBroadcast {
     /// Peer trust and its grants have been recorded locally.
     MachineTrustConfirmed,
-    /// A machine removal completed delivery to every remaining peer.
+    /// This machine revoked the peer locally; delivery to other peers is independent.
     MachineRemovalCompleted {
         machine: MachineId,
     },
@@ -1221,6 +1383,15 @@ pub enum ProjectBroadcast {
     /// The project's saved ticket order changed.
     TicketOrderChanged {
         project_id: String,
+    },
+    /// Project-owned file evidence for a ticket changed.
+    TicketEvidenceChanged {
+        ticket_id: String,
+    },
+    /// A received review registration changed its durable state or outcome.
+    ReceivedReviewChanged {
+        project_id: String,
+        change_id: Uuid,
     },
     /// User-level canvas defaults changed.
     GlobalCanvasChanged,

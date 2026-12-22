@@ -15,7 +15,7 @@ use corv::{
     CancelSessionInput, DiscussError, DiscussSessionId, DiscussSessionSetup, DiscussStreamingService,
     GetConfigOptionsInput, GetSessionModesInput, LoadSessionInput, NewSessionInput, SendUserTurnInput,
     SetConfigOptionInput, dispatch_get_config_options, dispatch_get_session_modes, dispatch_load_session,
-    dispatch_set_config_option, send_new_session,
+    dispatch_set_config_option,
 };
 use tokio::task::JoinSet;
 use uuid::Uuid;
@@ -37,6 +37,7 @@ use crate::user::{GetUserStateInput, ListSavedResponsesInput, dispatch_get_user_
 use crate::utils::config::load_chat_provider_settings;
 use crate::utils::database::open_local_db;
 use crate::utils::error::YachError;
+use crate::utils::session_enqueue::SessionEnqueueHandle;
 
 use super::actor::{Actor, OperationCompletion, shape_error};
 use super::compose::session_tooling;
@@ -624,6 +625,7 @@ pub(super) async fn ensure_reconciliation(
             text,
             images: Vec::new(),
             resource_links: Vec::new(),
+            audio: Vec::new(),
         })
         .await
     {
@@ -647,6 +649,7 @@ pub(super) struct InteractiveServices {
     pub(super) broadcasts: tokio::sync::mpsc::Sender<TicketBroadcast>,
     pub(super) instruction_delivery: Arc<tokio::sync::Mutex<()>>,
     pub(super) interactive_start: Arc<tokio::sync::Mutex<()>>,
+    pub(super) enqueue: SessionEnqueueHandle,
 }
 
 impl Actor {
@@ -692,6 +695,7 @@ impl Actor {
             broadcasts: self.broadcasts.clone(),
             instruction_delivery: self.instruction_delivery.clone(),
             interactive_start: self.interactive_start.clone(),
+            enqueue: self.session_enqueue.clone(),
         }
     }
 }
@@ -808,7 +812,7 @@ impl InteractiveServices {
         leader_override: Option<String>,
     ) -> Result<DiscussSessionId, TicketError> {
         let began = Instant::now();
-        let _guard = self.interactive_start.lock().await;
+        let guard = self.interactive_start.lock().await;
         let locked_ms = began.elapsed().as_millis() as u64;
         if super::archive::hidden(&self.config_dir, &stage.ticket_id).await? {
             return Err(TicketError::NotFound);
@@ -833,22 +837,21 @@ impl InteractiveServices {
             let (session_id, root, newly_reserved) =
                 reserve_delegated_session(&self.config_dir, delegation_id, flow_id, execution_id, &execution_root)
                     .await?;
-            let jwt = self.bus_context.jwt()?;
-            let sender = self.bus_context.bus_sender()?;
+            drop(guard);
             let prompt = record.manifest.interactive_initial_prompt.clone();
-            send_new_session(
-                jwt,
-                &sender,
-                delegated_session_input(
-                    record.manifest,
-                    config.provider.clone(),
-                    session_id,
-                    root,
-                    leader_override,
-                ),
-            )
-            .await
-            .map_err(shape_error)?;
+            self.enqueue
+                .start_session(
+                    &self.bus_context,
+                    delegated_session_input(
+                        record.manifest,
+                        config.provider.clone(),
+                        session_id,
+                        root,
+                        leader_override,
+                    ),
+                )
+                .await
+                .map_err(shape_error)?;
             if newly_reserved
                 && let Err(error) = self
                     .apply_interactive_provider_preferences(&config.provider, session_id)
@@ -896,6 +899,7 @@ impl InteractiveServices {
             .interactive_session_root(session_id)
             .await?
             .ok_or(TicketError::NotFound)?;
+        drop(guard);
         let project = session_project(&self.bus_context, &ticket.project_id.0).await?;
         let response = if let Some(id) = config.response_id {
             dispatch_list_saved_responses(&self.bus_context, ListSavedResponsesInput {})
@@ -918,25 +922,23 @@ impl InteractiveServices {
             || session_setup(config.subject.as_ref(), leader_override),
             |chat| chat.session_setup(),
         );
-        let jwt = self.bus_context.jwt()?;
-        let sender = self.bus_context.bus_sender()?;
         let composed_ms = began.elapsed().as_millis() as u64;
-        send_new_session(
-            jwt,
-            &sender,
-            NewSessionInput {
-                requires_mcp_isolation,
-                launch_config: Some(launch_config),
-                discuss_session_id: session_id,
-                agent_key: config.provider.clone(),
-                session_name: Some(session_name),
-                setup: Some(setup),
-                session_cwd: Some(execution_root),
-                application_mcp_enabled: None,
-            },
-        )
-        .await
-        .map_err(shape_error)?;
+        self.enqueue
+            .start_session(
+                &self.bus_context,
+                NewSessionInput {
+                    requires_mcp_isolation,
+                    launch_config: Some(launch_config),
+                    discuss_session_id: session_id,
+                    agent_key: config.provider.clone(),
+                    session_name: Some(session_name),
+                    setup: Some(setup),
+                    session_cwd: Some(execution_root),
+                    application_mcp_enabled: None,
+                },
+            )
+            .await
+            .map_err(shape_error)?;
         if newly_reserved
             && config.new_chat.is_none()
             && let Err(error) = self
@@ -1118,6 +1120,7 @@ impl InteractiveServices {
                 text: instruction.to_owned(),
                 images: Vec::new(),
                 resource_links: Vec::new(),
+                audio: Vec::new(),
             })
             .await
         {
@@ -1155,6 +1158,7 @@ impl InteractiveServices {
                 text: prompt.to_owned(),
                 images: Vec::new(),
                 resource_links: Vec::new(),
+                audio: Vec::new(),
             })
             .await
         {

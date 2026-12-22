@@ -1,7 +1,7 @@
 //! Android's native activity entry point.
 #![cfg_attr(
     target_os = "android",
-    expect(
+    allow(
         unused_crate_dependencies,
         reason = "The cdylib carries only the Android entry; the yach binary uses the package's other dependencies."
     )

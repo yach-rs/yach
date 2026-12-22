@@ -18,6 +18,12 @@ pub(crate) enum HostReason {
     HostError,
     StaleGeneration,
     TransportUnavailable,
+    TooLarge,
+    NotAvailable,
+    Capacity,
+    Unsupported,
+    SupportUnknown,
+    Locked,
 }
 
 /// How a read or an action on the host went.
@@ -57,6 +63,12 @@ pub(crate) fn reason_value(reason: HostReason) -> Reason {
         HostReason::HostError => Reason::HostError,
         HostReason::StaleGeneration => Reason::StaleGeneration,
         HostReason::TransportUnavailable => Reason::TransportUnavailable,
+        HostReason::TooLarge => Reason::TooLarge,
+        HostReason::NotAvailable => Reason::NotAvailable,
+        HostReason::Capacity => Reason::CapacityRefused,
+        HostReason::Unsupported => Reason::Unsupported,
+        HostReason::SupportUnknown => Reason::SupportUnknown,
+        HostReason::Locked => Reason::Locked,
     }
 }
 
@@ -229,12 +241,21 @@ pub(crate) fn relative_time(app: &MobileApp, timestamp_ms: i64) -> slint::Shared
 /// Nested row models by key, so a parent row keeps its child model between snapshots.
 pub(crate) type Nested<T> = RefCell<HashMap<String, Weak<VecModel<T>>>>;
 
-/// The child model for `key`, refilled with `items`; models no row holds any more are dropped.
-pub(crate) fn cached<T: Clone + 'static>(cache: &Nested<T>, key: &str, items: Vec<T>) -> ModelRc<T> {
+/// Updates the child model for `key` without resetting rows already on screen.
+pub(crate) fn cached<T: Clone + PartialEq + 'static>(cache: &Nested<T>, key: &str, items: Vec<T>) -> ModelRc<T> {
     let mut cache = cache.borrow_mut();
     cache.retain(|_, model| model.strong_count() != 0);
     let model = cache.get(key).and_then(Weak::upgrade).unwrap_or_default();
-    model.set_vec(items);
+    for index in (items.len()..model.row_count()).rev() {
+        model.remove(index);
+    }
+    for (index, item) in items.into_iter().enumerate() {
+        match model.row_data(index) {
+            Some(current) if current != item => model.set_row_data(index, item),
+            Some(_) => {}
+            None => model.push(item),
+        }
+    }
     cache.insert(key.to_owned(), Rc::downgrade(&model));
     ModelRc::from(model)
 }
@@ -245,6 +266,15 @@ where
     K: Eq,
     T: Clone + PartialEq + 'static,
 {
+    if old.len() == next.len() && old.iter().zip(&next).all(|(old, next)| old.0 == next.0) {
+        for (index, ((_, current), (_, value))) in old.iter_mut().zip(next).enumerate() {
+            if *current != value {
+                model.set_row_data(index, value.clone());
+                *current = value;
+            }
+        }
+        return;
+    }
     for index in (0..old.len()).rev() {
         if !next.iter().any(|(key, _)| *key == old[index].0) {
             old.remove(index);

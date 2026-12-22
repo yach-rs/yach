@@ -38,13 +38,15 @@ pub(crate) async fn run_landing_worker_with_results(
     mut task_disables: mpsc::Receiver<(FlowId, String)>,
     bus: BusRpcContext,
     config_dir: PathBuf,
-    removal: Option<crate::project::removal::RemovalWorker>,
 ) {
     if let Err(error) = hook.reconcile_execution_effects().await {
         tracing::warn!(%error, "execution-chain startup reconciliation deferred");
     }
     if let Err(error) = hook.reconcile_change_registrations().await {
         tracing::warn!(%error, "change registration startup reconciliation deferred");
+    }
+    if let Err(error) = hook.reconcile_received_registrations().await {
+        tracing::warn!(%error, "received review startup reconciliation deferred");
     }
     if let Err(error) = super::preserved::sweep::sweep(&config_dir, hook.settings()).await {
         tracing::warn!(%error, "preserved source startup recovery deferred");
@@ -78,30 +80,8 @@ pub(crate) async fn run_landing_worker_with_results(
                 if let Err(error) = hook.reconcile_change_registrations().await {
                     tracing::warn!(%error, "change registration recovery deferred");
                 }
-                if let Some(worker) = &removal {
-                    if let Err(error) = crate::project::removal::recover(
-                        &config_dir,
-                        &bus,
-                        &worker.enclave,
-                        &worker.machine_signing,
-                        worker.peer.as_ref(),
-                        &worker.broadcasts,
-                    ).await {
-                        tracing::warn!(%error, cause = ?error, "machine removal recovery deferred");
-                    }
-                    if let Err(error) = crate::project::rotation_delivery::retry_pending(
-                        &config_dir,
-                        &bus,
-                        &worker.machine_signing,
-                        worker.peer.as_ref(),
-                    ).await {
-                        tracing::warn!(%error, "certificate rotation delivery deferred");
-                    }
-                    if let Some(peer) = &worker.peer
-                        && let Err(error) = crate::project::routine_handoff::retry_pending(&config_dir, &bus, peer).await
-                    {
-                        tracing::warn!(%error, "task handoff recovery deferred");
-                    }
+                if let Err(error) = hook.reconcile_received_registrations().await {
+                    tracing::warn!(%error, "received review recovery deferred");
                 }
                 match terminal_pending(&config_dir).await {
                     Ok(ids) => for id in ids {
@@ -120,6 +100,9 @@ pub(crate) async fn run_landing_worker_with_results(
                 if let Err(error) = hook.reconcile_change_registrations().await {
                     tracing::warn!(%error, "change registration maintenance reconciliation deferred");
                 }
+                if let Err(error) = hook.reconcile_received_registrations().await {
+                    tracing::warn!(%error, "received review maintenance reconciliation deferred");
+                }
                 if let Err(error) = hook.reconcile_execution_effects().await {
                     tracing::warn!(%error, "execution-chain maintenance reconciliation deferred");
                 }
@@ -136,6 +119,9 @@ pub(crate) async fn run_landing_worker_with_results(
                         if let Err(error) = hook.reconcile_change_registrations().await {
                             tracing::warn!(%error, "change registration reconciliation deferred");
                         }
+                        if let Err(error) = hook.reconcile_received_registrations().await {
+                            tracing::warn!(%error, "received review reconciliation deferred");
+                        }
                         continue;
                     }
                     LandingWork::Landing(request) => request,
@@ -148,8 +134,10 @@ pub(crate) async fn run_landing_worker_with_results(
                         continue;
                     }
                     LandingWork::Capture(item) => {
+                        let ticket_id = item.identity.ticket_id.clone();
                         match process_capture(&config_dir, hook.settings(), item).await {
-                            Ok(CaptureOutcome::NoCapture | CaptureOutcome::Captured(_)) => {}
+                            Ok(CaptureOutcome::Captured(_)) => hook.notify_ticket_evidence(&ticket_id).await,
+                            Ok(CaptureOutcome::NoCapture) => {}
                             Err(error) => tracing::debug!(%error, "task capture skipped"),
                         }
                         continue;

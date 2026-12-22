@@ -44,6 +44,7 @@ use crate::ticket::{CaptureLandingInput, ReadWorkbookMessageInput, TicketSudoSer
 use crate::utils::database::open_local_db;
 
 const TASK_PLACEMENT_SQL: &str = include_str!("queries/routine_placement_by_flow.sql");
+const TICKET_FOR_EXECUTION_SQL: &str = include_str!("queries/ticket_for_execution.sql");
 
 /// Returns the canonical content URI carried by an execution landing record.
 pub(crate) fn canonical_execution_blob_uri(hash: &[u8; 32]) -> String {
@@ -183,6 +184,16 @@ impl YachWorkspaceHook {
 
     pub(super) fn project_broadcasts(&self) -> Option<&mpsc::Sender<ProjectBroadcast>> {
         self.project_broadcasts.get()
+    }
+
+    pub(super) async fn notify_ticket_evidence(&self, ticket_id: &str) {
+        if let Some(broadcasts) = self.project_broadcasts() {
+            let _ = broadcasts
+                .send(ProjectBroadcast::TicketEvidenceChanged {
+                    ticket_id: ticket_id.to_owned(),
+                })
+                .await;
+        }
     }
 
     pub(super) fn landing_handoff(&self) -> Option<&mpsc::UnboundedSender<LandingWork>> {
@@ -861,7 +872,7 @@ fn mechanical_commit_message(title: &str, phase: &str) -> String {
 }
 
 /// Opens `path` under `root`, creating each component and never following a symlinked one.
-fn confined_dir(root: &Dir, path: &Path) -> std::io::Result<Dir> {
+pub(in crate::project) fn confined_dir(root: &Dir, path: &Path) -> std::io::Result<Dir> {
     let mut dir = root.try_clone()?;
     for component in path.components() {
         let std::path::Component::Normal(name) = component else {
@@ -987,14 +998,29 @@ impl YachWorkspaceHook {
             return Err(WorkspaceError::CommitBackIdentityMismatch);
         };
         let db = open_local_db(&self.config_dir).await?;
-        connect_database(&db)
-            .await?
+        let connection = connect_database(&db).await?;
+        connection
             .execute(
                 SAVE_CHECKPOINT_SQL,
                 (context.execution_id.to_string(), change_id.hex(), commit_id.hex()),
             )
             .await
             .map_err(|error| WorkspaceError::RootRecord(Box::new(error)))?;
+        let ticket = async {
+            let mut rows = connection
+                .query(TICKET_FOR_EXECUTION_SQL, (context.execution_id.to_string(),))
+                .await?;
+            rows.next()
+                .await?
+                .map(|row| row.get::<String>(0))
+                .transpose()
+        }
+        .await;
+        match ticket {
+            Ok(Some(ticket_id)) => self.notify_ticket_evidence(&ticket_id).await,
+            Ok(None) => {}
+            Err(error) => tracing::debug!(%error, "checkpoint ticket lookup failed"),
+        }
         Ok(())
     }
 

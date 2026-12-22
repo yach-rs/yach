@@ -6,31 +6,53 @@ use std::{
     sync::Arc,
 };
 
+use aves::auth::MachineIssuerId;
 use aves::bus::BusRpcContext;
 use aves::config::{GetConfigSectionInput, dispatch_get_config_section};
+use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use corv::DiscussSessionId;
 use hades::app::ProfileRoots;
 use hades::gate::{CastUserVoteInput, GateSudoService, OverrideGateInput, VoteDecision};
 use hades::project::{
-    ApproveWorkspaceSetupCommandInput, ProjectError, ProjectSudoService, ReadLandedFileInput, ReadWorkLocationInput,
-    SonyaScope, ensure_sonya_project, index_workspace_files, list_workspace_files, read_provider_image_bytes,
-    read_repository_text,
+    ApproveWorkspaceSetupCommandInput, ListBuildTargetsInput, ProjectError, ProjectSudoService, ReadLandedFileInput,
+    ReadWorkLocationInput, SonyaScope, dispatch_list_build_targets, ensure_sonya_project, index_workspace_files,
+    list_workspace_files, read_provider_image_bytes, read_repository_text,
 };
 use hades::reviews::{
     CreateReviewAsUserInput, DecideFindingAsUserInput, FinalizeReviewAsUserInput, ReviewFinalizationMessage, ReviewId,
     ReviewResult, ReviewSudoService, ReviewSummary, finalized_message,
 };
 use hades::ticket::{
-    ApproveStageInput, ArchiveTicketInput, CancelBuildRunInput, CancelTicketInput, GetRecordedSessionRootInput,
-    ListBuildRunsInput, ReadBuildRunInput, RunBuildAsUserInput, TicketId, TicketSudoService,
+    ApproveStageInput, ArchiveTicketInput, BuildChoice, BuildFailure, BuildRun, BuildRunState, CancelBuildRunInput,
+    CancelTicketInput, FallbackBuildAsUserInput, GetRecordedSessionRootInput, ListBuildRunsInput, ReadBuildRunInput,
+    RunBuildAsUserInput, TicketId, TicketSudoService,
 };
 use hades::utils::config::load_provider_image_dirs;
 use hades::utils::response_template::{ResponseContext, expand};
 
+use super::payloads::HostFeatures;
+use super::terminal::ConnectionGuard;
+use super::terminal_registry::TerminalRegistry;
 use super::types::{BlameSource, Call, CallReply, CallRequest, CallResult, CallSuccess};
-use crate::plugins::CaptureResult;
+use super::workshop::{BuildLinkBridge, WorkshopCalls};
+use super::{repository, terminal_calls};
 use crate::{DiscussBridge, Store};
+
+async fn voice_call(
+    bridge: &DiscussBridge,
+    session: DiscussSessionId,
+    attachment: crate::VoiceAttachment,
+    submission: Option<uuid::Uuid>,
+) -> CallSuccess {
+    match bridge.enqueue_voice(session, submission, attachment).await {
+        Ok(enqueued) => CallSuccess::Voiced {
+            enqueued,
+            submission: submission.filter(|_| enqueued),
+        },
+        Err(refusal) => CallSuccess::VoiceRefused { refusal },
+    }
+}
 
 /// Queue the same phase-chat notice for a user finalization from either interface.
 pub async fn notify_review_finalized(store: &Store, bridge: &DiscussBridge, ticket: &TicketId, review: &ReviewSummary) {
@@ -201,10 +223,42 @@ pub(crate) struct PipeHost {
     pub(crate) bridge: DiscussBridge,
     pub(crate) store: Store,
     pub(crate) roots: ProfileRoots,
+    pub(crate) terminals: TerminalRegistry,
+    pub(crate) build_links: BuildLinkBridge,
 }
+
+pub(super) const HOST_FEATURES: HostFeatures = HostFeatures {
+    project: true,
+    scope_sessions: true,
+    builds: true,
+    machine_names: true,
+};
 
 /// A failed call. Its cause is logged here on the host; the client learns only that it failed.
 struct Failed;
+
+/// Remove remote-only facts and failure categories for older clients.
+fn legacy_run(run: &mut BuildRun) {
+    run.source_machine_id = None;
+    run.dispatch_role = None;
+    run.remote_phase = None;
+    run.log_destination = None;
+    run.output_complete = None;
+    run.omissions.clear();
+    if matches!(
+        run.failure_category,
+        Some(
+            BuildFailure::TargetUnavailable
+                | BuildFailure::TargetNotAuthorized
+                | BuildFailure::TransferFailed
+                | BuildFailure::PreparationFailed
+                | BuildFailure::OutcomeUnknown
+        )
+    ) {
+        run.state = BuildRunState::Failed;
+        run.failure_category = None;
+    }
+}
 
 impl<E: std::error::Error> From<E> for Failed {
     fn from(error: E) -> Self {
@@ -333,16 +387,32 @@ impl PipeHost {
     }
 
     /// Runs one call for a peer the pipe has already authorized.
-    pub(crate) async fn handle(&self, request: CallRequest) -> CallReply {
+    pub(crate) async fn handle(
+        &self,
+        request: CallRequest,
+        remote_builds: bool,
+        peer: &MachineIssuerId,
+        guard: Arc<dyn ConnectionGuard>,
+    ) -> CallReply {
         let (correlation_id, generation) = (request.correlation_id, request.generation);
-        let result = match self.call(request.call).await {
-            Ok(success) => CallResult::Success(Box::new(success)),
+        let result = match self.call(request.call, remote_builds, peer, guard).await {
+            Ok(mut success) => {
+                if !remote_builds {
+                    match &mut success {
+                        CallSuccess::BuildStarted { run } | CallSuccess::BuildRun { run } => legacy_run(run),
+                        CallSuccess::BuildRuns { runs, .. } => runs.iter_mut().for_each(legacy_run),
+                        _ => {}
+                    }
+                }
+                CallResult::Success(Box::new(success))
+            }
             Err(Failed) => CallResult::HostError,
         };
         CallReply {
             correlation_id,
             generation,
             result,
+            features: Some(HOST_FEATURES),
         }
     }
 
@@ -396,9 +466,36 @@ impl PipeHost {
         Ok(())
     }
 
-    async fn call(&self, call: Call) -> Result<CallSuccess, Failed> {
+    async fn call(
+        &self,
+        call: Call,
+        remote_builds: bool,
+        peer: &MachineIssuerId,
+        guard: Arc<dyn ConnectionGuard>,
+    ) -> Result<CallSuccess, Failed> {
         let (ticket, bridge) = (&self.ticket, &self.bridge);
         Ok(match call {
+            Call::ReadNamedMachines {} => {
+                let status = dispatch_read_machine_status(&self.requests, ReadMachineStatusInput {})
+                    .await?
+                    .status;
+                let section = dispatch_get_config_section(
+                    &self.requests,
+                    GetConfigSectionInput {
+                        section: "machine_names".to_owned(),
+                    },
+                )
+                .await?;
+                let names: std::collections::BTreeMap<String, String> = serde_json::from_value(
+                    section
+                        .value
+                        .get("names")
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!({})),
+                )?;
+                let names = admitted_names(&status.peers.admitted_remote_machines, &names);
+                CallSuccess::NamedMachines { status, names }
+            }
             Call::ListChatFiles {
                 session,
                 project_id,
@@ -500,21 +597,80 @@ impl PipeHost {
                 ticket_id,
                 build_id,
                 answers,
-            } => CallSuccess::BuildStarted {
-                run: ticket
-                    .run_build_as_user(RunBuildAsUserInput {
-                        ticket_id,
-                        build_id,
-                        answers,
+                target,
+                fallback_of,
+            } => {
+                if !remote_builds && (target.is_some() || fallback_of.is_some()) {
+                    return Err(Failed);
+                }
+                let run = if let Some(run_id) = fallback_of {
+                    if !matches!(target, None | Some(BuildChoice::Local)) || !answers.is_empty() {
+                        return Err(Failed);
+                    }
+                    let origin = ticket
+                        .read_build_run(ReadBuildRunInput { run_id })
+                        .await?
+                        .run;
+                    if origin.build_work_item_id != build_id || origin.ticket_id.as_ref() != Some(&ticket_id) {
+                        return Err(Failed);
+                    }
+                    ticket
+                        .fallback_build_as_user(FallbackBuildAsUserInput { run_id })
+                        .await?
+                        .run
+                } else {
+                    ticket
+                        .run_build_as_user(RunBuildAsUserInput {
+                            ticket_id,
+                            build_id,
+                            answers,
+                            target: Some(target.unwrap_or(BuildChoice::Legacy)),
+                        })
+                        .await?
+                        .run
+                };
+                CallSuccess::BuildStarted { run }
+            }
+            Call::ListBuildRuns { ticket_id, .. } => CallSuccess::BuildRuns {
+                runs: ticket
+                    .list_build_runs(ListBuildRunsInput {
+                        ticket_id: ticket_id.clone(),
                     })
                     .await?
-                    .run,
-            },
-            Call::ListBuildRuns { ticket_id } => CallSuccess::BuildRuns {
-                runs: ticket
-                    .list_build_runs(ListBuildRunsInput { ticket_id })
-                    .await?
                     .runs,
+                targets: if remote_builds {
+                    let detail = self
+                        .store
+                        .ticket_detail(&ticket_id)
+                        .await
+                        .map_err(|_| Failed)?;
+                    let mut machines = dispatch_list_build_targets(&self.requests, ListBuildTargetsInput {})
+                        .await?
+                        .machines;
+                    let current = detail.view.ticket.current_stage;
+                    if let Some(source) = detail
+                        .view
+                        .placements
+                        .iter()
+                        .find(|placement| placement.stage_number == current)
+                        .and_then(|placement| placement.machine.as_ref())
+                    {
+                        let source = source.to_string();
+                        machines.retain(|machine| !machine.machine_id.eq_ignore_ascii_case(&source));
+                        let local = dispatch_read_machine_status(&self.requests, ReadMachineStatusInput {})
+                            .await?
+                            .status
+                            .transport_identity
+                            .to_string();
+                        machines.push(hades::project::BuildTargetMachine {
+                            name: local.to_uppercase(),
+                            machine_id: local,
+                        });
+                    }
+                    Some(machines)
+                } else {
+                    None
+                },
             },
             Call::ReadBuildRun { run_id } => CallSuccess::BuildRun {
                 run: ticket
@@ -589,7 +745,7 @@ impl PipeHost {
                 CallSuccess::SessionCancelled
             }
             Call::ResetSession { session } => {
-                bridge.reset_session(session).await?;
+                bridge.restart_conversation(session).await?;
                 CallSuccess::SessionReset
             }
             Call::Enqueue {
@@ -599,67 +755,18 @@ impl PipeHost {
                 restored_count,
                 submission,
             } => {
-                let capture = bridge
-                    .capture_submission(
-                        session,
-                        submission,
-                        &text,
-                        !attachments.is_empty(),
-                        restored_count.is_none(),
-                    )
-                    .await;
-                if !matches!(capture, CaptureResult::NoMatch) {
-                    return Ok(CallSuccess::Enqueued {
-                        enqueued: true,
-                        submission,
-                        capture: Some(capture),
-                    });
-                }
                 let attachments = attachments.into_iter().map(Into::into).collect();
                 let enqueued = bridge.enqueue_submission(session, submission, text, attachments, restored_count);
                 CallSuccess::Enqueued {
                     enqueued,
                     submission: submission.filter(|_| enqueued),
-                    capture: None,
                 }
             }
-            Call::InvokePluginCommand {
+            Call::Voice {
                 session,
-                plugin_id,
-                command_id,
-            } => CallSuccess::PluginCommand {
-                open: bridge
-                    .plugins()
-                    .ok_or(Failed)?
-                    .invoke_command(session, &plugin_id, &command_id)
-                    .await?,
-            },
-            Call::ChoosePluginOption {
-                session,
-                plugin_id,
-                command_id,
-                path,
-                generation,
-            } => {
-                bridge
-                    .plugins()
-                    .ok_or(Failed)?
-                    .choose(session, &plugin_id, &command_id, path, generation)
-                    .await?;
-                CallSuccess::PluginDone
-            }
-            Call::InvokePluginAction {
-                session,
-                plugin_id,
-                action_id,
-            } => {
-                bridge
-                    .plugins()
-                    .ok_or(Failed)?
-                    .invoke_action(session, &plugin_id, &action_id)
-                    .await?;
-                CallSuccess::PluginDone
-            }
+                attachment,
+                submission,
+            } => voice_call(bridge, session, attachment, submission).await,
             Call::EditQueuedTurn { session, id, text } => CallSuccess::QueuedTurnEdited {
                 edited: bridge.edit_queued_turn(session, id, text),
             },
@@ -675,15 +782,130 @@ impl PipeHost {
                 CallSuccess::QueueRetried
             }
             Call::Blame { source, relative_path } => self.blame(source, relative_path).await?,
+            Call::OpenTerminal {
+                app_run,
+                project_id,
+                size,
+            } => terminal_calls::open(self, &self.terminals, peer, guard.clone(), &app_run, &project_id, size).await,
+            Call::TerminalInput {
+                app_run,
+                session,
+                items,
+            } => terminal_calls::input(&self.terminals, peer, guard.as_ref(), &app_run, &session, &items),
+            Call::ResizeTerminal { app_run, session, size } => {
+                terminal_calls::resize(&self.terminals, peer, guard.as_ref(), &app_run, &session, size)
+            }
+            Call::CloseTerminal { app_run } => terminal_calls::close(&self.terminals, peer, guard.as_ref(), &app_run),
+            Call::ListRepositoryFolder { project_id, folder } => {
+                repository::list_repository_folder(self, project_id, folder).await?
+            }
+            Call::ReadRepositoryFile { project_id, path } => {
+                repository::read_repository_file(self, project_id, path).await?
+            }
+            Call::ListLinkedPhaseSets { project_id } => repository::list_linked_phase_sets(self, project_id).await?,
+            call @ (Call::EnsureScopeSession { .. }
+            | Call::OpenResearcherSession { .. }
+            | Call::ListBuildLinks { .. }
+            | Call::SaveBuild { .. }
+            | Call::DeleteBuild { .. }
+            | Call::LinkBuild { .. }
+            | Call::UnlinkBuild { .. }) => {
+                WorkshopCalls::new(&self.requests, &self.roots, &self.store, &self.build_links)
+                    .handle(call)
+                    .await
+                    .map_err(|()| Failed)?
+            }
         })
+    }
+}
+
+fn admitted_names(
+    admitted: &[String],
+    names: &std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeMap<String, String> {
+    admitted
+        .iter()
+        .filter_map(|key| {
+            let key = key.to_ascii_lowercase();
+            names.get(&key).map(|name| (key.clone(), name.clone()))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod machine_name_tests {
+    use std::collections::BTreeMap;
+
+    use super::admitted_names;
+
+    #[test]
+    fn only_admitted_machine_names_are_returned_case_insensitively() {
+        let names = BTreeMap::from([
+            ("abc".to_owned(), "Laptop".to_owned()),
+            ("other".to_owned(), "Private".to_owned()),
+        ]);
+        assert_eq!(
+            admitted_names(&["ABC".to_owned(), "unnamed".to_owned()], &names),
+            BTreeMap::from([("abc".to_owned(), "Laptop".to_owned())])
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{hints_match, walk_chat_root};
-    use hades::ticket::TicketId;
+    use super::{hints_match, legacy_run, walk_chat_root};
+    use hades::ticket::{BuildFailure, BuildRun, BuildRunState, TicketId};
     use std::fmt::Write as _;
+
+    #[tokio::test]
+    async fn voice_refusals_leave_queue_empty() {
+        use crate::{DiscussBridge, VOICE_MAX_BYTES, VOICE_MIME_TYPE, VoiceAdmissionRefusal, VoiceAttachment};
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let bridge = DiscussBridge::new(None, None);
+        let session = corv::DiscussSessionId::new();
+        for (mime_type, data, expected) in [
+            (
+                "text/plain".to_owned(),
+                STANDARD.encode([1]),
+                VoiceAdmissionRefusal::UnsupportedType,
+            ),
+            (
+                VOICE_MIME_TYPE.to_owned(),
+                STANDARD.encode(vec![0; VOICE_MAX_BYTES + 1]),
+                VoiceAdmissionRefusal::Oversized,
+            ),
+            (
+                VOICE_MIME_TYPE.to_owned(),
+                String::new(),
+                VoiceAdmissionRefusal::Malformed,
+            ),
+        ] {
+            let result = super::voice_call(&bridge, session, VoiceAttachment { mime_type, data }, None).await;
+            assert!(matches!(result, crate::CallSuccess::VoiceRefused { refusal } if refusal == expected));
+            assert!(bridge.read_turn_queue(session, |queue| queue.pending_rows().is_empty()));
+        }
+    }
+
+    #[test]
+    fn remote_failures_are_safe_for_legacy_clients() {
+        let mut run: BuildRun = serde_json::from_value(serde_json::json!({
+            "runId": "00000000-0000-0000-0000-000000000000",
+            "ticketId": "ticket", "stageNumber": 1, "machineId": "machine",
+            "workspaceIdentity": "workspace", "buildWorkItemId": "00000000-0000-0000-0000-000000000000",
+            "buildName": "build", "state": "failed", "exitCode": null,
+            "failureCategory": "outcomeUnknown", "startedAt": 0, "finishedAt": null,
+            "sourceMachineId": "source", "outputComplete": false,
+            "omissions": [{"path": "file", "reason": "ignored"}]
+        }))
+        .unwrap();
+        assert_eq!(run.failure_category, Some(BuildFailure::OutcomeUnknown));
+        legacy_run(&mut run);
+        assert_eq!(run.state, BuildRunState::Failed);
+        assert_eq!(run.failure_category, None);
+        assert!(run.source_machine_id.is_none());
+        assert!(run.output_complete.is_none());
+        assert!(run.omissions.is_empty());
+    }
 
     #[test]
     fn mismatched_hints_never_authorize_another_association() {

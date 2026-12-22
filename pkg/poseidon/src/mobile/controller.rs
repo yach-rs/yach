@@ -29,10 +29,13 @@ use uranus::{
     restore_mobile_preferences, set_screen,
 };
 
+use super::app_run::AppRun;
 use super::bridges::{self, ScanOutcome};
 use super::labels;
 use super::pairing::{LivePairing, PairingFailure, PairingFlow, PairingServices, PairingState};
+use super::platform::Context;
 use super::proof::{self, ProofEvent};
+use super::voice;
 use super::{MOBILE_PREFERENCES_SECTION, MobileSession};
 
 enum Action {
@@ -149,9 +152,10 @@ impl<S: PairingServices + Send + 'static> PairingSteps<S> {
 }
 
 /// Binds the views through Uranus, installs the lifecycle callbacks and runs the controller.
-pub(super) fn start(app: &MobileApp, session: MobileSession, runtime: &Handle) -> JoinHandle<()> {
+pub(super) fn start(app: &MobileApp, session: MobileSession, runtime: &Handle, app_run: AppRun) -> JoinHandle<()> {
     uranus::install_fonts();
     let interaction = Interaction::new(runtime.clone());
+    interaction.set_app_run(app_run.identity());
     let (tx, rx) = mpsc::unbounded_channel();
     let send = tx.clone();
     let reconnect = tx.clone();
@@ -177,6 +181,9 @@ pub(super) fn start(app: &MobileApp, session: MobileSession, runtime: &Handle) -
                 })),
                 Err(_) => Err(PickFailed),
             }),
+            voice: Some(Arc::new(MobileVoice {
+                context: session.context.clone(),
+            })),
             notifications: Some(super::notifications::controls(session.context.clone())),
             save_mobile_preferences: Rc::new(move |settings| {
                 let _ = preferences.send(Action::SaveMobilePreferences(settings));
@@ -205,7 +212,122 @@ pub(super) fn start(app: &MobileApp, session: MobileSession, runtime: &Handle) -
     app.on_me_switch_host(move |host| {
         let _ = send.send(Action::SwitchHost(host.to_string()));
     });
-    runtime.spawn(run(session, app.as_weak(), rx, tx, interaction, network))
+    runtime.spawn(run(session, app.as_weak(), rx, tx, interaction, network, app_run))
+}
+
+struct MobileVoice {
+    context: Context,
+}
+
+fn voice_kind(kind: uranus::VoiceKind) -> voice::PermissionKind {
+    match kind {
+        uranus::VoiceKind::Capture => voice::PermissionKind::Capture,
+        uranus::VoiceKind::Dictation => voice::PermissionKind::Dictation,
+    }
+}
+
+fn voice_permission(permission: voice::Permission) -> uranus::PermissionState {
+    match permission {
+        voice::Permission::Granted => uranus::PermissionState::Granted,
+        voice::Permission::Denied => uranus::PermissionState::Denied,
+        voice::Permission::Undetermined => uranus::PermissionState::Undetermined,
+    }
+}
+
+fn voice_limit(limit: voice::LimitHit) -> uranus::LimitHit {
+    match limit {
+        voice::LimitHit::Time => uranus::LimitHit::Time,
+        voice::LimitHit::Bytes => uranus::LimitHit::Bytes,
+    }
+}
+
+fn voice_refusal(error: voice::VoiceError) -> uranus::VoiceRefusal {
+    match error {
+        voice::VoiceError::Cancelled => uranus::VoiceRefusal::Cancelled,
+        voice::VoiceError::Unavailable => uranus::VoiceRefusal::Unavailable,
+        voice::VoiceError::PermissionDenied => uranus::VoiceRefusal::PermissionDenied,
+        voice::VoiceError::PermissionUndetermined => uranus::VoiceRefusal::PermissionUndetermined,
+        voice::VoiceError::Failed => uranus::VoiceRefusal::Failed,
+    }
+}
+
+// Native voice calls can wait on the platform thread; consumers call them on workers.
+impl uranus::VoiceDevice for MobileVoice {
+    fn capture_available(&self) -> bool {
+        voice::capture_available(self.context.clone())
+    }
+    fn dictation_available(&self) -> bool {
+        voice::dictation_available(self.context.clone())
+    }
+    fn speech_available(&self) -> bool {
+        voice::speech_available(self.context.clone())
+    }
+
+    fn permission(&self, kind: uranus::VoiceKind) -> uranus::PermissionState {
+        voice_permission(voice::permission(self.context.clone(), voice_kind(kind)))
+    }
+
+    fn request_permission(&self, token: uranus::VoiceToken, kind: uranus::VoiceKind) -> uranus::PermissionState {
+        voice_permission(voice::request_permission(
+            self.context.clone(),
+            token.0,
+            voice_kind(kind),
+        ))
+    }
+
+    fn start_capture(&self, token: uranus::VoiceToken) -> Result<(), uranus::VoiceRefusal> {
+        voice::start_capture(self.context.clone(), token.0).map_err(voice_refusal)
+    }
+
+    fn finish_capture(&self, token: uranus::VoiceToken) -> uranus::CaptureOutcome {
+        match voice::finish_capture(self.context.clone(), token.0) {
+            voice::CaptureResult::Wav(bytes) => uranus::CaptureOutcome::Wav(bytes),
+            voice::CaptureResult::Cancelled => uranus::CaptureOutcome::Cancelled,
+            voice::CaptureResult::Limit(limit) => uranus::CaptureOutcome::Limit(voice_limit(limit)),
+            voice::CaptureResult::Refused(error) => uranus::CaptureOutcome::Refused(voice_refusal(error)),
+        }
+    }
+
+    fn start_dictation(&self, token: uranus::VoiceToken) -> Result<(), uranus::VoiceRefusal> {
+        voice::start_dictation(self.context.clone(), token.0).map_err(voice_refusal)
+    }
+
+    fn finish_dictation(&self, token: uranus::VoiceToken) -> uranus::DictationOutcome {
+        match voice::finish_dictation(self.context.clone(), token.0) {
+            voice::DictationResult::Text(text) => uranus::DictationOutcome::Text(text),
+            voice::DictationResult::Cancelled => uranus::DictationOutcome::Cancelled,
+            voice::DictationResult::Limit(limit) => uranus::DictationOutcome::Limit(voice_limit(limit)),
+            voice::DictationResult::Refused(error) => uranus::DictationOutcome::Refused(voice_refusal(error)),
+        }
+    }
+
+    fn cancel(&self, token: uranus::VoiceToken) {
+        voice::cancel(self.context.clone(), token.0);
+    }
+
+    fn speak(&self, token: uranus::VoiceToken, utterances: Vec<String>) -> uranus::SpeechEnd {
+        match voice::speak(self.context.clone(), token.0, utterances) {
+            voice::SpeakResult::Finished => uranus::SpeechEnd::Finished,
+            voice::SpeakResult::Cancelled => uranus::SpeechEnd::Cancelled,
+            voice::SpeakResult::Refused => uranus::SpeechEnd::Refused,
+            voice::SpeakResult::Failed => uranus::SpeechEnd::Failed,
+        }
+    }
+
+    fn stop_speech(&self) {
+        voice::stop_speech(self.context.clone());
+    }
+
+    fn bind_events(&self, events: Arc<dyn Fn(uranus::VoiceEvent) + Send + Sync>) {
+        voice::bind_events(Arc::new(move |event| {
+            events(match event {
+                voice::VoiceEvent::LimitReached(token, limit) => {
+                    uranus::VoiceEvent::LimitReached(uranus::VoiceToken(token), voice_limit(limit))
+                }
+                voice::VoiceEvent::Backgrounded => uranus::VoiceEvent::Backgrounded,
+            })
+        }));
+    }
 }
 
 trait NetworkTarget {
@@ -411,6 +533,7 @@ fn start_proof(
                 delay = (delay * 2).min(Duration::from_secs(30));
                 continue;
             }
+            state.touch();
             if !quiet && generation.load(Ordering::SeqCst) == current {
                 let celebrate = claim_celebration(&data_dir);
                 let _ = ui.upgrade_in_event_loop(move |app| {
@@ -436,6 +559,7 @@ async fn boot(
     tx: &mpsc::UnboundedSender<Action>,
     generation: &Arc<AtomicU64>,
     interaction: &Interaction,
+    app_run: &AppRun,
 ) -> Option<(Arc<PipeBridge>, Option<hermes::PipeClient>)> {
     let state = interaction.state();
     listeners.shutdown().await;
@@ -467,16 +591,18 @@ async fn boot(
     let client = backend
         .pairing_owner()
         .map(|owner| {
-            hermes::PipeClient::new(
+            hermes::PipeClient::new_with_app_run(
                 state.clone(),
                 (*pipe).clone(),
                 machine,
                 owner,
                 backend.auth_sudo_service(),
                 backend.harness_connection().bus_requests,
+                app_run.identity(),
             )
         })
         .filter(|client| client.install_consumer().is_ok());
+    app_run.set_client(client.clone());
     if let Some(client) = client.clone() {
         listeners.spawn(super::notifications::run(
             session.context.clone(),
@@ -492,7 +618,7 @@ async fn boot(
     }
     match read_paired_host(&data_dir) {
         Ok(Some(host)) => {
-            state.select_host(hermes::SelectedHost {
+            interaction.select_host(hermes::SelectedHost {
                 display_name: host.to_string(),
                 id: host,
             });
@@ -553,6 +679,7 @@ async fn run(
     tx: mpsc::UnboundedSender<Action>,
     interaction: Interaction,
     mut network: mpsc::Receiver<()>,
+    app_run: AppRun,
 ) {
     let state = interaction.state().clone();
     let mut tasks = JoinSet::new();
@@ -567,6 +694,7 @@ async fn run(
         &tx,
         &generation,
         &interaction,
+        &app_run,
     )
     .await;
     interaction.set_client(pipe.as_ref().and_then(|(_, client)| client.clone()));
@@ -594,9 +722,10 @@ async fn run(
                         while tasks.join_next().await.is_some() {}
                         pipe = None;
                         interaction.set_client(None);
+                        app_run.set_client(None);
                         match session.stop().await {
                             Ok(_) => {
-                                pipe = boot(&session, &ui, &mut tasks, &mut listeners, &tx, &generation, &interaction).await;
+                                pipe = boot(&session, &ui, &mut tasks, &mut listeners, &tx, &generation, &interaction, &app_run).await;
                                 interaction.set_client(pipe.as_ref().and_then(|(_, client)| client.clone()));
                             }
                             Err(error) => failure(&ui, labels::pairing_step_failed(labels::STEP_RESTART, &error)),
@@ -707,6 +836,7 @@ async fn run(
                         &tx,
                         &generation,
                         &interaction,
+                        &app_run,
                     )
                     .await;
                     interaction.set_client(pipe.as_ref().and_then(|(_, client)| client.clone()));
@@ -727,7 +857,7 @@ async fn run(
                 if write_paired_host(&data_dir, &host).is_err() {
                     continue;
                 }
-                state.select_host(hermes::SelectedHost {
+                interaction.select_host(hermes::SelectedHost {
                     display_name: host.to_string(),
                     id: host,
                 });

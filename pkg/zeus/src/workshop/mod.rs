@@ -219,7 +219,7 @@ const TABS: [(&str, &str, TabIcon, WorkshopDestination); 15] = [
         WorkshopDestination::VaultSettings,
     ),
     (
-        "workshop-builds",
+        library::BUILDS_LIST,
         crate::labels::builds::BUILDS,
         TabIcon::Changes,
         WorkshopDestination::Researcher(WorkshopRoom::Build),
@@ -300,7 +300,7 @@ impl WorkshopPage {
                 page.refresh_floor(cx);
             })
         });
-        let order = library::OrderState::persisted(domains.as_ref(), cx);
+        let order = library::OrderState::workshop(domains.as_ref(), cx);
         let context = cx.new(|cx| context::WorkshopContext::new(domains.clone(), cx));
         let order_watch = cx.observe(&order, |_, _, cx| cx.notify());
         let context_events = cx.subscribe(&context, |page, _, event, cx| match event {

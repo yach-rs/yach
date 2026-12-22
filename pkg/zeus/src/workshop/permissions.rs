@@ -285,7 +285,7 @@ impl Permissions {
             .map(|set| set.harness.clone())
             .or_else(|| self.providers.first().cloned());
         let name = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder(labels::PERMISSION_NEW);
+            let mut input = InputState::new(window, cx);
             input.set_value(name_text, window, cx);
             input
         });

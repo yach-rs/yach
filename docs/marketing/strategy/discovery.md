@@ -13,7 +13,7 @@ references:
 
 # How this audience finds new software
 
-Discovery map for the audience in [strategy.md](strategy.md): OSS maintainers, solo and founder engineers, and senior ICs on teams of about ten or fewer, with local tool autonomy. They already run parallel agent sessions and repo rules, and are bottlenecked on verification and diff quality.
+Discovery map for the audience in [strategy.md](strategy.md): OSS maintainers, solo and founder engineers, and senior ICs on teams of about ten or fewer, with local tool autonomy. They already run parallel agent sessions and repo rules, and are bottlenecked on process repetition, multi-session coordination, and diff quality rather than raw generation speed.
 
 Tier 1 lists our highest-priority, highest-consensus channels. Tier 2 captures secondary and opportunistic venues. Unlike [awesome-lists.md](../campaigns/awesome-lists.md), individual rooms and newsletters here should be spot-checked for activity before pitching.
 
@@ -23,12 +23,12 @@ Tier 1 lists our highest-priority, highest-consensus channels. Tier 2 captures s
 
 - **Hacker News.** Show HN framed as the layer above a harness they already have, and the comments under someone else's post. Recurring threads such as "Ask HN: How are you actually using coding agents?"
 - **Lobsters.** Denser with Rust, Nix, `jj`, and maintainers. Architectural depth travels further here than a launch.
-- **Problem-first essays** that can carry either front page without being a launch: agents that ignore the build command, agents that touch the working checkout, what archived runs show about tokens, a gate that stopped a bad plan.
+- **Problem-first essays** that can carry either front page without being a launch: why prompt prose fails at holding build and review process, stopping terminal-glue handoffs across harnesses, what *Usage / Allowance Pace / Velocity* data reveals across archived runs, or delegating a 20-task feature without a 2am diff.
 
 ### Threads where the pain is already the topic
 
 - **Reddit.** Answering real "how do you run several parallel coding-agent sessions?" and "what is your worktree setup?" posts. Core subreddits: `r/ClaudeAI`, `r/ExperiencedDevs`, `r/rust`, `r/NixOS`, `r/neovim`, `r/LocalLLaMA`.
-- **X, Bluesky, and Mastodon.** Replies under complaints about tmux chaos, a rogue build, or a huge diff, with a short screen recording of one moment (checkout untouched, a gate stopping a plan, cross-harness agent cross-talk, or a build that is visibly stuck).
+- **X, Bluesky, and Mastodon.** Replies under complaints about tmux chaos, agents ignoring build commands, or a huge diff—with a short screen recording of one concrete moment (Workshop researcher tuning a flow, cross-harness `@` cross-talk, a live Debate room, checkout untouched, or a weekly *Usage by Work* / *Velocity* chart).
 - **GitHub issues and discussions** on the harnesses and on worktree or loop tools, where someone has already hit a multi-session or verification limit.
 
 ### Shelves they browse on purpose
@@ -41,7 +41,7 @@ Tier 1 lists our highest-priority, highest-consensus channels. Tier 2 captures s
 ### Search
 
 - Queries they type while stuck: parallel coding-agent sessions, a worktree per agent, keeping the checkout clean, forcing the project's build command, `jj` with coding agents, coordinating agents across harnesses, a huge diff, the agent declaring done.
-- **Comparison pages** a search or a chat answer can land on: against tmux plus worktrees, against an unattended Ralph or `/goal` loop, against an IDE-embedded agent, against other multi-session orchestrators.
+- **Comparison pages** a search or a chat answer can land on: against `tmux` plus worktrees, against parallel session launchers (`Conductor`, `claude-squad`, `Superset`), against cloud background agents (`Cursor` / `Codex` Cloud), and against unattended `Ralph` or `/goal` loops.
 - **Answers from Claude, ChatGPT, Perplexity, and Gemini.** Those answers repeat whatever the docs, the lists, and the threads already say. A chatbot is a waypoint into those, not a separate decision.
 
 ### Publications, audio, and video

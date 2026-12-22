@@ -1,13 +1,11 @@
 //! The Dashboard: the host's own repositories, each with its live tickets in the saved order.
 
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use hades::project::{Project, ProjectMachineKind};
 use hermes::{ChatMark, ConnectionPhase, Snapshot, Store, StoredTicket, merge_ticket_order};
-use slint::{ModelRc, VecModel};
 
-use crate::common::{Nested, avatar_image, cached, chat_mark, stage_line};
+use crate::common::{Nested, Rows, avatar_image, cached, chat_mark, stage_line};
 use crate::shell::live;
 use crate::{LoadStatus, MobileApp};
 
@@ -45,14 +43,14 @@ fn groups(store: &Store) -> Option<Result<TicketGroups, ()>> {
 /// The Dashboard's retained row models.
 #[derive(Default)]
 pub(crate) struct Dashboard {
-    groups: Rc<VecModel<crate::DashboardGroup>>,
+    groups: Rows<String, crate::DashboardGroup>,
     stages: Nested<crate::StageItem>,
     tickets: Nested<crate::DashboardTicket>,
 }
 
 impl Dashboard {
     pub(crate) fn show(
-        &self,
+        &mut self,
         app: &MobileApp,
         snapshot: &Snapshot,
         store: Option<&Store>,
@@ -86,7 +84,7 @@ impl Dashboard {
                     .and_then(|store| store.project_logo(&project.id))
                     .and_then(Result::ok)
                     .and_then(|png| avatar_image(&png));
-                crate::DashboardGroup {
+                let row = crate::DashboardGroup {
                     id: project.id.clone().into(),
                     name: project.name.clone().into(),
                     logo: logo.unwrap_or_default(),
@@ -100,11 +98,11 @@ impl Dashboard {
                             .map(|ticket| self.ticket(marks, ticket))
                             .collect(),
                     ),
-                }
+                };
+                (project.id.clone(), row)
             })
             .collect::<Vec<_>>();
-        self.groups.set_vec(rows);
-        app.set_dashboard_groups(ModelRc::from(self.groups.clone()));
+        app.set_dashboard_groups(self.groups.set(rows));
         let avatar = store
             .and_then(Store::avatar)
             .and_then(Result::ok)

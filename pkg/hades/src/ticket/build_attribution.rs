@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use aves::auth::AuthProjection;
@@ -13,22 +14,226 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
-use crate::project::{ListExecutorDelegationsInput, ProjectSudoService, RequestBuildAuthorizationInput};
+use crate::project::{
+    DispatchRemoteBuildInput, ListExecutorDelegationsInput, ProjectSudoService, RequestBuildAuthorizationInput,
+};
 use crate::utils::database::open_local_db;
 
 use super::actor::{Actor, OperationCompletion};
 use super::build_grants::resolve_build;
 use super::build_runs::{BuildAdmission, BuildRunRequest};
-use super::messages::{TicketRequest, TicketRequestPayload};
+use super::build_targeting::{BuildChoice, BuildDispatchRole, BuildTarget, RemoteBuildPhase};
+use super::messages::{TicketRequest, TicketRequestPayload, TicketResponse};
 use super::my_work::attribute;
 use super::session::{SessionStageResolution, SessionStore};
 use super::storage_error::TicketStorageError;
-use super::types::{EntryStatus, SequenceDefinition, TicketError, TicketId, TicketState};
+use super::types::{BuildRun, BuildRunState, EntryStatus, SequenceDefinition, TicketError, TicketId, TicketState};
 
 const AGENT_CORRELATION_CAP: usize = 32;
 const RUNNING_STAGES: &str = include_str!("queries/build_running_stages.sql");
 const INTERACTIVE_SESSION: &str = include_str!("queries/build_interactive_session.sql");
 const DELEGATED_SESSION: &str = include_str!("queries/build_delegated_session.sql");
+const SESSION_OWNS_REMOTE_RUN: &str = include_str!("queries/build_session_owns_remote_run.sql");
+
+enum ForwardBuild {
+    Request(TicketRequestPayload),
+    Started(BuildRun),
+}
+
+struct DelegatedBuild {
+    session: DiscussSessionId,
+    node: Option<NodeExecutionId>,
+    build_id: Option<Uuid>,
+    build_name: Option<String>,
+    answers: Option<BTreeMap<String, String>>,
+    target: Option<BuildTarget>,
+}
+
+/// Authorize a delegated request and claim its remote run before dispatching it.
+async fn forward_delegated_build(
+    config: &Path,
+    context: &BusRpcContext,
+    project: &dyn ProjectSudoService,
+    actor: &mpsc::Sender<TicketRequest>,
+    request: DelegatedBuild,
+) -> Result<ForwardBuild, TicketError> {
+    let DelegatedBuild {
+        session,
+        node,
+        build_id,
+        build_name,
+        answers,
+        target,
+    } = request;
+    let (delegation_id, execution_id) = remote_correlation(config, context, project, session, node).await?;
+    let authorization = project
+        .request_build_authorization(RequestBuildAuthorizationInput {
+            delegation_id,
+            execution_id,
+            build_id,
+            build_name,
+            session_id: Some(session),
+            answers: answers.clone().unwrap_or_default(),
+            target: target.clone(),
+        })
+        .await
+        .map_err(|error| match error {
+            crate::project::ProjectError::Ticket(error)
+                if matches!(
+                    error.as_ref(),
+                    TicketError::BuildNameAmbiguous(_)
+                        | TicketError::BuildSelectorInvalid
+                        | TicketError::BuildRunUnresolved
+                ) =>
+            {
+                *error
+            }
+            _ => TicketError::BuildAttributionDenied,
+        })?;
+    if let Some(run_id) = authorization.existing_run_id {
+        return Ok(ForwardBuild::Started(owned_remote_run(config, run_id, session).await?));
+    }
+    if let Some(record) = authorization.admission {
+        let workspace = tokio::fs::canonicalize(&authorization.workspace)
+            .await
+            .map_err(|_| TicketError::BuildWorkspaceUnreachable)?;
+        let identity = workspace
+            .to_str()
+            .ok_or(TicketError::BuildWorkspaceUnreachable)?
+            .to_owned();
+        let run = BuildRun {
+            run_id: record.run_id,
+            ticket_id: None,
+            stage_number: None,
+            machine_id: record.target_machine.clone(),
+            workspace_identity: identity,
+            build_work_item_id: record.build_id,
+            build_name: record.build_name.clone(),
+            state: BuildRunState::Running,
+            exit_code: None,
+            failure_category: None,
+            started_at: chrono::Utc::now().timestamp(),
+            finished_at: None,
+            source_machine_id: Some(record.source_machine.clone()),
+            dispatch_role: Some(BuildDispatchRole::Owner),
+            remote_phase: Some(RemoteBuildPhase::Staging),
+            log_destination: None,
+            output_complete: None,
+            omissions: Vec::new(),
+        };
+        let (reply, receive) = tokio::sync::oneshot::channel();
+        actor
+            .send(TicketRequest {
+                payload: TicketRequestPayload::ClaimRemoteBuildRun {
+                    run,
+                    answers: record.answers.clone(),
+                    session: Some(session),
+                },
+                reply_to: reply,
+            })
+            .await
+            .map_err(|_| TicketError::BuildClaimUnavailable)?;
+        let TicketResponse::RemoteBuildRunClaimed { run, existing } = receive
+            .await
+            .map_err(|_| TicketError::BuildClaimUnavailable)??
+        else {
+            return Err(TicketError::BuildClaimUnavailable);
+        };
+        if existing {
+            if run.run_id != record.run_id {
+                return Err(TicketError::BuildClaimUnavailable);
+            }
+            return Ok(ForwardBuild::Started(
+                owned_remote_run(config, run.run_id, session).await?,
+            ));
+        }
+        if let Err(error) = project
+            .dispatch_remote_build(DispatchRemoteBuildInput {
+                run_id: run.run_id,
+                record: Some(record),
+            })
+            .await
+        {
+            tracing::warn!(%error, run_id = %run.run_id, "Remote build dispatch remains unresolved");
+        }
+        return Ok(ForwardBuild::Started(run));
+    }
+    Ok(ForwardBuild::Request(TicketRequestPayload::ExecutorRunBuild {
+        session_id: session,
+        build_id: authorization.build_id,
+        build_name: authorization.build_name,
+        steps: authorization.steps,
+        answers: answers.unwrap_or_default(),
+        workspace: authorization.workspace,
+        log_dir: authorization.log_dir,
+    }))
+}
+
+async fn owned_remote_run(config: &Path, run_id: Uuid, session: DiscussSessionId) -> Result<BuildRun, TicketError> {
+    let database = open_local_db(config).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection
+        .query(SESSION_OWNS_REMOTE_RUN, (run_id.to_string(), session.to_string()))
+        .await?;
+    if rows.next().await?.is_none() {
+        return Err(TicketError::BuildAttributionDenied);
+    }
+    super::build_store::get(config, run_id)
+        .await?
+        .ok_or(TicketError::BuildAttributionDenied)
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::{BuildDispatchRole, BuildRun, BuildRunState, DiscussSessionId, TicketError, owned_remote_run};
+    use crate::ticket::build_store;
+    use crate::utils::migrations::apply_all_migrations;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn existing_remote_run_only_returns_to_its_claiming_session() {
+        let dir = tempfile::tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let session: DiscussSessionId = serde_json::from_value(Uuid::new_v4().to_string().into()).unwrap();
+        let other: DiscussSessionId = serde_json::from_value(Uuid::new_v4().to_string().into()).unwrap();
+        let run = BuildRun {
+            run_id: Uuid::new_v4(),
+            ticket_id: None,
+            stage_number: None,
+            machine_id: "target".into(),
+            workspace_identity: "workspace".into(),
+            build_work_item_id: Uuid::new_v4(),
+            build_name: "build".into(),
+            state: BuildRunState::Running,
+            exit_code: None,
+            failure_category: None,
+            started_at: 0,
+            finished_at: None,
+            source_machine_id: Some("source".into()),
+            dispatch_role: Some(BuildDispatchRole::Owner),
+            remote_phase: None,
+            log_destination: None,
+            output_complete: None,
+            omissions: Vec::new(),
+        };
+        assert!(
+            build_store::claim_remote(dir.path(), &run, Some(session), &Default::default())
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            owned_remote_run(dir.path(), run.run_id, session)
+                .await
+                .unwrap()
+                .run_id,
+            run.run_id
+        );
+        assert!(matches!(
+            owned_remote_run(dir.path(), run.run_id, other).await,
+            Err(TicketError::BuildAttributionDenied)
+        ));
+    }
+}
 
 fn running_agent(detail: &FlowExecutionDetail, node_id: NodeExecutionId) -> bool {
     if detail.execution.status != FlowExecutionStatus::Active {
@@ -238,6 +443,7 @@ pub(super) async fn forward(
                 build_id,
                 build_name,
                 answers,
+                target,
             } => {
                 let identity = identity.clone();
                 let project = project.clone();
@@ -273,57 +479,40 @@ pub(super) async fn forward(
                         };
                         if !local {
                             let service = project.get().ok_or(TicketError::BuildAttributionDenied)?;
-                            let (delegation_id, execution_id) = remote_correlation(
+                            return forward_delegated_build(
                                 &config,
                                 &context,
                                 service.as_ref(),
-                                resolved.discuss_session_id,
-                                resolved.node_execution_id,
-                            )
-                            .await?;
-                            let authorization = service
-                                .request_build_authorization(RequestBuildAuthorizationInput {
-                                    delegation_id,
-                                    execution_id,
+                                &actor,
+                                DelegatedBuild {
+                                    session: resolved.discuss_session_id,
+                                    node: resolved.node_execution_id,
                                     build_id,
                                     build_name,
-                                })
-                                .await
-                                .map_err(|error| match error {
-                                    crate::project::ProjectError::Ticket(error)
-                                        if matches!(
-                                            error.as_ref(),
-                                            TicketError::BuildNameAmbiguous(_) | TicketError::BuildSelectorInvalid
-                                        ) =>
-                                    {
-                                        *error
-                                    }
-                                    _ => TicketError::BuildAttributionDenied,
-                                })?;
-                            return Ok::<_, TicketError>(TicketRequestPayload::ExecutorRunBuild {
-                                session_id: resolved.discuss_session_id,
-                                build_id: authorization.build_id,
-                                build_name: authorization.build_name,
-                                steps: authorization.steps,
-                                answers: answers.unwrap_or_default(),
-                                workspace: authorization.workspace,
-                                log_dir: authorization.log_dir,
-                            });
+                                    answers,
+                                    target,
+                                },
+                            )
+                            .await;
                         }
-                        Ok::<_, TicketError>(TicketRequestPayload::AttributedRunBuild {
+                        Ok::<_, TicketError>(ForwardBuild::Request(TicketRequestPayload::AttributedRunBuild {
                             build_id,
                             build_name,
                             answers: answers.unwrap_or_default(),
+                            target,
                             attribution: BuildAttribution {
                                 discuss_session_id: resolved.discuss_session_id,
                                 node_execution_id: resolved.node_execution_id,
                                 correlated,
                             },
-                        })
+                        }))
                     }
                     .await;
                     match result {
-                        Ok(payload) => {
+                        Ok(ForwardBuild::Started(run)) => {
+                            let _ = reply_to.send(Ok(TicketResponse::BuildStarted { run }));
+                        }
+                        Ok(ForwardBuild::Request(payload)) => {
                             let request = TicketRequest { payload, reply_to };
                             if let Err(error) = actor.send(request).await {
                                 let _ = error
@@ -344,12 +533,13 @@ pub(super) async fn forward(
                 let config = config.clone();
                 let context = context.clone();
                 tokio::spawn(async move {
-                    match local_phase(projection, &identity, &config, &context).await {
+                    match local_phase(projection.clone(), &identity, &config, &context).await {
                         Ok((ticket_id, stage_number)) => {
                             let payload = TicketRequestPayload::AttributedAwaitBuildResult {
                                 run_id,
-                                ticket_id,
-                                stage_number,
+                                ticket_id: Some(ticket_id),
+                                stage_number: Some(stage_number),
+                                claiming_session: None,
                             };
                             if let Err(error) = actor.send(TicketRequest { payload, reply_to }).await {
                                 let _ = error
@@ -358,8 +548,38 @@ pub(super) async fn forward(
                                     .send(Err(TicketError::BuildAttributionDenied));
                             }
                         }
-                        Err(error) => {
-                            let _ = reply_to.send(Err(error));
+                        Err(_) => {
+                            let resolved = async {
+                                let service = identity.get().ok_or(TicketError::BuildAttributionDenied)?;
+                                service
+                                    .resolve_session_identity(ResolveSessionIdentityInput {
+                                        issuer: projection.issuer,
+                                        subject: projection.sub,
+                                        allow_provider_label: false,
+                                    })
+                                    .await
+                                    .map_err(|_| TicketError::BuildAttributionDenied)
+                            }
+                            .await;
+                            match resolved {
+                                Ok(resolved) => {
+                                    let payload = TicketRequestPayload::AttributedAwaitBuildResult {
+                                        run_id,
+                                        ticket_id: None,
+                                        stage_number: None,
+                                        claiming_session: Some(resolved.discuss_session_id),
+                                    };
+                                    if let Err(error) = actor.send(TicketRequest { payload, reply_to }).await {
+                                        let _ = error
+                                            .0
+                                            .reply_to
+                                            .send(Err(TicketError::BuildAttributionDenied));
+                                    }
+                                }
+                                Err(error) => {
+                                    let _ = reply_to.send(Err(error));
+                                }
+                            }
                         }
                     }
                 });
@@ -381,14 +601,19 @@ pub(super) async fn forward(
                     }
                 });
             }
-            TicketRequestPayload::MyWork => {
+            TicketRequestPayload::MyWork | TicketRequestPayload::MyFileReviews => {
+                let reviews = matches!(payload, TicketRequestPayload::MyFileReviews);
                 let identity = identity.clone();
                 let actor = actor.clone();
                 let config = config.clone();
                 tokio::spawn(async move {
                     match attribute(projection, &identity, config).await {
                         Ok(caller) => {
-                            let payload = TicketRequestPayload::AttributedMyWork { caller };
+                            let payload = if reviews {
+                                TicketRequestPayload::AttributedMyFileReviews { caller }
+                            } else {
+                                TicketRequestPayload::AttributedMyWork { caller }
+                            };
                             if let Err(error) = actor.send(TicketRequest { payload, reply_to }).await {
                                 let _ = error.0.reply_to.send(Err(TicketError::CallerUnverified));
                             }
@@ -423,6 +648,7 @@ impl Actor {
             build_id,
             build_name,
             answers,
+            target,
             attribution,
         } = request.payload
         else {
@@ -508,6 +734,7 @@ impl Actor {
         let config = self.config_dir.clone();
         let context = self.bus_context.clone();
         let broadcasts = self.broadcasts.clone();
+        let ticket_service = self.service.clone();
         operations.spawn(async move {
             let result = async {
                 let build_id =
@@ -517,6 +744,12 @@ impl Actor {
                     build_id,
                     run_id: Uuid::new_v4(),
                     answers,
+                    choice: match target {
+                        None => BuildChoice::Default,
+                        Some(BuildTarget::Local) => BuildChoice::Local,
+                        Some(BuildTarget::Machine { machine_id }) => BuildChoice::Machine { machine_id },
+                    },
+                    origin: None,
                     admission: BuildAdmission::Agent {
                         session_id: attribution.discuss_session_id,
                         stage_number,
@@ -526,7 +759,7 @@ impl Actor {
                         execution_id,
                     },
                 };
-                Actor::prepare_build_run(config, context, project, input, broadcasts).await
+                Actor::prepare_build_run(config, context, project, ticket_service, input, broadcasts).await
             }
             .await;
             OperationCompletion::Build(request.reply_to, Box::new(result))

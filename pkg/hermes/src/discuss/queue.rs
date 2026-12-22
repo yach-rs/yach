@@ -5,6 +5,7 @@ use corv::{
     DiscussStreamEvent,
 };
 
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{DiscussBridge, SessionSnapshot};
@@ -12,6 +13,44 @@ use crate::BridgeError;
 
 /// How many recent submission identities a session's queue remembers.
 const SUBMISSION_LIMIT: usize = 64;
+
+pub const VOICE_MIME_TYPE: &str = "audio/wav";
+pub const VOICE_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct VoiceAttachment {
+    pub mime_type: String,
+    pub data: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VoiceAdmissionRefusal {
+    Malformed,
+    Oversized,
+    UnsupportedType,
+    NotReady,
+    NotAdmitted,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VoiceFailure {
+    Unsupported,
+    Failed,
+    TimedOut,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VoiceOutcome {
+    Accepted {
+        mime_type: String,
+        submission: Option<Uuid>,
+    },
+    Failed {
+        reason: VoiceFailure,
+        submission: Option<Uuid>,
+    },
+}
 
 #[derive(Clone)]
 pub enum QueueEvent {
@@ -44,6 +83,7 @@ pub enum QueueOutcome {
         image_count: u64,
     },
     Deferred,
+    Voice(VoiceOutcome),
 }
 
 #[derive(Clone, Copy)]
@@ -103,6 +143,7 @@ pub(super) struct Send {
     boundary: Boundary,
     text: String,
     attachments: Vec<QueuedAttachment>,
+    voice: Option<VoiceAttachment>,
     count: usize,
 }
 
@@ -135,6 +176,8 @@ struct Entry {
     attachments: Vec<QueuedAttachment>,
     image_numbers: Vec<Option<u64>>,
     removed_numbers: Vec<u64>,
+    voice: Option<VoiceAttachment>,
+    voice_submission: Option<Uuid>,
 }
 
 impl Entry {
@@ -248,6 +291,7 @@ impl PendingTurnQueue {
             boundary: Boundary::at(session),
             text,
             attachments: self.batch_attachments(count),
+            voice: self.batch(count).find_map(|entry| entry.voice.clone()),
             count,
         }))
     }
@@ -321,7 +365,16 @@ impl PendingTurnQueue {
             attachments,
             image_numbers,
             removed_numbers,
+            voice: None,
+            voice_submission: None,
         });
+    }
+
+    pub(super) fn enqueue_voice(&mut self, voice: VoiceAttachment, submission: Option<Uuid>) {
+        self.enqueue_numbered(String::new(), Vec::new(), Vec::new(), Vec::new());
+        let entry = self.entries.back_mut().expect("entry just inserted");
+        entry.voice = Some(voice);
+        entry.voice_submission = submission;
     }
 
     /// Resubmit a restored batch only while its exact claimed identities remain failed.
@@ -393,6 +446,12 @@ impl PendingTurnQueue {
             .collect()
     }
 
+    pub fn is_voice(&self, id: u64) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.id == id && entry.voice.is_some())
+    }
+
     pub fn edit(&mut self, id: u64, text: String) -> bool {
         if self.claimed.contains(&id) {
             return false;
@@ -400,6 +459,9 @@ impl PendingTurnQueue {
         let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
             return false;
         };
+        if entry.voice.is_some() {
+            return false;
+        }
         entry.text = text;
         true
     }
@@ -421,7 +483,21 @@ impl PendingTurnQueue {
         }
         self.dispatching = true;
         if self.claimed.is_empty() {
-            self.claimed = self.entries.iter().map(|entry| entry.id).collect();
+            if self
+                .entries
+                .front()
+                .is_some_and(|entry| entry.voice.is_some())
+            {
+                self.claimed
+                    .push(self.entries.front().expect("nonempty queue").id);
+            } else {
+                self.claimed = self
+                    .entries
+                    .iter()
+                    .take_while(|entry| entry.voice.is_none())
+                    .map(|entry| entry.id)
+                    .collect();
+            }
         }
         let count = self.claimed.len();
         Some((self.batch_text(count), count))
@@ -486,6 +562,12 @@ impl PendingTurnQueue {
         QueueOutcome::Accepted { text, raw_text, images }
     }
 
+    fn voice_failed(&mut self, reason: VoiceFailure) -> QueueOutcome {
+        let submission = self.batch(1).find_map(|entry| entry.voice_submission);
+        self.finish();
+        QueueOutcome::Voice(VoiceOutcome::Failed { reason, submission })
+    }
+
     pub fn mark_failed(&mut self) {
         self.dispatching = false;
         self.failed = true;
@@ -529,6 +611,10 @@ fn is_busy_rejection(error: &BridgeError) -> bool {
         if message == "user turn received while the prior turn is active")
 }
 
+fn is_audio_refusal(error: &BridgeError) -> bool {
+    matches!(error, BridgeError::Discuss(DiscussError::AudioUnavailable { .. }))
+}
+
 impl Send {
     pub(super) async fn deliver(self, bridge: &DiscussBridge, session: DiscussSessionId) {
         let Self {
@@ -536,6 +622,7 @@ impl Send {
             boundary,
             text,
             attachments,
+            voice,
             count,
         } = self;
         let raw_text = text;
@@ -558,26 +645,49 @@ impl Send {
             },
         );
         let result = bridge
-            .send_admitted_turn(session, text.clone(), images.clone(), links, generation)
+            .send_admitted_turn(
+                session,
+                text.clone(),
+                images.clone(),
+                links,
+                voice.clone().into_iter().collect(),
+                generation,
+            )
             .await;
         if matches!(result, Ok(Some(()))) {
             let image_types: Vec<_> = images.iter().map(|image| image.mime_type.clone()).collect();
+            let audio_types: Vec<_> = voice.iter().map(|audio| audio.mime_type.clone()).collect();
             let _ = bridge.update(|state| {
-                state.accepted_turn(session, generation, &text, &image_types);
+                state.accepted_turn(session, generation, &text, &image_types, &audio_types);
             });
         }
-        let outcome = bridge.with_turn_queue(session, |queue| match result {
-            Ok(Some(())) => queue.accepted(boundary, text, raw_text, images),
-            Ok(None) => {
+        let outcome = bridge.with_turn_queue(session, |queue| match (result, voice) {
+            (Ok(Some(())), Some(voice)) => {
+                let submission = queue.batch(1).find_map(|entry| entry.voice_submission);
+                queue.finish();
+                queue.awaiting = Some(boundary);
+                QueueOutcome::Voice(VoiceOutcome::Accepted {
+                    mime_type: voice.mime_type,
+                    submission,
+                })
+            }
+            (Ok(Some(())), None) => queue.accepted(boundary, text, raw_text, images),
+            (Ok(None), _) => {
                 queue.defer_for_busy_turn();
                 QueueOutcome::Deferred
             }
-            Err(error) if is_busy_rejection(&error) => {
+            (Err(error), _) if is_busy_rejection(&error) => {
                 queue.defer_for_busy_turn();
                 queue.awaiting = Some(boundary);
                 QueueOutcome::Deferred
             }
-            Err(_) => {
+            (Err(error), Some(_)) if is_audio_refusal(&error) => queue.voice_failed(VoiceFailure::Unsupported),
+            (Err(error), Some(_)) => queue.voice_failed(if matches!(error, BridgeError::Timeout(_)) {
+                VoiceFailure::TimedOut
+            } else {
+                VoiceFailure::Failed
+            }),
+            (Err(_), None) => {
                 queue.mark_failed();
                 QueueOutcome::Failed {
                     text: raw_text,
@@ -621,14 +731,116 @@ fn dispatch_text(raw: &str, image_count: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Boundary, PendingTurnQueue, QueueOutcome, QueuedAttachment, dispatch_text};
+    use super::{
+        Boundary, PendingTurnQueue, QueueOutcome, QueuedAttachment, VoiceAttachment, VoiceFailure, VoiceOutcome,
+        dispatch_text, is_audio_refusal,
+    };
     use corv::DiscussImageAttachment;
+
+    #[test]
+    fn audio_refusal_matches_the_typed_error_only() {
+        let session = corv::DiscussSessionId::new();
+        let refusal = crate::BridgeError::Discuss(corv::DiscussError::AudioUnavailable {
+            discuss_session_id: session,
+        });
+        assert!(
+            matches!(refusal, crate::BridgeError::Discuss(corv::DiscussError::AudioUnavailable { discuss_session_id }) if discuss_session_id == session)
+        );
+        assert!(is_audio_refusal(&refusal));
+        let validation = crate::BridgeError::Discuss(corv::DiscussError::Validation {
+            message: "Audio input isn't available for this session's agent.".into(),
+        });
+        assert!(!is_audio_refusal(&validation));
+    }
 
     fn image() -> QueuedAttachment {
         QueuedAttachment::Image(DiscussImageAttachment {
             mime_type: "image/png".into(),
             data: "eA==".into(),
         })
+    }
+
+    fn voice() -> VoiceAttachment {
+        VoiceAttachment {
+            mime_type: "audio/wav".into(),
+            data: "eA==".into(),
+        }
+    }
+
+    #[test]
+    fn voice_separates_draft_batches_and_cannot_be_edited() {
+        let mut queue = PendingTurnQueue::default();
+        queue.enqueue("one".into(), vec![]);
+        queue.enqueue("two".into(), vec![]);
+        queue.enqueue_voice(voice(), None);
+        queue.enqueue("three".into(), vec![]);
+        queue.enqueue("four".into(), vec![]);
+        assert!(queue.is_voice(3));
+        assert!(!queue.edit(3, "changed".into()));
+        assert_eq!(queue.begin(), Some(("one\n\ntwo".into(), 2)));
+        queue.finish();
+        assert_eq!(queue.begin(), Some((String::new(), 1)));
+        assert!(queue.batch_attachments(1).is_empty());
+        assert_eq!(dispatch_text(&queue.batch_text(1), 0), "");
+        queue.finish();
+        assert_eq!(queue.begin(), Some(("three\n\nfour".into(), 2)));
+    }
+
+    #[test]
+    fn voice_failures_remove_the_entry_and_carry_only_metadata() {
+        for reason in [VoiceFailure::Failed, VoiceFailure::TimedOut, VoiceFailure::Unsupported] {
+            let mut queue = PendingTurnQueue::default();
+            queue.enqueue_voice(voice(), None);
+            queue.begin().unwrap();
+            let outcome = queue.voice_failed(reason);
+            assert!(queue.is_empty());
+            assert!(!queue.failed());
+            assert!(
+                matches!(outcome, QueueOutcome::Voice(VoiceOutcome::Failed { reason: actual, submission: None }) if actual == reason)
+            );
+            let serialized = serde_json::to_string(&VoiceOutcome::Failed {
+                reason,
+                submission: None,
+            })
+            .unwrap();
+            assert!(!serialized.contains("eA=="));
+        }
+    }
+
+    #[test]
+    fn voice_failure_preserves_submission_identity() {
+        let submission = uuid::Uuid::new_v4();
+        let mut queue = PendingTurnQueue::default();
+        queue.enqueue_voice(voice(), Some(submission));
+        queue.begin().unwrap();
+        assert!(matches!(queue.voice_failed(VoiceFailure::Failed),
+            QueueOutcome::Voice(VoiceOutcome::Failed { submission: Some(id), .. }) if id == submission));
+    }
+
+    #[test]
+    fn voice_can_be_deleted_or_selected_for_send_now() {
+        let mut queue = PendingTurnQueue::default();
+        queue.enqueue_voice(voice(), None);
+        assert!(queue.delete(1));
+        queue.enqueue("draft".into(), vec![]);
+        queue.enqueue_voice(voice(), None);
+        assert!(queue.claim_one(3));
+        assert_eq!(queue.begin(), Some((String::new(), 1)));
+        assert!(!queue.delete(3));
+    }
+
+    #[test]
+    fn deferred_voice_remains_queued_and_submission_is_remembered() {
+        let mut queue = PendingTurnQueue::default();
+        let submission = uuid::Uuid::new_v4();
+        assert!(queue.admit_submission(submission));
+        assert!(!queue.admit_submission(submission));
+        queue.enqueue_voice(voice(), None);
+        queue.begin().unwrap();
+        queue.defer_for_busy_turn();
+        assert!(queue.is_voice(1));
+        assert!(!queue.failed());
+        assert_eq!(queue.begin(), Some((String::new(), 1)));
     }
 
     #[test]

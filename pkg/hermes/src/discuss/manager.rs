@@ -6,7 +6,10 @@ use std::time::Duration;
 
 use aves::bus::BusRpcContext;
 use aves::config::{GetConfigSectionInput, dispatch_get_config_section};
-use tokio::sync::{Mutex as AsyncMutex, broadcast, broadcast::error::RecvError, mpsc, oneshot, watch};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use tokio::sync::{
+    Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, broadcast, broadcast::error::RecvError, mpsc, oneshot, watch,
+};
 use tokio::time::timeout;
 
 use corv::{
@@ -14,9 +17,9 @@ use corv::{
     CancelSessionInput, CancelTurnInput, ConfigOptionsOutput, DiscussBroadcast, DiscussConfigOption,
     DiscussElicitationAnswer, DiscussError, DiscussImageAttachment, DiscussResourceLink, DiscussSessionId,
     DiscussSessionInfo, DiscussSessionModes, DiscussSettings, DiscussStreamEvent, DiscussStreamingService,
-    DisposeInspectorInput, GetConfigOptionsInput, GetSessionModesInput, InspectorBinding, InstallTeamInput,
-    ListProvidersInput, ListSessionsInput, NewSessionInput, ProviderRuntimeState, ReserveInspectorInput,
-    SendUserTurnInput, SessionLaunchConfig, StartInspectorInput, dispatch_get_config_options,
+    DisposeInspectorInput, GetConfigOptionsInput, GetSessionConnectionInput, GetSessionModesInput, InspectorBinding,
+    InstallTeamInput, ListProvidersInput, ListSessionsInput, NewSessionInput, ProviderRuntimeState,
+    ReserveInspectorInput, SendUserTurnInput, SessionLaunchConfig, StartInspectorInput, dispatch_get_config_options,
     dispatch_get_session_modes, dispatch_install_team, dispatch_list_providers, dispatch_list_sessions,
     send_new_session,
 };
@@ -34,20 +37,54 @@ use hades::utils::events::YachBroadcast;
 use hades::utils::session_enqueue::{EnqueueOutcome, EnqueueRefusal, SessionEligibility, SessionEnqueue};
 
 use super::super::BridgeError;
-use super::queue::{PendingTurnQueue, QueueEvent, Work};
+use super::queue::{
+    PendingTurnQueue, QueueEvent, VOICE_MAX_BYTES, VOICE_MIME_TYPE, VoiceAdmissionRefusal, VoiceAttachment, Work,
+};
+use super::state::{
+    ConnectionRecord, SessionIssue, SessionPhase, SessionRevision, SessionSnapshot, Snapshot, SnapshotRef, State,
+    session_id,
+};
 use crate::plugins::{CaptureResult, PluginService};
 
 /// Discuss's configuration section, also the default name of its shared agents workspace under the config dir.
 const DISCUSS_SECTION: &str = "discuss";
-use super::state::{SessionIssue, SessionRevision, SessionSnapshot, Snapshot, SnapshotRef, State, session_id};
+/// Maximum concurrent session opens/reloads so provider databases do not hit lock timeouts on boot.
+const SESSION_LOAD_SLOTS: usize = 3;
+/// Safety bound if a provider neither reports ready nor fails after accepting a session start.
+const SESSION_LOAD_TIMEOUT: Duration = Duration::from_secs(45);
 
 type CaptureQueue = Arc<AsyncMutex<VecDeque<(DiscussSessionId, uuid::Uuid, Arc<AsyncMutex<Option<CaptureResult>>>)>>>;
 type DebateReconnects = Arc<Mutex<HashMap<DiscussSessionId, Option<oneshot::Sender<Result<(), DiscussError>>>>>>;
+
+struct SessionLoadGate {
+    slots: Arc<Semaphore>,
+    in_flight: Mutex<HashMap<DiscussSessionId, oneshot::Sender<()>>>,
+}
+
+fn validate_voice(attachment: &VoiceAttachment) -> Result<(), VoiceAdmissionRefusal> {
+    if attachment.mime_type != VOICE_MIME_TYPE {
+        return Err(VoiceAdmissionRefusal::UnsupportedType);
+    }
+    if attachment.data.len() > VOICE_MAX_BYTES.div_ceil(3) * 4 {
+        return Err(VoiceAdmissionRefusal::Oversized);
+    }
+    let decoded = STANDARD
+        .decode(&attachment.data)
+        .map_err(|_| VoiceAdmissionRefusal::Malformed)?;
+    if decoded.is_empty() {
+        return Err(VoiceAdmissionRefusal::Malformed);
+    }
+    if decoded.len() > VOICE_MAX_BYTES {
+        return Err(VoiceAdmissionRefusal::Oversized);
+    }
+    Ok(())
+}
 
 #[derive(Clone)]
 pub struct DiscussBridge {
     state: Arc<Mutex<State>>,
     send_locks: Arc<Mutex<HashMap<DiscussSessionId, Arc<AsyncMutex<()>>>>>,
+    load_gate: Arc<SessionLoadGate>,
     debate_reconnects: DebateReconnects,
     turn_queues: Arc<Mutex<HashMap<DiscussSessionId, Arc<Mutex<PendingTurnQueue>>>>>,
     queue_events: broadcast::Sender<(DiscussSessionId, QueueEvent)>,
@@ -58,6 +95,8 @@ pub struct DiscussBridge {
     project_service: Option<Arc<dyn ProjectSudoService>>,
     plugins: Arc<OnceLock<PluginService>>,
     captures: CaptureQueue,
+    #[cfg(test)]
+    capture_calls: Arc<std::sync::atomic::AtomicUsize>,
     pub(super) changed: watch::Sender<u64>,
     recipient_eligibility_changed: watch::Sender<u64>,
     /// Requests and failures a person may need to hear about, for desktop notifications.
@@ -193,7 +232,118 @@ impl DiscussBridge {
     ) -> Result<(), BridgeError> {
         let session_id = input.discuss_session_id;
         self.require_active_ticket_session(bus, session_id).await?;
-        let result = async {
+        let result = self
+            .start_session_limited(bus, input)
+            .await
+            .map_err(BridgeError::from);
+        if let Err(error) = &result {
+            let _ = self.record_command_failure(session_id, error);
+        } else {
+            let _ = self.session_opened(session_id);
+        }
+        result
+    }
+
+    fn session_already_loaded_or_loading(&self, id: DiscussSessionId) -> bool {
+        if self
+            .state
+            .lock()
+            .ok()
+            .and_then(|state| {
+                state
+                    .session_ref(id)
+                    .map(|s| s.phase == SessionPhase::Ready && s.command_error.is_none())
+            })
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        self.load_gate
+            .in_flight
+            .lock()
+            .is_ok_and(|in_flight| in_flight.contains_key(&id))
+    }
+
+    fn register_load_waiter(&self, id: DiscussSessionId) -> Option<oneshot::Receiver<()>> {
+        let mut in_flight = self.load_gate.in_flight.lock().ok()?;
+        if in_flight.contains_key(&id) {
+            return None;
+        }
+        let (tx, rx) = oneshot::channel();
+        in_flight.insert(id, tx);
+        Some(rx)
+    }
+
+    fn finish_session_load(&self, id: DiscussSessionId) {
+        if let Ok(mut in_flight) = self.load_gate.in_flight.lock()
+            && let Some(tx) = in_flight.remove(&id)
+        {
+            let _ = tx.send(());
+        }
+    }
+
+    fn finish_all_session_loads(&self) {
+        if let Ok(mut in_flight) = self.load_gate.in_flight.lock() {
+            for (_, tx) in in_flight.drain() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    fn hold_load_slot(&self, id: DiscussSessionId, permit: OwnedSemaphorePermit, rx: oneshot::Receiver<()>) {
+        let already_settled = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|state| {
+                state
+                    .session_ref(id)
+                    .map(|s| s.phase == SessionPhase::Ready || s.phase.terminal())
+            })
+            .unwrap_or(false);
+        if already_settled {
+            self.finish_session_load(id);
+            drop(permit);
+            return;
+        }
+        let gate = Arc::clone(&self.load_gate);
+        tokio::spawn(async move {
+            let _permit = permit;
+            let _ = timeout(SESSION_LOAD_TIMEOUT, rx).await;
+            if let Ok(mut in_flight) = gate.in_flight.lock() {
+                in_flight.remove(&id);
+            }
+        });
+    }
+
+    pub(crate) async fn start_session_limited(
+        &self,
+        bus: &BusRpcContext,
+        input: NewSessionInput,
+    ) -> Result<(), DiscussError> {
+        let id = input.discuss_session_id;
+        if self.session_already_loaded_or_loading(id) {
+            let jwt = bus.jwt().map_err(DiscussError::from)?;
+            let sender = bus.bus_sender().map_err(DiscussError::from)?;
+            send_new_session(jwt, &sender, input)
+                .await
+                .map_err(DiscussError::from)?;
+            return Ok(());
+        }
+        let permit = Arc::clone(&self.load_gate.slots)
+            .acquire_owned()
+            .await
+            .map_err(|_| DiscussError::ShuttingDown)?;
+        let Some(rx) = self.register_load_waiter(id) else {
+            drop(permit);
+            let jwt = bus.jwt().map_err(DiscussError::from)?;
+            let sender = bus.bus_sender().map_err(DiscussError::from)?;
+            send_new_session(jwt, &sender, input)
+                .await
+                .map_err(DiscussError::from)?;
+            return Ok(());
+        };
+        let sent = async {
             let jwt = bus.jwt().map_err(DiscussError::from)?;
             let sender = bus.bus_sender().map_err(DiscussError::from)?;
             send_new_session(jwt, &sender, input)
@@ -201,12 +351,14 @@ impl DiscussBridge {
                 .map_err(DiscussError::from)?;
             Ok::<(), DiscussError>(())
         }
-        .await
-        .map_err(BridgeError::from);
-        if let Err(error) = &result {
-            let _ = self.record_command_failure(session_id, error);
+        .await;
+        if let Err(error) = sent {
+            self.finish_session_load(id);
+            drop(permit);
+            return Err(error);
         }
-        result
+        self.hold_load_slot(id, permit, rx);
+        Ok(())
     }
 
     /// Writes a team's files where the session works so its provider can offer the leader: the session's own
@@ -274,6 +426,10 @@ impl DiscussBridge {
         Self {
             state: Arc::new(Mutex::new(State::default())),
             send_locks: Arc::new(Mutex::new(HashMap::new())),
+            load_gate: Arc::new(SessionLoadGate {
+                slots: Arc::new(Semaphore::new(SESSION_LOAD_SLOTS)),
+                in_flight: Mutex::new(HashMap::new()),
+            }),
             debate_reconnects: Arc::new(Mutex::new(HashMap::new())),
             turn_queues: Arc::new(Mutex::new(HashMap::new())),
             queue_events: broadcast::channel(128).0,
@@ -287,6 +443,8 @@ impl DiscussBridge {
             project_service: None,
             plugins: Arc::new(OnceLock::new()),
             captures: Arc::new(AsyncMutex::new(VecDeque::new())),
+            #[cfg(test)]
+            capture_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
 
@@ -325,6 +483,9 @@ impl DiscussBridge {
         has_attachments: bool,
         fresh: bool,
     ) -> CaptureResult {
+        #[cfg(test)]
+        self.capture_calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if !fresh {
             return CaptureResult::NoMatch;
         }
@@ -370,6 +531,12 @@ impl DiscussBridge {
         } else {
             plugins.capture(session, raw_text, has_attachments).await
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn capture_call_count(&self) -> usize {
+        self.capture_calls
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn advertise_event(&self, event: &DiscussStreamEvent) {
@@ -461,7 +628,16 @@ impl DiscussBridge {
             .find(|session| session.session_id == id && session.scope == scope)
             .ok_or(ProjectError::NotFound)?
             .provider;
-        let ensured = dispatch_ensure_sonya_scope_session(
+        let slot = if !self.session_already_loaded_or_loading(id) {
+            let permit = Arc::clone(&self.load_gate.slots)
+                .acquire_owned()
+                .await
+                .map_err(|_| BridgeError::ServiceUnavailable)?;
+            self.register_load_waiter(id).map(|rx| (permit, rx))
+        } else {
+            None
+        };
+        let ensured = match dispatch_ensure_sonya_scope_session(
             bus,
             EnsureSonyaScopeSessionInput {
                 scope,
@@ -470,16 +646,32 @@ impl DiscussBridge {
                 tooling: SessionLaunchConfig::default(),
             },
         )
-        .await?;
+        .await
+        {
+            Ok(ensured) => ensured,
+            Err(error) => {
+                self.finish_session_load(id);
+                drop(slot);
+                return Err(error.into());
+            }
+        };
         if ensured.deferred {
+            self.finish_session_load(id);
+            drop(slot);
             return Err(BridgeError::SonyaMovePending);
         }
         if ensured.session_id != id {
+            self.finish_session_load(id);
+            drop(slot);
             return Err(ProjectError::NotFound.into());
+        }
+        if let Some((permit, rx)) = slot {
+            self.hold_load_slot(id, permit, rx);
         }
         if let Some(generation) = generation {
             self.update(|state| state.acknowledge_sonya_reconnect(id, generation))?;
         }
+        self.seed_connection(id);
         Ok(true)
     }
 
@@ -525,43 +717,72 @@ impl DiscussBridge {
                         if matches!(event, DiscussStreamEvent::PermissionRequested { .. } | DiscussStreamEvent::ElicitationRequested { .. } | DiscussStreamEvent::SessionFailed { .. }) {
                             let _ = self.notices.send(Arc::new(event.clone()));
                         }
-                        let (overflow, wake_queue, eligibility_changed) = match self.state.lock() {
+                        let (overflow, wake_queue, eligibility_changed, discovered) = match self.state.lock() {
                             Ok(mut state) => {
                                 let id = session_id(&event);
+                                let discovered = state.session_ref(id).is_none();
                                 let eligibility = state.recipient_eligibility(id);
                                 let ready = state.admits_turn(id, state.session_ref(id).map_or(0, |session| session.connection_generation));
                                 let terminal = matches!(&event, DiscussStreamEvent::SessionFailed { .. } | DiscussStreamEvent::AgentMessage { payload: AcpAgentMessagePayload::StopReason { .. }, .. });
                                 let overflow = state.stream(event);
                                 let newly_ready = !ready && state.session_ref(id).is_some_and(|session| state.admits_turn(id, session.connection_generation));
-                                (overflow, terminal || newly_ready, eligibility != state.recipient_eligibility(id))
+                                (overflow, terminal || newly_ready, eligibility != state.recipient_eligibility(id), discovered.then_some(id))
                             }
                             Err(_) => { tracing::error!("Discuss view state is unavailable"); break; }
                         };
+                        if let Some(id) = discovered { self.seed_connection(id); }
                         if eligibility_changed { self.notify_recipient_eligibility(); }
                         self.changed.send_modify(|generation| *generation = generation.wrapping_add(1));
                         if wake_queue { self.queue_wake.send_replace(()); }
-                        if let Some(failure) = failure && !self.finish_debate_reconnect(failure.session_id, Err(failure.error.clone())) { self.relay_session_failure(failure).await; }
+                        if let Some(failure) = failure {
+                            self.finish_session_load(failure.session_id);
+                            if !self.finish_debate_reconnect(failure.session_id, Err(failure.error.clone())) {
+                                self.relay_session_failure(failure).await;
+                            }
+                        }
                         if let Some(id) = overflow && self.cancel_session(id).await.is_err() {
                             tracing::error!("Could not cancel Discuss session after pending-request overflow");
                         }
                     }
                     None => {
                         stream_open = false;
+                        self.finish_all_session_loads();
                         if self.update(|state| state.interrupted(SessionIssue::StreamClosed)).is_err() { break; }
                     }
                 },
                 event = broadcasts.recv(), if broadcasts_open => match event {
                     Ok(YachBroadcast::Discuss(event)) => {
+                        let server_started = matches!(event, DiscussBroadcast::ServerStarted);
                         let ready = match &event {
                             DiscussBroadcast::SessionReady { discuss_session_id } => Some(*discuss_session_id),
                             _ => None,
                         };
+                        let stopped = matches!(&event, DiscussBroadcast::ServerStopped);
+                        let discovered = ready.filter(|id| self.state.lock().is_ok_and(|state| state.session_ref(*id).is_none()));
                         if self.update(|state| state.broadcast(event)).is_err() { break; }
-                        if let Some(id) = ready { self.finish_debate_reconnect(id, Ok(())); }
+                        if let Some(id) = discovered { self.seed_connection(id); }
+                        if server_started && let Ok(snapshot) = self.snapshot() {
+                            for session in snapshot.sessions {
+                                if !session.phase.terminal() { self.seed_connection(session.id); }
+                            }
+                        }
+                        if let Some(id) = ready {
+                            self.finish_session_load(id);
+                            self.finish_debate_reconnect(id, Ok(()));
+                        }
+                        if stopped { self.finish_all_session_loads(); }
                     }
                     Ok(_) => {},
                     Err(RecvError::Lagged(skipped)) => {
-                        if self.update(|state| state.interrupted(SessionIssue::MissedBroadcasts(skipped))).is_err() { break; }
+                        let mut sessions = Vec::new();
+                        if self.update(|state| {
+                            sessions = state.snapshot_ref().sessions.iter()
+                                .filter(|session| !session.phase.terminal())
+                                .map(|session| session.id).collect();
+                            for &id in &sessions { state.mark_connection_unknown(id); }
+                            state.interrupted(SessionIssue::MissedBroadcasts(skipped));
+                        }).is_err() { break; }
+                        for id in sessions { self.seed_connection(id); }
                         self.list_providers().await;
                     }
                     Err(RecvError::Closed) => {
@@ -598,12 +819,14 @@ impl DiscussBridge {
                 self.notify_recipient_eligibility();
             }
             self.notify_queue_change();
-            if let Some(failure) = failure
-                && !self.finish_debate_reconnect(failure.session_id, Err(failure.error.clone()))
-            {
-                self.relay_session_failure(failure).await;
+            if let Some(failure) = failure {
+                self.finish_session_load(failure.session_id);
+                if !self.finish_debate_reconnect(failure.session_id, Err(failure.error.clone())) {
+                    self.relay_session_failure(failure).await;
+                }
             }
         }
+        self.finish_all_session_loads();
         let _ = self.update(|state| state.broadcast(DiscussBroadcast::ServerStopped));
     }
 
@@ -666,6 +889,63 @@ impl DiscussBridge {
 
     pub fn session_snapshot(&self, id: DiscussSessionId) -> Result<Option<SessionSnapshot>, BridgeError> {
         Ok(self.state.lock()?.session_snapshot(id))
+    }
+
+    /// Tracks a loaded session before reading its current worker connection.
+    pub fn session_opened(&self, id: DiscussSessionId) -> Result<(), BridgeError> {
+        self.update(|state| {
+            state.session(id);
+        })?;
+        self.seed_connection(id);
+        Ok(())
+    }
+
+    fn seed_connection(&self, id: DiscussSessionId) {
+        let Some(service) = self.service.clone() else { return };
+        let generation = self.state.lock().ok().and_then(|state| {
+            state
+                .session_ref(id)
+                .filter(|session| !session.phase.terminal())
+                .map(|session| session.connection_generation)
+        });
+        let Some(generation) = generation else { return };
+        let bridge = self.clone();
+        tokio::spawn(async move {
+            if let Ok(answer) = service
+                .get_session_connection(GetSessionConnectionInput { discuss_session_id: id })
+                .await
+            {
+                bridge.apply_connection_snapshot(
+                    id,
+                    generation,
+                    ConnectionRecord {
+                        revision: answer.revision,
+                        worker_ready: answer.worker_ready,
+                        audio_input: answer.audio_input,
+                    },
+                );
+            }
+        });
+    }
+
+    pub fn connection_record(&self, id: DiscussSessionId) -> Option<(u64, ConnectionRecord)> {
+        let state = self.state.lock().ok()?;
+        let session = state.session_ref(id)?;
+        if session.connection_resync {
+            return None;
+        }
+        Some((session.connection_generation, session.connection.clone()?))
+    }
+
+    pub fn apply_connection_snapshot(&self, id: DiscussSessionId, generation: u64, record: ConnectionRecord) -> bool {
+        let mut applied = false;
+        self.update(|state| applied = state.apply_connection_seed(id, generation, record))
+            .is_ok()
+            && applied
+    }
+
+    pub fn mark_connection_unknown(&self, id: DiscussSessionId) {
+        let _ = self.update(|state| state.mark_connection_unknown(id));
     }
 
     /// Reads one retained session in place; for answers that do not need a copy of its events.
@@ -758,7 +1038,7 @@ impl DiscussBridge {
         text: String,
         images: Vec<DiscussImageAttachment>,
     ) -> Result<(), BridgeError> {
-        self.send_user_turn_inner(id, text, images, Vec::new(), None)
+        self.send_user_turn_inner(id, text, images, Vec::new(), Vec::new(), None)
             .await?
             .ok_or(BridgeError::StateUnavailable)
     }
@@ -770,9 +1050,10 @@ impl DiscussBridge {
         text: String,
         images: Vec<DiscussImageAttachment>,
         resource_links: Vec<DiscussResourceLink>,
+        audio: Vec<VoiceAttachment>,
         generation: u64,
     ) -> Result<Option<()>, BridgeError> {
-        self.send_user_turn_inner(id, text, images, resource_links, Some(generation))
+        self.send_user_turn_inner(id, text, images, resource_links, audio, Some(generation))
             .await
     }
 
@@ -828,6 +1109,68 @@ impl DiscussBridge {
     pub fn enqueue_turn(&self, id: DiscussSessionId, text: String, attachments: Vec<super::QueuedAttachment>) {
         self.with_turn_queue(id, |queue| queue.enqueue(text, attachments));
         self.publish_queue_event(id, QueueEvent::Changed);
+    }
+
+    /// Admit a single voice submission without exposing its payload to queue observers.
+    pub async fn enqueue_voice(
+        &self,
+        id: DiscussSessionId,
+        submission: Option<uuid::Uuid>,
+        attachment: VoiceAttachment,
+    ) -> Result<bool, VoiceAdmissionRefusal> {
+        validate_voice(&attachment)?;
+        let bus = self
+            .bus_requests
+            .as_ref()
+            .ok_or(VoiceAdmissionRefusal::Unavailable)?;
+        self.require_active_ticket_session(bus, id)
+            .await
+            .map_err(|_| VoiceAdmissionRefusal::Unavailable)?;
+        match dispatch_get_session_driver(bus, GetSessionDriverInput { session_id: id }).await {
+            Ok(output) if output.driver != SessionDriver::Harness => {}
+            _ => return Err(VoiceAdmissionRefusal::Unavailable),
+        }
+        self.admit_voice(id, submission, attachment)
+    }
+
+    fn admit_voice(
+        &self,
+        id: DiscussSessionId,
+        submission: Option<uuid::Uuid>,
+        attachment: VoiceAttachment,
+    ) -> Result<bool, VoiceAdmissionRefusal> {
+        {
+            let state = self
+                .state
+                .lock()
+                .map_err(|_| VoiceAdmissionRefusal::Unavailable)?;
+            let eligibility = state
+                .recipient_eligibility(id)
+                .ok_or(VoiceAdmissionRefusal::NotReady)?;
+            if !eligibility.ready {
+                return Err(VoiceAdmissionRefusal::NotReady);
+            }
+            if !eligibility.admitted {
+                return Err(VoiceAdmissionRefusal::NotAdmitted);
+            }
+            if !state
+                .session_ref(id)
+                .is_some_and(SessionSnapshot::direct_audio_available)
+            {
+                return Err(VoiceAdmissionRefusal::Unavailable);
+            }
+        }
+        self.with_turn_queue(id, |queue| {
+            if submission.is_some_and(|key| queue.has_submission(key)) {
+                return;
+            }
+            queue.enqueue_voice(attachment, submission);
+            if let Some(key) = submission {
+                queue.admit_submission(key);
+            }
+        });
+        self.publish_queue_event(id, QueueEvent::Changed);
+        Ok(true)
     }
 
     /// Queue a desktop draft with per-attachment image identities and its failed-batch provenance.
@@ -1029,6 +1372,7 @@ impl DiscussBridge {
         text: String,
         images: Vec<DiscussImageAttachment>,
         resource_links: Vec<DiscussResourceLink>,
+        audio: Vec<VoiceAttachment>,
         generation: Option<u64>,
     ) -> Result<Option<()>, BridgeError> {
         let lock = self.send_lock(id)?;
@@ -1075,6 +1419,13 @@ impl DiscussBridge {
             text,
             images,
             resource_links,
+            audio: audio
+                .into_iter()
+                .map(|voice| corv::DiscussAudioAttachment {
+                    mime_type: voice.mime_type,
+                    data: voice.data,
+                })
+                .collect(),
         };
         if generation.is_some() {
             if self
@@ -1196,30 +1547,42 @@ impl DiscussBridge {
 
     /// Use the conversation-menu recovery: drop this worker and reattach the same saved session.
     async fn reconnect_after_expired_permission(&self, id: DiscussSessionId) {
-        let Some(bus) = &self.bus_requests else {
-            return;
-        };
-        if self.is_harness_driven(id).await {
-            return;
+        if let Err(error) = self.restart_conversation(id).await
+            && !matches!(*error, BridgeError::HarnessDrivenSession)
+        {
+            let _ = self.record_command_failure(id, &error);
         }
-        let Ok(sessions) = dispatch_list_sessions(bus, ListSessionsInput {}).await else {
-            tracing::warn!(%id, "Could not look up the conversation for permission recovery");
-            return;
-        };
-        let Some(saved) = sessions
+    }
+
+    /// Restarts the worker for a saved conversation without replacing its history or queue.
+    pub(crate) async fn restart_conversation(&self, id: DiscussSessionId) -> Result<(), Arc<BridgeError>> {
+        let bus = self
+            .bus_requests
+            .as_ref()
+            .ok_or(BridgeError::ServiceUnavailable)?;
+        self.require_active_ticket_session(bus, id).await?;
+        if self.is_harness_driven(id).await {
+            return Err(BridgeError::HarnessDrivenSession.into());
+        }
+        let sessions = dispatch_list_sessions(bus, ListSessionsInput {})
+            .await
+            .map_err(BridgeError::from)?;
+        let saved = sessions
             .sessions
             .iter()
             .find(|session| session.discuss_session_id == id)
-        else {
-            return;
-        };
+            .filter(|session| {
+                session
+                    .acp_session_id
+                    .as_deref()
+                    .is_some_and(|id| !id.is_empty())
+            })
+            .ok_or(BridgeError::StateUnavailable)?;
         if let Err(error) = self.reset_session(id).await {
             tracing::warn!(%id, %error, "Could not cancel the conversation worker; reconnecting anyway");
         }
         let (_, error) = self.reconnect_saved_session(bus, id, saved).await;
-        if let Some(error) = error {
-            let _ = self.record_command_failure(id, &error);
-        }
+        error.map_or(Ok(()), Err)
     }
 
     pub async fn answer_elicitation(&self, input: AnswerElicitationInput) -> Result<(), BridgeError> {
@@ -1275,6 +1638,7 @@ impl DiscussBridge {
                 .await
         })
         .await?;
+        self.finish_session_load(id);
         self.update(|state| state.close(id, false))
     }
 
@@ -1288,6 +1652,7 @@ impl DiscussBridge {
                     .await
             })
             .await;
+        self.finish_session_load(id);
         self.update(|state| state.close(id, false))?;
         cancelled.map(|_| ())
     }
@@ -1498,6 +1863,162 @@ mod debate_reconnect_tests {
     }
 }
 
+#[cfg(test)]
+mod voice_tests {
+    use super::{
+        ConnectionRecord, DiscussBridge, VOICE_MAX_BYTES, VoiceAdmissionRefusal, VoiceAttachment, validate_voice,
+    };
+    use crate::discuss::state::{SessionIssue, SessionPhase};
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use corv::{DiscussBroadcast, DiscussSessionId};
+    use hades::utils::events::YachBroadcast;
+
+    #[test]
+    fn voice_requires_current_audio_capability_before_recording_submission() {
+        let bridge = DiscussBridge::new(None, None);
+        let id = DiscussSessionId::new();
+        let submission = uuid::Uuid::new_v4();
+        let voice = || VoiceAttachment {
+            mime_type: "audio/wav".into(),
+            data: "eA==".into(),
+        };
+        bridge
+            .update(|state| {
+                state.session(id).unwrap().phase = SessionPhase::Ready;
+            })
+            .unwrap();
+        for (record, resync) in [
+            (None, false),
+            (Some((true, true)), true),
+            (Some((false, true)), false),
+            (Some((true, false)), false),
+        ] {
+            bridge
+                .update(|state| {
+                    let session = state.session(id).unwrap();
+                    session.connection = record.map(|(worker_ready, audio_input)| ConnectionRecord {
+                        revision: 1,
+                        worker_ready,
+                        audio_input,
+                    });
+                    session.connection_resync = resync;
+                })
+                .unwrap();
+            assert_eq!(
+                bridge.admit_voice(id, Some(submission), voice()),
+                Err(VoiceAdmissionRefusal::Unavailable)
+            );
+            bridge.read_turn_queue(id, |queue| {
+                assert!(queue.pending_rows().is_empty());
+                assert!(queue.accepted_submissions().is_empty());
+            });
+        }
+        bridge
+            .update(|state| {
+                let session = state.session(id).unwrap();
+                session.connection = Some(ConnectionRecord {
+                    revision: 2,
+                    worker_ready: true,
+                    audio_input: true,
+                });
+                session.connection_resync = false;
+            })
+            .unwrap();
+        assert_eq!(bridge.admit_voice(id, Some(submission), voice()), Ok(true));
+        assert_eq!(bridge.admit_voice(id, Some(submission), voice()), Ok(true));
+        bridge.read_turn_queue(id, |queue| {
+            assert_eq!(queue.pending_rows().len(), 1);
+            assert!(queue.is_voice(queue.pending_rows()[0].0));
+            assert_eq!(queue.accepted_submissions(), vec![submission]);
+        });
+    }
+
+    #[tokio::test]
+    async fn lag_invalidates_connections_until_current_generation_seed() {
+        let bridge = DiscussBridge::new(None, None);
+        let id = DiscussSessionId::new();
+        let terminal = DiscussSessionId::new();
+        let record = ConnectionRecord {
+            revision: 1,
+            worker_ready: true,
+            audio_input: true,
+        };
+        bridge
+            .update(|state| {
+                state.session(id).unwrap().phase = SessionPhase::Ready;
+                state.session(terminal).unwrap().phase = SessionPhase::Stopped;
+                assert!(state.apply_connection_seed(id, 0, record.clone()));
+            })
+            .unwrap();
+        let (sender, receiver) = tokio::sync::broadcast::channel(1);
+        for _ in 0..3 {
+            sender
+                .send(YachBroadcast::Discuss(DiscussBroadcast::ServerStarted))
+                .unwrap();
+        }
+        let (_stream_sender, stream) = tokio::sync::mpsc::channel(1);
+        let (shutdown_sender, shutdown) = tokio::sync::watch::channel(false);
+        let mut changes = bridge.subscribe_changes();
+        let worker = tokio::spawn({
+            let bridge = bridge.clone();
+            async move {
+                bridge
+                    .start_discuss_bridge_until(stream, receiver, shutdown)
+                    .await
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if matches!(
+                    bridge.snapshot().unwrap().issue,
+                    Some(SessionIssue::MissedBroadcasts(_))
+                ) {
+                    break;
+                }
+                changes.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert!(bridge.connection_record(id).is_none());
+        assert!(!bridge.apply_connection_snapshot(id, 1, record.clone()));
+        assert!(bridge.connection_record(id).is_none());
+        assert!(bridge.apply_connection_snapshot(id, 0, record.clone()));
+        assert_eq!(bridge.connection_record(id), Some((0, record)));
+        shutdown_sender.send(true).unwrap();
+        worker.await.unwrap();
+    }
+
+    #[test]
+    fn validates_voice_type_base64_and_decoded_size() {
+        let voice = |mime: &str, data: String| VoiceAttachment {
+            mime_type: mime.into(),
+            data,
+        };
+        assert_eq!(validate_voice(&voice("audio/wav", "eA==".into())), Ok(()));
+        assert_eq!(
+            validate_voice(&voice("audio/ogg", "eA==".into())),
+            Err(VoiceAdmissionRefusal::UnsupportedType)
+        );
+        assert_eq!(
+            validate_voice(&voice("audio/wav", "".into())),
+            Err(VoiceAdmissionRefusal::Malformed)
+        );
+        assert_eq!(
+            validate_voice(&voice("audio/wav", "!!!!".into())),
+            Err(VoiceAdmissionRefusal::Malformed)
+        );
+        assert_eq!(
+            validate_voice(&voice("audio/wav", STANDARD.encode(vec![0; VOICE_MAX_BYTES]))),
+            Ok(())
+        );
+        assert_eq!(
+            validate_voice(&voice("audio/wav", STANDARD.encode(vec![0; VOICE_MAX_BYTES + 1]))),
+            Err(VoiceAdmissionRefusal::Oversized)
+        );
+    }
+}
+
 #[async_trait::async_trait]
 impl SessionEnqueue for DiscussBridge {
     fn eligibility(&self, session: DiscussSessionId) -> SessionEligibility {
@@ -1510,6 +2031,10 @@ impl SessionEnqueue for DiscussBridge {
                 admitted: false,
                 busy: false,
             })
+    }
+
+    async fn start_session(&self, bus: &BusRpcContext, input: NewSessionInput) -> Result<(), DiscussError> {
+        self.start_session_limited(bus, input).await
     }
 
     async fn enqueue(&self, session: DiscussSessionId, text: String) -> EnqueueOutcome {

@@ -17,6 +17,7 @@ use hades::utils::config::{PluginRegistration, PluginSettings, load_plugin_setti
 use hermes::plugins::{PluginState, PluginStatus};
 use tokio::runtime::Handle;
 
+use super::harness_rows::{render_adder_row, row_disclosure_button};
 use super::plugin_panel::{PluginPanelProps, render_plugin_panel};
 use crate::{components::Button, labels::plugin_manage as labels};
 
@@ -294,6 +295,8 @@ impl PluginsSection {
             name: name.clone(),
         };
         let destination = id.clone();
+        let open_row_id = id.clone();
+        let open_row_path = status.path.clone();
         let mut row = div()
             .id(("plugin-drop", index))
             .on_drop(cx.listener(move |this, drag: &PluginDrag, _, cx| {
@@ -305,13 +308,26 @@ impl PluginsSection {
             .border_color(cx.theme().border)
             .child(
                 div()
+                    .id(("plugin-row", index))
                     .flex()
                     .items_center()
                     .gap_2()
                     .py_2()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if expanded {
+                            this.expanded = None;
+                            this.input = None;
+                            cx.notify();
+                        } else {
+                            this.adding = false;
+                            this.open(Some(open_row_id.clone()), open_row_path.clone(), window, cx);
+                        }
+                    }))
                     .child(
                         div()
                             .id(("plugin-drag", index))
+                            .on_click(|_, _, cx| cx.stop_propagation())
                             .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
                             .tooltip(|window, cx| Tooltip::new(labels::REORDER).build(window, cx))
                             .child("⋮⋮"),
@@ -347,19 +363,21 @@ impl PluginsSection {
                         )
                     })
                     .child(
-                        Switch::new(("plugin-enabled", index))
-                            .checked(status.enabled)
-                            .on_change(cx.listener(move |this, checked, _, cx| {
-                                this.change(Change::Toggle(toggle_id.clone(), *checked), cx)
-                            })),
+                        div()
+                            .id(("plugin-toggle-slot", index))
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .child(
+                                Switch::new(("plugin-enabled", index))
+                                    .checked(status.enabled)
+                                    .on_change(cx.listener(move |this, checked, _, cx| {
+                                        this.change(Change::Toggle(toggle_id.clone(), *checked), cx)
+                                    })),
+                            ),
                     )
                     .child(menu)
                     .child(
-                        Button::new(("plugin-disclosure", index))
-                            .ghost()
-                            .label(if expanded { "⌄" } else { "›" })
-                            .accessibility_label(labels::DETAILS)
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                        row_disclosure_button(("plugin-disclosure", index), expanded, labels::DETAILS).on_click(
+                            cx.listener(move |this, _, window, cx| {
                                 if expanded {
                                     this.expanded = None;
                                     this.input = None;
@@ -368,7 +386,8 @@ impl PluginsSection {
                                     this.adding = false;
                                     this.open(Some(open_id.clone()), open_path.clone(), window, cx);
                                 }
-                            })),
+                            }),
+                        ),
                     ),
             );
         if self.confirming.as_ref() == Some(&id) {
@@ -439,7 +458,7 @@ impl PluginsSection {
 
 impl Render for PluginsSection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut body = div().flex().flex_col().gap_2();
+        let mut body = div().flex().flex_col();
         let statuses = self
             .service
             .as_ref()
@@ -511,15 +530,20 @@ impl Render for PluginsSection {
                     ),
             );
         } else {
-            body = body.child(
-                Button::new("plugin-add")
-                    .text()
-                    .label(labels::ADD_PLUGIN)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.adding = true;
-                        this.open(None, String::new(), window, cx);
-                    })),
-            );
+            let owner = cx.weak_entity();
+            let on_add = Rc::new(move |window: &mut Window, cx: &mut App| {
+                let _ = owner.update(cx, |this, cx| {
+                    this.adding = true;
+                    this.open(None, String::new(), window, cx);
+                });
+            });
+            body = body.child(render_adder_row(
+                "plugin-add",
+                "plugin-add-disclosure",
+                labels::ADD_PLUGIN,
+                on_add,
+                cx,
+            ));
         }
         if let Some(error) = self.error {
             body = body.child(

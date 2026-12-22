@@ -38,6 +38,7 @@ mod mention_picker;
 mod queue;
 mod queue_view;
 mod responses;
+mod voice;
 
 use attachments::ComposerImage;
 use commands::slash_completion_query;
@@ -45,10 +46,13 @@ use inspector::InspectorSurface;
 pub(super) use inspector::InspectorView;
 use mention_picker::{MentionPicker, PickerKey, picker_key};
 use queue::QueuePresentation;
+pub(in crate::chat) use voice::VoiceAvailability;
+use voice::VoiceState;
 
 #[derive(Clone, Debug)]
 pub(super) enum ComposerEvent {
     OpenPluginLayers(DiscussSessionId, hermes::plugins::CaptureOutcome),
+    PluginCommandFailed(DiscussSessionId, hermes::plugins::CaptureFailure),
     /// Routes child transcript expansion through the page's retained fullscreen owner.
     Expand(TranscriptExpansion),
     /// Removes a parent session after inspector disposal succeeds.
@@ -95,6 +99,8 @@ pub(super) struct Composer {
     restored_failed_ids: Option<Vec<u64>>,
     capture_pending: bool,
     capture_error: Option<String>,
+    voice: VoiceState,
+    _voice_blur: Subscription,
     recall_reader: Option<RecallReader>,
     recall: Option<(usize, String)>,
     timing: Option<ActiveTiming>,
@@ -197,6 +203,10 @@ impl Composer {
         let input_subscription = cx.subscribe_in(&input, window, |this, state, event, window, cx| {
             this.handle_message_input_event(state, event, window, cx);
         });
+        let input_focus = input.read(cx).focus_handle(cx);
+        let voice_blur = cx.on_blur(&input_focus, window, |this, _, cx| {
+            this.voice_blurred(cx);
+        });
         let mentions = MentionPicker::new(&input, cx);
         let bridge_watch = watch_bridge_with(&bridge, cx, |this, cx| this.bridge_changed(cx));
         let mut queue_events = bridge.subscribe_queue();
@@ -242,6 +252,8 @@ impl Composer {
             restored_failed_ids: None,
             capture_pending: false,
             capture_error: None,
+            voice: VoiceState::default(),
+            _voice_blur: voice_blur,
             recall_reader: None,
             recall: None,
             timing: None,
@@ -491,6 +503,9 @@ impl Composer {
     pub(super) fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
         if self.read_only != read_only {
             self.read_only = read_only;
+            if read_only {
+                self.cancel_voice(cx);
+            }
             self.reset_mention_open(cx);
             cx.notify();
         }
@@ -498,11 +513,15 @@ impl Composer {
 
     /// Hold an existing conversation until its agent is reconciled for this connection.
     pub(super) fn hold_agent_admission(&mut self) {
+        self.discard_stale_voice();
         let _ = self.bridge.hold_agent_admission(self.session_id);
         self.agent_admission = Some(None);
     }
 
     pub(super) fn admit_agent_generation(&mut self, generation: u64, cx: &mut Context<Self>) {
+        if self.agent_admission != Some(Some(generation)) {
+            self.cancel_voice(cx);
+        }
         if self
             .bridge
             .set_agent_admission(self.session_id, Some(generation))
@@ -537,6 +556,9 @@ impl Composer {
     pub(super) fn set_connection_available(&mut self, available: bool, cx: &mut Context<Self>) {
         if self.disconnected == available {
             self.disconnected = !available;
+            if !available {
+                self.cancel_voice(cx);
+            }
             cx.notify();
         }
     }
@@ -577,6 +599,7 @@ impl Composer {
     }
 
     pub(super) fn navigation_away(&mut self, cx: &mut Context<Self>) {
+        self.cancel_voice(cx);
         self.dismiss_mentions(cx);
         self.inspector_generation = self.inspector_generation.wrapping_add(1);
         self.pending_inspector = None;
@@ -603,6 +626,10 @@ impl Composer {
             return;
         }
         match event.keystroke.key.as_str() {
+            "escape" if self.voice.is_active() => {
+                self.cancel_voice_explicitly(cx);
+                cx.stop_propagation();
+            }
             "enter" => self.choose_mention_on_enter(window, cx),
             "escape" if picker_key(self.mention_is_open(cx), "escape") == PickerKey::Dismiss => {
                 self.dismiss_mentions(cx);
@@ -792,18 +819,19 @@ impl Render for Composer {
         }
         actions = actions
             .child(self.render_attach_button(cx))
-            .child(command_picker)
-            .child(
-                Button::new("chat-send")
-                    .label(labels::SEND)
-                    .disabled(
-                        !footer_actions.send_enabled
-                            || self.capture_pending
-                            || self.disconnected
-                            || (self.queue.failed && self.restored_failed_ids.is_none()),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| this.submit_draft(window, cx))),
-            );
+            .child(command_picker);
+        actions = actions.children(self.render_voice(cx));
+        actions = actions.child(
+            Button::new("chat-send")
+                .label(labels::SEND)
+                .disabled(
+                    !footer_actions.send_enabled
+                        || self.capture_pending
+                        || self.disconnected
+                        || (self.queue.failed && self.restored_failed_ids.is_none()),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.submit_draft(window, cx))),
+        );
         if footer_actions.cancel_turn {
             actions = actions.child(
                 Button::new("chat-cancel-turn")
@@ -847,6 +875,7 @@ impl Render for Composer {
             .child(measure)
             .child(self.render_queue(cx))
             .children(self.render_attachments(cx))
+            .children(self.render_voice_detail(cx))
             .child(
                 div()
                     .relative()

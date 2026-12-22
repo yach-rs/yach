@@ -245,6 +245,7 @@ mod tests {
             label: id.into(),
             slash: "/same".into(),
             choice: None,
+            icon_color: None,
         }
     }
 
@@ -258,6 +259,8 @@ mod tests {
             Some(vec![SpaceNode::Row {
                 label: "one".into(),
                 detail: None,
+                color: None,
+                detail_color: None,
             }]),
         );
         state.apply_commands("p", "two", vec![command("two")]);

@@ -1,0 +1,161 @@
+import { MobileTheme } from "../theme.slint";
+import { MobileLabels } from "../labels.slint";
+import { ButtonStyle, LoadStatus, Reason } from "../components/types.slint";
+import { MobileButton } from "../components/buttons.slint";
+import { ReasonLine, OutcomeUnknownLine } from "../components/status.slint";
+
+export struct TerminalRunView {
+    text: string,
+    foreground: int,
+    background: int,
+    bold: bool,
+    dim: bool,
+    inverse: bool,
+}
+export struct TerminalRowView {runs: [TerminalRunView]}
+export struct TerminalPaneModel {
+    rows: [TerminalRowView],
+    status: LoadStatus,
+    reason: Reason,
+    ended: bool,
+    oversize: bool,
+    congested: bool,
+    cursor-row: int,
+    cursor-column: int,
+    cursor-shape: int,
+    cursor-shown: bool,
+}
+
+export enum TerminalKey { return-key, escape, backspace, up, down, left, right }
+
+export global TerminalBridge {
+    in property <TerminalPaneModel> model;
+    callback text-committed(string);
+    callback key-pressed(TerminalKey);
+    callback grid-changed(int, int);
+    callback retry();
+    callback fresh-session();
+    callback focused();
+}
+
+export component TerminalPane inherits Rectangle {
+    private property <TerminalPaneModel> model: TerminalBridge.model;
+    background: MobileTheme.canvas;
+    clip: true;
+    private property <length> cell-width: max(1px, measure.preferred-width);
+    private property <length> cell-height: max(1px, measure.preferred-height);
+    private property <int> columns: floor(root.width / root.cell-width);
+    private property <int> rows: floor(root.height / root.cell-height);
+    changed columns => { TerminalBridge.grid-changed(root.columns, root.rows); }
+    changed rows => { TerminalBridge.grid-changed(root.columns, root.rows); }
+    pure function ink(index: int, fallback: color) -> color {
+        return index < 0 ? fallback : index == 0 || index == 8 ? MobileTheme.inset
+            : index == 1 || index == 9 ? MobileTheme.red : index == 2 || index == 10 ? MobileTheme.green
+            : index == 3 || index == 11 ? MobileTheme.yellow : index == 4 || index == 12 ? MobileTheme.blue
+            : index == 5 || index == 13 ? MobileTheme.purple : index == 6 || index == 14 ? MobileTheme.cyan
+            : MobileTheme.foreground;
+    }
+
+    measure := Text {
+        opacity: 0;
+        text: "M";
+        font-family: MobileTheme.default-code;
+        font-size: 14px;
+    }
+
+    FocusScope {
+        width: parent.width;
+        height: parent.height;
+        capture-key-pressed(event) => {
+            if event.text == Key.Return { TerminalBridge.key-pressed(TerminalKey.return-key); accept }
+            else if event.text == Key.Escape { TerminalBridge.key-pressed(TerminalKey.escape); accept }
+            else if event.text == Key.Backspace { TerminalBridge.key-pressed(TerminalKey.backspace); accept }
+            else if event.text == Key.UpArrow { TerminalBridge.key-pressed(TerminalKey.up); accept }
+            else if event.text == Key.DownArrow { TerminalBridge.key-pressed(TerminalKey.down); accept }
+            else if event.text == Key.LeftArrow { TerminalBridge.key-pressed(TerminalKey.left); accept }
+            else if event.text == Key.RightArrow { TerminalBridge.key-pressed(TerminalKey.right); accept }
+            else { reject }
+        }
+
+        input := TextInput {
+            opacity: 0;
+            width: 1px;
+            height: 1px;
+            edited => { if self.preedit-text == "" && self.text != "" { TerminalBridge.text-committed(self.text); self.text = ""; } }
+        }
+
+        TouchArea {
+            clicked => { input.focus(); TerminalBridge.focused(); }
+        }
+
+        VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            alignment: start;
+            for row in root.model.rows: HorizontalLayout {
+                height: root.cell-height;
+                alignment: start;
+                for run in row.runs: Rectangle {
+                    width: run-text.preferred-width;
+                    height: root.cell-height;
+                    background: run.inverse ? root.ink(run.foreground, MobileTheme.foreground) : root.ink(run.background, MobileTheme.canvas);
+
+                    run-text := Text {
+                        text: run.text;
+                        font-family: MobileTheme.default-code;
+                        font-size: 14px;
+                        font-weight: run.bold ? 700 : 400;
+                        color: run.dim ? (run.inverse ? root.ink(run.background, MobileTheme.canvas) : root.ink(run.foreground, MobileTheme.foreground)).with-alpha(0.6)
+                            : run.inverse ? root.ink(run.background, MobileTheme.canvas) : root.ink(run.foreground, MobileTheme.foreground);
+                    }
+                }
+            }
+        }
+
+        if root.model.cursor-shown && !root.model.ended && !root.model.oversize: Rectangle {
+            x: root.model.cursor-column * root.cell-width;
+            y: root.model.cursor-row * root.cell-height + (root.model.cursor-shape == 2 ? root.cell-height - 2px : 0px);
+            width: root.model.cursor-shape == 1 ? 2px : root.cell-width;
+            height: root.model.cursor-shape == 2 ? 2px : root.cell-height;
+            background: MobileTheme.foreground.with-alpha(0.7);
+        }
+    }
+
+    if root.model.status != LoadStatus.populated || root.model.ended || root.model.oversize || root.model.congested: VerticalLayout {
+        alignment: start;
+        spacing: 4px;
+        if root.model.ended: HorizontalLayout {
+            Text {
+                text: MobileLabels.terminal-ended;
+                color: MobileTheme.failed;
+            }
+
+            MobileButton {
+                label: MobileLabels.terminal-start-fresh;
+                style: ButtonStyle.quiet;
+                clicked => { TerminalBridge.fresh-session(); }
+            }
+        }
+        if root.model.oversize: Text {
+            text: MobileLabels.terminal-snapshot-too-large;
+            color: MobileTheme.failed;
+        }
+        if root.model.congested: Text {
+            text: MobileLabels.terminal-not-keeping-up;
+            color: MobileTheme.failed;
+        }
+        if !root.model.ended && root.model.status == LoadStatus.loading: Text {
+            text: MobileLabels.terminal-starting;
+            color: MobileTheme.muted;
+        }
+        if root.model.status == LoadStatus.unavailable || root.model.status == LoadStatus.error-with-retry: ReasonLine {
+            reason: root.model.reason;
+        }
+        if root.model.status == LoadStatus.error-with-retry: MobileButton {
+            label: MobileLabels.terminal-retry;
+            style: ButtonStyle.quiet;
+            clicked => { TerminalBridge.retry(); }
+        }
+        if root.model.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+    }
+}

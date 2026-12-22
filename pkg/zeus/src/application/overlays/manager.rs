@@ -21,6 +21,8 @@ use crate::settings::application_settings::ApplicationSettingsOverlay;
 use crate::settings::keyboard_shortcuts::KeyboardShortcutsOverlay;
 use crate::settings::store::AssistantReadingSettings;
 use crate::settings::store::Workspace as BindingWorkspace;
+use crate::ticket::task_flyover::{TaskFlyover, TaskFlyoverEvent};
+use hades::tasks::TaskId;
 use hades::ticket::{ProjectId, Ticket, TicketId};
 use hades::user::{Bill, BillNumber};
 use hermes::DiscussBridge;
@@ -78,6 +80,9 @@ pub(crate) struct OverlayManager {
     menu: Option<Entity<MenubarOverlay>>,
     workshop_visible: bool,
     ticket_flyover: Option<Entity<TicketFlyover>>,
+    task_flyover: Option<Entity<TaskFlyover>>,
+    task_flyover_events: Option<Subscription>,
+    selected_task: Option<(TicketId, u32, TaskId)>,
     project_flyover: Option<Entity<ProjectFlyover>>,
     project_flyover_events: Option<Subscription>,
     my_day: Option<Entity<MyDay>>,
@@ -138,6 +143,9 @@ impl OverlayManager {
             menu: None,
             workshop_visible: false,
             ticket_flyover: None,
+            task_flyover: None,
+            task_flyover_events: None,
+            selected_task: None,
             project_flyover: None,
             project_flyover_events: None,
             my_day: None,
@@ -285,6 +293,18 @@ impl OverlayManager {
     pub(crate) fn open_ticket_flyover(&mut self, ticket: TicketId, window: &Window, cx: &App) {
         self.selected_ticket = Some(ticket);
         self.coordinator.open(Overlay::TicketFlyover, window, cx);
+    }
+
+    pub(crate) fn open_task_flyover(
+        &mut self,
+        ticket: TicketId,
+        stage_number: u32,
+        task_id: TaskId,
+        window: &Window,
+        cx: &App,
+    ) {
+        self.selected_task = Some((ticket, stage_number, task_id));
+        self.coordinator.open(Overlay::TaskFlyover, window, cx);
     }
 
     pub(crate) fn open_ticket_share(&mut self, ticket: &TicketId, cx: &mut Context<Self>) -> bool {
@@ -498,6 +518,11 @@ impl OverlayManager {
                     surface.update(cx, |surface, cx| surface.focus(window, cx));
                 }
             }
+            Some(Overlay::TaskFlyover) => {
+                if let Some(surface) = &self.task_flyover {
+                    surface.update(cx, |surface, cx| surface.focus(window, cx));
+                }
+            }
             Some(Overlay::ProjectFlyover) => {
                 if let Some(surface) = &self.project_flyover {
                     surface.update(cx, |surface, cx| surface.focus(window, cx));
@@ -619,7 +644,7 @@ impl OverlayManager {
                     if transition.phase == Some(TransitionPhase::Exiting) {
                         palette.clear_layers();
                     } else if let Some(request) = self.pending_layers.take() {
-                        palette.prepare_layers(request, cx);
+                        palette.prepare_layers(request, window, cx);
                     }
                     if transition.phase != Some(TransitionPhase::Exiting) && self.pending_plugin_error {
                         self.pending_plugin_error = false;
@@ -694,6 +719,29 @@ impl OverlayManager {
                                 TicketPageEvent::Dashboard | TicketPageEvent::NavigateProject(_),
                             ) => host.request_dismiss(),
                         }
+                        cx.notify();
+                    }));
+                }
+                surface.into_any_element()
+            }
+            Overlay::TaskFlyover => {
+                let (ticket, stage, task) = self.selected_task.clone()?;
+                let (domains, _, _) = self.ticket_inputs.clone()?;
+                if self
+                    .task_flyover
+                    .as_ref()
+                    .is_some_and(|surface| surface.read(cx).identity() != (&ticket, stage, task))
+                {
+                    self.task_flyover = None;
+                    self.task_flyover_events = None;
+                }
+                let surface = self
+                    .task_flyover
+                    .get_or_insert_with(|| cx.new(|cx| TaskFlyover::new(ticket, stage, task, domains, cx)))
+                    .clone();
+                if self.task_flyover_events.is_none() {
+                    self.task_flyover_events = Some(cx.subscribe(&surface, |host, _, _: &TaskFlyoverEvent, cx| {
+                        host.request_dismiss();
                         cx.notify();
                     }));
                 }

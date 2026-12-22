@@ -17,20 +17,34 @@ pub use corv::{
 };
 pub use debate_feed::start_debate_feed;
 pub use discuss::{
-    DiscussBridge, PendingTurnQueue, QueueEvent, QueueOutcome, QueuedAttachment, SessionIssue, SessionPhase,
-    SessionRevision, SessionSnapshot, SnapshotRef, is_accepted_turn, split_session_message,
+    ConnectionRecord, DiscussBridge, PendingTurnQueue, QueueEvent, QueueOutcome, QueuedAttachment, SessionIssue,
+    SessionPhase, SessionRevision, SessionSnapshot, SnapshotRef, VOICE_MAX_BYTES, VOICE_MIME_TYPE,
+    VoiceAdmissionRefusal, VoiceAttachment, VoiceFailure, VoiceOutcome, is_accepted_turn, split_session_message,
+    utterances,
 };
 pub use errors::BridgeError;
 pub use errors::PipeError;
 pub use errors::{BusError, CallError, ReopenError};
+pub use pipe::payloads::{
+    BuildLinkSummary, HostFeatures, RepositoryEntry, RepositoryUnavailable, ScopeSelection, TerminalAppRun,
+    TerminalCursor, TerminalCursorShape, TerminalInputItem, TerminalNamedKey, TerminalRefusal, TerminalRow,
+    TerminalRun, TerminalSessionId, TerminalSize, TerminalSnapshot, TerminalStyle,
+};
+pub use pipe::terminal::{
+    ConnectionGuard, MAX_TERMINAL_CELL_BYTES, MAX_TERMINAL_COLUMNS, MAX_TERMINAL_INPUT_BYTES, MAX_TERMINAL_INPUT_ITEMS,
+    MAX_TERMINAL_ROWS, MAX_TERMINAL_SESSIONS_PER_PEER, MAX_TERMINAL_SNAPSHOT_BYTES, TerminalEvent, TerminalFactory,
+    TerminalOpenFailure, TerminalSession,
+};
 pub use pipe::types::{
-    BlameSource, BuildOutput, Call, CallReply, CallRequest, CallResult, CallSuccess, ChatMark, ChatSubject, DecisionId,
-    FeedError, FeedMessage, FeedRefusal, FeedSelection, FeedUpdate, IdleEvidence, NotificationSignal, QueueEntry,
-    QueueResult, SignalSnapshot, SignalUpdate, TranscriptCursor, TranscriptUpdate, WireAttachment,
+    BlameSource, BuildOutput, Call, CallReply, CallRequest, CallResult, CallSuccess, ChatMark, ChatSubject,
+    ConnectionSnapshot, DecisionId, FeedError, FeedMessage, FeedRefusal, FeedSelection, FeedUpdate, HostBinding,
+    IdleEvidence, NotificationSignal, QueueEntry, QueueResult, SignalSnapshot, SignalUpdate, TranscriptCursor,
+    TranscriptUpdate, WireAttachment,
 };
 pub use pipe::{
-    ApplicationFrame, ChatLive, ChatWorkspaceFiles, ConnectionPhase, HostSelection, PeerProof, PipeAttempt, PipeBridge,
-    PipeClient, PipeHostServices, SelectedHost, Snapshot, list_chat_workspace_files, notify_review_finalized,
+    ApplicationFrame, BuildLinkBridge, ChatLive, ChatWorkspaceFiles, ConnectionPhase, HostSelection, PeerProof,
+    PipeAttempt, PipeBridge, PipeClient, PipeHostServices, SelectedHost, Snapshot, TerminalLive,
+    list_chat_workspace_files, notify_review_finalized,
 };
 pub use plugins::{
     CaptureFailure, CaptureOutcome, CaptureResult, ChoiceLayer, ChoiceOption, ClaimStatus, ClaimWinner,

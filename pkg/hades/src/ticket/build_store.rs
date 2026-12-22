@@ -1,11 +1,14 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use aves::flow::FlowId;
 use aves::utils::database::connect_database;
+use chrono::Utc;
 use corv::DiscussSessionId;
 use turso::Row;
 use uuid::Uuid;
 
+use super::build_targeting::{BuildDispatchRole, BuildOmission, RemoteBuildFinish, RemoteBuildPhase};
 use super::storage_error::TicketStorageError;
 use super::types::{BuildFailure, BuildGrant, BuildRun, BuildRunState, ProjectId, TicketId};
 use crate::project::workspace::{prepare_build_logs, stage_build_logs};
@@ -16,6 +19,11 @@ const RUN_GET: &str = include_str!("queries/build_run_get.sql");
 const RUN_LIST: &str = include_str!("queries/build_run_list.sql");
 const RUNNING_LIST: &str = include_str!("queries/build_runs_running.sql");
 const ACTIVE_GET: &str = include_str!("queries/build_run_active_get.sql");
+const ACTIVE_BY_SOURCE: &str = include_str!("queries/build_run_active_by_source.sql");
+const RUN_ANSWERS: &str = include_str!("queries/build_run_answers.sql");
+const REMOTE_UPDATE: &str = include_str!("queries/build_run_remote_update.sql");
+const REMOTE_FINISH: &str = include_str!("queries/build_run_remote_finish.sql");
+const MARK_UNKNOWN: &str = include_str!("queries/build_run_mark_unknown.sql");
 const RUN_FINISH: &str = include_str!("queries/build_run_finish.sql");
 const RECONCILE_ORPHANS: &str = include_str!("queries/build_run_reconcile_orphans.sql");
 const GRANT_SET: &str = include_str!("queries/build_grant_set.sql");
@@ -56,6 +64,11 @@ impl BuildFailure {
             Self::InterruptedAtRestart => "interrupted_at_restart",
             Self::PhaseChanged => "phase_changed",
             Self::LogUnavailable => "log_unavailable",
+            Self::TargetUnavailable => "target_unavailable",
+            Self::TargetNotAuthorized => "target_not_authorized",
+            Self::TransferFailed => "transfer_failed",
+            Self::PreparationFailed => "preparation_failed",
+            Self::OutcomeUnknown => "outcome_unknown",
         }
     }
     fn from_database(value: &str) -> Result<Self, TicketStorageError> {
@@ -70,6 +83,11 @@ impl BuildFailure {
             "interrupted_at_restart" => Ok(Self::InterruptedAtRestart),
             "phase_changed" => Ok(Self::PhaseChanged),
             "log_unavailable" => Ok(Self::LogUnavailable),
+            "target_unavailable" => Ok(Self::TargetUnavailable),
+            "target_not_authorized" => Ok(Self::TargetNotAuthorized),
+            "transfer_failed" => Ok(Self::TransferFailed),
+            "preparation_failed" => Ok(Self::PreparationFailed),
+            "outcome_unknown" => Ok(Self::OutcomeUnknown),
             _ => Err(TicketStorageError::InvalidBuildRecord),
         }
     }
@@ -101,6 +119,38 @@ fn run_from_row(row: &Row) -> Result<BuildRun, TicketStorageError> {
             .transpose()?,
         started_at: row.get(10)?,
         finished_at: row.get(11)?,
+        source_machine_id: row.get(12)?,
+        dispatch_role: row
+            .get::<Option<String>>(13)?
+            .map(|value| match value.as_str() {
+                "owner" => Ok(BuildDispatchRole::Owner),
+                "mirror" => Ok(BuildDispatchRole::Mirror),
+                _ => Err(TicketStorageError::InvalidBuildRecord),
+            })
+            .transpose()?,
+        remote_phase: row
+            .get::<Option<String>>(14)?
+            .map(|value| match value.as_str() {
+                "staging" => Ok(RemoteBuildPhase::Staging),
+                "executing" => Ok(RemoteBuildPhase::Executing),
+                "uncertain" => Ok(RemoteBuildPhase::Uncertain),
+                _ => Err(TicketStorageError::InvalidBuildRecord),
+            })
+            .transpose()?,
+        log_destination: row.get(15)?,
+        output_complete: row
+            .get::<Option<i64>>(16)?
+            .map(|value| match value {
+                0 => Ok(false),
+                1 => Ok(true),
+                _ => Err(TicketStorageError::InvalidBuildRecord),
+            })
+            .transpose()?,
+        omissions: row
+            .get::<Option<String>>(17)?
+            .map(|json| serde_json::from_str(&json))
+            .transpose()?
+            .unwrap_or_default(),
     })
 }
 
@@ -110,6 +160,53 @@ pub(super) async fn claim(
     run: &BuildRun,
     session: Option<DiscussSessionId>,
 ) -> Result<bool, TicketStorageError> {
+    insert_claim(config_dir, run, session, &run.machine_id, None, false).await
+}
+
+/// Claim a remote run using its source identity and persisted answers.
+pub(super) async fn claim_remote(
+    config_dir: &Path,
+    run: &BuildRun,
+    session: Option<DiscussSessionId>,
+    answers: &BTreeMap<String, String>,
+) -> Result<bool, TicketStorageError> {
+    let source = run
+        .source_machine_id
+        .as_deref()
+        .ok_or(TicketStorageError::InvalidBuildRecord)?;
+    insert_claim(config_dir, run, session, source, Some(answers), true).await
+}
+
+fn phase_key(phase: &RemoteBuildPhase) -> &'static str {
+    match phase {
+        RemoteBuildPhase::Staging => "staging",
+        RemoteBuildPhase::Executing => "executing",
+        RemoteBuildPhase::Uncertain => "uncertain",
+    }
+}
+
+async fn insert_claim(
+    config_dir: &Path,
+    run: &BuildRun,
+    session: Option<DiscussSessionId>,
+    claim_machine: &str,
+    answers: Option<&BTreeMap<String, String>>,
+    remote: bool,
+) -> Result<bool, TicketStorageError> {
+    let role = if remote {
+        run.dispatch_role.as_ref().map(|role| match role {
+            BuildDispatchRole::Owner => "owner",
+            BuildDispatchRole::Mirror => "mirror",
+        })
+    } else {
+        None
+    };
+    let omissions = if remote {
+        Some(serde_json::to_string(&run.omissions)?)
+    } else {
+        None
+    };
+    let answers = answers.map(serde_json::to_string).transpose()?;
     let database = open_local_db(config_dir).await?;
     let mut connection = connect_database(&database).await?;
     let tx = connection.transaction().await?;
@@ -125,12 +222,138 @@ pub(super) async fn claim(
                 run.build_work_item_id.to_string(),
                 run.build_name.clone(),
                 run.started_at,
-                session.map(|id| id.to_string())
+                session.map(|id| id.to_string()),
+                claim_machine,
+                if remote { run.source_machine_id.as_deref() } else { None },
+                role,
+                if remote {
+                    run.remote_phase.as_ref().map(phase_key)
+                } else {
+                    None
+                },
+                if remote { run.log_destination.as_deref() } else { None },
+                if remote {
+                    run.output_complete.map(i64::from)
+                } else {
+                    None
+                },
+                omissions,
+                answers
             ],
         )
         .await?;
     tx.commit().await?;
     Ok(changed == 1)
+}
+
+/// Find a claim by its source, including an unresolved outcome.
+pub(super) async fn active_by_source(
+    config_dir: &Path,
+    source_machine: &str,
+    workspace_identity: &str,
+    build_id: Uuid,
+) -> Result<Option<BuildRun>, TicketStorageError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection
+        .query(
+            ACTIVE_BY_SOURCE,
+            (source_machine, workspace_identity, build_id.to_string()),
+        )
+        .await?;
+    rows.next().await?.map(|row| run_from_row(&row)).transpose()
+}
+
+/// Read the answers persisted with a remote claim.
+pub(super) async fn read_answers(
+    config_dir: &Path,
+    run_id: Uuid,
+) -> Result<Option<BTreeMap<String, String>>, TicketStorageError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection.query(RUN_ANSWERS, (run_id.to_string(),)).await?;
+    let Some(row) = rows.next().await? else { return Ok(None) };
+    row.get::<Option<String>>(0)?
+        .map(|json| serde_json::from_str(&json).map_err(Into::into))
+        .transpose()
+}
+
+/// Update facts learned while a remote dispatch is running.
+pub(super) async fn update_remote_facts(
+    config_dir: &Path,
+    run_id: Uuid,
+    phase: Option<RemoteBuildPhase>,
+    executor_machine_id: Option<&str>,
+    omissions: Option<&[BuildOmission]>,
+) -> Result<(), TicketStorageError> {
+    let omissions = omissions.map(serde_json::to_string).transpose()?;
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    connection
+        .execute(
+            REMOTE_UPDATE,
+            turso::params![
+                run_id.to_string(),
+                phase.as_ref().map(phase_key),
+                executor_machine_id,
+                omissions
+            ],
+        )
+        .await?;
+    Ok(())
+}
+
+/// Record a remote result, including resolution of an unknown outcome.
+pub(super) async fn finish_remote(
+    config_dir: &Path,
+    run_id: Uuid,
+    finish: &RemoteBuildFinish,
+) -> Result<Option<BuildRun>, TicketStorageError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection
+        .query(
+            REMOTE_FINISH,
+            turso::params![
+                run_id.to_string(),
+                finish.state.database_key(),
+                finish.failure.map(BuildFailure::database_key),
+                finish.exit_code.map(i64::from),
+                Utc::now().timestamp(),
+                finish.log_destination.as_deref(),
+                i64::from(finish.output_complete)
+            ],
+        )
+        .await?;
+    let result = rows
+        .next()
+        .await?
+        .map(|row| run_from_row(&row))
+        .transpose()?;
+    drop(rows);
+    if result.is_some() {
+        RUN_FINISHED.notify_waiters();
+    }
+    Ok(result)
+}
+
+/// Mark a running remote outcome unknown without releasing its claim.
+pub(super) async fn mark_unknown(config_dir: &Path, run_id: Uuid) -> Result<Option<BuildRun>, TicketStorageError> {
+    let database = open_local_db(config_dir).await?;
+    let connection = connect_database(&database).await?;
+    let mut rows = connection
+        .query(MARK_UNKNOWN, (run_id.to_string(), Utc::now().timestamp()))
+        .await?;
+    let result = rows
+        .next()
+        .await?
+        .map(|row| run_from_row(&row))
+        .transpose()?;
+    drop(rows);
+    if result.is_some() {
+        RUN_FINISHED.notify_waiters();
+    }
+    Ok(result)
 }
 
 /// One entry per active build, with a session only for attributed runs.

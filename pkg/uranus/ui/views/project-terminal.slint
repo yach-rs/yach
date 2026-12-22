@@ -1,0 +1,13 @@
+import { LoadStatus } from "../components/types.slint";
+import { TerminalPane } from "terminal.slint";
+
+export struct ProjectTerminalModel { status: LoadStatus, error: string }
+
+export component ProjectTerminalPane inherits Rectangle {
+    in property <ProjectTerminalModel> model;
+
+    TerminalPane {
+        width: parent.width;
+        height: parent.height;
+    }
+}

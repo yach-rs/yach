@@ -5,8 +5,9 @@
 use std::rc::Rc;
 
 use hades::documents::DocumentId;
+use hades::project::TEXT_LIMIT;
 use hades::ticket::TicketId;
-use hermes::Store;
+use hermes::{Call, CallSuccess, PipeClient, Store};
 use markdown::{
     ParseOptions,
     mdast::{Node, Table},
@@ -17,13 +18,122 @@ use slint::{ModelRc, StyledText, VecModel};
 use uuid::Uuid;
 
 use crate::MeTypography as Typography;
-use crate::common::{HostStatus, Nested, cached, load_status, read_status, reason_value};
+use crate::common::{HostReason, HostStatus, Nested, cached, load_status, read_status, reason_value};
 use crate::file_highlight::{self, HighlightClass};
 use crate::me::ReadingOptions;
 use crate::store;
 use crate::{
     FileBlock, FileBlockKind, FileHighlight, FileLine, FileSpan, FileViewerModel, LoadStatus, MarkdownTableRow,
+    MobileApp,
 };
+
+/// Identity of a file presented by the stack-backed viewer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FileSource {
+    Filed { ticket: TicketId, id: Uuid },
+    Repository { project_id: String, path: String },
+    Vault { project_id: Option<String>, path: String },
+}
+
+/// Convert host text according to the viewer's existing extension rule.
+pub(crate) fn content(title: &str, text: String) -> FileContent {
+    if title.ends_with(".md") {
+        FileContent::Markdown(text)
+    } else {
+        FileContent::Source {
+            lines: text
+                .lines()
+                .zip(1..)
+                .map(|(text, number)| SourceLine {
+                    number,
+                    text: text.to_owned(),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Push the viewer, preserving the pane currently on the stack.
+pub(crate) fn open(app: &MobileApp, source: FileSource) {
+    let (project, id) = match &source {
+        FileSource::Filed { ticket: _, id } => (app.get_current_project_id().to_string(), id.to_string()),
+        FileSource::Repository { project_id, .. } => (project_id.clone(), String::new()),
+        FileSource::Vault { project_id, .. } => (project_id.clone().unwrap_or_default(), String::new()),
+    };
+    crate::shell::SCREENS.with(|screens| {
+        let mut screens = screens.borrow_mut();
+        screens.file.clear();
+        screens.file.open = Some(source);
+        screens.file.fetched = None;
+    });
+    app.invoke_navigate_file(project.into(), id.into());
+}
+
+/// Read a repository file or vault document from the paired host.
+pub(crate) async fn read(client: &PipeClient, source: &FileSource) -> FileViewerRequest {
+    let path = match source {
+        FileSource::Repository { path, .. } | FileSource::Vault { path, .. } => path.clone(),
+        FileSource::Filed { .. } => String::new(),
+    };
+    let title = path.rsplit('/').next().unwrap_or(&path).to_owned();
+    let mut file = FileViewerRequest {
+        document_id: path.clone(),
+        title: title.clone(),
+        subtitle: Some(path.clone()),
+        git_provenance: false,
+        status: HostStatus::Loading,
+        content: None,
+    };
+    let result = match source {
+        FileSource::Repository { project_id, .. } => match client
+            .request(Call::ReadRepositoryFile {
+                project_id: project_id.clone(),
+                path,
+            })
+            .await
+        {
+            Ok(CallSuccess::RepositoryFile { content }) => Ok(content),
+            Ok(CallSuccess::RepositoryFileTooLarge { .. }) => Err(HostStatus::Unavailable(HostReason::TooLarge)),
+            Ok(CallSuccess::RepositoryUnavailable {
+                reason: hermes::RepositoryUnavailable::NotFound,
+            }) => Err(HostStatus::ErrorWithRetry(HostReason::HostError)),
+            Ok(CallSuccess::RepositoryUnavailable { .. }) => Err(HostStatus::Unavailable(HostReason::NotAvailable)),
+            Ok(_) => Err(HostStatus::ErrorWithRetry(HostReason::HostError)),
+            Err(error) => Err(crate::shell::call_status(Err(error))),
+        },
+        FileSource::Vault { project_id, .. } => match client.host() {
+            Some(host) => {
+                let input = kea::GetKnowledgeInput {
+                    vault: project_id.clone(),
+                    request: path,
+                };
+                let operations =
+                    kea::knowledge_operation_descriptors_with_root_error::<hades::utils::error::YachError>();
+                match host
+                    .call::<_, kea::KnowledgeFoundOutput>(operations, "getKnowledge", input)
+                    .await
+                {
+                    Ok(output) if output.knowledge.content.len() as u64 > TEXT_LIMIT => {
+                        Err(HostStatus::Unavailable(HostReason::TooLarge))
+                    }
+                    Ok(output) => Ok(output.knowledge.content),
+                    Err(hermes::BusError::Domain(_)) => Err(HostStatus::Unavailable(HostReason::NotAvailable)),
+                    Err(error) => Err(crate::shell::bus_status(Err(error))),
+                }
+            }
+            None => Err(HostStatus::ErrorWithRetry(HostReason::TransportUnavailable)),
+        },
+        FileSource::Filed { .. } => Err(HostStatus::ErrorWithRetry(HostReason::HostError)),
+    };
+    match result {
+        Ok(text) => {
+            file.content = Some(content(&title, text));
+            file.status = HostStatus::Populated;
+        }
+        Err(status) => file.status = status,
+    }
+    file
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SourceLine {
@@ -131,7 +241,8 @@ impl ContentKey {
 #[derive(Default)]
 pub(crate) struct File {
     /// The filed document the viewer has open: its ticket and document.
-    pub(crate) open: Option<(TicketId, Uuid)>,
+    pub(crate) open: Option<FileSource>,
+    pub(crate) fetched: Option<FileViewerRequest>,
     blocks: Rc<VecModel<FileBlock>>,
     lines: Rc<VecModel<FileLine>>,
     spans: Nested<FileSpan>,

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -11,6 +12,7 @@ use corv::DiscussStreamingService;
 use jj_lib::settings::UserSettings;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::JoinSet;
+use uuid::Uuid;
 
 use crate::app::ProfileRoots;
 use crate::coordination::YachCoordinationSudoService;
@@ -28,6 +30,7 @@ use super::member_work::MemberWork;
 use super::messages::PrepareStageReviewWorkspaceInput;
 use super::messages::{GetProjectCanvasContextInput, dispatch_get_project_canvas_context};
 use super::messages::{LandingOutcome, ProjectBroadcast, ProjectRequest, ProjectRequestPayload, ProjectResponse};
+use super::remote_build::OwnerCommand;
 #[cfg(test)]
 use super::sharing_member_ops::{finish_committed_decision, finish_member_removal};
 #[cfg(test)]
@@ -42,9 +45,9 @@ use super::sharing_work::{
     sharing_submission_is_absent,
 };
 use super::sonya_session::{ScopeSessionSpec, ensure_scope_session};
-use super::types::ProjectError;
 #[cfg(test)]
 use super::types::ProjectSharingState;
+use super::types::{ProjectError, ReviewBasisState, ReviewBasisUnavailable, ReviewCommitPair};
 use super::vaults::VaultRegistry;
 use super::workspace::{
     ExecutionLandingRequest, JobRecordStore, LandingWork, WorkspaceError, YachWorkspaceHook, read_history,
@@ -111,6 +114,8 @@ pub(super) struct Actor {
     pub(super) sharing_lock: Arc<Mutex<()>>,
     pub(super) auth: Option<ServiceReader<dyn AuthSudoService>>,
     pub(super) delegation_peer: Option<DelegationPeer>,
+    pub(super) remote_owners: Arc<std::sync::Mutex<HashMap<Uuid, mpsc::Sender<OwnerCommand>>>>,
+    pub(super) local_outcome_watchers: Arc<std::sync::Mutex<std::collections::HashSet<Uuid>>>,
     pub(super) capture_drivers: Arc<
         std::sync::Mutex<
             std::collections::HashMap<
@@ -157,6 +162,8 @@ impl Actor {
             sharing_lock: Arc::new(Mutex::new(())),
             auth: None,
             delegation_peer: None,
+            remote_owners: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            local_outcome_watchers: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             capture_drivers: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             machine_peer: None,
             landing: None,
@@ -548,6 +555,17 @@ impl Actor {
         }
         if matches!(
             &request.payload,
+            ProjectRequestPayload::ReadReceivedReview { .. }
+                | ProjectRequestPayload::AcceptReceivedReviewFiles { .. }
+                | ProjectRequestPayload::AddReceivedReviewNote { .. }
+                | ProjectRequestPayload::SubmitReceivedReview { .. }
+                | ProjectRequestPayload::RetryReceivedReviewRegistration { .. }
+        ) {
+            self.spawn_received_review(request, reads);
+            return;
+        }
+        if matches!(
+            &request.payload,
             ProjectRequestPayload::ListReceivedChanges { .. }
                 | ProjectRequestPayload::OpenReceivedChange { .. }
                 | ProjectRequestPayload::ReadReceivedChange { .. }
@@ -775,6 +793,26 @@ impl Actor {
                 | ProjectRequestPayload::AuthorizeBuildRun { .. }
         ) {
             self.spawn_remote_build(request, reads).await;
+        } else if matches!(
+            &request.payload,
+            ProjectRequestPayload::ListBuildTargets { .. }
+                | ProjectRequestPayload::RecordBuildAdmission { .. }
+                | ProjectRequestPayload::DispatchRemoteBuild { .. }
+                | ProjectRequestPayload::RequestRemoteBuildCancel { .. }
+                | ProjectRequestPayload::AdmitRemoteBuild { .. }
+                | ProjectRequestPayload::ConfirmRemoteBuildAdmission { .. }
+                | ProjectRequestPayload::BeginRemoteBuildStaging { .. }
+                | ProjectRequestPayload::StageRemoteBuildChunk { .. }
+                | ProjectRequestPayload::CompleteRemoteBuildStaging { .. }
+                | ProjectRequestPayload::StartRemoteBuild { .. }
+                | ProjectRequestPayload::AbandonRemoteBuild { .. }
+                | ProjectRequestPayload::ReadRemoteBuild { .. }
+                | ProjectRequestPayload::CancelRemoteBuild { .. }
+                | ProjectRequestPayload::ReleaseRemoteBuild { .. }
+                | ProjectRequestPayload::ReportRemoteBuild { .. }
+                | ProjectRequestPayload::RunDelegatedWorkspaceBuild { .. }
+        ) {
+            self.route_remote_build(request, reads).await;
         } else if let ProjectRequestPayload::ReadDelegationForFlow { flow_id } = &request.payload {
             self.spawn_read_delegation_for_flow(*flow_id, request, reads);
         } else if let ProjectRequestPayload::ReadDelegationReview { .. } = &request.payload {
@@ -958,6 +996,119 @@ impl Actor {
                     },
                 )
                 .await;
+                let _ = request.reply_to.send(result);
+            });
+        } else if let ProjectRequestPayload::ReadReviewBasis {
+            project_id,
+            ticket_id,
+            attempts,
+        } = &request.payload
+        {
+            let prepared = match self.load_project(project_id).await {
+                Ok(Some(project)) => project.local_root().map(|root| root.to_path_buf()),
+                Ok(None) => Err(ProjectError::NotFound),
+                Err(error) => Err(error),
+            };
+            let (project_id, ticket_id, attempts) = (project_id.clone(), ticket_id.clone(), attempts.clone());
+            let config_dir = self.config_dir.clone();
+            reads.spawn(async move {
+                let result = match prepared {
+                    Ok(root) => {
+                        let running = (attempts.len() == 1).then(|| attempts[0].clone());
+                        let basis = if attempts.len() > 1 {
+                            ReviewBasisState::Unavailable(ReviewBasisUnavailable::UnboundAttempt)
+                        } else {
+                            super::workspace::review_basis::read_review_basis(
+                                &root,
+                                &config_dir,
+                                &project_id,
+                                &ticket_id.0,
+                                running.clone(),
+                            )
+                            .await
+                        };
+                        let verified_attempt = if matches!(&basis, ReviewBasisState::Live(_)) {
+                            running
+                        } else {
+                            None
+                        };
+                        Ok(ProjectResponse::ReviewBasisRead {
+                            basis,
+                            verified_attempt,
+                        })
+                    }
+                    Err(error) => Err(error),
+                };
+                let _ = request.reply_to.send(result);
+            });
+        } else if let ProjectRequestPayload::ReadReviewFileDiff {
+            project_id,
+            ticket_id,
+            path,
+            base_commit,
+            landed_commit,
+            running,
+        } = &request.payload
+        {
+            let prepared = match self.load_project(project_id).await {
+                Ok(Some(project)) => project.local_root().map(|root| root.to_path_buf()),
+                Ok(None) => Err(ProjectError::NotFound),
+                Err(error) => Err(error),
+            };
+            let (project_id, ticket_id, path, running) =
+                (project_id.clone(), ticket_id.clone(), path.clone(), running.clone());
+            let pair = ReviewCommitPair {
+                base_commit: base_commit.clone(),
+                landed_commit: landed_commit.clone(),
+            };
+            let config_dir = self.config_dir.clone();
+            reads.spawn(async move {
+                let result = match prepared {
+                    Ok(root) => {
+                        let outcome = super::workspace::review_basis::read_review_file_diff(
+                            &root,
+                            &config_dir,
+                            &project_id,
+                            &ticket_id.0,
+                            &path,
+                            pair,
+                            running,
+                        )
+                        .await;
+                        Ok(ProjectResponse::ReviewFileDiffRead { outcome })
+                    }
+                    Err(error) => Err(error),
+                };
+                let _ = request.reply_to.send(result);
+            });
+        } else if let ProjectRequestPayload::ReadTicketFileEvidence {
+            project_id,
+            ticket_id,
+            attempts,
+        } = &request.payload
+        {
+            let prepared = match self.load_project(project_id).await {
+                Ok(Some(project)) => project.local_root().map(|root| root.to_path_buf()),
+                Ok(None) => Err(ProjectError::NotFound),
+                Err(error) => Err(error),
+            };
+            let (project_id, ticket_id, attempts) = (project_id.clone(), ticket_id.clone(), attempts.clone());
+            let config_dir = self.config_dir.clone();
+            reads.spawn(async move {
+                let result = match prepared {
+                    Ok(root) => {
+                        let evidence = super::workspace::read_ticket_file_evidence(
+                            &root,
+                            &config_dir,
+                            &project_id,
+                            &ticket_id,
+                            attempts,
+                        )
+                        .await;
+                        Ok(ProjectResponse::TicketFileEvidenceRead { evidence })
+                    }
+                    Err(error) => Err(error),
+                };
                 let _ = request.reply_to.send(result);
             });
         } else if let ProjectRequestPayload::ReadLandingColumns { flow_id, execution_id } = &request.payload {

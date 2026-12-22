@@ -5,24 +5,28 @@ use std::collections::BTreeMap;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, IntoElement, ParentElement as _, Render, SharedString,
+    AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{Disableable as _, WindowExt as _};
+use hades::project::{ListBuildTargetsInput, dispatch_list_build_targets};
 use hades::ticket::{
-    BuildFailure, BuildRun, BuildRunState, CancelBuildRunInput, ListBuildRunsInput, ReadBuildRunInput,
-    RunBuildAsUserInput, TicketId,
+    BuildChoice, BuildFailure, BuildRun, BuildRunState, CancelBuildRunInput, FallbackBuildAsUserInput,
+    ListBuildRunsInput, ReadBuildRunInput, RemoteBuildPhase, RunBuildAsUserInput, TicketId,
 };
 use hades::workshop::{ProjectBuild, build_questions};
-use hermes::{BuildLogs, BuildRunFeed, Scope, shared};
+use hermes::{BuildLogs, BuildRunFeed, GlobalUnit, Scope, shared};
 use uuid::Uuid;
 
 use crate::application::shell::services::DomainServices;
 use crate::application::theme::ansi_log_text;
 use crate::components::Button;
+use crate::components::build_target_chooser::BuildTargetChooser;
+use crate::components::library::{BUILDS_LIST, OrderState};
+use crate::components::machine_row::stored_machine_status;
 use crate::components::marks::MarkState;
 use crate::components::project_store::ProjectStore;
 use crate::components::rail::{
@@ -65,16 +69,32 @@ pub(super) struct BuildsRail {
     busy: bool,
     generation: u64,
     logs: BuildLogs,
+    list_scroll: ScrollHandle,
+    detail_scroll: ScrollHandle,
     follow: PanelFollow,
     log_updates: Option<Task<()>>,
     _watch: Option<Subscription>,
     _project_watch: Option<Subscription>,
+    _machine_watch: Option<Subscription>,
+    order: Entity<OrderState>,
+    _order_watch: Subscription,
+    target_machines: Vec<(String, String)>,
+    targets_failed: bool,
+    targets_generation: u64,
+    target_chooser: Option<Entity<BuildTargetChooser>>,
 }
 
 impl BuildsRail {
     pub(super) fn new(ticket: TicketId, project: String, domains: DomainServices, cx: &mut Context<Self>) -> Self {
-        let watch = ProjectStore::watch_ticket(&ticket, cx, |rail: &mut Self, cx| rail.refresh(cx));
+        let watch = ProjectStore::watch_ticket(&ticket, cx, |rail: &mut Self, cx| {
+            rail.refresh(cx);
+            rail.load_targets(cx);
+        });
         let project_watch = ProjectStore::watch_project(&project, cx, |rail: &mut Self, cx| rail.refresh(cx));
+        let machine_watch =
+            ProjectStore::watch_global(GlobalUnit::Machine, cx, |rail: &mut Self, cx| rail.load_targets(cx));
+        let order = OrderState::workshop(Some(&domains), cx);
+        let order_watch = cx.observe(&order, |_, _, cx| cx.notify());
         let mut rail = Self {
             ticket,
             project,
@@ -92,13 +112,90 @@ impl BuildsRail {
             busy: false,
             generation: 0,
             logs: BuildLogs::default(),
+            list_scroll: ScrollHandle::new(),
+            detail_scroll: ScrollHandle::new(),
             follow: PanelFollow::default(),
             log_updates: None,
             _watch: watch,
             _project_watch: project_watch,
+            _machine_watch: machine_watch,
+            order,
+            _order_watch: order_watch,
+            target_machines: Vec::new(),
+            targets_failed: false,
+            targets_generation: 0,
+            target_chooser: None,
         };
+        rail.load_targets(cx);
         rail.refresh(cx);
         rail
+    }
+
+    fn load_targets(&mut self, cx: &mut Context<Self>) {
+        self.targets_generation = self.targets_generation.wrapping_add(1);
+        let generation = self.targets_generation;
+        let domains = self.domains.clone();
+        let ticket = self.ticket.clone();
+        let task = self.domains.runtime.spawn(async move {
+            let store = &domains.store;
+            let detail = store.ticket_detail(&ticket).await.map_err(|_| ())?;
+            let mut machines = store
+                .query_global(GlobalUnit::Machine, "build-targets", |requests| async move {
+                    dispatch_list_build_targets(&requests, ListBuildTargetsInput {}).await
+                })
+                .await
+                .map_err(|_| ())?
+                .machines
+                .clone();
+            let current = detail.view.ticket.current_stage;
+            if let Some(source) = detail
+                .view
+                .placements
+                .iter()
+                .find(|placement| placement.stage_number == current)
+                .and_then(|placement| placement.machine.as_ref())
+            {
+                let source = source.to_string();
+                machines.retain(|machine| !machine.machine_id.eq_ignore_ascii_case(&source));
+                let local = stored_machine_status(&domains)
+                    .await?
+                    .transport_identity
+                    .to_string();
+                machines.push(hades::project::BuildTargetMachine {
+                    name: local.to_uppercase(),
+                    machine_id: local,
+                });
+            }
+            Ok::<_, ()>(
+                machines
+                    .into_iter()
+                    .map(|machine| machine.machine_id)
+                    .collect::<Vec<_>>(),
+            )
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |rail, cx| {
+                if rail.targets_generation != generation {
+                    return;
+                }
+                match result.ok().and_then(Result::ok) {
+                    Some(machines) => {
+                        rail.target_machines = machines
+                            .into_iter()
+                            .map(|key| (key.clone(), rail.domains.machine_name(&key)))
+                            .collect();
+                        if let Some(chooser) = &rail.target_chooser {
+                            chooser.update(cx, |chooser, cx| chooser.set_machines(rail.target_machines.clone(), cx));
+                        }
+                        rail.targets_failed = false;
+                    }
+                    _ => rail.targets_failed = true,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -181,6 +278,7 @@ impl BuildsRail {
             return;
         }
         self.selected_run = Some(id);
+        self.detail_scroll = ScrollHandle::new();
         self.detail = None;
         self.detail_failed = false;
         self.log_tab = None;
@@ -236,7 +334,7 @@ impl BuildsRail {
         }
     }
 
-    fn prompt_run(&mut self, build_id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+    fn prompt_run(&mut self, build_id: Uuid, choose_target: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(build) = self
             .builds
             .iter()
@@ -246,11 +344,11 @@ impl BuildsRail {
             return;
         };
         let questions = build_questions(&build.steps);
-        if questions.is_empty() {
-            self.run(build_id, BTreeMap::new(), cx);
+        if self.busy || window.has_active_dialog(cx) {
             return;
         }
-        if self.busy || window.has_active_dialog(cx) {
+        if !choose_target && questions.is_empty() {
+            self.run(build_id, BuildChoice::Default, BTreeMap::new(), cx);
             return;
         }
         let name = build.name.clone();
@@ -258,12 +356,23 @@ impl BuildsRail {
             .into_iter()
             .map(|label| (label, cx.new(|cx| InputState::new(window, cx))))
             .collect::<Vec<_>>();
+        let chooser = choose_target.then(|| {
+            let machines = self.target_machines.clone();
+            let chooser = cx.new(|cx| BuildTargetChooser::new(machines, BuildChoice::Local, false, cx));
+            self.target_chooser = Some(chooser.clone());
+            self.load_targets(cx);
+            chooser
+        });
+        let targets_failed = choose_target && self.targets_failed;
         let rail = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
             let form = div()
                 .flex()
                 .flex_col()
                 .gap_2()
+                .when(choose_target, |form| form.child(labels::BUILD_TARGET))
+                .children(chooser.clone())
+                .when(targets_failed, |form| form.child(labels::BUILD_TARGETS_FAILED))
                 .children(fields.iter().map(|(label, input)| {
                     div()
                         .flex()
@@ -274,6 +383,7 @@ impl BuildsRail {
                 }));
             let fields = fields.clone();
             let rail = rail.clone();
+            let chooser = chooser.clone();
             dialog.title(name.clone()).centered().child(form).child(
                 div()
                     .flex()
@@ -294,8 +404,11 @@ impl BuildsRail {
                                     .iter()
                                     .map(|(label, input)| (label.clone(), input.read(cx).value().to_string()))
                                     .collect();
+                                let target = chooser
+                                    .as_ref()
+                                    .map_or(BuildChoice::Default, |chooser| chooser.read(cx).selected().clone());
                                 window.close_dialog(cx);
-                                let _ = rail.update(cx, |rail, cx| rail.run(build_id, answers, cx));
+                                let _ = rail.update(cx, |rail, cx| rail.run(build_id, target, answers, cx));
                             }),
                     ),
             )
@@ -303,7 +416,7 @@ impl BuildsRail {
     }
 
     /// Starts one build and opens its run.
-    fn run(&mut self, build_id: Uuid, answers: BTreeMap<String, String>, cx: &mut Context<Self>) {
+    fn run(&mut self, build_id: Uuid, target: BuildChoice, answers: BTreeMap<String, String>, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -318,6 +431,7 @@ impl BuildsRail {
                     ticket_id,
                     build_id,
                     answers,
+                    target: Some(target),
                 })
                 .await
         });
@@ -342,6 +456,60 @@ impl BuildsRail {
         })
         .detach();
         cx.notify();
+    }
+
+    fn fallback(&mut self, run_id: Uuid, cx: &mut Context<Self>) {
+        if self.busy
+            || !self
+                .detail
+                .as_ref()
+                .is_some_and(|run| run.run_id == run_id && self.can_fallback(run))
+        {
+            return;
+        }
+        self.busy = true;
+        self.start_failed = None;
+        let service = self.domains.ticket.clone();
+        let task = self.domains.runtime.spawn(async move {
+            service
+                .fallback_build_as_user(FallbackBuildAsUserInput { run_id })
+                .await
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |rail, cx| {
+                rail.busy = false;
+                match result {
+                    Ok(Ok(output)) => {
+                        rail.domains.store.invalidate(Scope::Ticket, &rail.ticket.0);
+                        rail.select_run(output.run.run_id, cx);
+                    }
+                    Ok(Err(error)) => rail.start_failed = Some(error.to_string()),
+                    Err(error) => rail.start_failed = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn can_fallback(&self, run: &BuildRun) -> bool {
+        run.state == BuildRunState::Failed
+            && matches!(
+                run.failure_category,
+                Some(BuildFailure::TargetUnavailable | BuildFailure::TransferFailed | BuildFailure::PreparationFailed)
+            )
+            && !self.runs.iter().any(|other| {
+                other.run_id != run.run_id
+                    && other.build_work_item_id == run.build_work_item_id
+                    && other.workspace_identity == run.workspace_identity
+                    && (other.source_machine_id == run.source_machine_id
+                        || other.source_machine_id.is_none()
+                        || run.source_machine_id.is_none())
+                    && (other.state == BuildRunState::Running
+                        || other.failure_category == Some(BuildFailure::OutcomeUnknown))
+            })
     }
 
     fn cancel(&mut self, run_id: Uuid, cx: &mut Context<Self>) {
@@ -390,6 +558,9 @@ impl BuildsRail {
             facts.push(labels::build_exit(code));
         }
         facts.push(labels::build_machine(&run.machine_id));
+        if let Some(source) = &run.source_machine_id {
+            facts.push(labels::build_workspace_machine(source));
+        }
         facts.join(labels::BUILD_SEPARATOR)
     }
 
@@ -402,6 +573,9 @@ impl BuildsRail {
             None => return list.child(rail_empty(labels::BUILD_LOADING, cx)),
             Some(builds) if builds.is_empty() => return list.child(rail_empty(labels::BUILD_NONE, cx)),
             Some(builds) => {
+                let order = self.order.read(cx);
+                let mut builds = builds.iter().collect::<Vec<_>>();
+                order.sort(BUILDS_LIST, &mut builds, |build| &build.work_item_id);
                 for build in builds {
                     let Ok(id) = Uuid::parse_str(&build.work_item_id) else {
                         continue;
@@ -416,11 +590,17 @@ impl BuildsRail {
                         .outline()
                         .label(labels::BUILD_RUN)
                         .disabled(self.busy)
-                        .on_click(cx.listener(move |rail, _, window, cx| rail.prompt_run(id, window, cx)));
+                        .on_click(cx.listener(move |rail, _, window, cx| rail.prompt_run(id, false, window, cx)));
+                    let run_on = Button::new(["chat-build-run-on-", &build.work_item_id].concat())
+                        .outline()
+                        .label(labels::BUILD_RUN_ON)
+                        .disabled(self.busy)
+                        .on_click(cx.listener(move |rail, _, window, cx| rail.prompt_run(id, true, window, cx)));
                     list = list.child(
                         RailRow::new(["chat-build-", &build.work_item_id].concat(), build.name.clone())
+                            .mark_icon(order.build_icon(&build.work_item_id, cx))
                             .meta(meta)
-                            .trailing(run)
+                            .trailing(div().flex().gap_1().child(run).child(run_on))
                             .render(cx),
                     );
                 }
@@ -441,8 +621,14 @@ impl BuildsRail {
             let id = run.run_id;
             list = list.child(
                 RailRow::new(["chat-build-runs-", &id.to_string()].concat(), run.build_name.clone())
-                    .mark(Self::mark(run.state))
-                    .spinning(run.state == BuildRunState::Running)
+                    .mark(if run.remote_phase == Some(RemoteBuildPhase::Uncertain) {
+                        MarkState::Waiting
+                    } else {
+                        Self::mark(run.state)
+                    })
+                    .spinning(
+                        run.state == BuildRunState::Running && run.remote_phase != Some(RemoteBuildPhase::Uncertain),
+                    )
                     .meta(Self::facts(run))
                     .opens()
                     .render(cx)
@@ -462,7 +648,12 @@ impl BuildsRail {
         let cancelling = self.cancelling == Some(run.run_id);
         let state = match run.state {
             BuildRunState::Running if cancelling => labels::BUILD_CANCELLING,
-            BuildRunState::Running => labels::BUILD_RUNNING,
+            BuildRunState::Running => match run.remote_phase.as_ref() {
+                Some(RemoteBuildPhase::Staging) => labels::BUILD_STAGING,
+                Some(RemoteBuildPhase::Executing) => labels::BUILD_EXECUTING,
+                Some(RemoteBuildPhase::Uncertain) => labels::BUILD_UNCERTAIN,
+                None => labels::BUILD_RUNNING,
+            },
             BuildRunState::Succeeded => labels::BUILD_SUCCEEDED,
             BuildRunState::Failed if run.failure_category == Some(BuildFailure::Cancelled) => {
                 labels::build_failure(BuildFailure::Cancelled)
@@ -493,9 +684,14 @@ impl BuildsRail {
             },
         );
         let running = run.state == BuildRunState::Running;
+        let uncertain = run.remote_phase == Some(RemoteBuildPhase::Uncertain);
         let mut status_row = RailRow::new("chat-build-detail-status", status.join(labels::BUILD_SEPARATOR))
-            .mark(Self::mark(run.state))
-            .spinning(running)
+            .mark(if uncertain {
+                MarkState::Waiting
+            } else {
+                Self::mark(run.state)
+            })
+            .spinning(running && !uncertain)
             .meta(Self::facts(run));
         if running {
             let run_id = run.run_id;
@@ -505,6 +701,15 @@ impl BuildsRail {
                     .label(labels::BUILD_CANCEL)
                     .disabled(cancelling)
                     .on_click(cx.listener(move |rail, _, _, cx| rail.cancel(run_id, cx))),
+            );
+        } else if self.can_fallback(run) {
+            let run_id = run.run_id;
+            status_row = status_row.trailing(
+                Button::new("chat-build-fallback")
+                    .outline()
+                    .label(labels::BUILD_FALLBACK)
+                    .disabled(self.busy)
+                    .on_click(cx.listener(move |rail, _, _, cx| rail.fallback(run_id, cx))),
             );
         }
         Some(
@@ -549,6 +754,14 @@ impl BuildsRail {
         .when(self.logs.watch_failed, |view| {
             view.child(rail_empty(labels::BUILD_LOG_WATCH_FAILED, cx))
         })
+        .when(self.logs.output_incomplete, |view| {
+            view.child(rail_empty(labels::BUILD_OUTPUT_INCOMPLETE, cx))
+        })
+        .children(
+            run.omissions
+                .iter()
+                .map(|omission| rail_empty(labels::build_omission(&omission.path, &omission.reason), cx)),
+        )
         .child(log)
     }
 }
@@ -614,6 +827,11 @@ impl BuildsRail {
 impl Render for BuildsRail {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = self.render_body(cx).into_any_element();
+        let (scroll_id, handle, follow) = if self.selected_run.is_some() {
+            ("build-run-scroll", &self.detail_scroll, Some(self.follow.clone()))
+        } else {
+            ("build-list-scroll", &self.list_scroll, None)
+        };
         div()
             .flex()
             .flex_col()
@@ -624,13 +842,7 @@ impl Render for BuildsRail {
                 self.detail_controls(cx)
                     .map(|controls| div().flex_shrink_0().pr(Scrollbar::width()).child(controls)),
             )
-            .child(scroll_panel_follow(
-                labels::BUILDS,
-                body,
-                Some(self.follow.clone()),
-                window,
-                cx,
-            ))
+            .child(scroll_panel_follow(scroll_id, body, Some(handle), follow, window, cx))
     }
 }
 

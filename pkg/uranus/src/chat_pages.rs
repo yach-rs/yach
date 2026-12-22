@@ -1,8 +1,7 @@
 //! The Chat screen's other tabs: Workbooks, Tasks, Reviews and Builds, and their drill-ins,
 //! shaped from the answers the store holds for the conversation's ticket stage.
 
-use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use hades::reviews::{
@@ -10,7 +9,6 @@ use hades::reviews::{
 };
 use hades::tasks::{TaskId, TaskProgress};
 use hades::ticket::{BuildRun, BuildRunState, SequenceDefinition, TicketId, TicketState};
-use hades::workshop::build_questions;
 use hermes::{Call, Held, PipeClient, Store};
 use slint::{ComponentHandle, ModelRc, VecModel, Weak};
 use uuid::Uuid;
@@ -23,13 +21,6 @@ use crate::shell::{Interaction, SCREENS, call_status, chat, host_store, open_tic
 use crate::store;
 use crate::ticket::OpenTicket;
 use crate::{ChatPageRow, LoadStatus, MobileApp, StateMark};
-
-struct BuildPrompt {
-    ticket: TicketId,
-    stage: u32,
-    build_id: Uuid,
-    answers: BTreeMap<String, String>,
-}
 
 fn row(id: &str, title: &str, detail: &str) -> ChatPageRow {
     ChatPageRow {
@@ -180,6 +171,7 @@ pub(crate) struct ChatPages {
     expanded_reviews: HashSet<ReviewId>,
     review_mutation: Option<(ReviewId, HostStatus)>,
     builds: Rc<VecModel<crate::BuildDefinition>>,
+    build_targets: Rc<VecModel<crate::UOptionData>>,
     tasks_by_dependency: Rows<String, ChatPageRow>,
     tasks_by_title: Rows<String, ChatPageRow>,
     runs: Rows<String, ChatPageRow>,
@@ -201,6 +193,7 @@ impl ChatPages {
         self.loaded.set_vec(Vec::new());
         self.reviews.set_vec(Vec::new());
         self.builds.set_vec(Vec::new());
+        self.build_targets.set_vec(Vec::new());
         self.bind(app);
         app.set_page_task_detail(Default::default());
         app.set_page_review_detail(Default::default());
@@ -208,6 +201,7 @@ impl ChatPages {
         app.set_page_statuses(ModelRc::new(VecModel::from(vec![LoadStatus::Idle; 4])));
         app.set_page_can_create_review(false);
         app.set_page_can_cancel_run(false);
+        crate::chat_builds::clear(app);
     }
 
     fn bind(&self, app: &MobileApp) {
@@ -215,6 +209,7 @@ impl ChatPages {
         app.set_page_loaded_workbooks(ModelRc::from(self.loaded.clone()));
         app.set_page_reviews(ModelRc::from(self.reviews.clone()));
         app.set_page_builds(ModelRc::from(self.builds.clone()));
+        app.set_page_build_targets(ModelRc::from(self.build_targets.clone()));
     }
 
     pub(crate) fn show(
@@ -342,7 +337,8 @@ impl ChatPages {
         connected: bool,
     ) {
         let (project, ticket, stage) = scope;
-        let starting = open.is_some_and(|open| matches!(open.page_outcome, HostStatus::Loading));
+        crate::chat_builds::show_targets(app, store, ticket, &self.build_targets);
+        let starting = crate::chat_builds::mutation_pending(open);
         let run = if starting {
             Eligibility::NotReady
         } else {
@@ -364,7 +360,7 @@ impl ChatPages {
                 store::build_runs(ticket, None)
                     .held(store)
                     .iter()
-                    .flat_map(|runs| runs.iter())
+                    .flat_map(|answer| answer.runs.iter())
                     .filter(|run| run.stage_number == Some(stage))
                     .map(|run| (run.run_id.to_string(), run_row(app, run)))
                     .collect(),
@@ -379,6 +375,15 @@ impl ChatPages {
         let output = selected
             .as_ref()
             .and_then(|(id, _)| client?.build_output(*id));
+        crate::chat_builds::show_output_status(app, selected.as_ref().map(|(_, run)| run.as_ref()), output.as_ref());
+        crate::chat_builds::show_fallback(
+            app,
+            selected.as_ref().map(|(_, run)| run.as_ref()),
+            ticket,
+            store,
+            connected,
+            open,
+        );
         let lines = |text: Option<&String>| {
             text.filter(|text| !text.is_empty())
                 .map(|text| {
@@ -1099,7 +1104,7 @@ impl Interaction {
     }
 
     /// Sends one pipe call for the ticket stage the open conversation belongs to.
-    fn page_call(&self, app: &Weak<MobileApp>, call: impl FnOnce(TicketId, u32) -> Call) {
+    pub(crate) fn page_call(&self, app: &Weak<MobileApp>, call: impl FnOnce(TicketId, u32) -> Call) {
         let target = host_store().and_then(|store| {
             let (ticket, stage) = chat(|open| open.ticket_stage(&store)).flatten()?;
             (store.ticket(&ticket)?.view.ticket.current_stage == stage).then_some((ticket, stage))
@@ -1225,97 +1230,11 @@ impl Interaction {
             });
         });
         self.bind_build_prompt(app);
+        self.bind_build_fallback(app);
         let (this, weak) = (self.clone(), app.as_weak());
         app.on_page_cancel_run(move |id| {
             let Ok(run_id) = id.parse() else { return };
             this.page_call(&weak, |_, _| Call::CancelBuildRun { run_id });
-        });
-    }
-
-    fn bind_build_prompt(&self, app: &MobileApp) {
-        let pending = Rc::new(RefCell::new(None::<BuildPrompt>));
-        let (this, weak, draft) = (self.clone(), app.as_weak(), pending.clone());
-        app.on_page_run_build(move |id| {
-            let (Ok(build_id), Some(app), Some(store)) = (id.parse(), weak.upgrade(), host_store()) else {
-                return;
-            };
-            let Some((ticket, stage)) = chat(|open| open.ticket_stage(&store)).flatten() else {
-                return;
-            };
-            let Some(view) = store
-                .ticket(&ticket)
-                .filter(|view| view.view.ticket.current_stage == stage)
-            else {
-                return;
-            };
-            let Some(builds) = store::builds(&view.view.ticket.project_id.0).held(&store) else {
-                return;
-            };
-            let Some(build) = builds
-                .builds
-                .iter()
-                .find(|build| build.work_item_id == id.as_str())
-            else {
-                return;
-            };
-            let questions = build_questions(&build.steps);
-            if questions.is_empty() {
-                this.page_call(&weak, |ticket_id, _| Call::RunBuildAsUser {
-                    ticket_id,
-                    build_id,
-                    answers: BTreeMap::new(),
-                });
-            } else {
-                let answers = questions
-                    .iter()
-                    .map(|question| (question.clone(), String::new()))
-                    .collect();
-                *draft.borrow_mut() = Some(BuildPrompt {
-                    ticket,
-                    stage,
-                    build_id,
-                    answers,
-                });
-                app.set_build_prompt_title(build.name.clone().into());
-                app.set_build_prompt_questions(ModelRc::new(VecModel::from(
-                    questions
-                        .into_iter()
-                        .map(slint::SharedString::from)
-                        .collect::<Vec<_>>(),
-                )));
-            }
-        });
-        let draft = pending.clone();
-        app.on_build_prompt_edit(move |question, value| {
-            if let Some(prompt) = draft.borrow_mut().as_mut()
-                && let Some(answer) = prompt.answers.get_mut(question.as_str())
-            {
-                *answer = value.to_string();
-            }
-        });
-        let draft = pending.clone();
-        app.on_build_prompt_cancel(move || {
-            draft.borrow_mut().take();
-        });
-        let (this, weak) = (self.clone(), app.as_weak());
-        app.on_build_prompt_submit(move || {
-            let Some(prompt) = pending.borrow_mut().take() else {
-                return;
-            };
-            let target = host_store().and_then(|store| {
-                let (ticket, stage) = chat(|open| open.ticket_stage(&store)).flatten()?;
-                (ticket == prompt.ticket
-                    && stage == prompt.stage
-                    && store.ticket(&ticket)?.view.ticket.current_stage == stage)
-                    .then_some(ticket)
-            });
-            this.call(&weak, true, |_| {
-                target.map(|ticket_id| Call::RunBuildAsUser {
-                    ticket_id,
-                    build_id: prompt.build_id,
-                    answers: prompt.answers,
-                })
-            });
         });
     }
 }

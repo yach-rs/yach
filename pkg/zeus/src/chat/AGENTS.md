@@ -8,6 +8,7 @@ Owns the retained chat page, persistent conversation tabs, per-session composers
 - `composer.rs` owns per-session input, command and response pickers, the footer, and inspector lifecycle. `composer/queue.rs` and `composer/queue_view.rs` present and control the Hermes-owned send queue through an in-memory projection; that projection is never authoritative. `composer/mention_picker.rs` and its submodules own the `@` picker: recipient, file and workbook rows.
 - `transcript.rs` owns transcript rendering, history load, expansion, and controls.
 - `view_model.rs` owns the projection from Corv stream events into display items.
+- `voice_service.rs` defines the desktop voice boundary: `VoiceCapture`, `VoiceDictation`, `VoiceSpeech` traits and `VoiceServices` global. `composer/voice.rs` owns the per-composer voice hold, mode selection (Direct vs Dictation), and the handoff to Hermes. Dictation inserts recognized text into the draft via `input.replace`. Voice is a dedicated queue path, not a draft; each mode's capability is checked independently against the current recipient.
 - `reading.rs` owns the assistant reading preferences view; `tool_rail.rs` and `fullscreen.rs` own their surfaces.
 - `mod.rs` holds module declarations and crate-local re-exports only. Export an item only for a real consumer outside `chat/`.
 
@@ -19,6 +20,7 @@ Owns the retained chat page, persistent conversation tabs, per-session composers
 - Fixed dashboard tickets are fixture values. Chat must not require fixed messages or fake transcripts.
 - Mark an allowance occurrence shown only from the host call that actually renders it (`set_workspace_shown`). Retained chat entities that are off screen stay unshown. Rules: [Reports concept](../../../../docs/engineering/concepts/reports.md).
 - The build rail (`builds_rail.rs`) runs on the current running stage only. The rail's run list, run and read calls are privileged Ticket operations. The build catalog read is the public Workshop `listProjectBuilds`. Run output and live logs come from the Hermes build feed (`store.build_run`), not from a watcher in this folder. Do not add a local watcher or log reader.
+- **Remote builds.** Each run has retained stdout/stderr at `<data_dir>/remote-build-output/<run_id>` read by recorded destination. Target inventory is source-relative through the Hermes Machine query. Logs are unavailable, empty or incomplete; output_complete is about logs, not capture omissions. No Git, checkpoint, harness or artifact integration. See [Build Management](../../../../docs/engineering/architecture/build-management.md).
 - Plugin contributions come from `PluginService` projections, never from transcript metadata. Capture runs only on fresh submissions; a captured or failed submission never enters the queue. Palette plugin commands come only from the focused chat; multi-chat ticket canvases get none. See [Chat harness plugins](../../../../docs/engineering/architecture/chat-plugins.md).
 - Launch-limitation disclosure is presentation only. Render Corv's persisted facts as one icon; add no permission policy, fallback or enforcement.
 

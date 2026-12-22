@@ -194,7 +194,12 @@ impl YachUserInterface {
                     .into_any_element(),
                 Workspace::Project => div()
                     .size_full()
-                    .when_some(self.project_view.clone(), |this, page| this.child(page.cached(full())))
+                    .when(self.received_page_active, |this| {
+                        this.when_some(self.received_page.clone(), |this, page| this.child(page.cached(full())))
+                    })
+                    .when(!self.received_page_active, |this| {
+                        this.when_some(self.project_view.clone(), |this, page| this.child(page.cached(full())))
+                    })
                     .into_any_element(),
                 Workspace::Ticket => div()
                     .size_full()

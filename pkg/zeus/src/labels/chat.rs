@@ -8,6 +8,7 @@ use hades::utils::agents;
 pub(crate) const TITLE: &str = "Chat";
 pub(crate) const BUILDS: &str = "Builds";
 pub(crate) const BUILD_RUN: &str = "Run";
+pub(crate) const BUILD_RUN_ON: &str = "Run on…";
 pub(crate) const BUILD_NO_CONTEXT: &str = "There is no current running phase for a build.";
 pub(crate) const BUILD_LOADING: &str = "Loading builds…";
 pub(crate) const BUILD_NONE: &str = "No builds are available for this project.";
@@ -29,6 +30,20 @@ pub(crate) const BUILD_STDERR: &str = "stderr";
 pub(crate) const BUILD_LOG_EMPTY: &str = "Nothing written.";
 pub(crate) const BUILD_LOGS_UNAVAILABLE: &str = "Logs are no longer available.";
 pub(crate) const BUILD_LOG_WATCH_FAILED: &str = "Live log monitoring is unavailable.";
+pub(crate) const BUILD_OUTPUT_INCOMPLETE: &str = "Output is incomplete.";
+pub(crate) const BUILD_TARGETS_FAILED: &str =
+    "Build targets could not be loaded; only Default and Local are available.";
+pub(crate) const BUILD_TARGET: &str = "Run on";
+pub(crate) const BUILD_FALLBACK: &str = "Run locally";
+pub(crate) const BUILD_STAGING: &str = "Staging";
+pub(crate) const BUILD_EXECUTING: &str = "Executing";
+pub(crate) const BUILD_UNCERTAIN: &str = "Waiting on the connection";
+pub(crate) fn build_workspace_machine(machine: &str) -> String {
+    format!("Workspace on {machine}")
+}
+pub(crate) fn build_omission(path: &str, reason: &str) -> String {
+    format!("Omitted {path}: {reason}")
+}
 pub(crate) const BUILD_STICK_TO_BOTTOM: &str = "Stick to bottom";
 pub(crate) const BUILD_SEPARATOR: &str = " · ";
 pub(crate) fn build_exit(code: i32) -> String {
@@ -59,7 +74,7 @@ pub(crate) fn build_duration(seconds: i64) -> String {
 /// The machine a run used, shortened to its first eight characters.
 pub(crate) fn build_machine(machine_id: &str) -> String {
     let short: String = machine_id.chars().take(8).collect();
-    format!("on {short}")
+    format!("Executor {short}")
 }
 pub(crate) fn build_failure(failure: hades::ticket::BuildFailure) -> &'static str {
     use hades::ticket::BuildFailure;
@@ -74,6 +89,11 @@ pub(crate) fn build_failure(failure: hades::ticket::BuildFailure) -> &'static st
         BuildFailure::InterruptedAtRestart => "Interrupted at restart",
         BuildFailure::PhaseChanged => "Phase changed",
         BuildFailure::LogUnavailable => "Logs unavailable",
+        BuildFailure::TargetUnavailable => "Target unavailable",
+        BuildFailure::TargetNotAuthorized => "Target not authorized",
+        BuildFailure::TransferFailed => "Transfer failed",
+        BuildFailure::PreparationFailed => "Preparation failed",
+        BuildFailure::OutcomeUnknown => "Outcome unknown",
     }
 }
 pub(crate) const ACTIVITY_SPINNER_HAS_ID: &str = "activity spinner has an id";
@@ -930,3 +950,41 @@ pub(crate) const LINK_ROOM_BUILD: &str = "Build";
 pub(crate) const LINK_ROOM_CONTEXT: &str = "Context";
 pub(crate) const LINK_ROOM_TERRAIN: &str = "Terrain";
 pub(crate) const LINK_ROOM_LOCKED: &str = "This room opens when you approve your first ticket.";
+
+pub(crate) const VOICE_MIC_TOOLTIP: &str = "Record a voice message";
+pub(crate) const VOICE_MODE_DIRECT: &str = "Voice message";
+pub(crate) const VOICE_MODE_DICTATION: &str = "Dictate";
+pub(crate) const VOICE_MODE_SELECT: &str = "Voice mode";
+pub(crate) const VOICE_VENDOR_NOTE: &str = "Your system's speech service may process dictated audio.";
+pub(crate) const VOICE_REQUESTING: &str = "Waiting for microphone permission. Hold again once allowed.";
+pub(crate) const VOICE_RECORDING: &str = "Recording";
+pub(crate) const VOICE_FINISHING: &str = "Finishing…";
+pub(crate) const VOICE_CANCEL: &str = "Cancel recording";
+pub(crate) const VOICE_PERMISSION_DENIED: &str = "Microphone or speech permission was denied.";
+pub(crate) const VOICE_UNAVAILABLE: &str = "Voice input isn't available here.";
+pub(crate) const VOICE_FAILED: &str = "The recording couldn't be completed.";
+pub(crate) const VOICE_LIMIT_REACHED: &str = "The recording reached its limit and was discarded.";
+pub(crate) const VOICE_SEND_FAILED: &str = "The voice message couldn't be sent.";
+pub(crate) const VOICE_MESSAGE: &str = VOICE_MODE_DIRECT;
+pub(crate) const VOICE_COMMAND_RECORD: &str = "Record voice message";
+pub(crate) const READ_ALOUD: &str = "Read aloud";
+pub(crate) const READ_ALOUD_STOP: &str = "Stop reading";
+pub(crate) const READ_ALOUD_COMMAND: &str = "Read last reply aloud";
+pub(crate) const READ_ALOUD_FAILED: &str = "The reply couldn't be read aloud.";
+pub(crate) const READ_ALOUD_UNAVAILABLE: &str = "Read aloud isn't available on this device.";
+pub(crate) const VOICE_REFUSED_FORMAT: &str = "The recording isn't in a supported format.";
+pub(crate) const VOICE_REFUSED_SIZE: &str = "The recording is too large to send.";
+pub(crate) const VOICE_REFUSED_NOT_READY: &str = "The agent isn't ready for voice messages.";
+pub(crate) const VOICE_REFUSED_UNAVAILABLE: &str = "This agent doesn't accept voice messages.";
+pub(crate) const VOICE_STALE: &str = "The conversation changed, so the recording was discarded.";
+
+/// Show the recording's elapsed time and limit as minutes and seconds.
+pub(crate) fn voice_elapsed(elapsed_seconds: u64, limit_seconds: u64) -> String {
+    format!(
+        "{}:{:02} of {}:{:02}",
+        elapsed_seconds / 60,
+        elapsed_seconds % 60,
+        limit_seconds / 60,
+        limit_seconds % 60
+    )
+}

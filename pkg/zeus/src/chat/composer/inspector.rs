@@ -470,6 +470,7 @@ impl InspectorView {
                 TranscriptUiAction::RetryHistory(_)
                 | TranscriptUiAction::LoadEarlier(_)
                 | TranscriptUiAction::RetryMessage(_)
+                | TranscriptUiAction::ReadAloud(_)
                 | TranscriptUiAction::OpenFile(_) => {}
             });
         })
@@ -515,6 +516,8 @@ impl Render for InspectorView {
             column_width: self.column_width,
             subagents: &[],
             activity: None,
+            speech_available: false,
+            speaking: None,
         };
         let weak = cx.weak_entity();
         let measure = gpui::canvas(

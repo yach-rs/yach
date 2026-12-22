@@ -42,6 +42,29 @@ pub(crate) fn toolbar(
     tabs: Option<AnyElement>,
     actions: Option<AnyElement>,
 ) -> impl IntoElement + use<> {
+    let navigation = nav_group([
+        nav_button("ticket-dashboard", Destination::Dashboard, labels::DASHBOARD)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(TicketPageEvent::Dashboard))),
+        nav_button("ticket-project-page", Destination::Project, labels::PROJECT_PAGE).on_click(cx.listener(
+            |page, _, _, cx| {
+                if let Some(ticket) = page.ticket() {
+                    cx.emit(TicketPageEvent::NavigateProject(ticket.project_id));
+                }
+            },
+        )),
+    ]);
+    toolbar_with_nav(cx, navigation, identity, title, tabs, actions)
+}
+
+/// Shared page-bar layout with a caller-owned navigation trail.
+pub(crate) fn toolbar_with_nav(
+    cx: &App,
+    navigation: Div,
+    identity: Option<Entity<Masthead>>,
+    title: Option<AnyElement>,
+    tabs: Option<AnyElement>,
+    actions: Option<AnyElement>,
+) -> impl IntoElement + use<> {
     let title = title.map(|title| {
         div()
             .flex()
@@ -59,17 +82,7 @@ pub(crate) fn toolbar(
         .flex()
         .items_center()
         .gap_3()
-        .child(nav_group([
-            nav_button("ticket-dashboard", Destination::Dashboard, labels::DASHBOARD)
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(TicketPageEvent::Dashboard))),
-            nav_button("ticket-project-page", Destination::Project, labels::PROJECT_PAGE).on_click(cx.listener(
-                |page, _, _, cx| {
-                    if let Some(ticket) = page.ticket() {
-                        cx.emit(TicketPageEvent::NavigateProject(ticket.project_id));
-                    }
-                },
-            )),
-        ]))
+        .child(navigation)
         .child(rule(cx))
         .children(identity)
         .children(title)

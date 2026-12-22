@@ -14,14 +14,14 @@ use aves::utils::buffers::DEFAULT_BUFFER_SIZE;
 use hades::app::{ProfileRoots, YachBackend, YachHarnessPlug, YachStartOptions};
 use hades::utils::credentials::{CredentialOwner, CredentialSupplyState};
 use hades::utils::pair::recover_pending_adoption;
-use hermes::{PeerProof, PipeBridge, PipeHostServices};
+use hermes::{BuildLinkBridge, PeerProof, PipeBridge, PipeHostServices};
 use zeus::UserInterfaceInputs;
 use zeus::app::{WindowRunOptions, WindowServices, run_yach_window};
 use zeus::labels::diagnostics;
 use zeus::settings::{ConfigWatches, load_config, register as register_config};
 use zeus::utils::desktop_action::{DesktopAction, TrayControls};
 
-use super::bridges::{Bridges, NotificationWatches};
+use super::bridges::{Bridges, NotificationWatches, voice::voice_services};
 use super::cli::Commands;
 use super::logs::APP_IDENTIFIER;
 use super::{
@@ -70,6 +70,14 @@ impl Services {
 
         tracing::debug!("startup: constructing backend");
         let mut app = YachBackend::new(options).await?;
+        let discuss_bridge = hermes::DiscussBridge::new(
+            Some(app.discuss_streaming_service()),
+            Some(app.harness_connection().bus_requests),
+        )
+        .with_ticket_service(app.ticket_sudo_service())
+        .with_project_service(app.project_sudo_service());
+        app.session_enqueue_handle()
+            .bind(Arc::new(discuss_bridge.clone()));
         let mut config_watches = None;
         let mut credential_supply = None;
         let mut credential_owner = None;
@@ -112,6 +120,7 @@ impl Services {
         // Construct the bridge and store before the pipe so host composition can share them.
         let bridges = Bridges::new(
             Arc::clone(&app),
+            discuss_bridge,
             &Handle::current(),
             NotificationWatches {
                 enabled: notifications.clone(),
@@ -135,6 +144,11 @@ impl Services {
                 bridge: bridges.discuss(),
                 store: bridges.store(),
                 roots: roots.clone(),
+                terminal_factory: zeus::headless_terminal_factory(
+                    app.harness_connection().bus_requests,
+                    Handle::current(),
+                ),
+                build_links: BuildLinkBridge::new(app.workshop_sudo_service(), app.harness_connection().bus_requests),
             })
         {
             tracing::error!(%error, "Could not install peer pipe host");
@@ -169,6 +183,7 @@ impl Services {
                 self.credential_supply.clone(),
                 self.roots.clone(),
             ),
+            voice_services(),
         )
     }
 

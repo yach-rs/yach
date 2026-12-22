@@ -3,10 +3,10 @@
 use std::{borrow::Cow, sync::Arc};
 
 use gpui::{
-    AnyElement, App, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    AnyElement, App, AssetSource as _, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, div, px,
 };
-use gpui_kit::assets::IconName;
+use gpui_kit::assets::{IconName, icon_assets};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, button::ButtonVariants as _,
@@ -41,6 +41,7 @@ use {
     crate::chat::view_model::Turn,
     crate::chat::view_model::TurnLifecycle,
     crate::chat::view_model::pretty_json,
+    crate::chat::view_model::speakable_utterances,
     crate::chat::view_model::strip_section_markers,
     crate::chat::view_model::table_markdown,
     crate::components::Button,
@@ -194,7 +195,11 @@ impl TranscriptView<'_> {
             .min_w_0()
             .child(head);
         if assistant {
-            line = line.child(div().flex_none().child(self.action_cluster(turn, active)));
+            line = line.child(
+                div()
+                    .flex_none()
+                    .child(self.action_cluster(turn, active, projection)),
+            );
         } else if turn.speaker == Speaker::User && message.is_none() && !self.controls.read_only {
             let text: String = turn
                 .parts
@@ -328,6 +333,10 @@ impl TranscriptView<'_> {
                 self.part_width(turn),
             )
             .into_any_element(),
+            MessagePart::Audio { .. } => div()
+                .text_size(px(12.0))
+                .child(labels::VOICE_MESSAGE)
+                .into_any_element(),
             MessagePart::ResourceLink { name, uri } => {
                 let target: gpui::SharedString = uri.clone().into();
                 div()
@@ -412,7 +421,7 @@ impl TranscriptView<'_> {
     }
 
     /// Right-aligned icon buttons on an assistant speaker line.
-    fn action_cluster(&self, turn: &Turn, active: bool) -> Div {
+    fn action_cluster(&self, turn: &Turn, active: bool, projection: Option<&TranscriptProjection>) -> Div {
         let identity = turn.identity.clone();
         let mut cluster = div().flex().items_center().gap_2().flex_shrink_0();
         if turn
@@ -444,6 +453,32 @@ impl TranscriptView<'_> {
                             app,
                         )
                     }),
+            );
+        }
+        let eligible = projection.map_or_else(
+            || speakable_utterances(turn).is_some(),
+            |projection| projection.turn_utterances(&identity).is_some(),
+        );
+        let speaking = self.speaking == Some(&identity);
+        if let Some(label) = read_aloud_label(self.speech_available, eligible, speaking) {
+            let on_action = Arc::clone(self.on_action);
+            let spoken = identity.clone();
+            let icon = if speaking {
+                Icon::new(IconName::Square)
+            } else {
+                SpeechIcons
+                    .load(IconName::Volume2.path().as_ref())
+                    .ok()
+                    .flatten()
+                    .map_or_else(|| Icon::new(IconName::Play), |data| Icon::default().data(&data))
+            };
+            cluster = cluster.child(
+                Button::new(element_key("chat-read-aloud", &identity, 0))
+                    .outline()
+                    .icon(icon)
+                    .accessibility_label(label)
+                    .tooltip(label)
+                    .on_click(move |_, _, app| on_action(TranscriptUiAction::ReadAloud(spoken.clone()), app)),
             );
         }
         cluster.child(
@@ -545,6 +580,16 @@ impl TranscriptView<'_> {
     }
 }
 
+icon_assets!(SpeechIcons, [Volume2]);
+
+fn read_aloud_label(available: bool, eligible: bool, speaking: bool) -> Option<&'static str> {
+    (available && eligible).then_some(if speaking {
+        labels::READ_ALOUD_STOP
+    } else {
+        labels::READ_ALOUD
+    })
+}
+
 /// Make soft breaks visible in the display copy, using Markdown text spans to leave syntax intact.
 fn render_line_breaks(source: &str, mode: AssistantLineBreaks) -> Cow<'_, str> {
     match mode {
@@ -555,7 +600,15 @@ fn render_line_breaks(source: &str, mode: AssistantLineBreaks) -> Cow<'_, str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AssistantLineBreaks, render_line_breaks, split_session_message};
+    use super::{AssistantLineBreaks, labels, read_aloud_label, render_line_breaks, split_session_message};
+
+    #[test]
+    fn read_aloud_control_requires_speech_and_eligible_reply() {
+        assert_eq!(read_aloud_label(true, true, false), Some(labels::READ_ALOUD));
+        assert_eq!(read_aloud_label(true, true, true), Some(labels::READ_ALOUD_STOP));
+        assert_eq!(read_aloud_label(false, true, false), None);
+        assert_eq!(read_aloud_label(true, false, true), None);
+    }
 
     #[test]
     fn resolves_sonya_and_ticket_headers_without_changing_message_text() {

@@ -12,6 +12,7 @@ pub(in crate::project) mod change_registration;
 pub(crate) mod codeowners;
 mod commit_back;
 mod execution_effects;
+mod file_evidence;
 mod git_link;
 mod git_reads;
 mod hook;
@@ -33,6 +34,7 @@ pub(super) use publish::PublishedRecord;
 pub(in crate::project) use publish::publish_collaborator_archive;
 mod record;
 mod retention;
+pub(in crate::project) mod review_basis;
 mod roots;
 mod setup;
 pub(super) mod task_attribution;
@@ -41,15 +43,18 @@ pub(super) use agent_repository::ensure_agent_repository;
 #[cfg(test)]
 pub(crate) use commit_back::WorkspaceService;
 pub(crate) use commit_back::commit_back;
+pub(in crate::project) use file_evidence::read_ticket_file_evidence;
 pub(in crate::project) use git_reads::resolve_comparison_base;
 pub use git_reads::{
     ProjectBranch, ProjectDirtyCount, ProjectGitHistory, ProjectHistoryCommit, ProjectHistoryEvidence,
     ProjectRefComparison,
 };
 pub(crate) use git_reads::{checked_out_branch, compare_ref, read_dirty_count, read_history, supported_root};
+pub(in crate::project) use hook::confined_dir;
 pub(crate) use hook::git_head;
 pub(crate) use hook::{YachWorkspaceHook, canonical_execution_blob_uri};
 pub(crate) use hook_landing::ExecutionLandingRequest;
+pub(in crate::project) use hook_release::remove_execution_root;
 pub(crate) use intent::WorkspaceAgentIdentity;
 pub(crate) use intent::{
     HandedOverProjectRoot, ReviewParent, WorkspaceCancelMode, WorkspaceIntent, WorkspaceIntentSource, WorkspaceOwner,

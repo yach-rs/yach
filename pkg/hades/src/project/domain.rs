@@ -9,6 +9,14 @@ use crate::utils::events::YachBroadcast;
 
 use super::handle;
 use super::messages::{
+    AcceptReceivedReviewFilesInput, AddReceivedReviewNoteInput, ProjectPrivilegedAcceptReceivedReviewFiles,
+    ProjectPrivilegedAddReceivedReviewNote, ProjectPrivilegedReadReceivedReview,
+    ProjectPrivilegedRetryReceivedReviewRegistration, ProjectPrivilegedSubmitReceivedReview, ReadReceivedReviewInput,
+    ReceivedReviewFilesAcceptedOutput, ReceivedReviewNoteAddedOutput, ReceivedReviewReadOutput,
+    ReceivedReviewRegistrationRetriedOutput, ReceivedReviewSubmittedOutput, RetryReceivedReviewRegistrationInput,
+    SubmitReceivedReviewInput,
+};
+use super::messages::{
     AcknowledgeDelegatedTrialInput, ConfirmConnectionInput, ConnectionConfirmedOutput,
     ProjectPrivilegedAcknowledgeDelegatedTrial, ProjectPrivilegedConfirmConnection,
     ProjectPrivilegedReadDelegatedTrial, ReadDelegatedTrialInput,
@@ -59,6 +67,11 @@ use super::messages::{
     SetComparisonBaseInput,
 };
 use super::messages::{
+    BuildAdmissionRecordedOutput, DispatchRemoteBuildInput, ProjectPrivilegedDispatchRemoteBuild,
+    ProjectPrivilegedRecordBuildAdmission, ProjectPrivilegedRequestRemoteBuildCancel, RecordBuildAdmissionInput,
+    RemoteBuildCancelRequestedOutput, RemoteBuildDispatchedOutput, RequestRemoteBuildCancelInput,
+};
+use super::messages::{
     BuildAuthorizationGrantedOutput, ExecutorDelegationsListedOutput, ListExecutorDelegationsInput,
     ProjectPrivilegedListExecutorDelegations, ProjectPrivilegedRequestBuildAuthorization,
     RequestBuildAuthorizationInput,
@@ -105,6 +118,13 @@ use super::messages::{
     ProjectPrivilegedReadPublicationContext, ProjectPrivilegedReadPublicationRecords, PublicationContextReadOutput,
     PublicationRecordsReadOutput, ReadPublicationContextInput, ReadPublicationRecordsInput,
 };
+use super::messages::{
+    ProjectPrivilegedReadReviewBasis, ProjectPrivilegedReadReviewFileDiff, ReadReviewBasisInput,
+    ReadReviewFileDiffInput, ReviewBasisReadOutput, ReviewFileDiffReadOutput,
+};
+use super::messages::{
+    ProjectPrivilegedReadTicketFileEvidence, ReadTicketFileEvidenceInput, TicketFileEvidenceReadOutput,
+};
 use super::messages::{ProjectPrivilegedSetProjectArchived, SetProjectArchivedInput};
 use super::messages::{ProjectPrivilegedSetProjectVaultRoot, ProjectVaultRootSetOutput, SetProjectVaultRootInput};
 use super::messages::{ProjectPrivilegedStartRuntime, RuntimeStartedOutput, StartRuntimeInput};
@@ -125,12 +145,19 @@ aves::domain! {
     authorization_hook = authorize_project_request;
 
     pub service ProjectSudoService {
+        ReadReceivedReview => ReceivedReviewRead,
+        AcceptReceivedReviewFiles => ReceivedReviewFilesAccepted,
+        AddReceivedReviewNote => ReceivedReviewNoteAdded,
+        SubmitReceivedReview => ReceivedReviewSubmitted,
+        RetryReceivedReviewRegistration => ReceivedReviewRegistrationRetried,
         PublishCollaboratorChange => CollaboratorChangePublished,
         PurgePreservedSource => PreservedSourcePurged,
         RegisterPrivateArchive => PrivateArchiveRegistered,
         RegisterArchiveChange => ArchiveChangeRegistered,
         ReadLandedFile => LandedFileRead,
         ReadLandedAttribution => LandedAttributionRead,
+        ReadReviewBasis => ReviewBasisRead,
+        ReadReviewFileDiff => ReviewFileDiffRead,
         ConfirmConnection => ConnectionConfirmed,
         ApplyTaskRevision => TaskRevisionApplied,
         RestoreTaskRevision => TaskRevisionRestored,
@@ -183,11 +210,15 @@ aves::domain! {
         CleanupMergeBack => MergeBackCleanedUp,
         PrepareStageReviewWorkspace => StageReviewWorkspacePrepared,
         ReadStageLanding => StageLandingRead,
+        ReadTicketFileEvidence => TicketFileEvidenceRead,
         LandExecution => LandingExecuted,
         ReadWorkLocation => WorkLocationRead,
         CaptureTask => TaskCaptureAdmitted,
         ListExecutorDelegations => ExecutorDelegationsListed,
         RequestBuildAuthorization => BuildAuthorizationGranted,
+        RecordBuildAdmission => BuildAdmissionRecorded,
+        DispatchRemoteBuild => RemoteBuildDispatched,
+        RequestRemoteBuildCancel => RemoteBuildCancelRequested,
         ResolveTicketCommit => TicketCommitResolved,
         ReadLandingColumns => LandingColumnsRead,
         ReadCurrentScripts => CurrentScriptsRead,
@@ -200,7 +231,9 @@ aves::domain! {
         ProjectCreated { project_id } => ProjectCreated { project_id },
         ProjectRenamed { project_id, name } => ProjectRenamed { project_id, name },
         ProjectChanged { project_id } => ProjectChanged { project_id },
+        ReceivedReviewChanged { project_id, change_id } => ReceivedReviewChanged { project_id, change_id },
         TicketOrderChanged { project_id } => TicketOrderChanged { project_id },
+        TicketEvidenceChanged { ticket_id } => TicketEvidenceChanged { ticket_id },
         GlobalCanvasChanged => GlobalCanvasChanged,
     }
 }
@@ -210,6 +243,22 @@ pub(super) fn authorize_project_request(
     payload: &ProjectRequestPayload,
     projection: &AuthProjection,
 ) -> Result<(), ProjectError> {
+    if let ProjectRequestPayload::AdmitRemoteBuild { requester, .. }
+    | ProjectRequestPayload::ConfirmRemoteBuildAdmission { requester, .. }
+    | ProjectRequestPayload::BeginRemoteBuildStaging { requester, .. }
+    | ProjectRequestPayload::StageRemoteBuildChunk { requester, .. }
+    | ProjectRequestPayload::CompleteRemoteBuildStaging { requester, .. }
+    | ProjectRequestPayload::StartRemoteBuild { requester, .. }
+    | ProjectRequestPayload::AbandonRemoteBuild { requester, .. }
+    | ProjectRequestPayload::ReadRemoteBuild { requester, .. }
+    | ProjectRequestPayload::CancelRemoteBuild { requester, .. }
+    | ProjectRequestPayload::ReleaseRemoteBuild { requester, .. }
+    | ProjectRequestPayload::ReportRemoteBuild { requester, .. }
+    | ProjectRequestPayload::RunDelegatedWorkspaceBuild { requester, .. } = payload
+        && requester != &projection.issuer.to_string()
+    {
+        return Err(ProjectError::PeerIdentityMismatch);
+    }
     if let ProjectRequestPayload::ReadPairingBundle {
         requester,
         machine_key,

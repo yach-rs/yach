@@ -20,8 +20,11 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use super::host_calls::PipeHost;
+use super::host_calls::{HOST_FEATURES, PipeHost};
+use super::terminal::{ConnectionGuard, TerminalFactory};
+use super::terminal_registry::TerminalRegistry;
 use super::types::{self, CallReply, CallRequest, CallResult, FeedError, FeedMessage, FeedSelection};
+use super::workshop::BuildLinkBridge;
 use crate::errors::PipeError;
 use crate::{DiscussBridge, Store};
 
@@ -213,6 +216,17 @@ impl PipeConnection {
     pub fn same_connection(&self, other: &Self) -> bool {
         self.0.same_channel(&other.0)
     }
+
+    /// Sends on this exact pipe, never on a replacement installed for the same peer.
+    pub(super) async fn send_application(&self, frame: ApplicationFrame) -> Result<(), PipeError> {
+        let bytes = frame.encode()?;
+        let (reply, result) = oneshot::channel();
+        self.0
+            .send(Command::Application(bytes, reply))
+            .await
+            .map_err(|_| PipeError::NotReady)?;
+        result.await.map_err(|_| PipeError::NotReady)?
+    }
 }
 
 /// Loss of a specific installed pipe, including replacement by a newer pipe.
@@ -284,6 +298,32 @@ struct State {
     consumer: Mutex<Option<mpsc::Sender<(MachineIssuerId, ApplicationFrame)>>>,
 }
 
+struct InstalledGuard {
+    state: Arc<State>,
+    peer: MachineIssuerId,
+    identity: mpsc::Sender<Command>,
+    admission: watch::Receiver<u64>,
+    allowed: bool,
+}
+
+impl ConnectionGuard for InstalledGuard {
+    fn is_current(&self) -> bool {
+        if !self.allowed || self.admission.has_changed().unwrap_or(true) {
+            return false;
+        }
+        self.state
+            .peers
+            .lock()
+            .ok()
+            .and_then(|peers| {
+                peers
+                    .get(&self.peer)
+                    .map(|entry| entry.commands.same_channel(&self.identity))
+            })
+            .unwrap_or(false)
+    }
+}
+
 /// Process-lifetime consumer of Machine's peer pipes.
 #[derive(Clone)]
 pub struct PipeBridge {
@@ -302,6 +342,8 @@ pub struct PipeHostServices {
     pub bridge: DiscussBridge,
     pub store: Store,
     pub roots: ProfileRoots,
+    pub terminal_factory: Arc<dyn TerminalFactory>,
+    pub build_links: BuildLinkBridge,
 }
 
 impl PipeBridge {
@@ -353,7 +395,10 @@ impl PipeBridge {
             bridge,
             store,
             roots,
+            terminal_factory,
+            build_links,
         } = services;
+        let terminals = TerminalRegistry::new(terminal_factory, auth.clone(), admission.clone());
         let pipe = Arc::new(PipeHost {
             gate,
             project,
@@ -363,6 +408,8 @@ impl PipeBridge {
             bridge,
             store,
             roots,
+            terminals,
+            build_links,
         });
         *self.state.host.lock().map_err(|_| PipeError::NotReady)? = Some(Host { auth, admission, pipe });
         Ok(())
@@ -478,11 +525,16 @@ fn install(state: Arc<State>, pipe: PeerPipe) {
 async fn forward_feed(
     source: Option<Arc<PipeHost>>,
     selection: FeedSelection,
+    peer: MachineIssuerId,
+    guard: InstalledGuard,
     (generation, subscription): (u64, Uuid),
     outgoing: mpsc::Sender<OutgoingFrame>,
-    cancelled: watch::Receiver<bool>,
-    identity: watch::Sender<bool>,
+    feed_guard: FeedGuard,
 ) {
+    let FeedGuard {
+        cancelled,
+        _keepalive: identity,
+    } = feed_guard;
     let framed = |bytes| OutgoingFrame::Frame {
         bytes,
         guard: Some(FeedGuard {
@@ -502,7 +554,7 @@ async fn forward_feed(
         )
     };
     let subscribed = match source {
-        Some(host) => host.subscribe(selection).await,
+        Some(host) => host.subscribe(selection, &peer, &guard).await,
         None => Err(FeedError::NotAuthorized),
     };
     match subscribed {
@@ -563,6 +615,7 @@ async fn run_pipe(
     let mut tasks = JoinSet::new();
     let mut subscriptions: HashMap<Uuid, (u64, AbortHandle, watch::Sender<bool>)> = HashMap::new();
     let mut grant: Option<(watch::Receiver<u64>, bool)> = None;
+    let mut remote_builds = false;
     loop {
         tokio::select! {
             biased;
@@ -658,15 +711,23 @@ async fn run_pipe(
                     if tasks.len() >= 64 { break; }
                     if grant.is_none() { grant = Some(host.grant(&peer).await); }
                     let allowed = grant.as_ref().is_some_and(|(_, allowed)| *allowed);
+                    if allowed && matches!(&request.call, types::Call::ListBuildRuns { remote_builds: true, .. }) {
+                        remote_builds = true;
+                    }
+                    let capable = remote_builds;
                     let outgoing = outgoing.clone();
+                    let call_peer = peer.clone();
+                    let (admission, grant_allowed) = grant.as_ref().expect("grant was initialized");
+                    let guard = InstalledGuard { state: state.clone(), peer: peer.clone(), identity: identity.clone(), admission: admission.clone(), allowed: *grant_allowed };
                     tasks.spawn(async move {
                         let reply = if allowed {
-                            host.pipe.handle(request).await
+                            host.pipe.handle(request, capable, &call_peer, Arc::new(guard)).await
                         } else {
                             CallReply {
                                 correlation_id: request.correlation_id,
                                 generation: request.generation,
                                 result: CallResult::NotAuthorized,
+                                features: Some(HOST_FEATURES),
                             }
                         };
                         let _ = outgoing.send(OutgoingFrame::Frame { bytes: ApplicationFrame::Reply(reply).encode(), guard: None }).await;
@@ -685,7 +746,10 @@ async fn run_pipe(
                     let (cancel, cancelled) = watch::channel(false);
                     let source = allowed.then(|| host.pipe.clone());
                     let ids = (generation, subscription);
-                    let handle = tasks.spawn(forward_feed(source, selection, ids, outgoing.clone(), cancelled, cancel.clone()));
+                    let (admission, allowed) = grant.as_ref().expect("grant was initialized");
+                    let guard = InstalledGuard { state: state.clone(), peer: peer.clone(), identity: identity.clone(), admission: admission.clone(), allowed: *allowed };
+                    let feed_guard = FeedGuard { cancelled, _keepalive: cancel.clone() };
+                    let handle = tasks.spawn(forward_feed(source, selection, peer.clone(), guard, ids, outgoing.clone(), feed_guard));
                     subscriptions.insert(subscription, (generation, handle, cancel));
                 }
                 Some(Ok(IncomingFrame::Application(ApplicationFrame::Feed(FeedMessage::Unsubscribe { generation, subscription })))) => {
@@ -738,9 +802,76 @@ async fn run_pipe(
 
 #[cfg(test)]
 mod tests {
-    use super::{FRAME_LEN, Frame, encode_feed};
+    use super::{ConnectionGuard, Entry, FRAME_LEN, Frame, InstalledGuard, State, encode_feed};
     use crate::pipe::types::{self, BuildOutput, FeedMessage, FeedUpdate};
+    use std::{
+        collections::HashMap,
+        sync::{Arc, Mutex},
+    };
+    use tokio::sync::{broadcast, mpsc, watch};
     use uuid::Uuid;
+
+    #[test]
+    fn guard_tracks_replacement_and_removal() {
+        let peer = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+            .parse()
+            .unwrap();
+        let (commands, _receiver) = mpsc::channel(1);
+        let state = Arc::new(State {
+            peers: Mutex::new(HashMap::new()),
+            changed: watch::channel(()).0,
+            proofs: broadcast::channel(1).0,
+            losses: broadcast::channel(1).0,
+            host: Mutex::new(None),
+            consumer: Mutex::new(None),
+        });
+        let (_admission_tx, admission) = watch::channel(0);
+        let guard = InstalledGuard {
+            state: state.clone(),
+            peer,
+            identity: commands.clone(),
+            admission,
+            allowed: true,
+        };
+        assert!(!guard.is_current());
+        state.peers.lock().unwrap().insert(
+            guard.peer.clone(),
+            Entry {
+                commands,
+                cancel: watch::channel(false).0,
+            },
+        );
+        assert!(guard.is_current());
+        _admission_tx.send_replace(1);
+        assert!(!guard.is_current());
+        let refreshed = InstalledGuard {
+            state: state.clone(),
+            peer: guard.peer.clone(),
+            identity: guard.identity.clone(),
+            admission: _admission_tx.subscribe(),
+            allowed: true,
+        };
+        assert!(refreshed.is_current());
+        let denied = InstalledGuard {
+            state: state.clone(),
+            peer: guard.peer.clone(),
+            identity: guard.identity.clone(),
+            admission: _admission_tx.subscribe(),
+            allowed: false,
+        };
+        assert!(!denied.is_current());
+        state.peers.lock().unwrap().insert(
+            guard.peer.clone(),
+            Entry {
+                commands: mpsc::channel(1).0,
+                cancel: watch::channel(false).0,
+            },
+        );
+        assert!(!refreshed.is_current());
+        assert!(!guard.is_current());
+        state.peers.lock().unwrap().remove(&guard.peer);
+        assert!(!guard.is_current());
+    }
 
     #[test]
     fn frames_round_trip_and_reject_unknown_kind() {

@@ -64,6 +64,8 @@
           # keyboard
           libxkbcommon
           libxkbcommon.dev
+          alsa-lib
+          alsa-lib.dev
 
           # usb
           udev
@@ -251,9 +253,9 @@
 
                     # gpui_platform_apple's build script reads gpui's sources from a sibling `../gpui`,
                     # else asks `cargo metadata`, which cannot resolve inside the vendor directory.
-                    # The directory holds no Cargo.toml, so Cargo does not read it as a package.
-                    preBuild = pkgs.lib.optionalString (!isLinux) ''
-                      mkdir "$cargoDepsCopy/gpui"
+                    # The Cargo post-patch hook unsets cargoDepsCopy after validating the lockfile.
+                    prePatch = pkgs.lib.optionalString (!isLinux) ''
+                      mkdir "''${cargoDepsCopy:?Cargo vendor directory not set}/gpui"
                       ln -s ../gpui-${
                         pkgs.lib.removePrefix "=" (fromTOML (builtins.readFile ./Cargo.toml)).workspace.dependencies.gpui.version
                       }/src "$cargoDepsCopy/gpui/src"

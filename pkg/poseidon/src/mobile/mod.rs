@@ -1,5 +1,6 @@
 //! Mobile launch and backend lifecycle.
 
+mod app_run;
 mod bridges;
 mod controller;
 #[expect(
@@ -12,6 +13,7 @@ mod notifications;
 mod pairing;
 mod platform;
 mod proof;
+mod voice;
 
 use std::io::Error;
 use std::path::PathBuf;
@@ -164,18 +166,22 @@ fn run(context: Context) -> Result<(), PlatformError> {
     platform::bind_back_navigation(&context, &app);
     set_screen(&app, Screen::Startup);
     let session = MobileSession::new(context, app.as_weak());
+    let app_run = app_run::AppRun::new();
+    let close_run = app_run.clone();
     let shutdown_session = session.clone();
     let close_session = shutdown_session.clone();
     let runtime_handle = runtime.handle().clone();
     app.window().on_close_requested(move || {
+        runtime_handle.block_on(close_run.close());
         if let Err(error) = runtime_handle.block_on(close_session.stop()) {
             tracing::error!(%error, "Mobile shutdown failed");
         }
         CloseRequestResponse::HideWindow
     });
-    let controller = controller::start(&app, session, runtime.handle());
+    let controller = controller::start(&app, session, runtime.handle(), app_run.clone());
     let outcome = app.run();
     controller.abort();
+    runtime.block_on(app_run.close());
     if let Err(error) = runtime.block_on(shutdown_session.stop()) {
         tracing::error!(%error, "Mobile shutdown failed");
     }

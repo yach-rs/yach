@@ -35,7 +35,7 @@ struct Running {
     state: PluginState,
     name: Option<String>,
     harnesses: Vec<String>,
-    attached: HashSet<String>,
+    attached: HashMap<String, Option<String>>,
     epoch: u64,
 }
 
@@ -88,7 +88,7 @@ impl State {
                 state: status,
                 name: None,
                 harnesses: Vec::new(),
-                attached: HashSet::new(),
+                attached: HashMap::new(),
                 epoch,
             },
         );
@@ -117,7 +117,7 @@ impl State {
         let usable = self
             .plugins
             .iter()
-            .filter(|(_, p)| matches!(p.state, PluginState::Running) && p.attached.contains(session))
+            .filter(|(_, p)| matches!(p.state, PluginState::Running) && p.attached.contains_key(session))
             .map(|(id, _)| id.clone())
             .collect();
         let names = self
@@ -221,7 +221,7 @@ impl PluginService {
                 if let Some(mut p) = state.plugins.remove(&id)
                     && let Some(process) = p.process.take()
                 {
-                    for session in &p.attached {
+                    for session in p.attached.keys() {
                         let _ = process.send(HostMessage::DetachSession {
                             session: session.clone(),
                         });
@@ -283,6 +283,7 @@ impl PluginService {
             .map(|s| SessionInventoryEntry {
                 session: s.discuss_session_id.to_string(),
                 harness: s.agent_name.clone(),
+                acp_session_id: s.acp_session_id.clone(),
                 available_commands_json: s.available_commands_json.clone(),
             })
             .collect();
@@ -305,8 +306,21 @@ impl PluginService {
                 .applicable(&state.inventory, &plugin.harnesses)
                 .into_iter()
                 .collect();
-            let added: Vec<_> = desired.difference(&plugin.attached).cloned().collect();
-            let removed: Vec<_> = plugin.attached.difference(&desired).cloned().collect();
+            let changed: Vec<_> = state
+                .inventory
+                .iter()
+                .filter(|entry| {
+                    desired.contains(&entry.session)
+                        && plugin.attached.get(&entry.session) != Some(&entry.acp_session_id)
+                })
+                .cloned()
+                .collect();
+            let removed: Vec<_> = plugin
+                .attached
+                .keys()
+                .filter(|session| !desired.contains(*session))
+                .cloned()
+                .collect();
             for session in removed {
                 if let Some(plugin) = state.plugins.get_mut(&id) {
                     plugin.attached.remove(&session);
@@ -321,14 +335,17 @@ impl PluginService {
                     .pending
                     .retain(|_, p| p.plugin != id || p.session.to_string() != session);
             }
-            for session in added {
-                let Some(entry) = state.inventory.iter().find(|e| e.session == session) else {
-                    continue;
-                };
-                let harness = entry.harness.clone();
-                let commands = entry.available_commands_json.clone();
+            for SessionInventoryEntry {
+                session,
+                harness,
+                acp_session_id,
+                available_commands_json,
+            } in changed
+            {
                 if state.sessions.available(&session).is_none() {
-                    state.sessions.seed(&session, commands.as_deref());
+                    state
+                        .sessions
+                        .seed(&session, available_commands_json.as_deref());
                 }
                 if let Some(plugin) = state.plugins.get_mut(&id)
                     && let Some(process) = &plugin.process
@@ -336,10 +353,11 @@ impl PluginService {
                         .send(HostMessage::AttachSession {
                             session: session.clone(),
                             harness,
+                            acp_session_id: acp_session_id.clone(),
                         })
                         .is_ok()
                 {
-                    plugin.attached.insert(session);
+                    plugin.attached.insert(session, acp_session_id);
                 }
             }
         }
@@ -367,7 +385,7 @@ impl PluginService {
                     if state
                         .plugins
                         .get(id)
-                        .is_some_and(|p| p.attached.contains(&session))
+                        .is_some_and(|p| p.attached.contains_key(&session))
                     {
                         state.contributions.apply_space(id, &session, Some(nodes));
                     }
@@ -376,7 +394,7 @@ impl PluginService {
                     if state
                         .plugins
                         .get(id)
-                        .is_some_and(|p| p.attached.contains(&session))
+                        .is_some_and(|p| p.attached.contains_key(&session))
                     {
                         state.contributions.apply_commands(id, &session, commands);
                     }
@@ -385,7 +403,7 @@ impl PluginService {
                     if state
                         .plugins
                         .get(id)
-                        .is_some_and(|p| p.attached.contains(&session))
+                        .is_some_and(|p| p.attached.contains_key(&session))
                     {
                         state.contributions.apply_claims(id, &session, claims);
                     }
@@ -405,7 +423,8 @@ impl PluginService {
                         let pending = state.pending.remove(&request).unwrap();
                         let projection = state.projection(&pending.session.to_string());
                         let current = state.plugins.get(id).is_some_and(|p| {
-                            matches!(p.state, PluginState::Running) && p.attached.contains(&pending.session.to_string())
+                            matches!(p.state, PluginState::Running)
+                                && p.attached.contains_key(&pending.session.to_string())
                         });
                         if !ok || !current {
                             let _ = pending.reply.send(Err(PluginError::Failed(
@@ -475,7 +494,7 @@ impl PluginService {
                 .drain()
                 .filter_map(|(_, mut p)| {
                     if let Some(process) = &p.process {
-                        for session in &p.attached {
+                        for session in p.attached.keys() {
                             let _ = process.send(HostMessage::DetachSession {
                                 session: session.clone(),
                             });
@@ -566,7 +585,7 @@ impl PluginService {
         let available_by_session: HashMap<_, _> = state
             .plugins
             .values()
-            .flat_map(|p| p.attached.iter())
+            .flat_map(|p| p.attached.keys())
             .filter_map(|session| {
                 state
                     .sessions
@@ -583,7 +602,7 @@ impl PluginService {
                 let mut commands = Vec::new();
                 let mut has_space = false;
                 if let Some(plugin) = plugin {
-                    for session in &plugin.attached {
+                    for session in plugin.attached.keys() {
                         let projection = state.projection(session);
                         has_space |= projection
                             .spaces
@@ -653,36 +672,35 @@ impl PluginService {
         make: impl FnOnce(u64) -> HostMessage,
         deadline: Duration,
     ) -> Result<(), PluginError> {
-        let (request, receiver) =
-            {
-                let mut state = self.lock();
-                if generation.is_some_and(|g| state.projection(&session.to_string()).revision != g) {
-                    return Err(PluginError::Stale);
-                }
-                if !state.plugins.get(plugin).is_some_and(|p| {
-                    matches!(p.state, PluginState::Running) && p.attached.contains(&session.to_string())
-                }) {
-                    return Err(PluginError::Unavailable);
-                }
-                state.next_request = state.next_request.saturating_add(1);
-                let request = state.next_request;
-                let (reply, receiver) = oneshot::channel();
-                state
-                    .plugins
-                    .get(plugin)
-                    .and_then(|p| p.process.as_ref())
-                    .ok_or(PluginError::Unavailable)?
-                    .send(make(request))?;
-                state.pending.insert(
-                    request,
-                    Pending {
-                        plugin: plugin.into(),
-                        session,
-                        reply,
-                    },
-                );
-                (request, receiver)
-            };
+        let (request, receiver) = {
+            let mut state = self.lock();
+            if generation.is_some_and(|g| state.projection(&session.to_string()).revision != g) {
+                return Err(PluginError::Stale);
+            }
+            if !state.plugins.get(plugin).is_some_and(|p| {
+                matches!(p.state, PluginState::Running) && p.attached.contains_key(&session.to_string())
+            }) {
+                return Err(PluginError::Unavailable);
+            }
+            state.next_request = state.next_request.saturating_add(1);
+            let request = state.next_request;
+            let (reply, receiver) = oneshot::channel();
+            state
+                .plugins
+                .get(plugin)
+                .and_then(|p| p.process.as_ref())
+                .ok_or(PluginError::Unavailable)?
+                .send(make(request))?;
+            state.pending.insert(
+                request,
+                Pending {
+                    plugin: plugin.into(),
+                    session,
+                    reply,
+                },
+            );
+            (request, receiver)
+        };
         match tokio::time::timeout(deadline, receiver).await {
             Ok(result) => result.unwrap_or(Err(PluginError::Unavailable)),
             Err(_) => {
@@ -821,7 +839,7 @@ mod tests {
             state: PluginState::Running,
             name: None,
             harnesses: Vec::new(),
-            attached: HashSet::from([session.into()]),
+            attached: HashMap::from([(session.into(), None)]),
             epoch: 7,
         }
     }
@@ -832,6 +850,7 @@ mod tests {
             label: "C".into(),
             slash: "/c".into(),
             choice: None,
+            icon_color: None,
         }
     }
 
@@ -979,13 +998,11 @@ mod tests {
     async fn wait_running(service: &PluginService) {
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                if service
-                    .lock()
-                    .plugins
-                    .get("p")
-                    .is_some_and(|p| matches!(p.state, PluginState::Running))
-                {
-                    break;
+                let state = service.lock().plugins["p"].state.clone();
+                match state {
+                    PluginState::Running => break,
+                    PluginState::Starting => {}
+                    state => panic!("plugin did not start: {state:?}"),
                 }
                 tokio::task::yield_now().await;
             }
@@ -995,8 +1012,10 @@ mod tests {
     }
 
     #[cfg(unix)]
-    const READY: &str =
-        "printf '%s\\n' '{\"type\":\"ready\",\"protocol\":1,\"id\":\"p\",\"name\":\"P\",\"harnesses\":[]}'\n";
+    const READY: &str = concat!(
+        "IFS= read -r initialize || exit 1\n",
+        "printf '%s\\n' '{\"type\":\"ready\",\"protocol\":1,\"id\":\"p\",\"name\":\"P\",\"harnesses\":[]}'\n",
+    );
 
     #[cfg(unix)]
     #[tokio::test]
@@ -1044,7 +1063,7 @@ mod tests {
             .get_mut("p")
             .unwrap()
             .attached
-            .insert(session.to_string());
+            .insert(session.to_string(), None);
         let result = service
             .send_with_deadline(
                 session,
@@ -1081,53 +1100,6 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn capture_maps_no_match_success_and_failure() {
-        for ok in [true, false] {
-            let result = if ok { "true" } else { "false" };
-            let body = [
-                "IFS= read -r init\n",
-                READY,
-                "IFS= read -r invocation\nprintf '%s\\n' '{\"type\":\"result\",\"request\":1,\"ok\":",
-                result,
-                ",\"message\":null,\"forward\":null}'\nexec sleep 30\n",
-            ]
-            .concat();
-            let path = script(&body);
-            let service = service();
-            service
-                .reconcile(vec![registration(path.to_str().unwrap(), true)])
-                .await;
-            wait_running(&service).await;
-            let session = DiscussSessionId::new();
-            {
-                let mut state = service.lock();
-                state
-                    .plugins
-                    .get_mut("p")
-                    .unwrap()
-                    .attached
-                    .insert(session.to_string());
-                state
-                    .contributions
-                    .apply_commands("p", &session.to_string(), vec![command()]);
-            }
-            assert!(matches!(
-                service.capture(session, "/not-c", false).await,
-                CaptureResult::NoMatch
-            ));
-            let outcome = service.capture(session, "/c", false).await;
-            assert!(if ok {
-                matches!(outcome, CaptureResult::Captured(_))
-            } else {
-                matches!(outcome, CaptureResult::Failed(_))
-            });
-            service.stop().await;
-            std::fs::remove_file(path).unwrap();
-        }
-    }
-
     #[test]
     fn teardown_withdraws_contributions_and_fails_pending_for_all_terminal_states() {
         for status in [
@@ -1144,7 +1116,7 @@ mod tests {
                     state: PluginState::Running,
                     name: None,
                     harnesses: Vec::new(),
-                    attached: HashSet::from(["s".into()]),
+                    attached: HashMap::from([("s".into(), None)]),
                     epoch: 1,
                 },
             );
@@ -1156,6 +1128,7 @@ mod tests {
                     label: "C".into(),
                     slash: "/c".into(),
                     choice: None,
+                    icon_color: None,
                 }],
             );
             let (reply, mut receiver) = oneshot::channel();

@@ -6,7 +6,7 @@ use corv::DiscussSessionId;
 use gpui::{Context, Task};
 use hades::project::SonyaScopeSession;
 use hades::ticket::{ChildSource, SequenceDefinition};
-use hades::utils::allowance::{Pace, session_windows};
+use hades::utils::allowance::{Pace, PaceTone, session_windows};
 use hermes::{CurrentAllowanceReply, PollLease, current_allowance_key, current_allowance_read};
 
 use super::page::ChatPage;
@@ -29,6 +29,16 @@ pub(in crate::chat) struct IndicatorWindow {
 impl ChatPage {
     /// Tell this retained occurrence whether its host currently displays it.
     pub(crate) fn set_workspace_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if !shown {
+            if let Some(id) = self.session_id
+                && let Some(composer) = self.composers.get(&id)
+            {
+                composer
+                    .view
+                    .update(cx, |composer, cx| composer.cancel_voice(cx));
+            }
+            self.stop_read_aloud(cx);
+        }
         self.allowance.shown = shown;
         if shown {
             self.allowance.selected = None;
@@ -106,6 +116,30 @@ impl ChatPage {
         }));
         self.allowance.lease = Some(lease);
         cx.notify();
+    }
+
+    /// The most pressing pace for a named `provider/model` on this chat's harness, as the header ring reads it.
+    pub(in crate::chat) fn model_allowance_tone(
+        &self,
+        id: DiscussSessionId,
+        model: &str,
+        now_ms: i64,
+    ) -> Option<PaceTone> {
+        let provider = self.allowance_provider(id)?;
+        let reading = self
+            .allowance
+            .lease
+            .as_ref()
+            .and_then(PollLease::latest)?
+            .value?;
+        session_windows(&reading.entries, &provider, Some(model), now_ms)
+            .into_iter()
+            .map(|window| window.pace.tone())
+            .max_by_key(|tone| match tone {
+                PaceTone::Warning => 2,
+                PaceTone::Success => 1,
+                PaceTone::Cold => 0,
+            })
     }
 
     /// Display the user's own single-account reading; unlike model-facing myAllocation,

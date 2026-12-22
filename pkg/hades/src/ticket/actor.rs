@@ -150,13 +150,15 @@ pub(super) struct Actor {
     pub(super) discuss: ServiceReader<dyn DiscussStreamingService>,
     pub(super) project: ServiceReader<dyn ProjectSudoService>,
     documents: Option<ServiceReader<dyn crate::documents::DocumentsSudoService>>,
-    service: Arc<dyn TicketSudoService>,
+    pub(super) tasks: Option<ServiceReader<dyn crate::tasks::TaskSudoService>>,
+    pub(super) service: Arc<dyn TicketSudoService>,
     sequence_sender: mpsc::Sender<SequenceEvent>,
     sequence_events: mpsc::Receiver<SequenceEvent>,
-    ready_sessions: HashSet<DiscussSessionId>,
+    pub(super) ready_sessions: HashSet<DiscussSessionId>,
     messaging_requests: Arc<tokio::sync::Mutex<()>>,
     pub(super) instruction_delivery: Arc<Mutex<()>>,
     pub(super) interactive_start: Arc<Mutex<()>>,
+    pub(super) session_enqueue: crate::utils::session_enqueue::SessionEnqueueHandle,
     archive_cleanups: Arc<Mutex<HashSet<TicketId>>>,
     reconciling_tickets: Arc<Mutex<HashSet<TicketId>>>,
 }
@@ -181,6 +183,7 @@ impl Actor {
             discuss: readers.discuss,
             project: readers.project,
             documents: readers.documents,
+            tasks: readers.tasks,
             service,
             sequence_sender,
             sequence_events,
@@ -188,9 +191,15 @@ impl Actor {
             messaging_requests: Arc::new(tokio::sync::Mutex::new(())),
             instruction_delivery: Arc::new(tokio::sync::Mutex::new(())),
             interactive_start: Arc::new(tokio::sync::Mutex::new(())),
+            session_enqueue: Default::default(),
             archive_cleanups: Arc::new(Mutex::new(HashSet::new())),
             reconciling_tickets: Arc::new(Mutex::new(HashSet::new())),
         }
+    }
+
+    pub(super) fn with_session_enqueue(mut self, enqueue: crate::utils::session_enqueue::SessionEnqueueHandle) -> Self {
+        self.session_enqueue = enqueue;
+        self
     }
 
     async fn handle_message(&mut self, request: TicketRequest, work: &mut ExecutionWork, validated: bool) {
@@ -267,7 +276,9 @@ impl Actor {
                 }
                 TicketRequestPayload::GetTicketDetail { .. }
                 | TicketRequestPayload::ListTicketViews { .. }
-                | TicketRequestPayload::GetTicketRecord { .. } => {
+                | TicketRequestPayload::GetTicketRecord { .. }
+                | TicketRequestPayload::ReadTicketFiles { .. }
+                | TicketRequestPayload::ReadTicketFileReview { .. } => {
                     self.start_record_read(request, &mut work.operations).await;
                     return;
                 }
@@ -342,7 +353,67 @@ impl Actor {
                     self.start_build_run(request, &mut work.operations);
                     return;
                 }
+                TicketRequestPayload::FallbackBuildAsUser { .. } => {
+                    self.fallback_build_as_user(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::SetBuildDefault { .. } => {
+                    self.set_build_default(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::ClearBuildDefault { .. } => {
+                    self.clear_build_default(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::SetBuildAllowedMachine { .. } => {
+                    self.set_build_allowed_machine(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::ClearBuildAllowedMachine { .. } => {
+                    self.clear_build_allowed_machine(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::ListBuildTargeting { .. } => {
+                    self.list_build_targeting(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::ReadBuildDefault { .. } => {
+                    self.read_build_default(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::ClaimRemoteBuildRun { .. } => {
+                    self.claim_remote_build_run(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::UpdateRemoteBuildFacts { .. } => {
+                    self.update_remote_build_facts(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::AppendRemoteBuildOutput { .. } => {
+                    self.append_remote_build_output(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::FinishRemoteBuild { .. } => {
+                    self.finish_remote_build(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::MarkRemoteBuildUnknown { .. } => {
+                    self.mark_remote_build_unknown(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::ConfirmBuildAdmission { .. } => {
+                    self.confirm_build_admission(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::PrepareRemoteExecution { .. } => {
+                    self.prepare_remote_execution(request, &mut work.operations);
+                    return;
+                }
                 TicketRequestPayload::CancelBuildRun { run_id } => {
+                    if !work.build_cancels.contains_key(run_id) {
+                        self.cancel_remote_build_run(request, &mut work.operations);
+                        return;
+                    }
                     let result = work
                         .build_cancels
                         .get(run_id)
@@ -371,6 +442,13 @@ impl Actor {
                 }
                 TicketRequestPayload::AttributedMyWork { .. } => {
                     self.start_my_work(request, &mut work.operations);
+                    return;
+                }
+                TicketRequestPayload::AttributedMyFileReviews { .. }
+                | TicketRequestPayload::SetFileReviewAcceptance { .. }
+                | TicketRequestPayload::AddFileReviewNote { .. }
+                | TicketRequestPayload::SubmitFileReview { .. } => {
+                    self.start_file_review(request, &mut work.operations);
                     return;
                 }
                 TicketRequestPayload::AttributedAwaitBuildResult { .. } => {
@@ -480,6 +558,8 @@ impl Actor {
                     stage_number: self.current_gate_target(&ticket_id).await?,
                 }),
                 TicketRequestPayload::GetTicketRecord { .. } => unreachable!(),
+                TicketRequestPayload::ReadTicketFiles { .. } => unreachable!(),
+                TicketRequestPayload::ReadTicketFileReview { .. } => unreachable!(),
                 TicketRequestPayload::ListTicketViews { .. } => unreachable!(),
                 TicketRequestPayload::GetTicketDetail { .. } => unreachable!(),
                 TicketRequestPayload::SetUpcomingStages { .. } => unreachable!(),
@@ -572,6 +652,20 @@ impl Actor {
                     Ok(TicketResponse::StageApproved)
                 }
                 TicketRequestPayload::SetBuildGrant { .. }
+                | TicketRequestPayload::SetBuildDefault { .. }
+                | TicketRequestPayload::ClearBuildDefault { .. }
+                | TicketRequestPayload::SetBuildAllowedMachine { .. }
+                | TicketRequestPayload::ClearBuildAllowedMachine { .. }
+                | TicketRequestPayload::ListBuildTargeting { .. }
+                | TicketRequestPayload::ReadBuildDefault { .. }
+                | TicketRequestPayload::FallbackBuildAsUser { .. }
+                | TicketRequestPayload::ClaimRemoteBuildRun { .. }
+                | TicketRequestPayload::UpdateRemoteBuildFacts { .. }
+                | TicketRequestPayload::AppendRemoteBuildOutput { .. }
+                | TicketRequestPayload::FinishRemoteBuild { .. }
+                | TicketRequestPayload::MarkRemoteBuildUnknown { .. }
+                | TicketRequestPayload::ConfirmBuildAdmission { .. }
+                | TicketRequestPayload::PrepareRemoteExecution { .. }
                 | TicketRequestPayload::ClearBuildGrant { .. }
                 | TicketRequestPayload::ListBuildGrants { .. } => unreachable!(),
                 TicketRequestPayload::ListBuildRuns { .. }
@@ -584,6 +678,11 @@ impl Actor {
                 | TicketRequestPayload::AuthorizeRemoteBuild { .. } => unreachable!(),
                 TicketRequestPayload::RunBuild { .. } => Err(TicketError::BuildAttributionDenied),
                 TicketRequestPayload::MyWork => Err(TicketError::CallerUnverified),
+                TicketRequestPayload::MyFileReviews => Err(TicketError::CallerUnverified),
+                TicketRequestPayload::AttributedMyFileReviews { .. }
+                | TicketRequestPayload::SetFileReviewAcceptance { .. }
+                | TicketRequestPayload::AddFileReviewNote { .. }
+                | TicketRequestPayload::SubmitFileReview { .. } => unreachable!(),
                 TicketRequestPayload::MyAllocation => Err(TicketError::CallerUnverified),
                 TicketRequestPayload::AwaitBuildResult { .. } => Err(TicketError::BuildAttributionDenied),
                 TicketRequestPayload::AttributedAwaitBuildResult { .. } => unreachable!(),

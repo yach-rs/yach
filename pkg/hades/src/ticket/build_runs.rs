@@ -9,6 +9,7 @@ use aves::bus::BusRpcContext;
 use aves::flow::{FlowExecutionId, FlowId};
 use aves::machine::messages::{ReadMachineStatusInput, dispatch_read_machine_status};
 use aves::tasks::{ShellOutputFiles, ShellRunSpec, ShellTerminalCause, run_shell};
+use aves::utils::database::connect_database;
 use cap_fs_ext::DirExt;
 use cap_std::{ambient_authority, fs::Dir};
 use chrono::Utc;
@@ -17,7 +18,12 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
-use crate::project::{GetProjectInput, ProjectSudoService, ReadWorkLocationInput, dispatch_get_project};
+use crate::project::{
+    AdmissionHandoff, AdmissionRecord, BuildRequester, DispatchRemoteBuildInput, GetProjectInput,
+    ListBuildTargetsInput, ProjectSudoService, ReadWorkLocationInput, RecordBuildAdmissionInput, RemoteDelegation,
+    dispatch_get_project, dispatch_list_build_targets,
+};
+use crate::utils::database::open_local_db;
 use crate::workshop::{
     BuildStep, ListProjectBuildsInput, ProjectBuild, build_placeholders, build_questions, dispatch_list_project_builds,
 };
@@ -25,17 +31,23 @@ use crate::workshop::{
 use super::actor::{Actor, OperationCompletion};
 use super::build_grants::{BuildGrantDeny, grant_for};
 use super::build_store;
-use super::messages::{TicketBroadcast, TicketRequest, TicketRequestPayload, TicketResponse};
+use super::build_targeting::{self, BuildChoice, BuildDispatchRole, BuildTarget, RemoteBuildFinish, RemoteBuildPhase};
+use super::domain::TicketSudoService;
+use super::messages::{
+    ClaimRemoteBuildRunInput, FinishRemoteBuildInput, TicketBroadcast, TicketRequest, TicketRequestPayload,
+    TicketResponse,
+};
 use super::placement;
 use super::shape;
 use super::types::{
     BuildFailure, BuildResult, BuildRun, BuildRunState, ChildSource, EntryStatus, ProjectId, SequenceDefinition,
-    Ticket, TicketError, TicketId, TicketState, build_log_paths,
+    Ticket, TicketEntry, TicketError, TicketId, TicketState, build_log_paths,
 };
 
 /// How long `awaitBuildResult` waits before answering that a run is still going; under the shortest provider
 /// tool-call limit (Antigravity, 180 s) so the agent never sees a timeout while the build continues.
 const BUILD_RESULT_WAIT: Duration = Duration::from_secs(150);
+const SESSION_OWNS_REMOTE_RUN: &str = include_str!("queries/build_session_owns_remote_run.sql");
 
 /// Admission policy for a direct build.
 pub(super) enum BuildAdmission {
@@ -57,6 +69,8 @@ pub(super) struct BuildRunRequest {
     pub(super) run_id: Uuid,
     pub(super) answers: BTreeMap<String, String>,
     pub(super) admission: BuildAdmission,
+    pub(super) choice: BuildChoice,
+    pub(super) origin: Option<BuildRun>,
 }
 
 pub(super) struct BuildExecution {
@@ -75,11 +89,66 @@ pub(super) struct PreparedBuild {
 }
 
 impl Actor {
+    pub(super) fn fallback_build_as_user(&self, request: TicketRequest, operations: &mut JoinSet<OperationCompletion>) {
+        let TicketRequestPayload::FallbackBuildAsUser { run_id } = request.payload else {
+            unreachable!()
+        };
+        let Some(project) = self.project.get() else {
+            let _ = request
+                .reply_to
+                .send(Err(TicketError::BuildWorkspaceUnreachable));
+            return;
+        };
+        let config = self.config_dir.clone();
+        let context = self.bus_context.clone();
+        let broadcasts = self.broadcasts.clone();
+        let ticket_service = self.service.clone();
+        operations.spawn(async move {
+            let result = async {
+                let origin = build_store::get(&config, run_id)
+                    .await?
+                    .ok_or(TicketError::NotFound)?;
+                if origin.state != BuildRunState::Failed
+                    || !matches!(
+                        origin.failure_category,
+                        Some(
+                            BuildFailure::TargetUnavailable
+                                | BuildFailure::TransferFailed
+                                | BuildFailure::PreparationFailed
+                        )
+                    )
+                {
+                    return Err(TicketError::BuildNoRunContext);
+                }
+                let ticket_id = origin
+                    .ticket_id
+                    .clone()
+                    .ok_or(TicketError::BuildNoRunContext)?;
+                let answers = build_store::read_answers(&config, run_id)
+                    .await?
+                    .ok_or(TicketError::BuildNoRunContext)?;
+                let input = BuildRunRequest {
+                    ticket_id,
+                    build_id: origin.build_work_item_id,
+                    run_id: Uuid::new_v4(),
+                    answers,
+                    admission: BuildAdmission::User,
+                    choice: BuildChoice::Local,
+                    origin: Some(origin),
+                };
+                Self::prepare_build_run(config, context, project, ticket_service, input, broadcasts).await
+            }
+            .await;
+            OperationCompletion::Build(request.reply_to, Box::new(result))
+        });
+    }
+
     pub(super) fn start_build_run(&self, request: TicketRequest, operations: &mut JoinSet<OperationCompletion>) {
         let TicketRequestPayload::RunBuildAsUser {
             ticket_id,
             build_id,
             answers,
+            target,
         } = request.payload
         else {
             unreachable!()
@@ -96,12 +165,15 @@ impl Actor {
             run_id: Uuid::new_v4(),
             answers,
             admission: BuildAdmission::User,
+            choice: target.unwrap_or(BuildChoice::Default),
+            origin: None,
         };
         let config = self.config_dir.clone();
         let context = self.bus_context.clone();
         let broadcasts = self.broadcasts.clone();
+        let ticket_service = self.service.clone();
         operations.spawn(async move {
-            let result = Actor::prepare_build_run(config, context, project, input, broadcasts).await;
+            let result = Actor::prepare_build_run(config, context, project, ticket_service, input, broadcasts).await;
             OperationCompletion::Build(request.reply_to, Box::new(result))
         });
     }
@@ -112,6 +184,7 @@ impl Actor {
             run_id,
             ticket_id,
             stage_number,
+            claiming_session,
         } = request.payload
         else {
             unreachable!()
@@ -127,28 +200,46 @@ impl Actor {
                     finished.as_mut().enable();
                     let run = build_store::get(&config, run_id)
                         .await?
-                        .filter(|run| {
-                            run.ticket_id.as_ref() == Some(&ticket_id) && run.stage_number == Some(stage_number)
-                        })
                         .ok_or(TicketError::NotFound)?;
+                    let allowed = match (&ticket_id, stage_number, claiming_session) {
+                        (Some(ticket), Some(stage), None) => {
+                            run.ticket_id.as_ref() == Some(ticket) && run.stage_number == Some(stage)
+                        }
+                        (None, None, Some(session)) if run.dispatch_role == Some(BuildDispatchRole::Owner) => {
+                            let database = open_local_db(&config).await?;
+                            let connection = connect_database(&database).await?;
+                            let mut rows = connection
+                                .query(SESSION_OWNS_REMOTE_RUN, (run_id.to_string(), session.to_string()))
+                                .await?;
+                            rows.next().await?.is_some()
+                        }
+                        _ => false,
+                    };
+                    if !allowed {
+                        return Err(TicketError::NotFound);
+                    }
                     if run.state != BuildRunState::Running || tokio::time::timeout_at(deadline, finished).await.is_err()
                     {
                         break run;
                     }
                 };
-                let ticket = shape::read_ticket(&config, &ticket_id, &HashSet::new()).await?;
-                let log_dir = dispatch_get_project(
-                    &context,
-                    GetProjectInput {
-                        project_id: ticket.project_id.0,
-                    },
-                )
-                .await
-                .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
-                .project
-                .build_log_dir;
-                let (stdout_path, stderr_path) =
-                    build_log_paths(Path::new(&run.workspace_identity), log_dir.as_deref(), run.run_id);
+                let (stdout_path, stderr_path) = if let Some(destination) = &run.log_destination {
+                    build_targeting::recorded_log_paths(destination, run.run_id)
+                } else {
+                    let ticket_id = ticket_id.as_ref().ok_or(TicketError::NotFound)?;
+                    let ticket = shape::read_ticket(&config, ticket_id, &HashSet::new()).await?;
+                    let log_dir = dispatch_get_project(
+                        &context,
+                        GetProjectInput {
+                            project_id: ticket.project_id.0,
+                        },
+                    )
+                    .await
+                    .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?
+                    .project
+                    .build_log_dir;
+                    build_log_paths(Path::new(&run.workspace_identity), log_dir.as_deref(), run.run_id)
+                };
                 Ok(TicketResponse::BuildResultAwaited {
                     result: BuildResult {
                         state: run.state,
@@ -371,6 +462,7 @@ impl Actor {
         config: PathBuf,
         context: BusRpcContext,
         project: Arc<dyn ProjectSudoService>,
+        ticket_service: Arc<dyn TicketSudoService>,
         request: BuildRunRequest,
         broadcasts: mpsc::Sender<TicketBroadcast>,
     ) -> Result<PreparedBuild, TicketError> {
@@ -385,15 +477,150 @@ impl Actor {
                     && matches!(&entry.definition, SequenceDefinition::Stage { .. })
             })
             .ok_or(TicketError::BuildNoRunContext)?;
-        if placement::read_placement(&config, &before.id, entry.stage_number)
+        if let Some(source) = placement::read_placement(&config, &before.id, entry.stage_number)
             .await?
             .0
-            .is_some()
         {
+            return Self::prepare_delegated_build(
+                &config,
+                &context,
+                project.as_ref(),
+                ticket_service.as_ref(),
+                request,
+                (&before, entry),
+                source,
+            )
+            .await;
+        }
+        Self::prepare_controller_build(config, context, project, ticket_service, request, broadcasts, before).await
+    }
+
+    /// Admit a run whose source workspace is delegated to another machine.
+    async fn prepare_delegated_build(
+        config: &Path,
+        context: &BusRpcContext,
+        project: &dyn ProjectSudoService,
+        ticket_service: &dyn TicketSudoService,
+        request: BuildRunRequest,
+        stage: (&Ticket, &TicketEntry),
+        source: MachineIssuerId,
+    ) -> Result<PreparedBuild, TicketError> {
+        let (before, entry) = stage;
+        let choice = build_targeting::gate_workspace(entry.definition.user_workspace(), &request.choice)?;
+        if entry.definition.user_workspace() || !matches!(&request.admission, BuildAdmission::User) {
             return Err(TicketError::BuildPhaseRemote);
         }
+        let execution_id = entry.execution_id.ok_or(TicketError::BuildPhaseChanged)?;
+        let delegation_id = super::build_remote::stage_delegation(config, &before.id, entry.stage_number).await?;
+        let source = source.to_string();
+        let status = dispatch_read_machine_status(context, ReadMachineStatusInput {})
+            .await
+            .map_err(|_| TicketError::PlacementMachineUnavailable)?
+            .status;
+        let authority = status.transport_identity.to_string();
+        let build = available(context, before, request.build_id).await?;
+        let steps = resolve_build_steps(build.steps, &request.answers)?;
+        let (project_default, build_default, allowed) =
+            build_targeting::read_policy(config, &before.project_id.0, request.build_id).await?;
+        let target = build_targeting::resolve_build_target(choice, project_default, build_default, &source)?;
+        let mut machines: Vec<String> = if matches!(target, BuildTarget::Machine { .. }) {
+            dispatch_list_build_targets(context, ListBuildTargetsInput {})
+                .await
+                .map_err(|_| TicketError::PlacementMachineUnavailable)?
+                .machines
+                .into_iter()
+                .map(|m| m.machine_id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        machines.push(authority.clone());
+        build_targeting::authorize_build_target(&target, false, &machines, &allowed)?;
+        let target_machine = match target {
+            BuildTarget::Local => source.clone(),
+            BuildTarget::Machine { machine_id } => machine_id,
+        };
+        let identity = ["delegated:", &execution_id.to_string()].concat();
+        if let Some(existing) = build_store::active_by_source(config, &source, &identity, request.build_id).await? {
+            if existing.failure_category == Some(BuildFailure::OutcomeUnknown) {
+                return Err(TicketError::BuildRunUnresolved);
+            }
+            return Ok(PreparedBuild {
+                run: existing,
+                execution: None,
+            });
+        }
+        if let Some(origin) = &request.origin
+            && (origin.ticket_id.as_ref() != Some(&before.id)
+                || origin.stage_number != Some(before.current_stage)
+                || origin.workspace_identity != identity
+                || origin.source_machine_id.as_deref() != Some(source.as_str()))
+        {
+            return Err(TicketError::BuildPhaseChanged);
+        }
+        let record = AdmissionRecord {
+            run_id: request.run_id,
+            ticket_id: Some(before.id.clone()),
+            stage_number: Some(entry.stage_number),
+            build_id: request.build_id,
+            build_name: build.name,
+            steps,
+            answers: request.answers,
+            requester: BuildRequester::User,
+            authority,
+            source_machine: source,
+            workspace_identity: identity,
+            target_machine,
+            delegation: Some(RemoteDelegation {
+                delegation_id,
+                execution_id,
+            }),
+        };
+        let record = match super::build_remote::claim_delegated_mirror(project, ticket_service, record).await? {
+            super::build_remote::MirrorClaim::Admitted(record) => record,
+            super::build_remote::MirrorClaim::Existing(run) => {
+                return Ok(PreparedBuild { run, execution: None });
+            }
+        };
+        if let Err(error) = project
+            .dispatch_remote_build(DispatchRemoteBuildInput {
+                run_id: record.run_id,
+                record: None,
+            })
+            .await
+        {
+            tracing::warn!(%error, run_id = %record.run_id, "Delegated build dispatch remains unresolved");
+        }
+        let run = build_store::get(config, record.run_id)
+            .await?
+            .ok_or(TicketError::NotFound)?;
+        Ok(PreparedBuild { run, execution: None })
+    }
+
+    /// Admit a run sourced from the controller's workspace.
+    async fn prepare_controller_build(
+        config: PathBuf,
+        context: BusRpcContext,
+        project: Arc<dyn ProjectSudoService>,
+        ticket_service: Arc<dyn TicketSudoService>,
+        request: BuildRunRequest,
+        broadcasts: mpsc::Sender<TicketBroadcast>,
+        before: Ticket,
+    ) -> Result<PreparedBuild, TicketError> {
+        let entry = before
+            .entries
+            .iter()
+            .find(|entry| entry.stage_number == before.current_stage)
+            .ok_or(TicketError::BuildNoRunContext)?;
         Self::authorize(&config, &context, &before, request.build_id, &request.admission).await?;
         let workspace = Self::resolve(&context, project.as_ref(), &before).await?;
+        if let Some(origin) = &request.origin
+            && (origin.ticket_id.as_ref() != Some(&before.id)
+                || origin.stage_number != Some(before.current_stage)
+                || workspace.to_str() != Some(origin.workspace_identity.as_str()))
+        {
+            return Err(TicketError::BuildPhaseChanged);
+        }
         let project_record = dispatch_get_project(
             &context,
             GetProjectInput {
@@ -410,15 +637,57 @@ impl Actor {
             .map_err(|_| TicketError::PlacementMachineUnavailable)?
             .status;
         let machine = MachineIssuerId::from(status.transport_identity.public_key()).to_string();
+        if request
+            .origin
+            .as_ref()
+            .is_some_and(|origin| origin.source_machine_id.as_deref() != Some(machine.as_str()))
+        {
+            return Err(TicketError::BuildPhaseChanged);
+        }
         let identity = workspace
             .to_str()
             .ok_or(TicketError::BuildWorkspaceUnreachable)?
             .to_owned();
+        let choice = build_targeting::gate_workspace(entry.definition.user_workspace(), &request.choice)?;
+        let (project_default, build_default, allowed) =
+            build_targeting::read_policy(&config, &before.project_id.0, request.build_id).await?;
+        let target = build_targeting::resolve_build_target(choice, project_default, build_default, &machine)?;
+        let authorized = if matches!(target, BuildTarget::Machine { .. }) {
+            dispatch_list_build_targets(&context, ListBuildTargetsInput {})
+                .await
+                .map_err(|_| TicketError::PlacementMachineUnavailable)?
+                .machines
+                .into_iter()
+                .map(|machine| machine.machine_id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        build_targeting::authorize_build_target(
+            &target,
+            matches!(&request.admission, BuildAdmission::Agent { .. }),
+            &authorized,
+            &allowed,
+        )?;
+        if let Some(existing) = build_store::active_by_source(&config, &machine, &identity, request.build_id).await? {
+            if existing.failure_category == Some(BuildFailure::OutcomeUnknown) {
+                return Err(TicketError::BuildRunUnresolved);
+            }
+            return Ok(PreparedBuild {
+                run: existing,
+                execution: None,
+            });
+        }
+        let target_machine = match &target {
+            BuildTarget::Local => machine.clone(),
+            BuildTarget::Machine { machine_id } => machine_id.clone(),
+        };
+        let remote = matches!(target, BuildTarget::Machine { .. });
         let run = BuildRun {
             run_id: request.run_id,
             ticket_id: Some(before.id.clone()),
             stage_number: Some(before.current_stage),
-            machine_id: machine,
+            machine_id: target_machine.clone(),
             workspace_identity: identity,
             build_work_item_id: request.build_id,
             build_name: build.name,
@@ -427,6 +696,12 @@ impl Actor {
             failure_category: None,
             started_at: Utc::now().timestamp(),
             finished_at: None,
+            source_machine_id: remote.then_some(machine.clone()),
+            dispatch_role: remote.then_some(BuildDispatchRole::Owner),
+            remote_phase: remote.then_some(RemoteBuildPhase::Staging),
+            log_destination: None,
+            output_complete: None,
+            omissions: Vec::new(),
         };
         if let Some(existing) = build_store::get(&config, request.run_id).await? {
             if existing.ticket_id == run.ticket_id
@@ -446,6 +721,18 @@ impl Actor {
             BuildAdmission::User => None,
             BuildAdmission::Agent { session_id, .. } => Some(*session_id),
         };
+        if remote {
+            return Self::prepare_controller_remote(
+                &config,
+                project.as_ref(),
+                ticket_service.as_ref(),
+                request,
+                run,
+                steps,
+                (session, machine, target_machine),
+            )
+            .await;
+        }
         let mut claimed = false;
         for _ in 0..3 {
             if build_store::claim(&config, &run, session).await? {
@@ -453,8 +740,12 @@ impl Actor {
                 break;
             }
             if let Some(existing) =
-                build_store::active(&config, &run.machine_id, &run.workspace_identity, request.build_id).await?
+                build_store::active_by_source(&config, &run.machine_id, &run.workspace_identity, request.build_id)
+                    .await?
             {
+                if existing.failure_category == Some(BuildFailure::OutcomeUnknown) {
+                    return Err(TicketError::BuildRunUnresolved);
+                }
                 return Ok(PreparedBuild {
                     run: existing,
                     execution: None,
@@ -530,6 +821,84 @@ impl Actor {
                 Err(error)
             }
         }
+    }
+
+    /// Claim and dispatch a remote run sourced from the controller.
+    async fn prepare_controller_remote(
+        config: &Path,
+        project: &dyn ProjectSudoService,
+        ticket_service: &dyn TicketSudoService,
+        request: BuildRunRequest,
+        run: BuildRun,
+        steps: Vec<BuildStep>,
+        placement: (Option<DiscussSessionId>, String, String),
+    ) -> Result<PreparedBuild, TicketError> {
+        let (session, machine, target_machine) = placement;
+        let claimed = ticket_service
+            .claim_remote_build_run(ClaimRemoteBuildRunInput {
+                run,
+                answers: request.answers.clone(),
+                session,
+            })
+            .await?;
+        if claimed.existing {
+            return Ok(PreparedBuild {
+                run: claimed.run,
+                execution: None,
+            });
+        }
+        let run = claimed.run;
+        let record = AdmissionRecord {
+            run_id: run.run_id,
+            ticket_id: run.ticket_id.clone(),
+            stage_number: run.stage_number,
+            build_id: request.build_id,
+            build_name: run.build_name.clone(),
+            steps,
+            answers: request.answers,
+            requester: match session {
+                Some(session_id) => BuildRequester::Session { session_id },
+                None => BuildRequester::User,
+            },
+            authority: machine.clone(),
+            source_machine: machine,
+            workspace_identity: run.workspace_identity.clone(),
+            target_machine,
+            delegation: None,
+        };
+        let handoff = project
+            .record_build_admission(RecordBuildAdmissionInput { record })
+            .await
+            .map(|answer| answer.handoff)
+            .unwrap_or(AdmissionHandoff::Pending);
+        if handoff == AdmissionHandoff::NotWritten {
+            ticket_service
+                .finish_remote_build(FinishRemoteBuildInput {
+                    run_id: run.run_id,
+                    finish: RemoteBuildFinish {
+                        state: BuildRunState::Failed,
+                        exit_code: None,
+                        failure: Some(BuildFailure::TargetUnavailable),
+                        output_complete: false,
+                        log_destination: run.log_destination.clone(),
+                    },
+                })
+                .await?;
+            let run = build_store::get(config, run.run_id)
+                .await?
+                .ok_or(TicketError::NotFound)?;
+            return Ok(PreparedBuild { run, execution: None });
+        }
+        if let Err(error) = project
+            .dispatch_remote_build(DispatchRemoteBuildInput {
+                run_id: run.run_id,
+                record: None,
+            })
+            .await
+        {
+            tracing::warn!(%error, run_id = %run.run_id, "Remote build dispatch remains unresolved");
+        }
+        Ok(PreparedBuild { run, execution: None })
     }
 
     async fn read_runs(config: &Path, payload: TicketRequestPayload) -> Result<TicketResponse, TicketError> {

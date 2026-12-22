@@ -188,6 +188,24 @@ pub(crate) fn ticket_mark_state(view: &TicketReadView) -> MarkState {
 }
 
 pub(crate) const DIAMOND_OUTLINE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><path d="M4.5 0.7 8.3 4.5 4.5 8.3 0.7 4.5Z" fill="none" stroke="currentColor"/></svg>"#;
+const REVIEW_CHECK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6.5"/><path d="m4.7 8 2.2 2.2 4.4-4.5"/></svg>"#;
+
+/// The shared file-review mark, separate from a completed task's blue check.
+pub(crate) fn file_review_mark(accepted: bool, cx: &App) -> Div {
+    let mark = div().size(px(14.0)).flex_shrink_0();
+    if accepted {
+        mark.child(
+            svg()
+                .data(REVIEW_CHECK)
+                .size(px(14.0))
+                .text_color(cx.theme().colors.success),
+        )
+    } else {
+        mark.rounded_full()
+            .border_1()
+            .border_color(cx.theme().muted_foreground)
+    }
+}
 pub(crate) const DIAMOND_FILLED: &[u8] =
     br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><path d="M4.5 0 9 4.5 4.5 9 0 4.5Z"/></svg>"#;
 

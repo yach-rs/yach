@@ -22,6 +22,10 @@
     <true/>
     <key>NSCameraUsageDescription</key>
     <string>Yach uses the camera to scan a pairing code from your computer.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Yach uses the microphone when you hold to record a message or dictate text.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Yach uses speech recognition to turn your dictation into editable text.</string>
     <key>CADisableMinimumFrameDurationOnPhone</key>
     <true/>
     <key>UIDeviceFamily</key>

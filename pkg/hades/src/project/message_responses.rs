@@ -13,7 +13,7 @@ use crate::coordination::{ChangeRecord, InvitationRecord};
 use crate::enclave::certificates::PairingBundle;
 use crate::project::transfer::PublishedRepositoryPack;
 use crate::project::workspace::{ProjectDirtyCount, ProjectGitHistory, ProjectRefComparison, RecordColumns};
-use crate::ticket::{TicketDetail, TicketId};
+use crate::ticket::{BuildOmission, BuildOutputFrame, BuildOutputLengths, TicketDetail, TicketId};
 use crate::workshop::BuildStep;
 
 use super::canvas::ProjectCanvasContext;
@@ -26,8 +26,15 @@ use super::messages::{
 };
 use super::profile_transfer::ProfileImportSummary;
 use super::received_changes::ReceivedChange;
+use super::received_reviews::{
+    ReceivedFileReview, ReceivedReviewDraft, ReceivedReviewRegistration, ReceivedReviewWriteOutcome,
+};
 use super::records::{
     DelegatedExecutionRecord, ProjectExecutionRecord, PublicationSnapshot, SharedStory, SharedStoryDescriptor,
+};
+use super::remote_build::{
+    AdmissionHandoff, AdmissionRecord, AdmissionState, BuildTargetMachine, CancelAnswer, RemoteBuildState,
+    RemoteOutcome,
 };
 use super::removal::RemovalStatus;
 use super::scripts::{ProjectCanvasScripts, ResolvedCanvasScript};
@@ -35,15 +42,17 @@ use super::shared_records::{ReceivedStory, ReceivedStoryNotice, ReceivedStoryRec
 use super::sonya_session::SonyaScope;
 use super::types::KnownTransferProject;
 use super::types::{
-    CommitInstructions, LandedLineAttribution, LandedSnapshotBinding, MemberMachineCertificationState, Project,
-    ProjectChecksRead, ProjectCommitBack, ProjectLandingState, ProjectMyCollectiveParticipation,
-    ProjectRecordDependency, ProjectSharingNotice, ProjectSharingState, ProjectSlotDefinition, ProjectTaskView,
-    ProjectTicketCommit, PublicationProjectContext, SessionMessageReply, SharingIdentityProof, SharingReceipt,
-    StageReviewWorkspace,
+    CommitInstructions, FileEvidenceAttempt, LandedLineAttribution, LandedSnapshotBinding,
+    MemberMachineCertificationState, Project, ProjectChecksRead, ProjectCommitBack, ProjectLandingState,
+    ProjectMyCollectiveParticipation, ProjectRecordDependency, ProjectSharingNotice, ProjectSharingState,
+    ProjectSlotDefinition, ProjectTaskView, ProjectTicketCommit, PublicationProjectContext, ReviewBasisState,
+    ReviewDiffOutcome, SessionMessageReply, SharingIdentityProof, SharingReceipt, StageReviewWorkspace,
+    TicketFileEvidence,
 };
 use super::workbooks::{ResolvedWorkbooks, Workbook, WorkbookFileRef};
 use super::workspace::WorkspaceSetupCommand;
 use crate::ticket::CollaboratorArtifact;
+use crate::ticket::FileReviewCoverage;
 
 /// Responses to Project actor requests.
 #[aves::bus_responses]
@@ -70,6 +79,13 @@ pub enum ProjectResponse {
     LandedAttributionRead {
         lines: Vec<LandedLineAttribution>,
         binding: Option<LandedSnapshotBinding>,
+    },
+    ReviewBasisRead {
+        basis: ReviewBasisState,
+        verified_attempt: Option<FileEvidenceAttempt>,
+    },
+    ReviewFileDiffRead {
+        outcome: ReviewDiffOutcome,
     },
     SessionMessageResult {
         result: SessionMessageReply,
@@ -158,6 +174,28 @@ pub enum ProjectResponse {
         record: ReceivedStoryRecord,
     },
     ReceivedStoryDeleted,
+    ReceivedReviewRead {
+        draft: ReceivedReviewDraft,
+        coverage: FileReviewCoverage,
+        submitted: Vec<(Uuid, ReceivedFileReview)>,
+        registrations: Vec<ReceivedReviewRegistration>,
+        committed_height: u64,
+        artifact_digest: String,
+        paths: Vec<super::received_reviews::ReceivedPathEntry>,
+        artifact: crate::ticket::CollaboratorArtifact,
+    },
+    ReceivedReviewFilesAccepted {
+        outcome: ReceivedReviewWriteOutcome,
+    },
+    ReceivedReviewNoteAdded {
+        outcome: ReceivedReviewWriteOutcome,
+    },
+    ReceivedReviewSubmitted {
+        outcome: ReceivedReviewWriteOutcome,
+    },
+    ReceivedReviewRegistrationRetried {
+        registration: ReceivedReviewRegistration,
+    },
     ReceivedChangesListed {
         changes: Vec<ReceivedChange>,
     },
@@ -291,11 +329,58 @@ pub enum ProjectResponse {
         steps: Vec<BuildStep>,
         workspace: PathBuf,
         log_dir: Option<String>,
+        admission: Option<AdmissionRecord>,
+        #[serde(default)]
+        existing_run_id: Option<Uuid>,
     },
     BuildRunAuthorized {
         build_id: Option<Uuid>,
         build_name: String,
         steps: Vec<BuildStep>,
+        admission: Option<AdmissionRecord>,
+        #[serde(default)]
+        existing_run_id: Option<Uuid>,
+    },
+    RemoteBuildAdmitted,
+    RemoteBuildAdmissionConfirmed {
+        state: AdmissionState,
+    },
+    RemoteBuildStagingBegun,
+    RemoteBuildChunkStaged {
+        held: u64,
+    },
+    RemoteBuildStagingCompleted {
+        workspace_identity: String,
+    },
+    RemoteBuildStarted,
+    RemoteBuildAbandoned,
+    RemoteBuildRead {
+        state: RemoteBuildState,
+        outcome: Option<RemoteOutcome>,
+        frames: Vec<BuildOutputFrame>,
+        lengths: BuildOutputLengths,
+        #[serde(default)]
+        output_complete: Option<bool>,
+        #[serde(default)]
+        omissions: Vec<BuildOmission>,
+    },
+    RemoteBuildCancelAnswered {
+        answer: CancelAnswer,
+    },
+    RemoteBuildReleased,
+    RemoteBuildReported {
+        held: BuildOutputLengths,
+    },
+    DelegatedWorkspaceBuildAccepted,
+    BuildAdmissionRecorded {
+        handoff: AdmissionHandoff,
+    },
+    RemoteBuildDispatched,
+    RemoteBuildCancelRequested {
+        answer: CancelAnswer,
+    },
+    BuildTargetsListed {
+        machines: Vec<BuildTargetMachine>,
     },
     DelegationUpdated {
         record: DelegationRecord,
@@ -435,6 +520,9 @@ pub enum ProjectResponse {
     },
     StageLandingRead {
         state: ProjectLandingState,
+    },
+    TicketFileEvidenceRead {
+        evidence: TicketFileEvidence,
     },
     LandingExecuted,
     TaskCaptureAdmitted,

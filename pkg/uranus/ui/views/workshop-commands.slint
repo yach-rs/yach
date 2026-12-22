@@ -1,0 +1,210 @@
+import { MobileLabels } from "../labels.slint";
+import { MobileTheme } from "../theme.slint";
+import { ButtonStyle, LoadStatus, Reason } from "../components/types.slint";
+import {
+    HeaderMenuRow,
+    MobileButton,
+    MobileIconButton,
+    MobileIcons,
+} from "../components/buttons.slint";
+import { SharedRow } from "../components/rows.slint";
+import {
+    LoadingLine,
+    OutcomeUnknownLine,
+    ReasonLine,
+} from "../components/status.slint";
+import { PromptSheet, ConfirmationDialog } from "../components/sheets.slint";
+import { UInput, UText } from "../../vendor/sleek-ui/widgets.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export struct CommandRow { id: string, title: string, detail: string }
+
+export global CommandActions {
+    in-out property <[CommandRow]> rows;
+    in-out property <LoadStatus> status;
+    in-out property <Reason> reason;
+    in-out property <LoadStatus> outcome;
+    in-out property <Reason> outcome-reason;
+    in-out property <string> search;
+    in-out property <string> name;
+    in-out property <string> description;
+    in-out property <string> message;
+    in-out property <bool> editing;
+    in-out property <bool> existing;
+    callback search-changed(string);
+    callback open-row(string);
+    callback new-command();
+    callback cancel();
+    callback save(string, string, string);
+    callback delete();
+    callback retry();
+}
+
+export component WorkshopCommandsView inherits Rectangle {
+    in-out property <[CommandRow]> rows <=> CommandActions.rows;
+    in-out property <LoadStatus> status <=> CommandActions.status;
+    in-out property <Reason> reason <=> CommandActions.reason;
+    in-out property <LoadStatus> outcome <=> CommandActions.outcome;
+    in-out property <Reason> outcome-reason <=> CommandActions.outcome-reason;
+    in-out property <string> search <=> CommandActions.search;
+    in-out property <string> name <=> CommandActions.name;
+    in-out property <string> description <=> CommandActions.description;
+    in-out property <string> message <=> CommandActions.message;
+    in-out property <bool> editing <=> CommandActions.editing;
+    in-out property <bool> existing <=> CommandActions.existing;
+    private property <bool> menu-open;
+    private property <bool> rename-open;
+    private property <bool> delete-open;
+    private property <string> rename-value;
+    background: MobileTheme.canvas;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 8px;
+        if root.status == LoadStatus.loading: LoadingLine { }
+        if root.status == LoadStatus.unavailable: ReasonLine {
+            reason: root.reason;
+        }
+        if root.status == LoadStatus.error-with-retry: VerticalLayout {
+            ReasonLine {
+                reason: root.reason;
+            }
+
+            MobileButton {
+                label: MobileLabels.common-retry;
+                clicked => { CommandActions.retry(); }
+            }
+        }
+        if root.status == LoadStatus.populated && !root.editing: VerticalLayout {
+            spacing: 8px;
+
+            HorizontalLayout {
+                UText {
+                    text: MobileLabels.workshop-tab-commands;
+                }
+
+                MobileButton {
+                    label: MobileLabels.common-new;
+                    clicked => { CommandActions.new-command(); }
+                }
+            }
+
+            UInput {
+                text <=> root.search;
+                placeholder: MobileLabels.common-search;
+                edited => { CommandActions.search-changed(self.text); }
+            }
+
+            ScrollView {
+                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                content-width: self.visible-width;
+
+                VerticalLayout {
+                    for row in root.rows: SharedRow {
+                        item: { title: row.title, detail: row.detail, opens: true };
+                        opened => { CommandActions.open-row(row.id); }
+                    }
+                }
+            }
+        }
+        if root.status == LoadStatus.populated && root.editing: VerticalLayout {
+            spacing: 8px;
+
+            HorizontalLayout {
+                UText {
+                    text: root.name;
+                    horizontal-stretch: 1;
+                }
+
+                MobileIconButton {
+                    label: MobileLabels.common-rename;
+                    icon: MobileIcons.more-vertical;
+                    quiet: true;
+                    clicked => { root.menu-open = !root.menu-open; }
+                }
+            }
+
+            if root.menu-open: VerticalLayout {
+                HeaderMenuRow {
+                    label: MobileLabels.common-rename;
+                    icon: MobileIcons.pencil;
+                    clicked => { root.menu-open = false; root.rename-value = root.name; root.rename-open = true; }
+                }
+
+                if root.existing: HeaderMenuRow {
+                    label: MobileLabels.common-delete;
+                    icon: MobileIcons.trash;
+                    danger: true;
+                    enabled: root.outcome != LoadStatus.loading && root.outcome != LoadStatus.outcome-unknown;
+                    clicked => { root.menu-open = false; root.delete-open = true; }
+                }
+            }
+            if root.delete-open: ConfirmationDialog {
+                message: MobileLabels.common-delete;
+                confirm-label: MobileLabels.common-delete;
+                confirmed => { root.delete-open = false; CommandActions.delete(); }
+                cancelled => { root.delete-open = false; }
+            }
+            if root.rename-open: PromptSheet {
+                title: MobileLabels.common-rename;
+                value <=> root.rename-value;
+                can-submit: self.value != "";
+                submit(value) => { root.name = value; root.rename-open = false; }
+                cancel => { root.rename-open = false; }
+            }
+            UText {
+                text: MobileLabels.command-description;
+                color: MobileTheme.muted;
+            }
+
+            UInput {
+                text <=> root.description;
+            }
+
+            UText {
+                text: MobileLabels.command-message;
+                color: MobileTheme.muted;
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                background: MobileTheme.inset;
+                border-width: 1px;
+                border-color: MobileTheme.edge;
+
+                TextInput {
+                    x: 8px;
+                    y: 8px;
+                    width: parent.width - 16px;
+                    height: parent.height - 16px;
+                    text <=> root.message;
+                    color: MobileTheme.foreground;
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.outcome == LoadStatus.loading: LoadingLine { }
+            if root.outcome == LoadStatus.unavailable || root.outcome == LoadStatus.error-with-retry: ReasonLine {
+                reason: root.outcome-reason;
+            }
+            if root.outcome == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+
+                MobileButton {
+                    label: MobileLabels.common-cancel;
+                    enabled: root.outcome != LoadStatus.loading;
+                    clicked => { CommandActions.cancel(); }
+                }
+
+                MobileButton {
+                    label: MobileLabels.common-save;
+                    style: ButtonStyle.filled;
+                    enabled: root.outcome != LoadStatus.loading && root.outcome != LoadStatus.outcome-unknown && root.name != "" && root.message != "";
+                    clicked => { CommandActions.save(root.name, root.description, root.message); }
+                }
+            }
+        }
+    }
+}

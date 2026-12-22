@@ -1,43 +1,30 @@
 import { ScrollView } from "std-widgets.slint";
-import {
-    UIcon,
-    UInput,
-    UInteractiveBase,
-    UText,
-} from "../../vendor/sleek-ui/widgets.slint";
+import { UInput, UText } from "../../vendor/sleek-ui/widgets.slint";
 import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
+import { ButtonStyle, LoadStatus, MobileRow } from "../components/types.slint";
+import { MobileButton, MobileIcons } from "../components/buttons.slint";
+import { SectionHeading, SharedRow } from "../components/rows.slint";
 import {
-    ButtonStyle,
-    ChatMark,
-    LoadStatus,
-    MobileRow,
-    Reason,
-} from "../components/types.slint";
-import {
-    MobileBackButton,
-    MobileButton,
-    MobileIconButton,
-    MobileIcons,
-} from "../components/buttons.slint";
-import {
-    ProjectAvatar,
-    RowDivider,
-    SectionHeading,
-    SharedRow,
-} from "../components/rows.slint";
-import {
-    ChatState,
     ErrorLine,
     LoadingLine,
     OutcomeUnknownLine,
 } from "../components/status.slint";
 import { Sheet } from "../components/sheets.slint";
+import { Slide } from "../components/slide.slint";
+import { ProjectSonyaModel, ProjectSonyaPane } from "project-sonya.slint";
+import { ProjectFilesModel, ProjectFilesPane } from "project-files.slint";
+import { ProjectTerminalPane } from "project-terminal.slint";
+import {
+    ChatViewModel,
+    ChatVoice,
+    ChatPickerKind,
+    MentionEdit,
+} from "chat.slint";
+import { ChatFieldKind } from "chat-questions.slint";
 
 export enum ProjectSection { project, needs-you, in-flight, folder, routine, manage }
-
 export struct ProjectTicketRow { id: string, row: MobileRow }
-export struct ProjectChatRow { session-id: string, name: string, mark: ChatMark, subagent-count: int, reason: Reason }
 export struct ProjectSectionState { status: LoadStatus, error: string }
 export struct ProjectViewModel {
     status: ProjectSectionState,
@@ -50,16 +37,15 @@ export struct ProjectViewModel {
     needs-you-rows: [ProjectTicketRow],
     in-flight: ProjectSectionState,
     in-flight-rows: [ProjectTicketRow],
-    folder: ProjectSectionState,
-    folder-rows: [MobileRow],
     routine: ProjectSectionState,
     routine-rows: [MobileRow],
-    manage: ProjectSectionState,
-    chats: [ProjectChatRow],
     new-ticket-enabled: bool,
     new-ticket-reason: string,
     create-status: LoadStatus,
     create-message: string,
+    sheet-open: bool,
+    files: ProjectFilesModel,
+    sonya: ProjectSonyaModel,
 }
 
 component SectionStatus inherits VerticalLayout {
@@ -67,9 +53,14 @@ component SectionStatus inherits VerticalLayout {
     in property <string> error-message;
     callback retry();
     if root.state.status == LoadStatus.idle || root.state.status == LoadStatus.loading: LoadingLine { }
-    if root.state.status == LoadStatus.error-with-retry || root.state.status == LoadStatus.unavailable: ErrorLine {
+    if root.state.status == LoadStatus.error-with-retry: ErrorLine {
         message: root.state.error == "" ? root.error-message : root.state.error;
         retry => { root.retry(); }
+    }
+    if root.state.status == LoadStatus.unavailable: UText {
+        text: root.state.error == "" ? root.error-message : root.state.error;
+        color: MobileTheme.muted;
+        wrap: word-wrap;
     }
     if root.state.status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
 }
@@ -80,85 +71,109 @@ component ProjectSectionHeading inherits SectionHeading {
 
 export component ProjectView inherits Rectangle {
     in property <ProjectViewModel> model;
+    in property <ChatViewModel> chat-model;
+    in property <ChatVoice> voice;
+    in-out property <string> draft;
+    callback rename(string);
+    callback reset();
+    callback load-earlier(string);
+    callback retry-transcript();
+    callback retry-action();
+    callback save-response(string, string);
+    callback copy-message(string);
+    callback open-link(string);
+    callback message-details(string);
+    callback toggle-subagents(string);
+    callback send(string);
+    callback cancel-turn();
+    callback attach();
+    callback remove-attachment(string);
+    callback queue-send-now(string);
+    callback queue-edit(string, string);
+    callback queue-delete(string);
+    callback retry-queue();
+    callback picker-opened(ChatPickerKind);
+    callback picker-search(ChatPickerKind, string);
+    pure callback slash-query(string) -> string;
+    pure callback mention-query(string, int) -> string;
+    pure callback mention-edit(string, int, string) -> MentionEdit;
+    callback picker-selected(ChatPickerKind, string);
+    callback config-selected(string, string);
+    callback picker-retry(ChatPickerKind);
+    callback permission-answer(string, string);
+    callback question-answer(string, ChatFieldKind, string);
+    callback question-toggle(string, string, bool);
+    callback question-back(string);
+    callback question-decline(string);
+    callback voice-press();
+    callback voice-release();
+    callback voice-toggle();
+    callback voice-cancel();
+    callback voice-mode(string);
+    callback read-aloud(string);
+    in-out property <int> selected-pane: 0;
     callback back();
     callback open-ticket(string);
     callback open-chat(string);
     callback row-visibility-changed(string, string, bool);
     callback retry(ProjectSection);
     callback new-ticket(string, string);
-    private property <bool> prompt-open: false;
+    callback files-search(string);
+    callback files-activate(string, string, bool, bool);
+    callback files-retry();
+    callback files-retry-folder(string);
+    private property <bool> just-do-it: false;
     private property <string> title-value;
     private property <string> instruction-value;
     background: MobileTheme.canvas;
 
-    VerticalLayout {
-        spacing: 0px;
-
-        HorizontalLayout {
-            padding: 16px;
-            spacing: 8px;
-
-            MobileBackButton {
-                clicked => { root.back(); }
+    slide := Slide {
+        current-pane <=> root.selected-pane;
+        pane-count: 4;
+        title: root.model.name;
+        subtitle: root.model.branch + (root.model.branch != "" && root.model.path != "" ? " · " : "") + root.model.path;
+        leading-logo: root.model.logo;
+        menu-label: root.model.name;
+        shortcut-label: root.selected-pane == 0 ? MobileLabels.project-pane-sonya : root.selected-pane == 1 ? MobileLabels.project-pane-files : root.selected-pane == 2 ? MobileLabels.project-pane-terminal : MobileLabels.project-pane-work;
+        shortcut-icon: root.selected-pane == 0 ? MobileIcons.chat : root.selected-pane == 1 ? MobileIcons.folder : root.selected-pane == 2 ? MobileIcons.command : MobileIcons.task;
+        tiles: [
+            { icon: MobileIcons.task, label: MobileLabels.project-pane-work },
+            { icon: MobileIcons.chat, label: MobileLabels.project-pane-sonya },
+            { icon: MobileIcons.folder, label: MobileLabels.project-pane-files },
+            { icon: MobileIcons.command, label: MobileLabels.project-pane-terminal }
+        ];
+        menu-rows: [
+            {
+                label: MobileLabels.project-menu-new-ticket,
+                enabled: root.model.new-ticket-enabled && root.model.create-status != LoadStatus.loading,
+                reason: root.model.new-ticket-reason
+            },
+            {
+                label: MobileLabels.project-menu-just-do-it,
+                enabled: root.model.create-status != LoadStatus.loading
             }
-
-            if root.model.name != "": VerticalLayout {
-                width: 34px;
-                alignment: center;
-
-                ProjectAvatar {
-                    logo: root.model.logo;
-                    initial: root.model.logo-initial;
-                }
-            }
-
-            VerticalLayout {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                alignment: center;
-
-                UText {
-                    text: root.model.name;
-                    color: MobileTheme.foreground;
-                    font-family: MobileTheme.default-heading;
-                    font-size: 20px;
-                    overflow: elide;
-                }
-
-                if root.model.branch != "": UText {
-                    text: root.model.branch;
-                    color: MobileTheme.muted;
-                    font-family: MobileTheme.default-code;
-                    font-size: 11px;
-                    overflow: elide;
-                }
-            }
-
-            VerticalLayout {
-                alignment: center;
-
-                MobileIconButton {
-                    inset-focus: true;
-                    label: MobileLabels.project-new-ticket;
-                    icon: MobileIcons.add;
-                    primary: true;
-                    enabled: root.model.new-ticket-enabled;
-                    accessible-description: root.model.new-ticket-reason;
-                    clicked => { root.prompt-open = true; }
-                }
-            }
+        ];
+        back => { if root.model.create-status != LoadStatus.loading { root.new-ticket("cancel", ""); root.back(); } }
+        title-menu-opened => { root.new-ticket("load", ""); }
+        menu-row-clicked(index) => {
+            root.just-do-it = index == 1;
+            root.title-value = "";
+            root.instruction-value = "";
+            root.selected-pane = 0;
+            root.new-ticket(index == 1 ? "open-just" : "open-new", "");
         }
 
-        RowDivider { }
-
-        project-scroll := ScrollView {
-            vertical-stretch: 1;
+        work := ScrollView {
+            x: slide.pane-x(0);
+            width: slide.pane-width;
+            height: slide.pane-height;
+            visible: self.x > -self.width && self.x < self.width;
             horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
             content-width: self.visible-width;
-            content-height: project-body.preferred-height;
+            content-height: work-body.preferred-height;
 
-            project-body := VerticalLayout {
-                width: project-scroll.visible-width;
+            work-body := VerticalLayout {
+                width: work.visible-width;
                 height: self.preferred-height;
                 alignment: start;
                 padding: 16px;
@@ -171,190 +186,148 @@ export component ProjectView inherits Rectangle {
                 if root.model.create-status == LoadStatus.loading: LoadingLine { }
                 if root.model.create-status == LoadStatus.populated && root.model.create-message != "": UText {
                     text: root.model.create-message;
-                    color: MobileTheme.foreground;
-                    font-family: MobileTheme.default-interface;
                     wrap: word-wrap;
                 }
                 if root.model.create-status == LoadStatus.error-with-retry || root.model.create-status == LoadStatus.unavailable: UText {
                     text: root.model.create-message == "" ? MobileLabels.project-create-error : root.model.create-message;
                     color: MobileTheme.failed;
-                    font-family: MobileTheme.default-interface;
                     wrap: word-wrap;
                 }
-                if root.model.create-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
-
+                if root.model.create-status == LoadStatus.outcome-unknown: UText {
+                    text: root.model.create-message;
+                    color: MobileTheme.muted;
+                    wrap: word-wrap;
+                }
                 if root.model.needs-you.status != LoadStatus.populated || root.model.needs-you-rows.length > 0: ProjectSectionHeading {
                     title: MobileLabels.project-needs-you;
                     ink: MobileTheme.decision;
                 }
-
                 if root.model.needs-you.status != LoadStatus.populated: SectionStatus {
                     state: root.model.needs-you;
                     error-message: MobileLabels.project-needs-you-error;
                     retry => { root.retry(ProjectSection.needs-you); }
                 }
-
                 if root.model.needs-you.status == LoadStatus.populated && root.model.needs-you-rows.length > 0: VerticalLayout {
                     for item in root.model.needs-you-rows: SharedRow {
                         item: item.row;
                         opened => { root.open-ticket(item.id); }
                     }
                 }
-                if root.model.in-flight.status == LoadStatus.populated && root.model.in-flight-rows.length > 0: ProjectSectionHeading {
+                if root.model.in-flight.status != LoadStatus.populated || root.model.in-flight-rows.length > 0: ProjectSectionHeading {
                     title: MobileLabels.project-in-flight;
                     ink: MobileTheme.active;
                 }
-
+                if root.model.in-flight.status != LoadStatus.populated: SectionStatus {
+                    state: root.model.in-flight;
+                    error-message: MobileLabels.project-needs-you-error;
+                    retry => { root.retry(ProjectSection.in-flight); }
+                }
                 if root.model.in-flight.status == LoadStatus.populated && root.model.in-flight-rows.length > 0: VerticalLayout {
                     for item in root.model.in-flight-rows: SharedRow {
                         item: item.row;
                         opened => { root.open-ticket(item.id); }
                     }
                 }
-                if root.model.folder.status != LoadStatus.populated || root.model.folder-rows.length > 0: ProjectSectionHeading {
-                    title: MobileLabels.project-this-folder;
-                    ink: MobileTheme.place-chat;
-                }
-
-                if root.model.folder.status != LoadStatus.populated: SectionStatus {
-                    state: root.model.folder;
-                    error-message: MobileLabels.project-folder-error;
-                    retry => { root.retry(ProjectSection.folder); }
-                }
-
-                if root.model.folder.status == LoadStatus.populated && root.model.folder-rows.length > 0: VerticalLayout {
-                    for item in root.model.folder-rows: SharedRow {
-                        item: item;
-                    }
-                }
                 if root.model.routine.status != LoadStatus.populated || root.model.routine-rows.length > 0: ProjectSectionHeading {
                     title: MobileLabels.project-next-routine;
                     ink: MobileTheme.place-workbooks;
                 }
-
                 if root.model.routine.status != LoadStatus.populated: SectionStatus {
                     state: root.model.routine;
                     error-message: MobileLabels.project-routine-error;
                     retry => { root.retry(ProjectSection.routine); }
                 }
-
                 if root.model.routine.status == LoadStatus.populated && root.model.routine-rows.length > 0: VerticalLayout {
                     for item in root.model.routine-rows: SharedRow {
                         item: item;
                     }
                 }
-                if root.model.manage.status != LoadStatus.populated || root.model.chats.length > 0: ProjectSectionHeading {
-                    title: MobileLabels.project-manage;
-                    ink: MobileTheme.place-reviews;
-                }
-
-                if root.model.manage.status != LoadStatus.populated: SectionStatus {
-                    state: root.model.manage;
-                    error-message: MobileLabels.project-manage-error;
-                    retry => { root.retry(ProjectSection.manage); }
-                }
-
-                if root.model.manage.status == LoadStatus.populated && root.model.chats.length > 0: VerticalLayout {
-                    for chat in root.model.chats: UInteractiveBase {
-                        property <string> session-id: chat.session-id;
-                        property <bool> intersects: self.height > 0px && project-scroll.visible-height > 0px
-                            && self.absolute-position.y < project-scroll.absolute-position.y + project-scroll.visible-height
-                            && self.absolute-position.y + self.height > project-scroll.absolute-position.y;
-                        init => { root.row-visibility-changed("", self.session-id, self.intersects); }
-                        changed intersects => { root.row-visibility-changed("", self.session-id, self.intersects); }
-                        changed session-id => { root.row-visibility-changed("", self.session-id, self.intersects); }
-                        min-height: 50px;
-                        accessible-role: button;
-                        accessible-label: chat.name;
-                        accessible-description: state.summary;
-                        accessible-action-default => { self.clicked(); }
-                        border-width: self.has-tab-focus ? 1px : 0px;
-                        border-color: MobileTheme.blue;
-                        clicked => { root.open-chat(chat.session-id); }
-
-                        RowDivider {
-                            y: parent.height - self.thickness;
-                            width: parent.width;
-                        }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-
-                            Rectangle {
-                                width: 16px;
-
-                                ChatState {
-                                    x: 4px;
-                                    y: (parent.height - self.height) / 2;
-                                    width: 8px;
-                                    height: 8px;
-                                    dot-only: true;
-                                    mark: chat.mark;
-                                    accessible-role: none;
-                                }
-                            }
-
-                            VerticalLayout {
-                                min-width: 0px;
-                                horizontal-stretch: 1;
-                                alignment: center;
-                                spacing: 3px;
-
-                                UText {
-                                    text: chat.name;
-                                    color: MobileTheme.foreground;
-                                    font-family: MobileTheme.default-interface;
-                                    overflow: elide;
-                                }
-
-                                state := ChatState {
-                                    mark: chat.mark;
-                                    subagent-count: chat.subagent-count;
-                                    reason: chat.reason;
-                                    show-dot: false;
-                                    label-size: 12px;
-                                }
-                            }
-
-                            VerticalLayout {
-                                width: 16px;
-                                alignment: center;
-
-                                UIcon {
-                                    size: 16px;
-                                    source: @image-url("../../vendor/sleek-ui/assets/icons/chevron-right.svg");
-                                    colorize: MobileTheme.muted;
-                                }
-                            }
-                        }
-                    }
-                }
             }
+        }
+
+        ProjectSonyaPane {
+            x: slide.pane-x(1);
+            width: slide.pane-width;
+            height: slide.pane-height;
+            model: root.model.sonya;
+            chat-model: root.chat-model;
+            voice: root.voice;
+            draft <=> root.draft;
+            retry => { root.retry(ProjectSection.manage); }
+            rename(value) => { root.rename(value); }
+            reset => { root.reset(); }
+            load-earlier(cursor) => { root.load-earlier(cursor); }
+            retry-transcript => { root.retry-transcript(); }
+            retry-action => { root.retry-action(); }
+            save-response(id, name) => { root.save-response(id, name); }
+            copy-message(id) => { root.copy-message(id); }
+            open-link(link) => { root.open-link(link); }
+            message-details(id) => { root.message-details(id); }
+            toggle-subagents(id) => { root.toggle-subagents(id); }
+            send(text) => { root.send(text); }
+            cancel-turn => { root.cancel-turn(); }
+            attach => { root.attach(); }
+            remove-attachment(id) => { root.remove-attachment(id); }
+            queue-send-now(id) => { root.queue-send-now(id); }
+            queue-edit(id, text) => { root.queue-edit(id, text); }
+            queue-delete(id) => { root.queue-delete(id); }
+            retry-queue => { root.retry-queue(); }
+            picker-opened(kind) => { root.picker-opened(kind); }
+            picker-search(kind, text) => { root.picker-search(kind, text); }
+            slash-query(text) => { return root.slash-query(text); }
+            mention-query(text, caret) => { return root.mention-query(text, caret); }
+            mention-edit(text, caret, value) => { return root.mention-edit(text, caret, value); }
+            picker-selected(kind, id) => { root.picker-selected(kind, id); }
+            config-selected(option, value) => { root.config-selected(option, value); }
+            picker-retry(kind) => { root.picker-retry(kind); }
+            permission-answer(id, option) => { root.permission-answer(id, option); }
+            question-answer(id, kind, value) => { root.question-answer(id, kind, value); }
+            question-toggle(id, option, checked) => { root.question-toggle(id, option, checked); }
+            question-back(id) => { root.question-back(id); }
+            question-decline(id) => { root.question-decline(id); }
+            voice-press => { root.voice-press(); }
+            voice-release => { root.voice-release(); }
+            voice-toggle => { root.voice-toggle(); }
+            voice-cancel => { root.voice-cancel(); }
+            voice-mode(mode) => { root.voice-mode(mode); }
+            read-aloud(id) => { root.read-aloud(id); }
+        }
+
+        ProjectFilesPane {
+            x: slide.pane-x(2);
+            width: slide.pane-width;
+            height: slide.pane-height;
+            model: root.model.files;
+            search(query) => { root.files-search(query); }
+            activate(path, target, directory, repository) => { root.files-activate(path, target, directory, repository); }
+            retry => { root.files-retry(); }
+            retry-folder(path) => { root.files-retry-folder(path); }
+        }
+
+        ProjectTerminalPane {
+            x: slide.pane-x(3);
+            width: slide.pane-width;
+            height: slide.pane-height;
         }
     }
 
-    if root.prompt-open: Sheet {
+    if root.model.sheet-open: Sheet {
         x: 16px;
         y: 80px;
         width: parent.width - 32px;
-        title: MobileLabels.project-new-ticket-prompt;
-
-        UText {
+        title: root.just-do-it ? MobileLabels.project-menu-just-do-it : MobileLabels.project-new-ticket-prompt;
+        if !root.just-do-it: UText {
             text: MobileLabels.project-ticket-title;
-            color: MobileTheme.foreground;
-            font-family: MobileTheme.default-interface;
+            color: MobileTheme.muted;
         }
-
-        UInput {
+        if !root.just-do-it: UInput {
             min-height: MobileTheme.touch-target;
             accessible-label: MobileLabels.project-ticket-title;
             text <=> root.title-value;
         }
-
         UText {
             text: MobileLabels.project-work-instruction;
-            color: MobileTheme.foreground;
-            font-family: MobileTheme.default-interface;
+            color: MobileTheme.muted;
         }
 
         UInput {
@@ -363,18 +336,26 @@ export component ProjectView inherits Rectangle {
             text <=> root.instruction-value;
         }
 
+        if root.model.create-status == LoadStatus.error-with-retry || root.model.create-status == LoadStatus.unavailable: UText {
+            text: root.model.create-message == "" ? MobileLabels.project-create-error : root.model.create-message;
+            color: MobileTheme.failed;
+            wrap: word-wrap;
+        }
         HorizontalLayout {
             spacing: 8px;
+            alignment: end;
 
             MobileButton {
                 label: MobileLabels.common-cancel;
-                clicked => { root.prompt-open = false; }
+                enabled: root.model.create-status != LoadStatus.loading;
+                clicked => { root.new-ticket("cancel", ""); }
             }
 
             MobileButton {
-                label: MobileLabels.project-new-ticket;
-                enabled: root.title-value != "" && root.model.create-status != LoadStatus.loading;
-                clicked => { root.new-ticket(root.title-value, root.instruction-value); root.prompt-open = false; }
+                label: root.just-do-it ? MobileLabels.project-just-do-it-submit : MobileLabels.project-new-ticket;
+                style: ButtonStyle.filled;
+                enabled: (root.just-do-it ? root.instruction-value != "" : root.title-value != "") && root.model.create-status != LoadStatus.loading;
+                clicked => { root.new-ticket("submit:" + (root.just-do-it ? MobileLabels.project-menu-just-do-it : root.title-value), root.instruction-value); }
             }
         }
     }

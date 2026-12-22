@@ -1,3 +1,4 @@
+pub(crate) mod build_targets;
 pub(crate) mod builds;
 pub(crate) mod sharing;
 pub(crate) mod sharing_notices;
@@ -35,6 +36,7 @@ impl ProjectView {
             return;
         }
         self.shown = shown;
+        self.reconcile_archived_files_visibility(cx);
         self.reconcile_chat_visibility(cx);
         for canvas in &self.canvases {
             canvas.update(cx, |canvas, _| canvas.set_active(shown));

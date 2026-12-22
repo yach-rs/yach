@@ -27,6 +27,7 @@ use crate::onboarding::returning_screen::ReturningScreen;
 use crate::onboarding::welcome_screen::WelcomeScreen;
 use crate::profile::{MyselfEvent, MyselfPage};
 use crate::terminal::TerminalPage;
+use crate::ticket::received_page::ReceivedPage;
 use crate::utils::bus_watch::BusUpdate;
 use crate::workshop::WorkshopPage;
 use aves::auth::MachineIssuerId;
@@ -93,6 +94,9 @@ pub(crate) struct YachUserInterface {
     pub(crate) dashboard: Entity<Dashboard>,
     pub(crate) chat: Option<Entity<ChatPage>>,
     pub(crate) ticket_page: Option<Entity<TicketPage>>,
+    pub(crate) received_page: Option<Entity<ReceivedPage>>,
+    pub(crate) received_page_events: Option<Subscription>,
+    pub(crate) received_page_active: bool,
     pub(crate) project_view: Option<Entity<ProjectView>>,
     /// Project pages left for another project, by project ID; a kept page reads nothing until shown again.
     pub(crate) kept_project_views: HashMap<String, (Entity<ProjectView>, Subscription)>,
@@ -292,8 +296,10 @@ impl YachUserInterface {
             workshop_reading,
             credential_owner,
             credential_supply,
+            voice,
             ..
         } = inputs;
+        voice.install(cx);
         // Every Markdown text follows the user's reading settings, wherever it renders.
         crate::application::theme::install_reading_settings(assistant_reading.clone(), cx);
         let mut boot_state = shell_state.borrow().clone();
@@ -609,6 +615,9 @@ impl YachUserInterface {
             dashboard,
             chat,
             ticket_page: None,
+            received_page: None,
+            received_page_events: None,
+            received_page_active: false,
             project_view: None,
             kept_project_views: HashMap::new(),
             terminal: None,

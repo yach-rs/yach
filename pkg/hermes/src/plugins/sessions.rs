@@ -5,9 +5,11 @@ use std::collections::HashMap;
 use serde::Deserialize;
 
 /// The durable inventory's identity and cached advertisement for one chat.
+#[derive(Clone)]
 pub(super) struct SessionInventoryEntry {
     pub session: String,
     pub harness: String,
+    pub acp_session_id: Option<String>,
     pub available_commands_json: Option<String>,
 }
 
@@ -67,6 +69,7 @@ mod tests {
         SessionInventoryEntry {
             session: session.into(),
             harness: harness.into(),
+            acp_session_id: None,
             available_commands_json: None,
         }
     }

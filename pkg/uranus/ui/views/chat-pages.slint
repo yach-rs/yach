@@ -7,6 +7,9 @@ import {
 import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
 import {
+    UOptionData,
+} from "../../vendor/sleek-ui/widgets/common/structs.slint";
+import {
     ButtonStyle,
     ChatPageRow,
     LoadStatus,
@@ -70,12 +73,19 @@ export component ChatPages inherits Rectangle {
     in property <bool> by-title;
     in property <bool> builds-other-phase;
     in property <[BuildDefinition]> builds;
+    in property <[UOptionData]> build-targets;
+    in-out property <string> build-target;
     in property <[ChatPageRow]> runs;
     in property <PageDetail> detail;
     in property <bool> can-cancel-run;
+    in property <bool> can-fallback-run;
     in property <string> cancel-run-reason;
     in property <[OutputLine]> stdout-lines;
     in property <[OutputLine]> stderr-lines;
+    in property <string> output-status;
+    in property <string> build-executor;
+    in property <string> build-phase;
+    in property <string> build-omissions;
     in property <LoadStatus> mutation-status: LoadStatus.idle;
     in property <string> mutation-message;
     in property <LoadStatus> review-status: LoadStatus.idle;
@@ -91,6 +101,7 @@ export component ChatPages inherits Rectangle {
     callback run-build(string);
     callback select-run(string);
     callback cancel-run(string);
+    callback fallback-run(string);
     callback retry(int);
 
     private property <bool> show-stderr: false;
@@ -181,11 +192,35 @@ export component ChatPages inherits Rectangle {
                     }
                     if root.page == 5: VerticalLayout {
                         spacing: 8px;
+                        if root.build-executor != "": UText {
+                            text: MobileLabels.builds-executor + ": " + root.build-executor;
+                            color: MobileTheme.muted;
+                            wrap: word-wrap;
+                        }
+                        if root.build-phase != "": UText {
+                            text: MobileLabels.builds-phase + ": " + root.build-phase;
+                            color: MobileTheme.muted;
+                            wrap: word-wrap;
+                        }
+                        if root.build-omissions != "": UText {
+                            text: MobileLabels.builds-omissions + ": " + root.build-omissions;
+                            color: MobileTheme.muted;
+                            wrap: word-wrap;
+                        }
+                        if root.output-status != "": UText {
+                            text: root.output-status;
+                            color: MobileTheme.muted;
+                            wrap: word-wrap;
+                        }
                         if root.can-cancel-run: MobileButton {
                             label: MobileLabels.builds-cancel;
                             enabled: root.can-cancel-run;
                             reason: root.cancel-run-reason;
                             clicked => { root.cancel-run(root.detail.id); }
+                        }
+                        if root.can-fallback-run: MobileButton {
+                            label: MobileLabels.builds-fallback;
+                            clicked => { root.fallback-run(root.detail.id); }
                         }
                         URadioButton {
                             height: MobileTheme.touch-target;
@@ -302,6 +337,14 @@ export component ChatPages inherits Rectangle {
 
                 if !root.builds-other-phase && root.builds.length > 0: SectionHeading {
                     title: MobileLabels.builds-definitions;
+                }
+                if !root.builds-other-phase && root.build-targets.length > 0: URadioButton {
+                    height: MobileTheme.touch-target;
+                    accessible-label: MobileLabels.builds-target;
+                    variant: primary;
+                    options: root.build-targets;
+                    selected-value: root.build-target;
+                    selected(value) => { root.build-target = value; }
                 }
 
                 if root.builds-other-phase || root.builds.length == 0: BillEmptyState {

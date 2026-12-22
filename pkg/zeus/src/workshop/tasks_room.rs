@@ -142,7 +142,7 @@ fn schema_form(schema: Option<TaskSchema>, window: &mut Window, cx: &mut Context
         .map(|schema| (schema.name, schema.fields, schema.project_ids))
         .unwrap_or_default();
     let name = cx.new(|cx| {
-        let mut state = InputState::new(window, cx).placeholder(labels::TASK_SCHEMA_NAME_PLACEHOLDER);
+        let mut state = InputState::new(window, cx);
         state.set_value(name, window, cx);
         state
     });

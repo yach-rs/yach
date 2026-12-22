@@ -5,7 +5,23 @@ import { YakMark } from "components/yak.slint";
 export { MobileTheme }
 import { MobileLabels } from "labels.slint";
 export { MobileLabels }
-export { UOptionData } from "../vendor/sleek-ui/widgets/common/structs.slint";
+export { TerminalBridge } from "views/terminal.slint";
+export { TerminalKey, TerminalPaneModel, TerminalRowView, TerminalRunView } from "views/terminal.slint";
+export { ProjectTerminalModel } from "views/project-terminal.slint";
+export { WorkshopMachinesActions } from "views/workshop-machines.slint";
+export { CommandActions, CommandRow } from "views/workshop-commands.slint";
+export { WorkshopBuildsActions, WorkshopBuildsModel, WorkshopBuildRow, WorkshopBuildStep, WorkshopBuildProject } from "views/workshop-builds.slint";
+import { WorkshopView, WorkshopViewModel, WorkshopActions } from "views/workshop.slint";
+export { WorkshopViewModel, WorkshopActions }
+import { WorkshopCommandsView } from "views/workshop-commands.slint";
+import { WorkshopBuildsView } from "views/workshop-builds.slint";
+import { WorkshopVaultsView, WorkshopVaultsModel, WorkshopVaultRow, WorkshopVaultsActions } from "views/workshop-vaults.slint";
+export { WorkshopVaultsModel, WorkshopVaultRow, WorkshopVaultsActions }
+import { WorkshopMachinesView } from "views/workshop-machines.slint";
+export { ProjectFilesModel, ProjectFileRow } from "views/project-files.slint";
+export { ProjectSonyaModel } from "views/project-sonya.slint";
+import { UOptionData } from "../vendor/sleek-ui/widgets/common/structs.slint";
+export { UOptionData }
 import { PairingView, PairingScreen } from "views/pairing.slint";
 import { ViewStack, MobileView } from "shell.slint";
 import { DashboardView, DashboardGroup } from "views/dashboard.slint";
@@ -13,6 +29,8 @@ import {
     ButtonStyle,
     ChatPageRow,
     LoadStatus,
+    MobileRow,
+    Reason,
     PageDetail,
 } from "components/types.slint";
 import {
@@ -29,12 +47,11 @@ import {
 import {
     ChatView,
     ChatViewModel,
+    ChatVoice,
     ChatPickerKind,
     MentionEdit,
 } from "views/chat.slint";
 import { ChatFieldKind } from "views/chat-questions.slint";
-import { ChatPlugins, PluginNodeRow } from "views/chat-plugins.slint";
-import { PluginChoiceRow } from "components/sheets.slint";
 import {
     ChatPages,
     WorkbookSlot,
@@ -69,7 +86,7 @@ export component MobileApp inherits Window {
         : stack.current.chat-tab == 3 ? root.page-task-detail.id != ""
         : stack.current.chat-tab == 4 ? root.page-review-detail.id != ""
         : stack.current.chat-tab == 5 && root.page-run-detail.id != "");
-    private property <bool> can-go-back: stack.can-go-back || root.chat-file-link != "" || root.ticket-detail-open || root.build-prompt-questions.length > 0 || root.plugin-sheet-open;
+    private property <bool> can-go-back: stack.can-go-back || root.chat-file-link != "" || root.ticket-detail-open || root.build-prompt-questions.length > 0;
     changed can-go-back => { root.back-availability-changed(root.can-go-back); }
     out property <MobileView> current-view: stack.current-view;
     out property <int> stack-entry-id: stack.entry-id;
@@ -90,21 +107,14 @@ export component MobileApp inherits Window {
     in property <bool> dashboard-refresh-failed;
     in property <[DashboardGroup]> dashboard-groups;
     in property <ProjectViewModel> project-model;
+    in property <WorkshopViewModel> workshop-model;
+    in property <WorkshopVaultsModel> workshop-vaults-model;
+    in property <[MobileRow]> workshop-machine-rows;
+    in property <LoadStatus> workshop-machine-status;
+    in property <Reason> workshop-machine-reason;
     in property <TicketViewModel> ticket-model;
     in property <ChatViewModel> chat-model;
-    in property <bool> plugins-available;
-    in property <[PluginNodeRow]> plugin-rows;
-    in property <bool> plugins-disconnected;
-    in property <bool> plugin-sheet-open;
-    in property <string> plugin-sheet-title;
-    in property <[PluginChoiceRow]> plugin-sheet-rows;
-    in property <bool> plugin-sheet-can-back;
-    in property <bool> plugin-sheet-disabled;
-    callback plugin-toggle-section(string, int);
-    callback plugin-action(string, string);
-    callback plugin-choose(string);
-    callback plugin-back();
-    callback plugin-sheet-close();
+    in property <ChatVoice> chat-voice;
     in-out property <bool> chat-approval-waiting;
     in-out property <bool> chat-approval-lowered;
     in-out property <string> chat-approval-result;
@@ -140,21 +150,35 @@ export component MobileApp inherits Window {
     in property <bool> page-can-create-review;
     in property <string> page-create-review-reason;
     in property <[BuildDefinition]> page-builds;
+    in property <[UOptionData]> page-build-targets;
+    in-out property <string> page-build-target: "default";
     in property <[ChatPageRow]> page-runs;
     in property <PageDetail> page-task-detail;
     in property <PageDetail> page-review-detail;
     in property <LoadStatus> page-review-status;
     in property <PageDetail> page-run-detail;
     in property <bool> page-can-cancel-run;
+    in property <bool> page-can-fallback-run;
     in property <string> page-cancel-run-reason;
     in property <[OutputLine]> page-stdout-lines;
     in property <[OutputLine]> page-stderr-lines;
+    in property <string> page-output-status;
+    in property <string> page-build-executor;
+    in property <string> page-build-phase;
+    in property <string> page-build-omissions;
     in property <LoadStatus> page-mutation-status;
     in property <string> page-mutation-message;
     callback open-project(string);
     callback open-chat(string, string, string);
     callback open-file(string, string);
     callback open-me();
+    callback open-workshop(int);
+    callback open-workshop-agent(string);
+    callback project-pane-changed(int);
+    callback project-files-search(string);
+    callback project-files-activate(string, string, bool, bool);
+    callback project-files-retry();
+    callback project-files-retry-folder(string);
     callback restore-view(MobileView, string, string, string, string, int, int);
     callback dashboard-retry();
     callback dashboard-refresh();
@@ -187,6 +211,12 @@ export component MobileApp inherits Window {
     callback chat-send(string);
     callback chat-cancel-turn();
     callback chat-attach();
+    callback chat-voice-press();
+    callback chat-voice-release();
+    callback chat-voice-toggle();
+    callback chat-voice-cancel();
+    callback chat-voice-mode(string);
+    callback chat-read-aloud(string);
     callback chat-remove-attachment(string);
     callback chat-queue-send-now(string);
     callback chat-queue-edit(string, string);
@@ -219,6 +249,7 @@ export component MobileApp inherits Window {
     callback build-prompt-cancel();
     callback page-select-run(string);
     callback page-cancel-run(string);
+    callback page-fallback-run(string);
     callback page-retry(int);
     callback page-back-detail();
     callback file-retry();
@@ -237,6 +268,12 @@ export component MobileApp inherits Window {
     callback row-visibility-changed(string, string, bool);
     public function navigate-project(project: string) {
         stack.push({ view: MobileView.project, project-id: project });
+    }
+    public function navigate-workshop(pane: int) {
+        stack.push({ view: MobileView.workshop, chat-tab: pane });
+    }
+    public function navigate-workshop-tab(pane: int) {
+        stack.push({ view: MobileView.workshop, chat-tab: pane + 4 });
     }
     public function navigate-ticket(project: string, ticket: string) {
         stack.push({ view: MobileView.chat, project-id: project, ticket-id: ticket, chat-tab: -1 });
@@ -281,13 +318,6 @@ export component MobileApp inherits Window {
         }
     }
     public function go-back() {
-        if root.plugin-sheet-open {
-            if !root.plugin-sheet-disabled && !root.plugins-disconnected {
-                if root.plugin-sheet-can-back { root.plugin-back(); }
-                else { root.plugin-sheet-close(); }
-            }
-            return;
-        }
         if root.build-prompt-questions.length > 0 {
             root.dismiss-build-prompt();
             return;
@@ -350,8 +380,14 @@ export component MobileApp inherits Window {
         open-chat(project, ticket, chat) => { root.open-chat(project, ticket, chat); }
         open-file(project, file) => { root.open-file(project, file); }
         open-me => { root.open-me(); }
+        open-workshop(pane) => { root.open-workshop(pane); }
 
         back-scope := FocusScope {
+            capture-key-pressed(event) => {
+                if event.text == Key.Escape && stack.current-view == MobileView.chat && root.chat-voice.state != "" && root.chat-voice.state != "idle" { root.chat-voice-cancel(); accept }
+                else if event.text == Key.Escape && stack.current-view == MobileView.chat && root.chat-voice.speaking-row != "" { root.chat-read-aloud(root.chat-voice.speaking-row); accept }
+                else { reject }
+            }
             key-pressed(event) => { if event.text == Key.Back && root.can-go-back { root.go-back(); accept } else { reject } }
             if stack.current-view == MobileView.dashboard: DashboardView {
                 avatar: root.dashboard-avatar;
@@ -361,6 +397,7 @@ export component MobileApp inherits Window {
                 refresh-failed: root.dashboard-refresh-failed;
                 groups: root.dashboard-groups;
                 open-me => { stack.push({ view: MobileView.me }); }
+                open-workshop => { root.navigate-workshop(0); }
                 open-project(id) => { stack.push({ view: MobileView.project, project-id: id }); }
                 open-ticket(project, ticket) => { root.navigate-ticket(project, ticket); }
                 retry => { root.dashboard-retry(); }
@@ -370,12 +407,114 @@ export component MobileApp inherits Window {
             }
             if stack.current-view == MobileView.project: ProjectView {
                 model: root.project-model;
+                selected-pane <=> stack.current.chat-tab;
+                changed selected-pane => { root.project-pane-changed(self.selected-pane); }
+                files-search(query) => { root.project-files-search(query); }
+                files-activate(path, target, directory, repository) => { root.project-files-activate(path, target, directory, repository); }
+                files-retry => { root.project-files-retry(); }
+                files-retry-folder(path) => { root.project-files-retry-folder(path); }
+                chat-model: root.chat-model;
+                draft <=> root.chat-draft;
+                voice: root.chat-voice;
+                rename(value) => { root.chat-rename(value); }
+                reset => { root.chat-reset(); }
+                load-earlier(cursor) => { root.chat-load-earlier(cursor); }
+                retry-transcript => { root.chat-retry-transcript(); }
+                retry-action => { root.chat-retry-action(); }
+                save-response(id, name) => { root.chat-save-response(id, name); }
+                copy-message(id) => { root.chat-copy-message(id); }
+                open-link(link) => { root.chat-open-link(link); }
+                message-details(id) => { root.chat-message-details(id); }
+                toggle-subagents(id) => { root.chat-toggle-subagents(id); }
+                send(text) => { root.chat-send(text); }
+                cancel-turn => { root.chat-cancel-turn(); }
+                attach => { root.chat-attach(); }
+                remove-attachment(id) => { root.chat-remove-attachment(id); }
+                queue-send-now(id) => { root.chat-queue-send-now(id); }
+                queue-edit(id, text) => { root.chat-queue-edit(id, text); }
+                queue-delete(id) => { root.chat-queue-delete(id); }
+                retry-queue => { root.chat-queue-retry(); }
+                picker-opened(kind) => { root.chat-picker-opened(kind); }
+                picker-search(kind, text) => { root.chat-picker-search(kind, text); }
+                slash-query(text) => { return root.chat-slash-query(text); }
+                mention-query(text, caret) => { return root.chat-mention-query(text, caret); }
+                mention-edit(text, caret, value) => { return root.chat-mention-edit(text, caret, value); }
+                picker-selected(kind, id) => { root.chat-picker-selected(kind, id); }
+                config-selected(option, value) => { root.chat-config-selected(option, value); }
+                picker-retry(kind) => { root.chat-picker-retry(kind); }
+                permission-answer(id, option) => { root.chat-permission-answer(id, option); }
+                question-answer(id, kind, value) => { root.chat-question-answer(id, kind, value); }
+                question-toggle(id, option, checked) => { root.chat-question-toggle(id, option, checked); }
+                question-back(id) => { root.chat-question-back(id); }
+                question-decline(id) => { root.chat-question-decline(id); }
+                voice-press => { root.chat-voice-press(); }
+                voice-release => { root.chat-voice-release(); }
+                voice-toggle => { root.chat-voice-toggle(); }
+                voice-cancel => { root.chat-voice-cancel(); }
+                voice-mode(mode) => { root.chat-voice-mode(mode); }
+                read-aloud(id) => { if root.chat-voice.speech-available { root.chat-read-aloud(id); } }
                 back => { root.go-back(); }
                 open-ticket(id) => { root.navigate-ticket(stack.current.project-id, id); }
                 open-chat(id) => { stack.push({ view: MobileView.chat, project-id: stack.current.project-id, chat-id: id }); }
                 retry(section) => { root.project-retry(section); }
                 new-ticket(title, instruction) => { root.new-ticket(title, instruction); }
                 row-visibility-changed(ticket, session, visible) => { if stack.current-view == MobileView.project { root.row-visibility-changed(ticket, session, visible); } }
+            }
+            if stack.current-view == MobileView.workshop && stack.current.chat-tab < 4: WorkshopView {
+                model: root.workshop-model;
+                selected-pane <=> stack.current.chat-tab;
+                chat-model: root.chat-model;
+                draft <=> root.chat-draft;
+                voice: root.chat-voice;
+                rename(value) => { root.chat-rename(value); }
+                reset => { root.chat-reset(); }
+                load-earlier(cursor) => { root.chat-load-earlier(cursor); }
+                retry-transcript => { root.chat-retry-transcript(); }
+                retry-action => { root.chat-retry-action(); }
+                save-response(id, name) => { root.chat-save-response(id, name); }
+                copy-message(id) => { root.chat-copy-message(id); }
+                open-link(link) => { root.chat-open-link(link); }
+                message-details(id) => { root.chat-message-details(id); }
+                toggle-subagents(id) => { root.chat-toggle-subagents(id); }
+                send(text) => { root.chat-send(text); }
+                cancel-turn => { root.chat-cancel-turn(); }
+                attach => { root.chat-attach(); }
+                remove-attachment(id) => { root.chat-remove-attachment(id); }
+                queue-send-now(id) => { root.chat-queue-send-now(id); }
+                queue-edit(id, text) => { root.chat-queue-edit(id, text); }
+                queue-delete(id) => { root.chat-queue-delete(id); }
+                retry-queue => { root.chat-queue-retry(); }
+                picker-opened(kind) => { root.chat-picker-opened(kind); }
+                picker-search(kind, text) => { root.chat-picker-search(kind, text); }
+                slash-query(text) => { return root.chat-slash-query(text); }
+                mention-query(text, caret) => { return root.chat-mention-query(text, caret); }
+                mention-edit(text, caret, value) => { return root.chat-mention-edit(text, caret, value); }
+                picker-selected(kind, id) => { root.chat-picker-selected(kind, id); }
+                config-selected(option, value) => { root.chat-config-selected(option, value); }
+                picker-retry(kind) => { root.chat-picker-retry(kind); }
+                permission-answer(id, option) => { root.chat-permission-answer(id, option); }
+                question-answer(id, kind, value) => { root.chat-question-answer(id, kind, value); }
+                question-toggle(id, option, checked) => { root.chat-question-toggle(id, option, checked); }
+                question-back(id) => { root.chat-question-back(id); }
+                question-decline(id) => { root.chat-question-decline(id); }
+                voice-press => { root.chat-voice-press(); }
+                voice-release => { root.chat-voice-release(); }
+                voice-toggle => { root.chat-voice-toggle(); }
+                voice-cancel => { root.chat-voice-cancel(); }
+                voice-mode(mode) => { root.chat-voice-mode(mode); }
+                read-aloud(id) => { if root.chat-voice.speech-available { root.chat-read-aloud(id); } }
+            }
+            if stack.current-view == MobileView.workshop && stack.current.chat-tab >= 4: VerticalLayout {
+                HorizontalLayout {
+                    MobileButton { label: MobileLabels.common-back; clicked => { root.go-back(); } }
+                }
+                if stack.current.chat-tab == 4: WorkshopCommandsView { vertical-stretch: 1; }
+                if stack.current.chat-tab == 5: WorkshopBuildsView { vertical-stretch: 1; }
+                if stack.current.chat-tab == 6: WorkshopVaultsView { model: root.workshop-vaults-model; vertical-stretch: 1; }
+                if stack.current.chat-tab == 7: WorkshopMachinesView {
+                    rows: root.workshop-machine-rows; status: root.workshop-machine-status;
+                    reason: root.workshop-machine-reason; vertical-stretch: 1;
+                }
             }
             if stack.current-view == MobileView.chat && root.chat-approval-waiting: VerticalLayout {
                 alignment: center;
@@ -435,19 +574,13 @@ export component MobileApp inherits Window {
                 }
                 draft <=> root.chat-draft;
                 model: root.chat-model;
-                plugins-available: root.plugins-available;
-                plugin-rows: root.plugin-rows;
-                plugins-disconnected: root.plugins-disconnected;
-                plugin-sheet-open: root.plugin-sheet-open;
-                plugin-sheet-title: root.plugin-sheet-title;
-                plugin-sheet-rows: root.plugin-sheet-rows;
-                plugin-sheet-can-back: root.plugin-sheet-can-back;
-                plugin-sheet-disabled: root.plugin-sheet-disabled;
-                plugin-toggle-section(id, index) => { root.plugin-toggle-section(id, index); }
-                plugin-action(id, action) => { root.plugin-action(id, action); }
-                plugin-choose(id) => { root.plugin-choose(id); }
-                plugin-back => { root.plugin-back(); }
-                plugin-sheet-close => { root.plugin-sheet-close(); }
+                voice: root.chat-voice;
+                voice-press => { root.chat-voice-press(); }
+                voice-release => { root.chat-voice-release(); }
+                voice-toggle => { root.chat-voice-toggle(); }
+                voice-cancel => { root.chat-voice-cancel(); }
+                voice-mode(mode) => { root.chat-voice-mode(mode); }
+                read-aloud(id) => { if root.chat-voice.speech-available { root.chat-read-aloud(id); } }
                 current-tab: stack.current.chat-tab;
                 has-overview: stack.current.ticket-id != "";
                 overview-title: root.ticket-model.project == "" ? root.ticket-model.title : root.ticket-model.project + " · " + root.ticket-model.title;
@@ -524,17 +657,6 @@ export component MobileApp inherits Window {
                     cancel-setup => { root.ticket-cancel-setup(); }
                 }
 
-                if root.plugins-available: ChatPlugins {
-                    x: chat-view.pane-x(1);
-                    y: 0px;
-                    width: chat-view.pane-width;
-                    height: chat-view.pane-height;
-                    visible: self.x > -self.width && self.x < self.width;
-                    rows: chat-view.plugin-rows;
-                    disconnected: chat-view.plugins-disconnected;
-                    toggle-section(id, index) => { chat-view.plugin-toggle-section(id, index); }
-                    invoke-action(id, action) => { chat-view.plugin-action(id, action); }
-                }
                 for page in [2, 3, 4, 5]: ChatPages {
                     x: chat-view.pane-x(page);
                     y: 0px;
@@ -551,13 +673,20 @@ export component MobileApp inherits Window {
                     reviews: root.page-reviews;
                     by-title: chat-view.tasks-by-title;
                     builds: root.page-builds;
+                    build-targets: root.page-build-targets;
+                    build-target <=> root.page-build-target;
                     builds-other-phase: root.page-builds-other-phase;
                     runs: root.page-runs;
                     detail: page == 3 ? root.page-task-detail : page == 4 ? root.page-review-detail : page == 5 ? root.page-run-detail : { };
                     can-cancel-run: root.page-can-cancel-run;
+                    can-fallback-run: root.page-can-fallback-run;
                     cancel-run-reason: root.page-cancel-run-reason;
                     stdout-lines: root.page-stdout-lines;
                     stderr-lines: root.page-stderr-lines;
+                    output-status: root.page-output-status;
+                    build-executor: root.page-build-executor;
+                    build-phase: root.page-build-phase;
+                    build-omissions: root.page-build-omissions;
                     mutation-status: root.page-mutation-status;
                     mutation-message: root.page-mutation-message;
                     review-status: root.page-review-status;
@@ -572,6 +701,7 @@ export component MobileApp inherits Window {
                     run-build(id) => { root.page-run-build(id); }
                     select-run(id) => { root.page-select-run(id); }
                     cancel-run(id) => { root.page-cancel-run(id); }
+                    fallback-run(id) => { root.page-fallback-run(id); }
                     retry(page) => { root.page-retry(page); }
                 }
             }
@@ -588,7 +718,7 @@ export component MobileApp inherits Window {
                 request-blame => { root.file-request-blame(); }
                 retry-blame => { root.file-retry-blame(); }
             }
-            if stack.current-view == MobileView.chat && root.chat-file-link != "": FileViewer {
+            if (stack.current-view == MobileView.chat || stack.current-view == MobileView.project || stack.current-view == MobileView.workshop) && root.chat-file-link != "": FileViewer {
                 model: root.chat-file-model;
                 line-numbers: root.file-line-numbers;
                 show-blame: root.file-show-blame;

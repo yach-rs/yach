@@ -1,5 +1,16 @@
 //! Text for the Workshop Builds lens.
 
+const TARGET_DEFAULT: &str = "Default";
+const TARGET_LOCAL: &str = "Local";
+
+pub(crate) fn target_default() -> &'static str {
+    TARGET_DEFAULT
+}
+
+pub(crate) fn target_local() -> &'static str {
+    TARGET_LOCAL
+}
+
 pub(crate) const BUILDS: &str = "Builds";
 pub(crate) const NEW: &str = "New build";
 pub(crate) const EMPTY: &str = "No builds yet.";

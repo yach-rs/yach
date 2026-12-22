@@ -6,9 +6,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity, Focusable as _,
+    Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity, Focusable as _, Global,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px, rems,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, canvas, div, px, rems,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::input::{Input, InputState, SelectAll};
@@ -25,6 +25,13 @@ use crate::application::theme::section_heading;
 use crate::components::Button;
 use crate::labels::workshop as labels;
 use crate::settings::store::{read_workshop_order, save_library_icon_tone, save_workshop_order};
+
+pub(crate) const BUILDS_LIST: &str = "workshop-builds";
+pub(crate) const BUILD_ICON: IconName = IconName::SquareTerminal;
+
+struct SharedWorkshopOrder(WeakEntity<OrderState>);
+
+impl Global for SharedWorkshopOrder {}
 
 /// The user's saved card orders and icon colours. Built only through [`OrderState::persisted`], which loads them
 /// and saves every change, and every card list renders through it, so every list can be reordered and every icon
@@ -44,6 +51,36 @@ enum LibraryWrite {
 }
 
 impl OrderState {
+    /// Workshop and its build projections share the live preferences and their writer.
+    pub(crate) fn workshop(domains: Option<&DomainServices>, cx: &mut App) -> Entity<Self> {
+        if let Some(order) = cx
+            .try_global::<SharedWorkshopOrder>()
+            .and_then(|shared| shared.0.upgrade())
+        {
+            return order;
+        }
+        let order = Self::persisted(domains, cx);
+        if domains.is_some() {
+            cx.set_global(SharedWorkshopOrder(order.downgrade()));
+        }
+        order
+    }
+
+    pub(crate) fn sort<T>(&self, tab: &str, items: &mut [T], id: impl Fn(&T) -> &str) {
+        if let Some(saved) = self.tabs.as_ref().and_then(|tabs| tabs.get(tab)) {
+            items.sort_by_cached_key(|item| {
+                saved
+                    .iter()
+                    .position(|saved| saved == id(item))
+                    .unwrap_or(usize::MAX)
+            });
+        }
+    }
+
+    pub(crate) fn build_icon(&self, id: &str, cx: &App) -> Icon {
+        Icon::new(BUILD_ICON).text_color(self.tone(&icon_key(BUILDS_LIST, id)).color(cx))
+    }
+
     /// Without a backend nothing loads, so the lists stay in their pushed order and cannot be moved.
     pub(crate) fn persisted(domains: Option<&DomainServices>, cx: &mut App) -> Entity<Self> {
         let (writes, mut pending) = tokio::sync::mpsc::unbounded_channel::<LibraryWrite>();
@@ -231,8 +268,28 @@ impl IconTone {
 }
 
 #[cfg(test)]
-mod icon_tone_tests {
-    use super::IconTone;
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::{BUILDS_LIST, IconTone, OrderState};
+
+    #[test]
+    fn linked_builds_keep_workshop_order_with_unranked_builds_last() {
+        let (writes, _pending) = tokio::sync::mpsc::unbounded_channel();
+        let order = OrderState {
+            tabs: Some(BTreeMap::from([(
+                BUILDS_LIST.to_owned(),
+                vec!["desktop".into(), "unlinked".into(), "android".into()],
+            )])),
+            tones: BTreeMap::new(),
+            failed: false,
+            menu: None,
+            writes,
+        };
+        let mut linked = ["new-a", "android", "new-b", "desktop"];
+        order.sort(BUILDS_LIST, &mut linked, |id| id);
+        assert_eq!(linked, ["desktop", "android", "new-a", "new-b"]);
+    }
 
     #[test]
     fn workbook_hues_choose_first_unused_and_wrap() {
@@ -286,8 +343,12 @@ pub(crate) struct IconKey {
 
 impl IconKey {
     fn saved(&self) -> String {
-        [self.tab, "/", &self.id].concat()
+        icon_key(self.tab, &self.id)
     }
+}
+
+fn icon_key(tab: &str, id: &str) -> String {
+    [tab, "/", id].concat()
 }
 
 struct CardOrder {
@@ -562,14 +623,7 @@ impl Cards {
         if state.failed {
             rows = rows.child(list_note(labels::LIBRARY_ORDER_FAILED, cx));
         }
-        if let Some(saved) = state.tabs.as_ref().and_then(|tabs| tabs.get(tab)) {
-            self.cards.sort_by_cached_key(|(id, _)| {
-                saved
-                    .iter()
-                    .position(|saved| saved == id)
-                    .unwrap_or(usize::MAX)
-            });
-        }
+        state.sort(tab, &mut self.cards, |(id, _)| id);
         let ids = Rc::new(CardOrder {
             tab,
             all: self.cards.iter().map(|(id, _)| id.clone()).collect(),

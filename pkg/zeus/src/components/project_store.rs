@@ -23,6 +23,7 @@ pub(crate) struct ProjectStore {
     identities: HashMap<String, Entity<Masthead>>,
     project_units: HashMap<String, Entity<StoreUnit>>,
     ticket_units: HashMap<TicketId, Entity<StoreUnit>>,
+    ticket_files_units: HashMap<TicketId, Entity<StoreUnit>>,
     tickets_unit: Entity<StoreUnit>,
     sessions_unit: Entity<StoreUnit>,
     user_units: HashMap<UserUnit, Entity<StoreUnit>>,
@@ -88,6 +89,7 @@ impl ProjectStore {
             identities: HashMap::new(),
             project_units: HashMap::new(),
             ticket_units: HashMap::new(),
+            ticket_files_units: HashMap::new(),
             tickets_unit: cx.new(|_| StoreUnit),
             sessions_unit: cx.new(|_| StoreUnit),
             user_units: HashMap::new(),
@@ -115,6 +117,23 @@ impl ProjectStore {
     ) -> Option<Subscription> {
         let store = Self::global(cx)?;
         let unit = store.update(cx, |store, cx| store.ticket_unit(ticket_id, cx));
+        Some(cx.observe(&unit, move |view, _, cx| changed(view, cx)))
+    }
+
+    /// Runs `changed` whenever the ticket's file evidence or held answers change.
+    pub(crate) fn watch_ticket_files<V: 'static>(
+        ticket_id: &TicketId,
+        cx: &mut Context<V>,
+        mut changed: impl FnMut(&mut V, &mut Context<V>) + 'static,
+    ) -> Option<Subscription> {
+        let store = Self::global(cx)?;
+        let unit = store.update(cx, |store, cx| {
+            store
+                .ticket_files_units
+                .entry(ticket_id.clone())
+                .or_insert_with(|| cx.new(|_| StoreUnit))
+                .clone()
+        });
         Some(cx.observe(&unit, move |view, _, cx| changed(view, cx)))
     }
 
@@ -183,6 +202,7 @@ impl ProjectStore {
             Some(StoreChange::Projects) => self.pull(cx),
             Some(StoreChange::Project(project_id)) => self.notify_project(&project_id, cx),
             Some(StoreChange::Ticket { ticket_id, project_id }) => {
+                self.notify_ticket_files(&ticket_id, cx);
                 if let Some(unit) = self.ticket_units.get(&ticket_id) {
                     unit.update(cx, |_, cx| cx.notify());
                 }
@@ -192,6 +212,7 @@ impl ProjectStore {
                 self.tickets_unit.update(cx, |_, cx| cx.notify());
             }
             Some(StoreChange::TicketQueries { ticket_id, project_id }) => {
+                self.notify_ticket_files(&ticket_id, cx);
                 if let Some(unit) = self.ticket_units.get(&ticket_id) {
                     unit.update(cx, |_, cx| cx.notify());
                 }
@@ -202,6 +223,7 @@ impl ProjectStore {
                     unit.update(cx, |_, cx| cx.notify());
                 }
             }
+            Some(StoreChange::TicketFiles { ticket_id }) => self.notify_ticket_files(&ticket_id, cx),
             Some(StoreChange::Tickets | StoreChange::All) => self.notify_tickets(cx),
             Some(StoreChange::Sessions) => self.sessions_unit.update(cx, |_, cx| cx.notify()),
             Some(StoreChange::User(unit)) => {
@@ -234,11 +256,18 @@ impl ProjectStore {
         }
     }
 
+    fn notify_ticket_files(&self, ticket_id: &TicketId, cx: &mut Context<Self>) {
+        if let Some(unit) = self.ticket_files_units.get(ticket_id) {
+            unit.update(cx, |_, cx| cx.notify());
+        }
+    }
+
     fn notify_tickets(&self, cx: &mut Context<Self>) {
         for unit in self
             .project_units
             .values()
             .chain(self.ticket_units.values())
+            .chain(self.ticket_files_units.values())
             .chain([&self.tickets_unit])
         {
             unit.update(cx, |_, cx| cx.notify());

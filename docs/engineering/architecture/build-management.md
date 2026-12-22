@@ -1,147 +1,145 @@
 ---
 title: Build Management
 type: architecture
-updated: 2027-01-06
+updated: 2026-12-22
 references:
-  - pkg/hades/src/workshop/types.rs
-  - pkg/hades/src/workshop/builds.rs
-  - pkg/hades/src/ticket/messages.rs
-  - pkg/hades/src/ticket/build_grants.rs
   - pkg/hades/src/ticket/build_runs.rs
-  - pkg/hades/src/ticket/build_store.rs
+  - pkg/hades/src/ticket/build_grants.rs
   - pkg/hades/src/ticket/build_remote.rs
+  - pkg/hades/src/ticket/build_store.rs
   - pkg/hades/src/ticket/build_attribution.rs
+  - pkg/hades/src/ticket/build_targeting.rs
+  - pkg/hades/src/ticket/placement.rs
   - pkg/hades/src/ticket/types.rs
   - pkg/hades/src/project/build_remote.rs
-  - pkg/migrations/0108_build_runs.sql
+  - pkg/hades/src/project/remote_build/owner.rs
+  - pkg/hades/src/project/remote_build/executor.rs
+  - pkg/hades/src/project/remote_build/journal.rs
+  - pkg/hades/src/project/remote_build/capture.rs
+  - pkg/hades/src/project/remote_build/receiver.rs
+  - pkg/hades/src/project/remote_build/admission.rs
+  - pkg/hades/src/project/remote_build/recovery.rs
   - pkg/hermes/src/store/builds.rs
   - pkg/zeus/src/chat/builds_rail.rs
-  - pkg/zeus/src/workshop/mod.rs
-  - pkg/zeus/src/workshop/builds_room.rs
+  - pkg/zeus/src/components/build_target_chooser.rs
+  - pkg/zeus/src/settings/pages/flow.rs
+  - pkg/uranus/src/chat_builds.rs
+  - pkg/migrations/0142_remote_builds.sql
   - pkg/content/skills/build-import/SKILL.md
-  - pkg/hades/src/utils/agents.rs
 ---
 
 # Build Management
 
-A **build** is a named, ordered list of shell steps stored as a Workshop work item. A run executes those steps directly in a workspace. A build is not a Flow, node, ticket phase or gate. Authored `ShellNode`s stay plain: they copy steps and never reference a build.
+A **build** is a named, ordered list of shell steps stored as a Workshop work item. A run executes those steps in a workspace. A build is not a Flow, node, ticket phase or gate. `ShellNode`s copy steps and never reference a build.
 
 ## Model
 
 | Piece | Where | Notes |
 |---|---|---|
 | Payload | `RoomPayload::Build(BuildPayload)` | `{ payloadVersion, name, steps }` |
-| Step | `BuildStep` | `interpreter` (default `sh`), `command`, optional `cwd` (absolute or workspace-relative), optional `timeout_secs`. |
-| Availability | `list_project_builds` | The builds linked to the project, at the revision last applied to it. |
+| Step | `BuildStep` | `interpreter` (default `sh`), `command`, optional `cwd` (relative confined, explicit absolute allowed; `..` rejected), optional `timeout_secs` (default 600). No sandbox. |
 | Grant | `ticket_build_grants` | `(project, set work item, phase flow id, build work item)`. |
-| Run row | `ticket_build_runs` | Machine, workspace identity, build, state, exit code, failure category, timestamps. No output. |
-| Logs | files | `<log dir>/<run id>.stdout` and `.stderr`. See [Logs](#logs-and-the-live-feed). |
+| Run row | `ticket_build_runs` | Machine, workspace identity, build, state, exit code, failure category, timestamps, dispatch role, remote phase, log destination, output completeness, omissions. No output. |
+| Defaults | `ticket_build_defaults` | Build-wide (project_id NULL) and per-project target defaults, separate from revisions. |
+| Allowlist | `ticket_build_allowed_machines` | Per-project agent allowlist for remote targets. |
 
-A build has no scope: it is linked to any number of projects like other Workshop work. Migration `0109_builds_without_scope.sql` turned each formerly project-scoped build into a link to that project. Migration `0108_build_runs.sql` adds the grant and run tables and `projects.build_log_dir`. The partial unique index `ticket_build_running_claim` on `(machine_id, workspace_identity, build_work_item_id) WHERE state = 'running'` is the dedup claim.
+Migrations `0108_build_runs.sql`, `0109_builds_without_scope.sql`, and `0142_remote_builds.sql` established the schema for grants, runs, and remote build tracking.
 
 ## Who may run a build
 
 | Path | Entry | Gate |
 |---|---|---|
 | Manual, desktop or mobile Builds | `RunBuildAsUser` (`#[privileged]`) | User only. No grant. |
-| Agent, in a phase | `runBuild { buildId, answers? }` (public mutation) | Stored grant for the caller's exact phase and build, checked live. |
+| Agent, in a phase | `runBuild { buildId, answers?, target? }` (public mutation) | Stored grant for the caller's exact phase and build, checked live. Agent targets also require the project's allowlist. |
 | Executor agent, delegated stage | `AuthorizeRemoteBuild` (`#[privileged]`, internal) | Grant check on the delegated stage's current child. |
 
-The agent path takes no ticket or workspace. The ticket is resolved from the caller's verified identity.
+The agent path takes no ticket or workspace; the ticket is resolved from the caller's verified identity.
 
-### Waiting for a result
+### Placement and target resolution
 
-`awaitBuildResult { run_id }` is the agents' only read of a run; `ListBuildRuns` and `ReadBuildRun` stay user-only. Ticket's forwarder resolves the caller to its local phase, as `runBuild` does, and a run belonging to another ticket or phase answers `NotFound`. The wait runs off the mailbox: it answers as soon as the run is terminal, or after 150 seconds with state `running` so the call stays under the shortest provider tool-call limit, and the agent calls again. `build_store::finish` and orphan reconciliation wake waiters through `RUN_FINISHED`; nothing polls. The answer carries state, exit code, failure category and the two log paths from `build_log_paths`, never log content. Runs on a delegated stage's executor record no ticket, so their agents cannot await them yet.
+`prepare_build_run` checks `placement::read_placement` before the claim. A placed stage enters the delegated path; an unplaced stage runs on the controller. A user-workspace stage (regardless of placement) with an explicit remote target: `gate_workspace` refuses with `BuildRemoteUserWorkspace` and forces Local for other choices (Default, Legacy).
 
-### Grant rules (`build_grants.rs`)
+Precedence for explicit Local/Machine: explicit `BuildChoice` wins. Default/Legacy read saved configuration: project default → build-wide default → Local. A target naming the SOURCE normalizes to Local. Legacy resolution still remote fails `BuildClientUnsupported`.
+
+UI: Project → Manage → Build access for per-project defaults and agent allowlist. Workshop Builds detail header for Build-wide default. Desktop chooser removes stage's source machine from remote list and appends local machine.
+
+## Waiting for a result
+
+`awaitBuildResult { run_id }` is the agents' only read of a run; `ListBuildRuns` and `ReadBuildRun` stay user-only. The wait runs off `RUN_FINISHED`: it answers as soon as the run is terminal, or after 150 s with state `running` (under the shortest provider tool-call limit). The answer carries state, exit code, failure category and the two log paths, never log content. Supports own delegated remote Owner row by claiming session (via `SESSION_OWNS_REMOTE_RUN` query), not ordinary executor-local rows.
+
+## Grant rules (`build_grants.rs`)
 
 `grant_for` allows a run only when all hold:
 
-1. The phase's `ChildSource` is `Pinned` with provenance. Just do it and bare ad hoc phases are denied (`NotPinned`).
-2. The phase's set is currently linked to the project (`SetNotLinked`). Unlinking a set suspends its grants.
-3. The set has exactly one phase with that flow id (`AmbiguousPhase`, `PhaseNotInSet`).
-4. The build is in the project's availability list (`BuildUnavailable`).
-5. A `ticket_build_grants` row exists for the exact combination (`NoGrant`).
+1. Phase's `ChildSource` is `Pinned` with provenance (`NotPinned` otherwise).
+2. Phase's set is currently linked to the project (`SetNotLinked`).
+3. Exactly one phase with that flow id (`AmbiguousPhase`, `PhaseNotInSet`).
+4. Build is in the project's availability list (`BuildUnavailable`).
+5. `ticket_build_grants` row exists for the exact combination (`NoGrant`).
 
-Grants are per phase; one phase's grant never covers another phase of the same set. Grants do not pin a revision: runs use the build's current linked revision, so editing steps needs no new approval. `SetBuildGrant` runs the same availability check; `ClearBuildGrant` and `ListBuildGrants` are the other grant operations.
+Grants are per phase; one phase's grant never covers another. They do not pin a revision.
 
-## Direct run (`build_runs.rs`)
+## Controller, source and executor
 
-Before the claim, `prepare_build_run` checks:
+Four journal roles in `RemoteRole`:
 
-1. The ticket is active and its current stage is `Running` and a `Stage` (`BuildNoRunContext` otherwise).
-2. The stage is not placed remotely (`BuildPhaseRemote`).
-3. For an agent caller, the grant and phase identity (flow id, execution id, child source) match (`BuildPhaseChanged`).
-4. The workspace resolves: a user-workspace stage uses the project's local root; any other stage uses the stage execution's workspace via `ReadWorkLocation`. Failure is `BuildWorkspaceUnreachable`.
+- **Authority** (C) — the controller where the ticket's actor runs. Holds the admission record. If C=S, the Owner Ticket row; otherwise creates a Mirror holding ticket/stage.
+- **Owner** (S) — the machine owning the delegated workspace. When distinct from C, dispatches and owns an Owner journal row.
+- **Executor** (X) — the machine running the steps. Its journal row uses the admitted run_id; a separate Ticket execution row uses a derived ID from `execution_id(run_id)` (blake3 hash). No Discuss session. X has no delegation to verify on a third machine.
+- **Mirror** (M) — held by C when C≠S, tracking the ticket/stage.
 
-The run row is then claimed. An active run already holding the same `(machine, workspace, build)` is returned instead.
+Source from running delegation, synthetic `delegated:<execution_id>` at C. Independent live same-user authority check: C hands immutable admission to X and live confirms before staging/start. If C=X, local authority journal and confirmation.
 
-After the claim, and before any step spawns, the phase identity, workspace, grant and availability are checked again. A failed re-check records a terminal failure on the run: `UnreachableWorkspace` when the error is `BuildWorkspaceUnreachable`, otherwise `PhaseChanged` (`build_runs.rs:371–375`).
+### Delegation journal and reconciliation
 
-Steps run in order through `run_shell`. An unset `cwd` uses the workspace root; relative paths stay inside that workspace, and absolute paths must exist on the executing machine. An unset `timeout_secs` means 600 seconds. The first failing step stops the run. Stdout and stderr stay in the configured build log location, regardless of step `cwd`.
+Journal records keyed by (run_id, role). At startup, ordinary local interruption fails running Ticket rows via `build_store::reconcile_orphans`; Project-side recovery reads journal and reconciles mirrors and owners. Start is single-use per journal row. Durable eligible pre-start proofs: owner `ClosedBeforeStart` without `start_sent_at`, executor frozen pre-start terminals. A lost reply to authority's confirmation call is not proof of withdrawal; authority's durable state remains source of truth.
 
-## Logs and the live feed
+## Archive, spool and output
 
-The log folder is resolved from the project's `build_log_dir` at each read by `build_log_paths` (`ticket/types.rs:203`):
+Source captures workspace locally into `<data_dir>/remote-builds/<run_id>/spool`, then bounded offset-addressed Project peer calls upload spool to executor's private staging. Retained stdout/stderr at `<data_dir>/remote-build-output/<run_id>` are separate, read by recorded destination, deduped by offsets. Archive settlement records log paths; purge consumes them. Hermes feed retains at most 256 KiB per stream; files hold full output. Finished run's logs are held answer read once; running run's logs are `watch::Receiver` that ends when run changes. `output_complete` is about logs, unrelated to capture omissions. Empty, unavailable and incomplete are distinct log states.
 
-| Setting | Folder | Lifetime |
-|---|---|---|
-| empty or unset | `<workspace>/.tmp/build` (`DEFAULT_BUILD_LOG_DIR`) | Removed with an ephemeral workspace. |
-| relative path | `<workspace>/<path>` | Removed only if inside an ephemeral workspace being removed; otherwise no build-log cleanup. `..` is not rejected. |
-| absolute path | used as given (`Path::join` replaces the base) | Removed only if inside an ephemeral workspace being removed; otherwise no build-log cleanup. May lie inside the workspace. |
+### Capture
 
-Changing the setting changes where later reads look, so older logs can detach from their runs.
+Capture is read-only. Linux mount capability fail-closed. Metadata excluded at any depth. Ignored and generated content included. Safe relative links preserved; executable bits set on files, not links.
 
-**Not the execution parent.** The default `.tmp/build` folder sits under the run's workspace. For an execution stage that workspace is `<parent>/<execution_id>`, so its logs are removed with that directory during cleanup. The managed parent (`execution_workspace.parent`, default `<data>/flows/executions`) only chooses where new execution directories are created. It takes effect at the next startup and does not move existing logs. Rules: [takeoff, landing and worktrees](../concepts/takeoff-landing-jj-git-worktrees.md#managed-execution-parent).
+## Agent attribution (`build_attribution.rs`)
 
-Hermes (`pkg/hermes/src/store/builds.rs`) owns the feed. `build_run` returns `Finished { run, logs }`, with logs read once and held, or `Running { run, logs }`, a `watch::Receiver` that ends when the run changes. Each stream keeps the last 256 KiB (`LOG_LIMIT`).
+The caller's identity is resolved through the identity service before the generated handler runs. Interactive callers must match the ticket's running stage. AgentNode callers are matched by scanning at most 32 running stages for a running `AgentNode` execution; zero or several matches deny.
 
-A watcher per run watches the log folder and reacts only to Create, Modify and Remove events on its two files. It exits when the last receiver drops. After a watcher failure, retries use a one-second interval (`WATCH_RETRY`). If construction fails, the stream ends and the rail may restart it at once.
+## Desktop and mobile surfaces
 
-## Remote executor
-
-Controller-side, `AuthorizeRemoteBuild` (`ticket/build_remote.rs`) resolves the current ticket from the delegation and execution ids, then checks the grant for that stage's child.
-
-The Project remote path (`project/build_remote.rs:87–178`) runs in two steps:
-
-- **Executor side** (`RequestBuildAuthorization`): checks that the delegation's executor is this machine, that the execution id matches, and that the phase is `Running`. It asks the controller's `authorizeBuildRun` for the build name and steps only, validates them, then adds the workspace and the project's `build_log_dir` locally.
-- **Controller side** (`AuthorizeBuildRun`): checks that the requester is the delegation's assigned executor, the execution id, and that the phase is `Running`. It then calls `authorizeRemoteBuild` in the ticket domain.
-
-The executor claims `(machine, workspace, build)` in `ExecutorRunBuild`; a duplicate returns the existing run. The controller has no UI, result row or log read for executor runs, and there is no remote manual run and no remote rail.
-
-## Agent attribution (`ticket/build_attribution.rs`)
-
-The caller's identity is resolved through the identity service before the generated handler runs; correlation work runs off the Ticket actor.
-
-- Interactive callers must match the ticket's running stage.
-- AgentNode callers are matched by scanning at most `AGENT_CORRELATION_CAP` (32) running stages for a running `AgentNode` execution. Zero or several matches deny.
-
-The grant and phase checks in the run path run after attribution.
-
-## Workshop and skill
-
-- `saveBuild` is a public operation: the Builds lens and agents (Sonya and the Machines researcher set builds up for the user) save through the same call. The Build room also takes agent suggestions, trials, patches and Bill evidence like every other room. Agents never set build grants.
-- The Builds lens (`pkg/zeus/src/workshop/builds_room.rs`) sits immediately before Machines in the tab list (`mod.rs`). It is not behind a room Bill.
-- `build-import` (`pkg/hades/src/utils/agents.rs`) translates a user-named GitHub workflow into an editable step list. It executes nothing and reports Actions-only semantics (`uses:`, runners, matrices, secrets, `if:`, `needs`) as dropped.
-- Copying steps into a `ShellNode` goes through `proposeStageDraft` (ready: false) and `saveStageSet`. The node holds no build reference.
+Chat builds rail: project builds with Run, ticket runs newest first, output from Hermes feed. Target chooser: Default, Local, then machines; source machine filter is consumer behavior. Settings → Flow: per-project build log directory. Mobile builds: retained option model, fallback only for `TargetUnavailable`, `TransferFailed`, `PreparationFailed`. Legacy client's remote default refusal surfaces generically through pipe with `BuildClientUnsupported` error.
 
 ## Usage
 
-Save a build in Workshop → Builds and link it to the project. Run it from a running phase. To give that phase's agents access, grant the build in Project → Manage → Build access.
+Save a build in Workshop → Builds and link it to the project. Run it from a running phase. Grant the build in Project → Manage → Build access to give phase agents access. Run asks once for each distinct question in command order; agents read `myWork.builds[].questions` and pass `answers` map keyed by those labels.
 
-Use an unquoted placeholder in a Bourne-shell command where a value belongs:
+### Local run from a delegated stage
 
-```sh
-VERSION={{ What version to prep for release? }} make prep_release
-```
+A stage placed on another machine can still run locally on the source. User selects Local → `BuildChoice::Local` → `BuildTarget::Local`. `prepare_delegated_build` sets `target_machine` to source, `workspace_identity` to `delegated:<execution_id>`. C claims Mirror Ticket row with `machine_id` = S, `source_machine_id` = S. On S, Owner journal advances through pre-start to `prepare_remote_execution` with admitted run_id; S claims ordinary ticketless execution row with `machine_id` = S and `source_machine_id` = None. Choosing C as target when S≠C stages workspace from S to C; C holds Mirror Ticket row and records executor journal. If C=S there is no delegation; choice normalizes to ordinary Local.
 
-Run asks once for each distinct question, in command order. Agents read `myWork.builds[].questions` and pass an `answers` map keyed by those exact labels. Missing answers reject the run. Yach passes answers to the shell as values; the called command controls how it interprets them.
+## Fallback
+
+Fallback is distinct and origin-bound, based on the recorded failed category (`TargetUnavailable`, `TransferFailed`, `PreparationFailed`). Missing acceptance is not proof; an uncertain claim blocks. Handoff errors remain Pending, not `TargetUnavailable`.
 
 ## Limits and known gaps
 
-- A run uses only the current running phase's workspace. No fallback, no other phase, no gate effect.
-- Relative working directories are confined; an explicit absolute working directory can be outside the workspace. Child processes are not sandboxed and inherit the host environment.
-- Interrupted runs are not resumed, retried or rerun. No step streaming into the database, GitHub Actions parity, runtime YAML parsing, or new Flow node, gate, phase or Bill.
-- Output written before the watcher starts appears on the next write or at finish. Watcher construction failure is not throttled; cross-ticket live display is not promised.
+- A run uses only the current running phase's workspace, with no gate effect. Relative `cwd` is confined; an explicit absolute path can escape the workspace. There is no child-process sandbox.
+- Interrupted runs are not resumed, retried or rerun. There is no step streaming into the database, no GitHub Actions parity, no runtime YAML parsing, no new Flow node or gate or phase or Bill, no Git or checkpoint or harness or artifact integration.
+- Source pre-start spools can remain indefinitely; there is no supported purge for orphan source spools. Terminal reporting and owner retry both require the running delegation to still be reachable.
+- Stale mirror Staging and owner Executing states can persist until the owner observes the executor's terminal result. Late pre-start failure categories can disagree between the executor's journal and the owner's recorded cause.
+- An AlreadyFinished cancel reply waits for the owner's second read to reconcile; a missing reply leaves the claim potentially unresolved. Recovery can relaunch terminal reporters after their finite per-launch retry budgets; a detached outcome watcher can survive backend stop and deliver late output.
+- An inconclusive StartAttempted journal row may wait for the hourly executor sweep. A concurrent duplicate claim can deny a same-session caller until the owner row exists. Only a case-insensitive receiver can merge case-colliding directory entries.
+- The Hermes Machine cache can be stale between broadcasts; the chooser refreshes on machine notifications.
+
+## Related
 
 Related: [Ticket domain](ticket-domain.md), [Workshop domain](workshop-domain.md), [Ticket–Flow integration](ticket-flow-integration.md).
+
+## Mobile build editor
+
+The mobile build editor retains an unsaved draft. The editor retains unsaved changes until an explicit Save; Save sends the whole `BuildPayload` (name + steps), not just the revision.
+
+**Projects · N** (the project assignment flyup) requires a clean saved revision: `can_assign()` returns true only when `id.is_some() && revision.is_some() && !dirty`. Link carries the revision (`LinkBuild { revision }`); unlink does not (`UnlinkBuild`). Rename is draft-only until Save commits the new name to the host.
+
+The editor requires `HostFeatures.builds` before sending any build operation; a host that doesn't advertise builds returns `CallError::Unsupported`.

@@ -12,7 +12,7 @@ use aves::machine::messages::{
 use aves::machine::{ContentEnvelope, ContentRoot, EncryptedContent, MachineError};
 use serde::{Deserialize, Serialize};
 
-use super::WorkspaceError;
+use super::{WorkspaceError, YachWorkspaceHook};
 
 const PREPARED_SCHEMA_VERSION: u32 = 1;
 const PREPARED_SUFFIX: &str = "prepared.json";
@@ -117,6 +117,92 @@ pub(in crate::project) async fn publish_collaborator_archive(
         recipients,
     )
     .await
+}
+
+impl YachWorkspaceHook {
+    /// Prepare a received review using the same create-only encrypted sidecar as collaborator changes.
+    pub(in crate::project) async fn publish_received_review(
+        &self,
+        context: &BusRpcContext,
+        change_id: uuid::Uuid,
+        format_version: u32,
+        plaintext: &[u8],
+        recipient: MachineIssuerId,
+    ) -> Result<PublishedRecord, WorkspaceError> {
+        let directory = self.config_dir().join("collaborator_changes");
+        fs::create_dir_all(&directory).map_err(|source| WorkspaceError::WorkspaceIo {
+            path: directory.clone(),
+            source,
+        })?;
+        let path = directory.join(["received-review-", change_id.to_string().as_str(), ".parquet"].concat());
+        let execution_id = FlowExecutionId(change_id);
+        let recipients = vec![recipient];
+        let identity = PreparedIdentity::new(execution_id, format_version, plaintext, &recipients);
+        let sidecar = path.with_extension(PREPARED_SUFFIX);
+        if let Some(content) = read_prepared_async(sidecar, identity).await? {
+            let hash = *blake3::hash(&content.ciphertext).as_bytes();
+            let root = BusContentMachine { context }
+                .import(record_tag(execution_id), content.ciphertext)
+                .await
+                .map_err(machine_error)?;
+            if !matches!(&root, ContentRoot::Raw(value) if value.as_bytes() == &hash) {
+                return Err(WorkspaceError::JobRecordDescriptorMismatch);
+            }
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(source) => return Err(WorkspaceError::WorkspaceIo { path, source }),
+            }
+            return Ok(PublishedRecord {
+                root,
+                execution_id,
+                format_version,
+                envelopes: content.envelopes,
+            });
+        }
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(mut file) => {
+                if let Err(source) = file.write_all(plaintext).and_then(|()| file.sync_all()) {
+                    let _ = fs::remove_file(&path);
+                    return Err(WorkspaceError::WorkspaceIo { path, source });
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                let metadata = fs::symlink_metadata(&path).map_err(|source| WorkspaceError::WorkspaceIo {
+                    path: path.clone(),
+                    source,
+                })?;
+                if !metadata.file_type().is_file() {
+                    return Err(WorkspaceError::JobRecordPathInvalid);
+                }
+                let existing = fs::read(&path).map_err(|source| WorkspaceError::WorkspaceIo {
+                    path: path.clone(),
+                    source,
+                })?;
+                if existing != plaintext {
+                    return Err(WorkspaceError::PublishPreparedMismatch);
+                }
+            }
+            Err(source) => return Err(WorkspaceError::WorkspaceIo { path, source }),
+        }
+        let published = prepare_and_import(
+            &BusContentMachine { context },
+            execution_id,
+            format_version,
+            &path,
+            recipients,
+        )
+        .await?;
+        fs::remove_file(&path).map_err(|source| WorkspaceError::WorkspaceIo { path, source })?;
+        Ok(published)
+    }
 }
 
 async fn publish_with<M: ContentMachine>(

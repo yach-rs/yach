@@ -4,7 +4,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use corv::{DiscussSessionId, DiscussStreamEvent};
+use aves::auth::MachineIssuerId;
+use corv::DiscussStreamEvent;
 use hades::ticket::{ReadBuildRunInput, TicketError, TicketId};
 use hades::utils::events::YachBroadcast;
 use tokio::sync::broadcast::error::RecvError;
@@ -12,17 +13,27 @@ use tokio::sync::mpsc::{self, Receiver};
 use uuid::Uuid;
 
 use super::host_calls::PipeHost;
+use super::terminal::ConnectionGuard;
+use super::terminal_calls;
 use super::types::{
-    BuildOutput, ChatMark, ChatSubject, DecisionId, FeedError, FeedSelection, FeedUpdate, IdleEvidence,
-    NotificationSignal, QueueEntry, SignalSnapshot, SignalUpdate, TranscriptCursor, TranscriptUpdate,
+    BuildOutput, ChatMark, ChatSubject, ConnectionSnapshot, DecisionId, FeedError, FeedSelection, FeedUpdate,
+    IdleEvidence, NotificationSignal, QueueEntry, SignalSnapshot, SignalUpdate, TranscriptCursor, TranscriptUpdate,
 };
-use crate::BuildRunFeed;
+use crate::{BuildRunFeed, QueueOutcome, QueueResult, VoiceOutcome};
 
 impl PipeHost {
     /// Starts one feed for a peer the pipe has already authorized. The producer stops when
     /// the pipe drops the receiver. It resumes only valid cursors, reconciles signals,
     /// requires affirmative Idle evidence and starts build output with a tail.
-    pub(crate) async fn subscribe(&self, selection: FeedSelection) -> Result<Receiver<FeedUpdate>, FeedError> {
+    pub(crate) async fn subscribe(
+        &self,
+        selection: FeedSelection,
+        peer: &MachineIssuerId,
+        guard: &dyn ConnectionGuard,
+    ) -> Result<Receiver<FeedUpdate>, FeedError> {
+        if let FeedSelection::Terminal { app_run, session } = &selection {
+            return terminal_calls::subscribe(&self.terminals, peer, guard, app_run, session);
+        }
         if let FeedSelection::BuildOutput { ticket, run } = &selection {
             let output = self
                 .ticket
@@ -42,43 +53,11 @@ impl PipeHost {
             match &selection {
                 FeedSelection::BuildOutput { ticket, run } => host.build_output(ticket, *run, sender).await,
                 FeedSelection::Broadcasts => host.broadcasts(sender).await,
-                FeedSelection::Plugins { session } => host.plugins(*session, sender).await,
                 FeedSelection::Signals { sessions } if sessions.is_empty() => host.notifications(sender).await,
                 _ => host.feed(selection, sender).await,
             }
         });
         Ok(receiver)
-    }
-
-    async fn plugins(&self, session: DiscussSessionId, sender: mpsc::Sender<FeedUpdate>) {
-        let Some(service) = self.bridge.plugins() else {
-            let _ = sender
-                .send(FeedUpdate::Plugins {
-                    session,
-                    state: Default::default(),
-                })
-                .await;
-            return;
-        };
-        let mut changes = service.subscribe();
-        let mut revision = None;
-        loop {
-            let state = service.session(session);
-            if revision != Some(state.revision) {
-                revision = Some(state.revision);
-                if sender
-                    .send(FeedUpdate::Plugins { session, state })
-                    .await
-                    .is_err()
-                {
-                    return;
-                }
-            }
-            tokio::select! {
-                _ = sender.closed() => return,
-                changed = changes.changed() => if changed.is_err() { return; },
-            }
-        }
     }
 
     /// Reconciles pending identities without copying payloads or background transcripts.
@@ -328,14 +307,30 @@ impl PipeHost {
                                 let rows: Vec<_> = queue
                                     .pending_rows()
                                     .into_iter()
-                                    .map(|(id, text, claimed)| QueueEntry { id, text, claimed })
+                                    .map(|(id, text, claimed)| QueueEntry {
+                                        id,
+                                        text,
+                                        claimed,
+                                        voice: queue.is_voice(id),
+                                    })
                                     .collect();
                                 (rows, queue.accepted_submissions())
                             });
                             let recipients = self.store.messageable_recipients(*session);
+                            let connection = self
+                                .bridge
+                                .connection_record(*session)
+                                .map(|(generation, record)| ConnectionSnapshot { generation, record });
                             if signals.get(session).is_some_and(
-                                |(events, rows, held, accepted): &(Vec<_>, Vec<_>, Vec<_>, Vec<_>)| {
+                                |(events, rows, held, accepted, prior_connection): &(
+                                    Vec<_>,
+                                    Vec<_>,
+                                    Vec<_>,
+                                    Vec<_>,
+                                    Option<ConnectionSnapshot>,
+                                )| {
                                     rows == &queue
+                                        && prior_connection == &connection
                                         && held == &recipients
                                         && accepted == &accepted_submissions
                                         && events.len() == pending.len()
@@ -354,6 +349,7 @@ impl PipeHost {
                                     queue.clone(),
                                     recipients.clone(),
                                     accepted_submissions.clone(),
+                                    connection.clone(),
                                 ),
                             );
                             let pending = pending.into_iter().map(|event| (*event).clone()).collect();
@@ -361,6 +357,7 @@ impl PipeHost {
                                 .send(FeedUpdate::Signals {
                                     session: *session,
                                     update: SignalUpdate::Snapshot(SignalSnapshot {
+                                        connection,
                                         accepted_submissions,
                                         pending,
                                         queue,
@@ -426,7 +423,9 @@ impl PipeHost {
                         }
                     }
                 }
-                FeedSelection::BuildOutput { .. } | FeedSelection::Broadcasts | FeedSelection::Plugins { .. } => return,
+                FeedSelection::BuildOutput { .. } | FeedSelection::Broadcasts | FeedSelection::Terminal { .. } => {
+                    return;
+                }
             }
             tokio::select! {
                 _ = sender.closed() => return,
@@ -439,10 +438,15 @@ impl PipeHost {
                         let update = match event {
                             crate::QueueEvent::Changed => None,
                             crate::QueueEvent::Started { id, generation, offset, .. } => Some(SignalUpdate::QueueStarted { dispatch: id, generation, offset }),
-                            crate::QueueEvent::Finished { id, generation, offset, outcome } => Some(SignalUpdate::QueueFinished { dispatch: id, generation, offset, outcome: match outcome {
-                                crate::QueueOutcome::Accepted { .. } => crate::QueueResult::Accepted,
-                                crate::QueueOutcome::Failed { .. } => crate::QueueResult::Failed,
-                                crate::QueueOutcome::Deferred => crate::QueueResult::Deferred,
+                            crate::QueueEvent::Finished { id, generation, offset, outcome } => Some(SignalUpdate::QueueFinished { dispatch: id, generation, offset, voice_submission: match &outcome {
+                                QueueOutcome::Voice(VoiceOutcome::Accepted { submission, .. } | VoiceOutcome::Failed { submission, .. }) => *submission,
+                                _ => None,
+                            }, outcome: match outcome {
+                                QueueOutcome::Accepted { .. } => QueueResult::Accepted,
+                                QueueOutcome::Failed { .. } => QueueResult::Failed,
+                                QueueOutcome::Deferred => QueueResult::Deferred,
+                                QueueOutcome::Voice(VoiceOutcome::Accepted { .. }) => QueueResult::Accepted,
+                                QueueOutcome::Voice(VoiceOutcome::Failed { .. }) => QueueResult::Failed,
                             } }),
                         };
                         if let Some(update) = update

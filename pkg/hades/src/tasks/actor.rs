@@ -125,6 +125,13 @@ impl TaskActor {
                 let fields = self.capture_fields().await?;
                 Ok(TaskResponse::TaskSchemaCaptureFieldsListed { fields })
             }
+            TaskRequestPayload::ReadTicketFileDeclarations { ticket_id } => {
+                let (declarations, omitted_paths) = self.read_ticket_file_declarations(&ticket_id).await?;
+                Ok(TaskResponse::TicketFileDeclarationsRead {
+                    declarations,
+                    omitted_paths,
+                })
+            }
             TaskRequestPayload::SaveTaskSchema { id, name, fields } => {
                 let schema = self
                     .save_task_schema(SaveTaskSchemaInput { id, name, fields })

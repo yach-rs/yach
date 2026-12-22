@@ -10,6 +10,7 @@ use aves::flow::{FlowError, FlowExecutionId, FlowExecutionStatus, FlowId, FlowTi
 use aves::machine::MachineError;
 use aves::runtime::GeneratedCallError;
 use aves::utils::database::DatabaseError;
+use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -32,6 +33,251 @@ use crate::user::UserError;
 use crate::utils::broadcast_selector::BroadcastSelector;
 use crate::utils::error::YachError;
 use crate::workshop::WorkshopColleague;
+
+/// Whether a review has a recorded basis.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum ReviewBasisState {
+    Unavailable(ReviewBasisUnavailable),
+    Live(LiveReviewBasis),
+    Landed(ReviewBasis),
+}
+
+/// Why a recorded review basis cannot be established.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum ReviewBasisUnavailable {
+    NoAcceptedLanding,
+    UnreadableLandingRecord,
+    UnresolvedBase,
+    MissingObject,
+    UnresolvedChronology,
+    UnboundAttempt,
+    TimeBound,
+    AttemptBound,
+    UnsupportedRoot,
+}
+
+/// A ticket's accepted changes and coverage.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ReviewBasis {
+    pub landings: Vec<ReviewRecordedLanding>,
+    pub paths: Vec<ReviewPathDelta>,
+    pub head_commit: Option<String>,
+    pub head_unavailable: Option<ReviewBasisUnavailable>,
+    pub complete: bool,
+    pub notes: Vec<ProjectFileNote>,
+    /// Unknown when discovery stopped before all changes could be counted.
+    pub unidentified_changes: Option<u64>,
+}
+
+/// An accepted attempt and its recorded landing time, if known.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ReviewRecordedLanding {
+    pub stage_number: u32,
+    pub execution_id: String,
+    pub base_commit: String,
+    pub landed_commit: String,
+    pub landed_at_ms: Option<i64>,
+}
+
+/// A running attempt's recorded pair, never the working copy.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct LiveReviewBasis {
+    pub base_commit: String,
+    pub checkpoint_commit: String,
+    pub checkpoint_at_ms: Option<i64>,
+}
+
+/// One review unit across its changing paths.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ReviewPathDelta {
+    pub path: String,
+    pub source_path: Option<String>,
+    pub landings: Vec<ReviewLandingDelta>,
+    pub composed: bool,
+    pub combined_pair: Option<ReviewCommitPair>,
+}
+
+/// A proven composition's recorded endpoints.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ReviewCommitPair {
+    pub base_commit: String,
+    pub landed_commit: String,
+}
+
+/// One accepted landing's contribution to a review unit.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ReviewLandingDelta {
+    pub stage_number: u32,
+    pub execution_id: String,
+    pub base_commit: String,
+    pub landed_commit: String,
+    pub old_path: String,
+    pub new_path: String,
+    pub evidence: ReviewSectionEvidence,
+}
+
+/// Both recorded sides, or a reason they could not be read.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum ReviewSectionEvidence {
+    Available {
+        old: ReviewEntryState,
+        new: ReviewEntryState,
+    },
+    Unavailable(ReviewBasisUnavailable),
+}
+
+/// Identity and kind are both needed to compare tree entries.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum ReviewEntryState {
+    Absent,
+    Present { blob: String, kind: ReviewEntryKind },
+}
+
+/// Kinds of file entries supported by the evidence reader.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum ReviewEntryKind {
+    Blob,
+    Executable,
+    Link,
+}
+
+/// One file's recorded review diff.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ReviewFileDiff {
+    pub path: String,
+    pub source_path: Option<String>,
+    pub sections: Vec<ReviewDiffSection>,
+}
+
+/// A single recorded or proven composed commit pair.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ReviewDiffSection {
+    pub base_commit: String,
+    pub landed_commit: String,
+    pub old_path: String,
+    pub new_path: String,
+    pub hunks: Vec<ReviewHunk>,
+}
+
+/// Line ranges and verified task links for one hunk.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ReviewHunk {
+    pub old_start: u32,
+    pub old_len: u32,
+    pub new_start: u32,
+    pub new_len: u32,
+    pub lines: Vec<ReviewDiffLine>,
+    pub tasks: Vec<ReviewTaskLink>,
+}
+
+/// One line in a unified diff, numbered on each side where it exists.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ReviewDiffLine {
+    pub kind: ReviewDiffLineKind,
+    pub old_line: Option<u32>,
+    pub new_line: Option<u32>,
+    pub text: String,
+}
+
+/// The side or sides to which a diff line belongs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum ReviewDiffLineKind {
+    Context,
+    Added,
+    Removed,
+}
+
+/// A task proven to have contributed to a hunk.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ReviewTaskLink {
+    pub task_id: String,
+    pub stage_number: u32,
+}
+
+/// A diff or a typed reason it cannot be displayed.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum ReviewDiffOutcome {
+    Diff(ReviewFileDiff),
+    Refused,
+    Binary,
+    TooLarge,
+    TooManyLines,
+    MissingObject,
+    NotAFile,
+    EntryKindChanged,
+}
+
+/// State of a file change or task association.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum ProjectFileState {
+    InProgress,
+    Completed,
+}
+
+/// A path changed by an execution; rename sources and destinations are not additions.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectFileChange {
+    pub path: String,
+    pub state: ProjectFileState,
+    pub stage_number: Option<u32>,
+    pub execution_id: String,
+    pub current_attempt: bool,
+    pub added: bool,
+}
+
+/// An execution's captured association between a task and a path.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectTaskEdge {
+    pub task_id: String,
+    pub path: String,
+    pub state: ProjectFileState,
+    pub stage_number: Option<u32>,
+    pub execution_id: String,
+    pub current_attempt: bool,
+    /// Verified local capture-row time in milliseconds, never a commit or landing time.
+    pub at_ms: Option<i64>,
+}
+
+/// Why file evidence is incomplete.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub enum ProjectFileNoteReason {
+    MissingObject,
+    BaseUnresolved,
+    RecordUnreadable,
+    UnsupportedRoot,
+    BrokenChain,
+    UnboundRecord,
+    AssociationAbsent,
+    AttemptBound,
+    CommitBound,
+    TreeBound,
+    PathBound,
+    TimeBound,
+    NoLocalRecord,
+}
+
+/// An evidence limitation, optionally scoped to a stage.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct ProjectFileNote {
+    pub reason: ProjectFileNoteReason,
+    pub stage_number: Option<u32>,
+}
+
+/// Project-owned evidence for a ticket's files.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct TicketFileEvidence {
+    pub changes: Vec<ProjectFileChange>,
+    pub edges: Vec<ProjectTaskEdge>,
+    pub notes: Vec<ProjectFileNote>,
+}
+
+/// A ticket stage attempt whose file evidence is requested.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+pub struct FileEvidenceAttempt {
+    pub stage_number: u32,
+    pub flow_id: String,
+    pub execution_id: String,
+}
 
 /// Verified agent identity recorded when a task is completed.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
@@ -394,6 +640,21 @@ pub struct ProjectTaskView {
     pub owner_machine: Option<String>,
 }
 
+impl ProjectTaskView {
+    /// Returns the next firing as Unix milliseconds, if it can be read.
+    pub fn next_fire_millis(&self) -> Option<i64> {
+        self.next_fire_at
+            .as_ref()
+            .and_then(|time| serde_json::to_value(time).ok())
+            .and_then(|value| {
+                value
+                    .as_str()
+                    .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+            })
+            .map(|time| time.timestamp_millis())
+    }
+}
+
 /// A named project-defined schema for a ticket value.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -527,6 +788,20 @@ pub enum ProjectRecordDependency {
 /// Typed Project persistence and handed-over-root failures.
 #[derive(Debug, Error, specta::Type)]
 pub enum ProjectError {
+    /// A received review has an invalid binding, shape, or format version.
+    #[error("{}", crate::labels::project::RECEIVED_REVIEW_INVALID)]
+    ReceivedReviewInvalid,
+    /// The registration is not in a retryable outcome.
+    #[error("{}", crate::labels::project::RECEIVED_REVIEW_RETRY_NOT_NEEDED)]
+    ReceivedReviewRetryNotNeeded,
+    /// A received review artifact could not be serialized.
+    #[error("{}", crate::labels::project::RECEIVED_REVIEW_ENCODING)]
+    #[specta(skip)]
+    ReceivedReviewEncoding(#[source] serde_json::Error),
+    /// The received review's Parquet container could not be processed.
+    #[error("{}", crate::labels::project::RECEIVED_REVIEW_ENCODING)]
+    #[specta(skip)]
+    ReceivedReviewContainer(#[source] Box<dyn StdError + Send + Sync>),
     /// Only one post-pair import may run at a time.
     #[error("{}", crate::labels::pairing::PROFILE_IMPORT_BUSY)]
     ProfileImportBusy,
@@ -923,6 +1198,16 @@ pub enum ProjectError {
     #[error("Project storage could not be accessed")]
     #[specta(skip)]
     Knowledge(#[source] Box<super::knowledge_summary::KnowledgeSummaryError>),
+    /// The controller or authorization policy refused the remote build.
+    #[error("{}", crate::labels::project::REMOTE_BUILD_REFUSED)]
+    RemoteBuildRefused,
+    /// A remote build request or its durable data is invalid.
+    #[error("{}", crate::labels::project::REMOTE_BUILD_INVALID)]
+    RemoteBuildInvalid,
+    /// The remote build journal could not be accessed.
+    #[error("{}", crate::labels::project::REMOTE_BUILD_JOURNAL)]
+    #[specta(skip)]
+    RemoteBuildJournal(#[source] Box<dyn StdError + Send + Sync>),
     /// A script set failed representative validation.
     #[error("Canvas script '{script}' was refused for representative context '{context}': {reason}")]
     CanvasRefused {
@@ -951,6 +1236,10 @@ impl ProjectError {
     /// Stable client-facing error code for Project bus failures.
     pub(crate) fn rpc_code(&self) -> &'static str {
         match self {
+            Self::ReceivedReviewInvalid => "received_review_invalid",
+            Self::ReceivedReviewRetryNotNeeded => "received_review_retry_not_needed",
+            Self::ReceivedReviewEncoding(_) => "received_review_encoding",
+            Self::ReceivedReviewContainer(_) => "received_review_container",
             Self::PromotionSameVault => "promotion_same_vault",
             Self::PromotionKnowledge(_) => "promotion_knowledge",
             Self::InvalidContextPath => "invalid_context_path",
@@ -1064,6 +1353,9 @@ impl ProjectError {
             Self::TicketServiceUnavailable => "ticket_service_unavailable",
             Self::TicketProjectMismatch => "ticket_project_mismatch",
             Self::Knowledge(_) => "knowledge_unavailable",
+            Self::RemoteBuildRefused => "remote_build_refused",
+            Self::RemoteBuildInvalid => "remote_build_invalid",
+            Self::RemoteBuildJournal(_) => "remote_build_journal",
             Self::CanvasRefused { .. } => "canvas_refused",
         }
     }

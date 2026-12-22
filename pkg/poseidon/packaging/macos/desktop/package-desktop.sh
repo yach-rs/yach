@@ -54,6 +54,8 @@ cat > "$app/Info.plist" <<EOF
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$version</string>
+    <key>NSMicrophoneUsageDescription</key><string>Yach uses the microphone when you choose to dictate.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>Yach uses speech recognition to transcribe your dictation.</string>
 </dict>
 </plist>
 EOF

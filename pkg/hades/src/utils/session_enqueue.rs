@@ -1,6 +1,7 @@
 use std::sync::{Arc, RwLock};
 
-use corv::DiscussSessionId;
+use aves::bus::BusRpcContext;
+use corv::{DiscussError, DiscussSessionId, NewSessionInput, send_new_session};
 
 /// Current live and admission facts for a session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +51,16 @@ pub trait SessionEnqueue: Send + Sync {
 
     /// Attempts to queue text for the specified session.
     async fn enqueue(&self, session: DiscussSessionId, text: String) -> EnqueueOutcome;
+
+    /// Starts or reconnects a session through the host's bounded startup slots.
+    async fn start_session(&self, bus: &BusRpcContext, input: NewSessionInput) -> Result<(), DiscussError> {
+        let jwt = bus.jwt().map_err(DiscussError::from)?;
+        let sender = bus.bus_sender().map_err(DiscussError::from)?;
+        send_new_session(jwt, &sender, input)
+            .await
+            .map(|_| ())
+            .map_err(DiscussError::from)
+    }
 }
 
 /// Per-backend late-bound handle to the host's enqueue implementation.
@@ -71,6 +82,19 @@ impl SessionEnqueueHandle {
             .read()
             .expect("session enqueue handle lock poisoned")
             .clone()
+    }
+
+    /// Starts or reconnects a session through Hermes when bound, falling back to a direct bus start.
+    pub async fn start_session(&self, bus: &BusRpcContext, input: NewSessionInput) -> Result<(), DiscussError> {
+        if let Some(enqueue) = self.get() {
+            return enqueue.start_session(bus, input).await;
+        }
+        let jwt = bus.jwt().map_err(DiscussError::from)?;
+        let sender = bus.bus_sender().map_err(DiscussError::from)?;
+        send_new_session(jwt, &sender, input)
+            .await
+            .map(|_| ())
+            .map_err(DiscussError::from)
     }
 }
 

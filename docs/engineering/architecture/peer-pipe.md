@@ -1,7 +1,7 @@
 ---
 title: Peer Pipe
 type: architecture
-updated: 2026-12-18
+updated: 2026-12-22
 references:
   - pkg/poseidon/src/mobile/network.rs
   - pkg/poseidon/src/mobile/network/android.rs
@@ -105,30 +105,34 @@ Uranus redraws from the followed store and client state; views reach the host on
 
 ## Connectivity conformance (iroh 1.7.0)
 
-Relay and discovery policy is unchanged. Each row is labelled **baseline** (existing and compliant), **Aves fix** (per the Code+Review delivery; checked sibling source, not confirmed in an integrated Yach build) or **Yach fix** (this repository). Aves paths are relative to the sibling checkout root.
+Relay and discovery policy unchanged. **baseline** = existing/compliant, **Aves fix** = checked sibling source not yet in Yach, **Yach fix** = this repo. Key points: endpoint lifetime baseline; known-peer dialing Aves fix; first usable path baseline; connection/stream reuse Aves fix; network change Yach fix (`mobile/network.rs`). Hermes doesn't resend pipe calls. Aves retries stream open once before request bytes; audience refresh per-operation. Network change traced: Android `YachActivity.onLinkPropertiesChanged` → `networkChanged()` → controller loop → `dispatch_network_change` (backend lock, connectivity check). iOS `didBecomeActive` complements iroh netwatch. Neither platform stops/restarts backend.
 
-| Area | Label | Evidence |
-|---|---|---|
-| Endpoint lifetime | baseline | `crates/aves/src/machine/peering.rs` `prepare`, `transition`: one substrate endpoint, replaced only on a real connectivity transition |
-| Known-peer dialing | Aves fix | `crates/aves/src/machine/peering.rs` `redial` dials with the saved hinted address. `crates/aves/src/auth/pairing.rs` `remember_endpoint` saves the address a confirmed peer reports, only when it carries hints that match that peer (set in `receive_first_contact` and `refresh_audience`; persisted only if configured). `local_endpoint` sends live `Endpoint::addr()`. `connect_known` falls back to dialing by peer key if the hinted dial fails |
-| First usable path | baseline | `crates/aves/src/machine/peering.rs` `redial` and `crates/aves/src/bus/remote.rs` `call` establish the connection and use it at once; nothing waits for `online()` or a direct path |
-| Connection and stream reuse | Aves fix | `crates/aves/src/auth/pairing.rs` `shared_connection`, `refresh_audience`; `crates/aves/src/bus/remote.rs` `call`, `connection`, `accept`. One Auth refresh and one Bus connection per peer; operations use separate streams; a failed stream does not cancel its siblings; ALPNs stay separate |
-| Network change and resume | Yach fix | `pkg/poseidon/src/mobile/network.rs` and the platform entry points, traced below |
+## Host feature advertisement
 
-**Retries and outcomes.** Hermes does not resend a pipe call. In Aves, `bus/remote.rs` `call` retries the stream open once, and only when it fails before any request bytes are written. `auth/pairing.rs` `refresh_audience` retries once on a reused connection. `crates/aves/src/machine/peering.rs` `call_remote_operation_with` keeps per-operation audience refresh and issues a fresh peer JWT for every call, so reuse never widens admission. Once request bytes are written, an operation is never sent again. Hermes is unchanged by these fixes.
+Each host advertises four independent feature flags in `HostFeatures`:
 
-**Network change trace** (iOS calls the same notifier from its foreground hook):
+| Flag | Covers |
+|---|---|
+| `project` | `OpenTerminal`, `TerminalInput`, `ResizeTerminal`, `CloseTerminal`, `ListRepositoryFolder`, `ReadRepositoryFile`, `ListLinkedPhaseSets` |
+| `scope_sessions` | `EnsureScopeSession`, `OpenResearcherSession` |
+| `builds` | `ListBuildLinks`, `SaveBuild`, `DeleteBuild`, `LinkBuild`, `UnlinkBuild` |
+| `machine_names` | `ReadNamedMachines` |
 
-```text
-YachActivity.onLinkPropertiesChanged    API 24+ default-network callback
-  → networkChanged() → network::notify()   try_send on capacity 1; a pending signal absorbs later ones
-  → controller loop: network.recv()
-  → dispatch_network_change(&session.backend)   takes the backend lock; connectivity checked here
-      connectivity off → skip dispatch
-      connectivity on  → Endpoint::network_change() on the current endpoint
-```
+The client discovers these via `Call::ReadBuildRun { run_id: Uuid::nil() }`. This call is not gated by a required feature. Legacy hosts omit the `features` field in their reply (cached as all false for that pipe); new hosts include it regardless of call result. The cache is tied to concrete pipe identity. After an unanswered probe, all waiters see `SupportUnknown`; a later invocation on the same pipe can probe again. When a call requires a feature the host doesn't advertise, the client returns `CallError::Unsupported` before sending. When discovery itself fails, the client returns `CallError::SupportUnknown`.
 
-The lock is the one `MobileSession::stop` takes, so stop waits for an in-flight dispatch. There is no backend clone or detached worker. The connectivity check and `network_change` are not atomic; connectivity can change between them. Android also signals on `onAvailable`, `onLost` and `onResume` (API 21–23: `onResume` only). iOS signals from `didBecomeActive`, which complements iroh's route monitor (netwatch); Yach adds no monitor. Neither platform stops or restarts the backend.
+Terminal mutations and terminal subscription commits require both the current installed pipe AND current positive admission (`ConnectionGuard::is_current`).
+
+## Terminal boundaries and input
+
+Every remote terminal call carries an `app_run: TerminalAppRun` identity. A caller may control only sessions it owns (`may_control` compares `same_run`). Opening a shell for a new run discards any sessions owned by a different run on the same peer (`plan_open`), then reuses an existing shell for the requested project if one exists, or starts a new one.
+
+The registry caps live sessions plus pending opens per peer at `MAX_TERMINAL_SESSIONS_PER_PEER = 4`. Shell startup runs outside the registry lock; revocation cleanup removes sessions even if disconnected. Grid size is bounded to `MAX_TERMINAL_COLUMNS = 80` and `MAX_TERMINAL_ROWS = 24`. Input is bounded to `MAX_TERMINAL_INPUT_ITEMS = 256` items and `MAX_TERMINAL_INPUT_BYTES = 16 KiB` per batch. Snapshot serialization is bounded to `MAX_TERMINAL_SNAPSHOT_BYTES` (see `payloads.rs`); an oversize snapshot becomes `TerminalFeed::Oversize`.
+
+`PipeClient::send_terminal_input` refuses capacity before enqueue. A failure drains all queued entries with the same error; nothing is replayed. Resizes are coalesced: only the latest grid size is sent, and waiters for each coalesced batch see that batch's result. For retained state, a screen update or later definite action does not clear the unknown latch; this may mask a later resize error while a new grid can still dispatch.
+
+## Legacy host fallback
+
+A host that doesn't advertise `machine_names` (feature index 3) is treated as a legacy host. The client falls back to `readMachineStatus` (an Aves Machine operation) only when `ReadNamedMachines` returns `CallError::Unsupported`. A definite `OutcomeUnknown` is not retried and not downgraded to the legacy path. A fresh unknown read is retained; after stale invalidation, including reproof resync, a new read may replace it.
 
 ## Where to find code
 
@@ -143,8 +147,4 @@ The lock is the one `MobileSession::stop` takes, so stop waits for an in-flight 
 
 ## Evidence limits
 
-- `transport.rs` tests only the frame round-trip and build-output bounding. Ping, pong, receipt, grant denial, losses and feed cursors have no behavioral test in this crate.
-- Mobile-only modules compile only for Android and iOS, so their tests run in neither `make zedy` nor desktop `make test`. No mobile-target compile, device, cross-network, relay or speed evidence exists for the connectivity changes.
-- `ready_control_action_precedes_network_signal` repeats the select arm order and does not drive the controller loop. No test forces a real Bus `open_bi` failure on a connection that still looks live; only the stale-connection path is covered.
-- The last recorded Yach validation failed: `hades` does not compile against the Aves 0.47.0 Coordination API, so no Yach gate pass covers these changes.
-- The Aves fixes are not confirmed in an integrated Yach build. When checked, `.cargo/local.toml` had its `[patch]` declarations commented out; this page does not state the effective Cargo resolution, and no compile pass was run.
+`transport.rs` tests only frame round-trip and build-output bounding. No behavioral tests for ping/pong/receipt, grant denial, losses, feed cursors, or the stale-connection path. Mobile-only modules don't run in `make zedy` or desktop `make test`.

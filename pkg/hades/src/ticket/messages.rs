@@ -10,11 +10,19 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::gate::StageRunBasis;
+use crate::project::AdmissionRecord;
 use crate::workshop::BuildStep;
 
 use super::build_attribution::BuildAttribution;
+use super::build_targeting::{
+    AdmissionVerdict, BuildChoice, BuildOmission, BuildOutputFrame, BuildOutputLengths, BuildTarget, BuildTargeting,
+    RemoteBuildFinish, RemoteBuildPhase,
+};
 use super::capture::TicketLandingCapture;
 use super::domain::TicketDomain;
+use super::file_review::{
+    FileReviewBatch, FileReviewVerdict, FileReviewWriteOutcome, SubmittedFileReview, TicketFileReviewAggregate,
+};
 use super::join_results::JoinOutcome;
 use super::my_allocation::{AllocationCaller, MyAllocation};
 use super::my_work::MyWorkCaller;
@@ -72,6 +80,14 @@ pub enum TicketRequestPayload {
     #[privileged(reason = "private ticket archives are available only to the user")]
     #[serde(skip)]
     ReadArchivedTicket { ticket_id: TicketId },
+    /// Read file information only through the in-process Ticket service.
+    #[privileged(reason = "file information can name protected repository paths and task attribution")]
+    #[serde(skip)]
+    ReadTicketFiles { ticket_id: TicketId },
+    /// Read the user's private file review and its recorded evidence.
+    #[privileged(reason = "file review includes private feedback and protected repository paths")]
+    #[serde(skip)]
+    ReadTicketFileReview { ticket_id: TicketId },
     #[operation(name = "createTicket", kind = "mutation", response = TicketCreatedOutput, response_variant = "TicketCreated")]
     CreateTicket {
         project_id: String,
@@ -259,6 +275,73 @@ pub enum TicketRequestPayload {
         ticket_id: TicketId,
         build_id: Uuid,
         answers: BuildAnswers,
+        #[serde(default)]
+        target: Option<BuildChoice>,
+    },
+    #[privileged(reason = "Only the user may request a local fallback")]
+    #[serde(skip)]
+    FallbackBuildAsUser { run_id: Uuid },
+    #[privileged(reason = "Only the user may set build targeting")]
+    #[serde(skip)]
+    SetBuildDefault {
+        project_id: Option<String>,
+        build_id: Uuid,
+        target: BuildTarget,
+    },
+    #[privileged(reason = "Only the user may clear build targeting")]
+    #[serde(skip)]
+    ClearBuildDefault { project_id: Option<String>, build_id: Uuid },
+    #[privileged(reason = "Only the user may authorize build machines")]
+    #[serde(skip)]
+    SetBuildAllowedMachine { project_id: String, machine_id: String },
+    #[privileged(reason = "Only the user may revoke build machines")]
+    #[serde(skip)]
+    ClearBuildAllowedMachine { project_id: String, machine_id: String },
+    /// Read saved build targeting for a project.
+    #[operation(name = "listBuildTargeting", kind = "query", response = BuildTargetingListedOutput, response_variant = "BuildTargetingListed")]
+    ListBuildTargeting { project_id: String },
+    /// Read the build-wide target default.
+    #[operation(name = "readBuildDefault", kind = "query", response = BuildDefaultReadOutput, response_variant = "BuildDefaultRead")]
+    ReadBuildDefault { build_id: Uuid },
+    #[privileged(reason = "Project claims remote build runs")]
+    #[serde(skip)]
+    ClaimRemoteBuildRun {
+        run: BuildRun,
+        answers: BuildAnswers,
+        session: Option<DiscussSessionId>,
+    },
+    #[privileged(reason = "Project updates remote build facts")]
+    #[serde(skip)]
+    UpdateRemoteBuildFacts {
+        run_id: Uuid,
+        phase: Option<RemoteBuildPhase>,
+        executor_machine_id: Option<String>,
+        omissions: Option<Vec<BuildOmission>>,
+    },
+    #[privileged(reason = "Project records remote build output")]
+    #[serde(skip)]
+    AppendRemoteBuildOutput {
+        run_id: Uuid,
+        frames: Vec<BuildOutputFrame>,
+    },
+    #[privileged(reason = "Project finishes remote builds")]
+    #[serde(skip)]
+    FinishRemoteBuild { run_id: Uuid, finish: RemoteBuildFinish },
+    #[privileged(reason = "Project marks uncertain remote builds")]
+    #[serde(skip)]
+    MarkRemoteBuildUnknown { run_id: Uuid },
+    #[privileged(reason = "Project confirms remote build admission")]
+    #[serde(skip)]
+    ConfirmBuildAdmission { record: AdmissionRecord },
+    #[privileged(reason = "Project prepares remote build execution")]
+    #[serde(skip)]
+    PrepareRemoteExecution {
+        run_id: Uuid,
+        build_id: Uuid,
+        build_name: String,
+        steps: Vec<BuildStep>,
+        workspace: PathBuf,
+        log_dir: Option<String>,
     },
     #[privileged(reason = "Project authorizes the assigned executor's current stage build")]
     #[serde(skip)]
@@ -267,6 +350,9 @@ pub enum TicketRequestPayload {
         execution_id: FlowExecutionId,
         build_id: Option<Uuid>,
         build_name: Option<String>,
+        session_id: DiscussSessionId,
+        answers: BuildAnswers,
+        target: Option<BuildTarget>,
     },
     /// Run an approved build in the caller's current phase. Supply exactly one of buildId or exact buildName.
     /// Supply answers keyed by the exact question labels listed by myWork.
@@ -275,6 +361,8 @@ pub enum TicketRequestPayload {
         build_id: Option<Uuid>,
         build_name: Option<String>,
         answers: Option<BuildAnswers>,
+        #[serde(default)]
+        target: Option<BuildTarget>,
     },
     /// An internal request bound to a verified caller.
     #[serde(skip)]
@@ -282,6 +370,7 @@ pub enum TicketRequestPayload {
         build_id: Option<Uuid>,
         build_name: Option<String>,
         answers: BuildAnswers,
+        target: Option<BuildTarget>,
         attribution: BuildAttribution,
     },
     /// Execute an authorized build in the verified local executor workspace.
@@ -303,8 +392,9 @@ pub enum TicketRequestPayload {
     #[serde(skip)]
     AttributedAwaitBuildResult {
         run_id: Uuid,
-        ticket_id: TicketId,
-        stage_number: u32,
+        ticket_id: Option<TicketId>,
+        stage_number: Option<u32>,
+        claiming_session: Option<DiscussSessionId>,
     },
     #[privileged(reason = "Only the user may read private build output")]
     #[serde(skip)]
@@ -322,6 +412,31 @@ pub enum TicketRequestPayload {
     /// resolved from your verified identity. Sessions outside a ticket phase learn what kind of session they are.
     #[operation(name = "myWork", kind = "query", response = MyWorkFoundOutput, response_variant = "MyWorkFound")]
     MyWork,
+    /// Read only reviews submitted on the verified caller's ticket.
+    #[operation(name = "myFileReviews", kind = "query", response = FileReviewsFoundOutput, response_variant = "FileReviewsFound")]
+    MyFileReviews,
+    #[serde(skip)]
+    AttributedMyFileReviews { caller: MyWorkCaller },
+    #[privileged(reason = "Only the user may accept reviewed files")]
+    #[serde(skip)]
+    SetFileReviewAcceptance {
+        ticket_id: TicketId,
+        batch: FileReviewBatch,
+    },
+    #[privileged(reason = "Only the user may write file review notes")]
+    #[serde(skip)]
+    AddFileReviewNote {
+        ticket_id: TicketId,
+        batch: FileReviewBatch,
+    },
+    #[privileged(reason = "Only the user may submit a file review")]
+    #[serde(skip)]
+    SubmitFileReview {
+        ticket_id: TicketId,
+        seen_head: String,
+        summary: String,
+        verdict: FileReviewVerdict,
+    },
     /// Read-only caller-scoped allocation; unavailable unless the caller's credential scope is verified.
     #[operation(name = "myAllocation", kind = "query", response = MyAllocationFoundOutput, response_variant = "MyAllocationFound")]
     MyAllocation,
@@ -415,11 +530,14 @@ type BuildAnswers = BTreeMap<String, String>;
     reason = "Aves-generated protocol diagnostics use format!"
 )]
 mod responses {
+    use super::super::files::TicketFilesAggregate;
     use super::{
-        ArchivedTicketRead, ArchivedTicketSummary, BTreeMap, BuildGrant, BuildResult, BuildRun, BuildStep,
-        DiscussSessionId, JoinOutcome, MyAllocation, MyWork, PathBuf, PublicationContext, SessionDriver,
-        SessionStageResolution, StageLaunch, Ticket, TicketDetail, TicketHistoryImportResult, TicketHistoryRecord,
-        TicketId, TicketLandingCapture, TicketReadView, TicketRecordView, TicketState, Uuid, Value,
+        AdmissionRecord, AdmissionVerdict, ArchivedTicketRead, ArchivedTicketSummary, BTreeMap, BuildGrant,
+        BuildOutputLengths, BuildResult, BuildRun, BuildStep, BuildTarget, BuildTargeting, DiscussSessionId,
+        FileReviewWriteOutcome, JoinOutcome, MyAllocation, MyWork, PathBuf, PublicationContext, SessionDriver,
+        SessionStageResolution, StageLaunch, SubmittedFileReview, Ticket, TicketDetail, TicketFileReviewAggregate,
+        TicketHistoryImportResult, TicketHistoryRecord, TicketId, TicketLandingCapture, TicketReadView,
+        TicketRecordView, TicketState, Uuid, Value,
     };
     use serde::{Deserialize, Serialize};
 
@@ -427,6 +545,12 @@ mod responses {
     #[aves::bus_responses]
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub enum TicketResponse {
+        FileReviewsFound {
+            reviews: Vec<SubmittedFileReview>,
+        },
+        FileReviewWritten {
+            outcome: FileReviewWriteOutcome,
+        },
         TicketHistoryExported {
             records: Vec<TicketHistoryRecord>,
             next: Option<TicketId>,
@@ -446,6 +570,12 @@ mod responses {
         },
         ArchivedTicketRead {
             archive: ArchivedTicketRead,
+        },
+        TicketFilesRead {
+            files: TicketFilesAggregate,
+        },
+        TicketFileReviewRead {
+            review: TicketFileReviewAggregate,
         },
         TakeoffOverrideSet,
         MergeBackSessionResolved,
@@ -511,6 +641,29 @@ mod responses {
         },
         StageApproved,
         BuildGrantSet,
+        BuildDefaultSet,
+        BuildDefaultCleared,
+        BuildAllowedMachineSet,
+        BuildAllowedMachineCleared,
+        BuildTargetingListed {
+            targeting: BuildTargeting,
+        },
+        BuildDefaultRead {
+            target: Option<BuildTarget>,
+        },
+        RemoteBuildRunClaimed {
+            run: BuildRun,
+            existing: bool,
+        },
+        RemoteBuildFactsUpdated,
+        RemoteBuildOutputAppended {
+            lengths: BuildOutputLengths,
+        },
+        RemoteBuildFinished,
+        RemoteBuildUnknownMarked,
+        BuildAdmissionConfirmed {
+            verdict: AdmissionVerdict,
+        },
         BuildGrantCleared,
         BuildGrantsListed {
             grants: Vec<BuildGrant>,
@@ -543,6 +696,9 @@ mod responses {
             build_id: Uuid,
             build_name: String,
             steps: Vec<BuildStep>,
+            admission: Option<AdmissionRecord>,
+            #[serde(default)]
+            existing_run_id: Option<Uuid>,
         },
         TicketCancellationRequested {
             ticket: Ticket,
@@ -600,22 +756,27 @@ mod responses {
 
 pub use responses::{
     ArchivedTicketReadOutput, ArchivedTicketSessionsListedOutput, ArchivedTicketSharedOutput,
-    ArchivedTicketsListedOutput, BuildCancellationRequestedOutput, BuildGrantClearedOutput, BuildGrantSetOutput,
-    BuildGrantsListedOutput, BuildResultAwaitedOutput, BuildRunReadOutput, BuildRunsListedOutput, BuildStartedOutput,
-    CurrentGateTargetReadOutput, InteractiveFailureRecordedOutput, InteractiveSessionCancelledOutput,
-    InteractiveSessionRootFoundOutput, InteractiveSessionStartedOutput, InteractiveSessionTickedOutput,
-    JoinOutcomeFoundOutput, JoinOutcomeRecordedOutput, JustDoItCreatedOutput, JustDoItStageCheckedOutput,
-    LandingCapturedOutput, MergeBackRerunOutput, MergeBackSessionResolvedOutput, MessagingApprovalRequestedOutput,
-    MyAllocationFoundOutput, MyWorkFoundOutput, ProjectTicketIdsListedOutput, PublicationContextReadOutput,
-    RecordedSessionRootFoundOutput, RemoteBuildAuthorizedOutput, ReviewRetriedOutput, RunningBuildsListedOutput,
-    SequencesReconciledOutput, SessionDriverFoundOutput, SessionHandedOverOutput, SessionStageResolvedOutput,
-    SessionTakenBackOutput, SessionTicketStateReadOutput, StageApprovedOutput, StageBaseRefreshedOutput,
-    StageLaunchedOutput, StagePlacementSetOutput, StageRenamedOutput, TakeoffOverrideSetOutput,
-    TicketArchiveRequestedOutput, TicketCancellationRequestedOutput, TicketCreatedOutput, TicketDetailFoundOutput,
-    TicketFoundOutput, TicketHistoryExportedOutput, TicketHistoryFoundOutput, TicketHistoryImportedOutput,
-    TicketRecordFoundOutput, TicketRenamedOutput, TicketResponse, TicketSessionsListedOutput, TicketTagAddedOutput,
-    TicketTagRemovedOutput, TicketValueUpsertedOutput, TicketValuesCapturedOutput, TicketViewsListedOutput,
-    TicketsListedOutput, UpcomingStagesSetOutput, WorkbookMessageReadOutput,
+    ArchivedTicketsListedOutput, BuildAdmissionConfirmedOutput, BuildAllowedMachineClearedOutput,
+    BuildAllowedMachineSetOutput, BuildCancellationRequestedOutput, BuildDefaultClearedOutput, BuildDefaultReadOutput,
+    BuildDefaultSetOutput, BuildGrantClearedOutput, BuildGrantSetOutput, BuildGrantsListedOutput,
+    BuildResultAwaitedOutput, BuildRunReadOutput, BuildRunsListedOutput, BuildStartedOutput,
+    BuildTargetingListedOutput, CurrentGateTargetReadOutput, FileReviewWrittenOutput, FileReviewsFoundOutput,
+    InteractiveFailureRecordedOutput, InteractiveSessionCancelledOutput, InteractiveSessionRootFoundOutput,
+    InteractiveSessionStartedOutput, InteractiveSessionTickedOutput, JoinOutcomeFoundOutput, JoinOutcomeRecordedOutput,
+    JustDoItCreatedOutput, JustDoItStageCheckedOutput, LandingCapturedOutput, MergeBackRerunOutput,
+    MergeBackSessionResolvedOutput, MessagingApprovalRequestedOutput, MyAllocationFoundOutput, MyWorkFoundOutput,
+    ProjectTicketIdsListedOutput, PublicationContextReadOutput, RecordedSessionRootFoundOutput,
+    RemoteBuildAuthorizedOutput, RemoteBuildFactsUpdatedOutput, RemoteBuildFinishedOutput,
+    RemoteBuildOutputAppendedOutput, RemoteBuildRunClaimedOutput, RemoteBuildUnknownMarkedOutput, ReviewRetriedOutput,
+    RunningBuildsListedOutput, SequencesReconciledOutput, SessionDriverFoundOutput, SessionHandedOverOutput,
+    SessionStageResolvedOutput, SessionTakenBackOutput, SessionTicketStateReadOutput, StageApprovedOutput,
+    StageBaseRefreshedOutput, StageLaunchedOutput, StagePlacementSetOutput, StageRenamedOutput,
+    TakeoffOverrideSetOutput, TicketArchiveRequestedOutput, TicketCancellationRequestedOutput, TicketCreatedOutput,
+    TicketDetailFoundOutput, TicketFileReviewReadOutput, TicketFilesReadOutput, TicketFoundOutput,
+    TicketHistoryExportedOutput, TicketHistoryFoundOutput, TicketHistoryImportedOutput, TicketRecordFoundOutput,
+    TicketRenamedOutput, TicketResponse, TicketSessionsListedOutput, TicketTagAddedOutput, TicketTagRemovedOutput,
+    TicketValueUpsertedOutput, TicketValuesCapturedOutput, TicketViewsListedOutput, TicketsListedOutput,
+    UpcomingStagesSetOutput, WorkbookMessageReadOutput,
 };
 
 /// Changes to ticket records.

@@ -74,6 +74,12 @@ pub enum CallError {
     /// The response belongs to an earlier connection.
     #[error("stale connection generation")]
     StaleGeneration,
+    /// The host does not support this feature.
+    #[error("")]
+    Unsupported,
+    /// The host's feature support could not be determined.
+    #[error("")]
+    SupportUnknown,
 }
 
 /// Retryable peer-pipe and protocol failures.

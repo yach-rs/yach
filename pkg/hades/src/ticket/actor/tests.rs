@@ -471,9 +471,9 @@ use corv::{
     AnswerElicitationInput, AnswerPermissionInput, AssignMcpInput, AttachedSessionEnsuredOutput,
     CancelElicitationInput, CancelSessionInput, CancelTurnInput, ChangeSessionWorkingDirInput, CreateCustomMcpInput,
     DeleteCustomMcpInput, DiscussError, DiscussStreamingService, DisposeInspectorInput, EnsureAttachedSessionInput,
-    GetCustomAgentOutput, GetCustomSkillOutput, ImportCustomAgentFromUrlInput, ImportCustomSkillFromUrlInput,
-    ReserveInspectorInput, ReserveInspectorOutput, SendUserTurnInput, StartInspectorInput, SuccessOutput,
-    UnassignMcpInput, UpdateCustomMcpInput,
+    GetCustomAgentOutput, GetCustomSkillOutput, GetSessionConnectionInput, ImportCustomAgentFromUrlInput,
+    ImportCustomSkillFromUrlInput, ReserveInspectorInput, ReserveInspectorOutput, SendUserTurnInput,
+    SessionConnectionOutput, StartInspectorInput, SuccessOutput, UnassignMcpInput, UpdateCustomMcpInput,
 };
 use std::path::Path;
 use tempfile::tempdir;
@@ -1087,6 +1087,90 @@ async fn archived_read_uses_index_and_never_falls_back_when_artifact_is_missing(
         actor.answer_message(request()).await,
         Err(TicketError::ArchiveSource(_))
     ));
+}
+
+#[tokio::test]
+async fn archived_files_read_keeps_accepted_paths_when_indexed_artifact_is_missing() {
+    use crate::project::TicketFileEvidence;
+    use crate::project::{ProjectRequestPayload, ProjectResponse};
+    use crate::ticket::files::TicketFileNoteKind;
+    use aves::runtime::ServiceReader;
+    use tokio::sync::oneshot;
+
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let db = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection
+        .execute(
+            "INSERT INTO projects (id, name, created_at) VALUES ('project-1', 'Project', 1)",
+            (),
+        )
+        .await
+        .unwrap();
+    connection.execute(SEED_ACTIVE_TICKET, ()).await.unwrap();
+    connection
+        .execute("INSERT INTO ticket_archives (ticket_id) VALUES ('ticket-1')", ())
+        .await
+        .unwrap();
+    let (locator, digest) = super::super::archive_artifact::write_test_artifact(dir.path());
+    connection.execute("INSERT INTO ticket_archive_index (ticket_id, artifact_locator, artifact_digest, change_id) VALUES ('ticket-1', ?1, ?2, 'change-1')", (locator.as_str(), digest.as_str())).await.unwrap();
+    std::fs::remove_file(dir.path().join("ticket_archives").join(locator)).unwrap();
+
+    let (project, mut requests) = crate::project::recording_test_service();
+    let project_reply = tokio::spawn(async move {
+        let request = requests.recv().await.unwrap();
+        let ProjectRequestPayload::ReadTicketFileEvidence {
+            project_id,
+            ticket_id,
+            attempts,
+        } = request.payload
+        else {
+            panic!("expected ticket file evidence request");
+        };
+        assert_eq!(project_id, "project-1");
+        assert_eq!(ticket_id, "ticket-1");
+        assert!(attempts.is_empty());
+        let evidence: TicketFileEvidence = serde_json::from_value(serde_json::json!({
+            "changes": [{"path": "src/accepted.rs", "state": "Completed", "stage_number": 1,
+                "execution_id": "accepted", "current_attempt": false, "added": false}],
+            "edges": [], "notes": []
+        }))
+        .unwrap();
+        request
+            .reply_to
+            .send(Ok(ProjectResponse::TicketFileEvidenceRead { evidence }))
+            .unwrap();
+    });
+    let mut actor = task_test_actor(dir.path());
+    actor.project = ServiceReader::from_published_test_service(project);
+    let (reply_to, reply) = oneshot::channel();
+    let mut work = super::ExecutionWork::new();
+    actor
+        .handle_message(
+            super::TicketRequest {
+                payload: TicketRequestPayload::ReadTicketFiles {
+                    ticket_id: TicketId("ticket-1".into()),
+                },
+                reply_to,
+            },
+            &mut work,
+            false,
+        )
+        .await;
+    let super::TicketResponse::TicketFilesRead { files } = reply.await.unwrap().unwrap() else {
+        panic!("expected ticket files response");
+    };
+    project_reply.await.unwrap();
+    assert_eq!(files.files.len(), 1);
+    assert_eq!(files.files[0].path, "src/accepted.rs");
+    assert!(files.files[0].completed);
+    assert!(
+        files
+            .notes
+            .iter()
+            .any(|note| note.kind == TicketFileNoteKind::DeclarationsUnavailable)
+    );
 }
 
 #[tokio::test]
@@ -1801,6 +1885,12 @@ async fn await_build_result_never_reveals_another_phase_run() {
         failure_category: None,
         started_at: 0,
         finished_at: None,
+        source_machine_id: None,
+        dispatch_role: None,
+        remote_phase: None,
+        log_destination: None,
+        output_complete: None,
+        omissions: Vec::new(),
     };
     assert!(build_store::claim(dir.path(), &run, None).await.unwrap());
     let actor = task_test_actor(dir.path());
@@ -1811,8 +1901,9 @@ async fn await_build_result_never_reveals_another_phase_run() {
             TicketRequest {
                 payload: TicketRequestPayload::AttributedAwaitBuildResult {
                     run_id: run.run_id,
-                    ticket_id: TicketId(ticket.into()),
-                    stage_number: stage,
+                    ticket_id: Some(TicketId(ticket.into())),
+                    stage_number: Some(stage),
+                    claiming_session: None,
                 },
                 reply_to,
             },
@@ -1843,6 +1934,12 @@ async fn running_builds_retain_requester_until_finish() {
         failure_category: None,
         started_at: 0,
         finished_at: None,
+        source_machine_id: None,
+        dispatch_role: None,
+        remote_phase: None,
+        log_destination: None,
+        output_complete: None,
+        omissions: Vec::new(),
     };
     let session = DiscussSessionId::new();
     assert!(
@@ -1867,6 +1964,7 @@ fn task_test_actor(directory: &Path) -> super::Actor {
     let (broadcasts, _events) = mpsc::channel(8);
     let readers = crate::ticket::handle::ServiceReaders {
         documents: None,
+        tasks: None,
         gate: ServiceReader::from_published_test_service(crate::gate::unavailable_test_service()),
         discuss: ServiceReader::from_published_test_service(Arc::new(UnusedDiscuss)),
         project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
@@ -1880,6 +1978,883 @@ fn task_test_actor(directory: &Path) -> super::Actor {
         crate::ticket::unavailable_test_service(),
         mpsc::channel(1),
     )
+}
+
+fn remote_test_run() -> crate::ticket::types::BuildRun {
+    use crate::ticket::build_targeting::{BuildDispatchRole, RemoteBuildPhase};
+    use crate::ticket::types::{BuildRun, BuildRunState};
+    BuildRun {
+        run_id: Uuid::new_v4(),
+        ticket_id: None,
+        stage_number: None,
+        machine_id: "target".into(),
+        workspace_identity: "/workspace".into(),
+        build_work_item_id: Uuid::new_v4(),
+        build_name: "check".into(),
+        state: BuildRunState::Running,
+        exit_code: None,
+        failure_category: None,
+        started_at: 0,
+        finished_at: None,
+        source_machine_id: Some("source".into()),
+        dispatch_role: Some(BuildDispatchRole::Owner),
+        remote_phase: Some(RemoteBuildPhase::Staging),
+        log_destination: None,
+        output_complete: None,
+        omissions: Vec::new(),
+    }
+}
+
+#[test]
+fn build_target_policy_orders_defaults_and_refuses_unauthorized_choices() {
+    use crate::ticket::build_targeting::{
+        BuildChoice, BuildTarget, authorize_build_target, gate_workspace, resolve_build_target,
+    };
+    use crate::ticket::types::TicketError;
+    let machine = |id: &str| BuildTarget::Machine { machine_id: id.into() };
+    let explicit = BuildChoice::Machine {
+        machine_id: "explicit".into(),
+    };
+    assert_eq!(
+        resolve_build_target(
+            explicit.clone(),
+            Some(machine("project")),
+            Some(machine("global")),
+            "source"
+        )
+        .unwrap(),
+        machine("explicit")
+    );
+    assert_eq!(
+        resolve_build_target(
+            BuildChoice::Default,
+            Some(machine("project")),
+            Some(machine("global")),
+            "source"
+        )
+        .unwrap(),
+        machine("project")
+    );
+    assert_eq!(
+        resolve_build_target(BuildChoice::Default, None, Some(machine("global")), "source").unwrap(),
+        machine("global")
+    );
+    assert_eq!(
+        resolve_build_target(BuildChoice::Default, None, None, "source").unwrap(),
+        BuildTarget::Local
+    );
+    assert_eq!(
+        resolve_build_target(
+            BuildChoice::Default,
+            Some(BuildTarget::Local),
+            Some(machine("global")),
+            "source"
+        )
+        .unwrap(),
+        BuildTarget::Local
+    );
+    assert_eq!(
+        resolve_build_target(BuildChoice::Legacy, Some(machine("source")), None, "source").unwrap(),
+        BuildTarget::Local
+    );
+    assert!(matches!(
+        resolve_build_target(BuildChoice::Legacy, None, Some(machine("global")), "source"),
+        Err(TicketError::BuildClientUnsupported)
+    ));
+    assert!(matches!(
+        gate_workspace(true, &explicit),
+        Err(TicketError::BuildRemoteUserWorkspace)
+    ));
+    assert_eq!(gate_workspace(true, &BuildChoice::Default).unwrap(), BuildChoice::Local);
+    assert!(matches!(
+        authorize_build_target(&machine("other"), false, &["allowed".into()], &[]),
+        Err(TicketError::BuildTargetNotAuthorized)
+    ));
+    assert!(matches!(
+        authorize_build_target(&machine("allowed"), true, &["allowed".into()], &[]),
+        Err(TicketError::BuildTargetNotAuthorized)
+    ));
+    assert!(authorize_build_target(&machine("allowed"), false, &["allowed".into()], &[]).is_ok());
+}
+
+#[tokio::test]
+async fn restart_reconciles_local_but_retains_remote_claims() {
+    use crate::ticket::{
+        build_store,
+        types::{BuildFailure, BuildRunState},
+    };
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let _actor = task_test_actor(dir.path());
+    let remote = remote_test_run();
+    let mut local = remote_test_run();
+    local.source_machine_id = None;
+    local.dispatch_role = None;
+    local.remote_phase = None;
+    assert!(build_store::claim(dir.path(), &local, None).await.unwrap());
+    assert!(
+        build_store::claim_remote(dir.path(), &remote, None, &Default::default())
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        build_store::reconcile_orphans(dir.path(), 42)
+            .await
+            .unwrap(),
+        1
+    );
+    let local = build_store::get(dir.path(), local.run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(local.state, BuildRunState::Failed);
+    assert_eq!(local.failure_category, Some(BuildFailure::InterruptedAtRestart));
+    assert_eq!(
+        build_store::get(dir.path(), remote.run_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        BuildRunState::Running
+    );
+}
+
+#[tokio::test]
+async fn remote_unknown_holds_claim_until_real_terminal_result() {
+    use crate::ticket::{
+        build_store,
+        build_targeting::RemoteBuildFinish,
+        types::{BuildFailure, BuildRunState},
+    };
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let _actor = task_test_actor(dir.path());
+    let run = remote_test_run();
+    assert!(
+        build_store::claim_remote(dir.path(), &run, None, &Default::default())
+            .await
+            .unwrap()
+    );
+    let unknown = build_store::mark_unknown(dir.path(), run.run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(unknown.failure_category, Some(BuildFailure::OutcomeUnknown));
+    let mut next = run.clone();
+    next.run_id = Uuid::new_v4();
+    assert!(
+        !build_store::claim_remote(dir.path(), &next, None, &Default::default())
+            .await
+            .unwrap()
+    );
+    let finish = RemoteBuildFinish {
+        state: BuildRunState::Succeeded,
+        exit_code: Some(0),
+        failure: None,
+        output_complete: true,
+        log_destination: None,
+    };
+    let resolved = build_store::finish_remote(dir.path(), run.run_id, &finish)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(resolved.state, BuildRunState::Succeeded);
+    assert_eq!(resolved.failure_category, None);
+    assert_eq!(resolved.output_complete, Some(true));
+    assert!(
+        build_store::finish_remote(dir.path(), run.run_id, &finish)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        build_store::claim_remote(dir.path(), &next, None, &Default::default())
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn remote_claim_is_idempotent_and_output_replay_does_not_fill_gaps() {
+    use crate::ticket::build_targeting::{BuildOutputChannel, BuildOutputFrame};
+    use crate::ticket::messages::{TicketRequest, TicketResponse};
+    use tokio::{sync::oneshot, task::JoinSet};
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let actor = task_test_actor(dir.path());
+    let run = remote_test_run();
+    let answers = std::collections::BTreeMap::from([("question".into(), "answer".into())]);
+    let mut operations = JoinSet::new();
+    for existing in [false, true] {
+        let mut candidate = run.clone();
+        if existing {
+            candidate.run_id = Uuid::new_v4();
+        }
+        let (reply_to, reply) = oneshot::channel();
+        actor.claim_remote_build_run(
+            TicketRequest {
+                payload: TicketRequestPayload::ClaimRemoteBuildRun {
+                    run: candidate,
+                    answers: answers.clone(),
+                    session: None,
+                },
+                reply_to,
+            },
+            &mut operations,
+        );
+        operations.join_next().await.unwrap().unwrap();
+        let TicketResponse::RemoteBuildRunClaimed {
+            run: claimed,
+            existing: found,
+        } = reply.await.unwrap().unwrap()
+        else {
+            panic!("expected claim")
+        };
+        assert_eq!(found, existing);
+        assert_eq!(claimed.run_id, run.run_id);
+    }
+    assert_eq!(
+        crate::ticket::build_store::read_answers(dir.path(), run.run_id)
+            .await
+            .unwrap(),
+        Some(answers)
+    );
+    let db = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    let mut rows = connection
+        .query(
+            "SELECT COUNT(*) FROM ticket_build_runs WHERE dispatch_role = 'owner'",
+            (),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(), 1);
+    let frame = BuildOutputFrame {
+        channel: BuildOutputChannel::Stdout,
+        offset: 0,
+        bytes: b"hello".to_vec(),
+    };
+    for (frames, expected) in [
+        (vec![frame.clone()], 5),
+        (vec![frame], 5),
+        (
+            vec![BuildOutputFrame {
+                channel: BuildOutputChannel::Stdout,
+                offset: 6,
+                bytes: b"x".to_vec(),
+            }],
+            5,
+        ),
+    ] {
+        let (reply_to, reply) = oneshot::channel();
+        actor.append_remote_build_output(
+            TicketRequest {
+                payload: TicketRequestPayload::AppendRemoteBuildOutput {
+                    run_id: run.run_id,
+                    frames,
+                },
+                reply_to,
+            },
+            &mut operations,
+        );
+        operations.join_next().await.unwrap().unwrap();
+        let TicketResponse::RemoteBuildOutputAppended { lengths } = reply.await.unwrap().unwrap() else {
+            panic!("expected lengths")
+        };
+        assert_eq!((lengths.stdout, lengths.stderr), (expected, 0));
+    }
+    let path = dir
+        .path()
+        .join("remote-build-output")
+        .join(run.run_id.to_string())
+        .join([run.run_id.to_string(), ".stdout".into()].concat());
+    assert_eq!(std::fs::read(path).unwrap(), b"hello");
+}
+
+#[tokio::test]
+async fn fallback_rejects_non_transport_failures_and_running_origins() {
+    use crate::ticket::{
+        build_store,
+        build_targeting::RemoteBuildFinish,
+        messages::TicketRequest,
+        types::{BuildFailure, BuildRunState, TicketError},
+    };
+    use tokio::{sync::oneshot, task::JoinSet};
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let actor = task_test_actor(dir.path());
+    for failure in [
+        None,
+        Some(BuildFailure::NonZeroExit),
+        Some(BuildFailure::Cancelled),
+        Some(BuildFailure::TargetNotAuthorized),
+        Some(BuildFailure::OutcomeUnknown),
+    ] {
+        let run = remote_test_run();
+        assert!(
+            build_store::claim_remote(dir.path(), &run, None, &Default::default())
+                .await
+                .unwrap()
+        );
+        if let Some(failure) = failure {
+            let finish = RemoteBuildFinish {
+                state: BuildRunState::Failed,
+                exit_code: None,
+                failure: Some(failure),
+                output_complete: false,
+                log_destination: None,
+            };
+            assert!(
+                build_store::finish_remote(dir.path(), run.run_id, &finish)
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        let (reply_to, _reply) = oneshot::channel();
+        let mut operations = JoinSet::new();
+        actor.fallback_build_as_user(
+            TicketRequest {
+                payload: TicketRequestPayload::FallbackBuildAsUser { run_id: run.run_id },
+                reply_to,
+            },
+            &mut operations,
+        );
+        let super::OperationCompletion::Build(_, result) = operations.join_next().await.unwrap().unwrap() else {
+            panic!("expected build completion")
+        };
+        assert!(matches!(*result, Err(TicketError::BuildNoRunContext)));
+    }
+}
+
+#[tokio::test]
+async fn local_claim_can_start_after_known_terminal_but_not_unknown_remote() {
+    use crate::ticket::{
+        build_store,
+        build_targeting::RemoteBuildFinish,
+        types::{BuildFailure, BuildRunState},
+    };
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let _actor = task_test_actor(dir.path());
+    let remote = remote_test_run();
+    let mut local = remote.clone();
+    local.run_id = Uuid::new_v4();
+    local.machine_id = "source".into();
+    local.source_machine_id = None;
+    local.dispatch_role = None;
+    local.remote_phase = None;
+    assert!(build_store::claim(dir.path(), &local, None).await.unwrap());
+    assert!(
+        build_store::finish(dir.path(), local.run_id, BuildRunState::Succeeded, None, Some(0), 1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        build_store::claim_remote(dir.path(), &remote, None, &Default::default())
+            .await
+            .unwrap()
+    );
+    assert!(
+        build_store::mark_unknown(dir.path(), remote.run_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    local.run_id = Uuid::new_v4();
+    assert!(!build_store::claim(dir.path(), &local, None).await.unwrap());
+    let finish = RemoteBuildFinish {
+        state: BuildRunState::Failed,
+        exit_code: None,
+        failure: Some(BuildFailure::TransferFailed),
+        output_complete: false,
+        log_destination: None,
+    };
+    assert!(
+        build_store::finish_remote(dir.path(), remote.run_id, &finish)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(build_store::claim(dir.path(), &local, None).await.unwrap());
+}
+
+#[tokio::test]
+async fn actor_refuses_a_new_remote_claim_after_an_unknown_outcome() {
+    use crate::ticket::{build_store, messages::TicketRequest, types::TicketError};
+    use tokio::{sync::oneshot, task::JoinSet};
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let actor = task_test_actor(dir.path());
+    let run = remote_test_run();
+    assert!(
+        build_store::claim_remote(dir.path(), &run, None, &Default::default())
+            .await
+            .unwrap()
+    );
+    assert!(
+        build_store::mark_unknown(dir.path(), run.run_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let mut next = run.clone();
+    next.run_id = Uuid::new_v4();
+    let (reply_to, reply) = oneshot::channel();
+    let mut operations = JoinSet::new();
+    actor.claim_remote_build_run(
+        TicketRequest {
+            payload: TicketRequestPayload::ClaimRemoteBuildRun {
+                run: next,
+                answers: Default::default(),
+                session: None,
+            },
+            reply_to,
+        },
+        &mut operations,
+    );
+    operations.join_next().await.unwrap().unwrap();
+    assert!(matches!(reply.await.unwrap(), Err(TicketError::BuildRunUnresolved)));
+}
+
+#[test]
+fn user_folder_target_policy_suppresses_defaults_for_user_and_agent() {
+    use crate::ticket::build_targeting::{
+        BuildChoice, BuildTarget, authorize_build_target, gate_workspace, resolve_build_target,
+    };
+    use crate::ticket::types::TicketError;
+    for agent in [false, true] {
+        let choice = gate_workspace(true, &BuildChoice::Default).unwrap();
+        let target = resolve_build_target(
+            choice,
+            Some(BuildTarget::Machine {
+                machine_id: "remote".into(),
+            }),
+            None,
+            "source",
+        )
+        .unwrap();
+        assert_eq!(target, BuildTarget::Local);
+        assert!(authorize_build_target(&target, agent, &[], &[]).is_ok());
+        assert!(matches!(
+            gate_workspace(
+                true,
+                &BuildChoice::Machine {
+                    machine_id: "remote".into()
+                }
+            ),
+            Err(TicketError::BuildRemoteUserWorkspace)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn build_default_is_unique_and_readable_without_a_project_link() {
+    use crate::ticket::{
+        build_targeting::BuildTarget,
+        messages::{TicketRequest, TicketResponse},
+    };
+    use tokio::{sync::oneshot, task::JoinSet};
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let db = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    let build = Uuid::new_v4();
+    let set = include_str!("../queries/build_default_set.sql");
+    connection
+        .execute(
+            set,
+            turso::params![build.to_string(), None::<String>, "machine", Some("remote")],
+        )
+        .await
+        .unwrap();
+    connection
+        .execute(
+            set,
+            turso::params![build.to_string(), None::<String>, "local", None::<String>],
+        )
+        .await
+        .unwrap();
+    let mut rows = connection
+        .query(
+            "SELECT count(*) FROM ticket_build_defaults WHERE build_work_item_id = ?1 AND project_id IS NULL",
+            (build.to_string(),),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(), 1);
+    drop(rows);
+    let actor = task_test_actor(dir.path());
+    let (reply_to, reply) = oneshot::channel();
+    let mut operations = JoinSet::new();
+    actor.read_build_default(
+        TicketRequest {
+            payload: TicketRequestPayload::ReadBuildDefault { build_id: build },
+            reply_to,
+        },
+        &mut operations,
+    );
+    operations.join_next().await.unwrap().unwrap();
+    assert!(matches!(
+        reply.await.unwrap().unwrap(),
+        TicketResponse::BuildDefaultRead {
+            target: Some(BuildTarget::Local)
+        }
+    ));
+}
+
+#[tokio::test]
+async fn unknown_source_claim_is_visible_to_local_admission() {
+    use crate::ticket::{
+        build_store,
+        types::{BuildFailure, BuildRunState},
+    };
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let _actor = task_test_actor(dir.path());
+    let run = remote_test_run();
+    assert!(
+        build_store::claim_remote(dir.path(), &run, None, &Default::default())
+            .await
+            .unwrap()
+    );
+    build_store::mark_unknown(dir.path(), run.run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let held = build_store::active_by_source(dir.path(), "source", &run.workspace_identity, run.build_work_item_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.run_id, run.run_id);
+    assert_eq!(held.state, BuildRunState::Failed);
+    assert_eq!(held.failure_category, Some(BuildFailure::OutcomeUnknown));
+}
+
+#[tokio::test]
+async fn admission_confirmation_distinguishes_refusal_and_unavailable_facts() {
+    use crate::project::{AdmissionRecord, BuildRequester};
+    use crate::ticket::{
+        build_store,
+        build_targeting::AdmissionVerdict,
+        messages::{TicketRequest, TicketResponse},
+    };
+    use tokio::{sync::oneshot, task::JoinSet};
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let db = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection.execute(SEED_ACTIVE_TICKET, ()).await.unwrap();
+    let definition = serde_json::to_string(&task_stage("build")).unwrap();
+    connection.execute("INSERT INTO ticket_stages (ticket_id, stage_number, definition, status) VALUES ('ticket-1', 1, ?1, '\"running\"')", (definition,)).await.unwrap();
+    let actor = task_test_actor(dir.path());
+    let mut run = remote_test_run();
+    run.ticket_id = Some(TicketId("ticket-1".into()));
+    run.stage_number = Some(1);
+    assert!(
+        build_store::claim_remote(dir.path(), &run, None, &Default::default())
+            .await
+            .unwrap()
+    );
+    let mut record = AdmissionRecord {
+        run_id: run.run_id,
+        ticket_id: run.ticket_id.clone(),
+        stage_number: run.stage_number,
+        build_id: run.build_work_item_id,
+        build_name: run.build_name.clone(),
+        steps: vec![],
+        answers: Default::default(),
+        requester: BuildRequester::User,
+        authority: "source".into(),
+        source_machine: "source".into(),
+        workspace_identity: run.workspace_identity.clone(),
+        target_machine: run.machine_id.clone(),
+        delegation: None,
+    };
+    let mut operations = JoinSet::new();
+    for expected in [AdmissionVerdict::Unavailable, AdmissionVerdict::Refused] {
+        if expected == AdmissionVerdict::Refused {
+            record.workspace_identity = "/changed".into();
+        }
+        let (reply_to, reply) = oneshot::channel();
+        actor.confirm_build_admission(
+            TicketRequest {
+                payload: TicketRequestPayload::ConfirmBuildAdmission { record: record.clone() },
+                reply_to,
+            },
+            &mut operations,
+        );
+        operations.join_next().await.unwrap().unwrap();
+        let TicketResponse::BuildAdmissionConfirmed { verdict } = reply.await.unwrap().unwrap() else {
+            panic!("expected verdict")
+        };
+        assert_eq!(verdict, expected);
+    }
+}
+
+#[tokio::test]
+async fn remote_cancel_does_not_block_another_ticket_operation_and_failure_is_unconfirmed() {
+    use crate::project::{ProjectError, ProjectRequestPayload};
+    use crate::ticket::{
+        build_store,
+        messages::{TicketRequest, TicketResponse},
+        types::TicketError,
+    };
+    use aves::{bus::BusRpcContext, runtime::ServiceReader};
+    use std::sync::Arc;
+    use tokio::{
+        sync::{mpsc, oneshot},
+        task::JoinSet,
+    };
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let (project, mut project_requests) = crate::project::recording_test_service();
+    let readers = crate::ticket::handle::ServiceReaders {
+        documents: None,
+        tasks: None,
+        gate: ServiceReader::from_published_test_service(crate::gate::unavailable_test_service()),
+        discuss: ServiceReader::from_published_test_service(Arc::new(UnusedDiscuss)),
+        project: ServiceReader::from_published_test_service(project),
+    };
+    let (_sender, receiver) = mpsc::channel(1);
+    let (broadcasts, _events) = mpsc::channel(8);
+    let actor = super::Actor::new(
+        ProfileRoots::new(dir.path().to_path_buf(), dir.path().join("cache")),
+        BusRpcContext::unavailable(),
+        receiver,
+        broadcasts,
+        readers,
+        crate::ticket::unavailable_test_service(),
+        mpsc::channel(1),
+    );
+    let run = remote_test_run();
+    assert!(
+        build_store::claim_remote(dir.path(), &run, None, &Default::default())
+            .await
+            .unwrap()
+    );
+    let (reply_to, cancel_reply) = oneshot::channel();
+    let mut operations = JoinSet::new();
+    actor.cancel_remote_build_run(
+        TicketRequest {
+            payload: TicketRequestPayload::CancelBuildRun { run_id: run.run_id },
+            reply_to,
+        },
+        &mut operations,
+    );
+    let request = tokio::time::timeout(std::time::Duration::from_secs(2), project_requests.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        request.payload,
+        ProjectRequestPayload::RequestRemoteBuildCancel { .. }
+    ));
+    let (reply_to, claim_reply) = oneshot::channel();
+    actor.claim_remote_build_run(
+        TicketRequest {
+            payload: TicketRequestPayload::ClaimRemoteBuildRun {
+                run: run.clone(),
+                answers: Default::default(),
+                session: None,
+            },
+            reply_to,
+        },
+        &mut operations,
+    );
+    let response = tokio::time::timeout(std::time::Duration::from_secs(2), claim_reply)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        response,
+        TicketResponse::RemoteBuildRunClaimed { existing: true, .. }
+    ));
+    request.reply_to.send(Err(ProjectError::NotFound)).unwrap();
+    assert!(matches!(
+        cancel_reply.await.unwrap(),
+        Err(TicketError::BuildCancelUnconfirmed)
+    ));
+    while operations.join_next().await.is_some() {}
+}
+
+#[tokio::test]
+async fn delegated_mirror_is_durable_before_project_records_admission() {
+    use crate::project::{
+        AdmissionHandoff, AdmissionRecord, BuildRequester, ProjectRequestPayload, ProjectResponse, RemoteDelegation,
+    };
+    use crate::ticket::{
+        build_remote::{MirrorClaim, claim_delegated_mirror},
+        build_store,
+        build_targeting::BuildDispatchRole,
+    };
+    use aves::flow::FlowExecutionId;
+    use tokio::task::JoinSet;
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let actor = task_test_actor(dir.path());
+    let (service, mut ticket_requests) = crate::ticket::test_service_channel();
+    let (project, mut project_requests) = crate::project::recording_test_service();
+    let execution_id = FlowExecutionId(Uuid::new_v4());
+    let record = AdmissionRecord {
+        run_id: Uuid::new_v4(),
+        ticket_id: None,
+        stage_number: None,
+        build_id: Uuid::new_v4(),
+        build_name: "check".into(),
+        steps: vec![],
+        answers: Default::default(),
+        requester: BuildRequester::User,
+        authority: "authority".into(),
+        source_machine: "source".into(),
+        workspace_identity: ["delegated:", &execution_id.to_string()].concat(),
+        target_machine: "target".into(),
+        delegation: Some(RemoteDelegation {
+            delegation_id: Uuid::new_v4(),
+            execution_id,
+        }),
+    };
+    let perform = claim_delegated_mirror(project.as_ref(), service.as_ref(), record.clone());
+    let answer = async {
+        let request = ticket_requests.recv().await.unwrap();
+        let mut operations = JoinSet::new();
+        actor.claim_remote_build_run(request, &mut operations);
+        operations.join_next().await.unwrap().unwrap();
+        let request = project_requests.recv().await.unwrap();
+        assert!(
+            matches!(&request.payload, ProjectRequestPayload::RecordBuildAdmission { record: admitted } if admitted.run_id == record.run_id)
+        );
+        let held = build_store::get(dir.path(), record.run_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(held.dispatch_role, Some(BuildDispatchRole::Mirror));
+        assert_eq!(held.workspace_identity, record.workspace_identity);
+        request
+            .reply_to
+            .send(Ok(ProjectResponse::BuildAdmissionRecorded {
+                handoff: AdmissionHandoff::Delivered,
+            }))
+            .unwrap();
+    };
+    let (result, ()) = tokio::join!(perform, answer);
+    assert!(matches!(result.unwrap(), MirrorClaim::Admitted(_)));
+}
+
+#[tokio::test]
+async fn fallback_transport_failures_retain_answers_and_pass_eligibility() {
+    use crate::ticket::{
+        build_store,
+        build_targeting::RemoteBuildFinish,
+        messages::TicketRequest,
+        types::{BuildFailure, BuildRunState, TicketError},
+    };
+    use tokio::{sync::oneshot, task::JoinSet};
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let db = open_local_db(dir.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection.execute(SEED_ACTIVE_TICKET, ()).await.unwrap();
+    // The malformed stage stops preparation after the fallback eligibility check.
+    connection.execute("INSERT INTO ticket_stages (ticket_id, stage_number, definition, status) VALUES ('ticket-1', 1, '{}', '\"running\"')", ()).await.unwrap();
+    let actor = task_test_actor(dir.path());
+    let answers = std::collections::BTreeMap::from([("version".into(), "1.2".into())]);
+    for failure in [
+        BuildFailure::TargetUnavailable,
+        BuildFailure::TransferFailed,
+        BuildFailure::PreparationFailed,
+    ] {
+        let mut run = remote_test_run();
+        run.ticket_id = Some(TicketId("ticket-1".into()));
+        run.stage_number = Some(1);
+        assert!(
+            build_store::claim_remote(dir.path(), &run, None, &answers)
+                .await
+                .unwrap()
+        );
+        let finish = RemoteBuildFinish {
+            state: BuildRunState::Failed,
+            exit_code: None,
+            failure: Some(failure),
+            output_complete: false,
+            log_destination: None,
+        };
+        build_store::finish_remote(dir.path(), run.run_id, &finish)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            build_store::read_answers(dir.path(), run.run_id)
+                .await
+                .unwrap(),
+            Some(answers.clone())
+        );
+        let (reply_to, _reply) = oneshot::channel();
+        let mut operations = JoinSet::new();
+        actor.fallback_build_as_user(
+            TicketRequest {
+                payload: TicketRequestPayload::FallbackBuildAsUser { run_id: run.run_id },
+                reply_to,
+            },
+            &mut operations,
+        );
+        let super::OperationCompletion::Build(_, result) = operations.join_next().await.unwrap().unwrap() else {
+            panic!("expected build completion")
+        };
+        assert!(matches!(*result, Err(error) if !matches!(error, TicketError::BuildNoRunContext)));
+    }
+}
+
+#[tokio::test]
+async fn attributed_build_refuses_an_unrecorded_session() {
+    use crate::ticket::{build_attribution::BuildAttribution, messages::TicketRequest, types::TicketError};
+    use tokio::{sync::oneshot, task::JoinSet};
+    let dir = tempdir().unwrap();
+    apply_all_migrations(dir.path()).await.unwrap();
+    let actor = task_test_actor(dir.path());
+    let (reply_to, reply) = oneshot::channel();
+    let mut operations = JoinSet::new();
+    actor
+        .start_attributed_build(
+            TicketRequest {
+                payload: TicketRequestPayload::AttributedRunBuild {
+                    build_id: Some(Uuid::new_v4()),
+                    build_name: None,
+                    answers: Default::default(),
+                    target: None,
+                    attribution: BuildAttribution {
+                        discuss_session_id: DiscussSessionId::new(),
+                        node_execution_id: None,
+                        correlated: None,
+                    },
+                },
+                reply_to,
+            },
+            &mut operations,
+        )
+        .await;
+    assert!(matches!(reply.await.unwrap(), Err(TicketError::BuildAttributionDenied)));
+    assert!(operations.is_empty());
+}
+
+#[test]
+fn unapproved_build_answers_are_rejected_before_execution() {
+    use crate::ticket::{build_runs::resolve_build_steps, types::TicketError};
+    use crate::workshop::BuildStep;
+    let step = BuildStep {
+        interpreter: "sh".into(),
+        command: "echo {{version}}".into(),
+        cwd: None,
+        timeout_secs: None,
+    };
+    assert!(matches!(
+        resolve_build_steps(
+            vec![step],
+            &std::collections::BTreeMap::from([("other".into(), "value".into())])
+        ),
+        Err(TicketError::BuildAnswersMissing(_))
+    ));
 }
 
 async fn seed_task_catalog(connection: &turso::Connection, attached: bool) {
@@ -2619,6 +3594,19 @@ async fn adoption_reset_clears_ticket_tasks_but_preserves_catalog_and_attachment
         .create_ticket("project-1".into(), "ticket".into(), vec![task_stage("one")], None, None)
         .await
         .unwrap();
+    connection.execute_batch("\
+        INSERT INTO ticket_file_review_draft_notes (id, ticket_id, path, anchor_kind, body, author, created_at)
+            SELECT 'draft', id, 'file', 'file', 'note', 'reviewer', 1 FROM tickets;
+        INSERT INTO ticket_file_review_draft_acceptances (ticket_id, path, accepted_commit, reviewer, accepted_at)
+            SELECT id, 'file', 'commit', 'reviewer', 1 FROM tickets;
+        INSERT INTO ticket_file_reviews (id, ticket_id, reviewer, submitted_at, verdict, summary, revision, changed_count, accepted_count, remaining_count)
+            SELECT 'review', id, 'reviewer', 1, 'approve', 'summary', 'commit', 1, 1, 0 FROM tickets;
+        INSERT INTO ticket_file_review_submitted_notes (review_id, id, path, anchor_kind, body, author, created_at)
+            VALUES ('review', 'note', 'file', 'file', 'note', 'reviewer', 1);
+        INSERT INTO ticket_file_review_submitted_acceptances (review_id, path, accepted_commit, reviewer, accepted_at)
+            VALUES ('review', 'file', 'commit', 'reviewer', 1);
+        INSERT INTO ticket_file_review_submitted_reasons (review_id, reason_key) VALUES ('review', 'reason');
+    ").await.unwrap();
     connection
         .execute_batch(include_str!("../../user/queries/adoption_reset.sql"))
         .await
@@ -2627,6 +3615,12 @@ async fn adoption_reset_clears_ticket_tasks_but_preserves_catalog_and_attachment
         "SELECT plan_id FROM todo_stage_plans",
         "SELECT id FROM todo_todos",
         "SELECT todo_id FROM todo_dependencies",
+        "SELECT id FROM ticket_file_review_draft_notes",
+        "SELECT ticket_id FROM ticket_file_review_draft_acceptances",
+        "SELECT id FROM ticket_file_reviews",
+        "SELECT id FROM ticket_file_review_submitted_notes",
+        "SELECT review_id FROM ticket_file_review_submitted_acceptances",
+        "SELECT review_id FROM ticket_file_review_submitted_reasons",
     ] {
         assert!(task_rows(&connection, sql).await.is_empty());
     }
@@ -2642,6 +3636,39 @@ async fn adoption_reset_clears_ticket_tasks_but_preserves_catalog_and_attachment
             .len(),
         1
     );
+    assert_eq!(task_rows(&connection, "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name IN ('ticket_file_review_no_update', 'ticket_file_review_no_delete', 'ticket_file_review_submitted_notes_no_update', 'ticket_file_review_submitted_notes_no_delete', 'ticket_file_review_submitted_acceptances_no_update', 'ticket_file_review_submitted_acceptances_no_delete', 'ticket_file_review_submitted_reasons_no_update', 'ticket_file_review_submitted_reasons_no_delete')").await.len(), 8);
+
+    actor
+        .create_ticket(
+            "project-1".into(),
+            "new ticket".into(),
+            vec![task_stage("one")],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    connection.execute_batch("\
+        INSERT INTO ticket_file_reviews (id, ticket_id, reviewer, submitted_at, verdict, summary, revision, changed_count, accepted_count, remaining_count)
+            SELECT 'new-review', id, 'reviewer', 1, 'approve', 'summary', 'commit', 1, 1, 0 FROM tickets;
+        INSERT INTO ticket_file_review_submitted_notes (review_id, id, path, anchor_kind, body, author, created_at)
+            VALUES ('new-review', 'note', 'file', 'file', 'note', 'reviewer', 1);
+        INSERT INTO ticket_file_review_submitted_acceptances (review_id, path, accepted_commit, reviewer, accepted_at)
+            VALUES ('new-review', 'file', 'commit', 'reviewer', 1);
+        INSERT INTO ticket_file_review_submitted_reasons (review_id, reason_key) VALUES ('new-review', 'reason');
+    ").await.unwrap();
+    for sql in [
+        "UPDATE ticket_file_reviews SET summary = 'changed'",
+        "DELETE FROM ticket_file_reviews",
+        "UPDATE ticket_file_review_submitted_notes SET body = 'changed'",
+        "DELETE FROM ticket_file_review_submitted_notes",
+        "UPDATE ticket_file_review_submitted_acceptances SET reviewer = 'changed'",
+        "DELETE FROM ticket_file_review_submitted_acceptances",
+        "UPDATE ticket_file_review_submitted_reasons SET reason_key = 'changed'",
+        "DELETE FROM ticket_file_review_submitted_reasons",
+    ] {
+        assert!(connection.execute(sql, ()).await.is_err(), "{sql}");
+    }
 }
 
 #[tokio::test]
@@ -2692,6 +3719,7 @@ async fn renaming_a_running_stage_preserves_its_execution_definition() {
     let (broadcasts, _events) = mpsc::channel(1);
     let readers = ServiceReaders {
         documents: None,
+        tasks: None,
         gate: ServiceReader::from_published_test_service(crate::gate::unavailable_test_service()),
         discuss: ServiceReader::from_published_test_service(Arc::new(UnusedDiscuss)),
         project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
@@ -3027,6 +4055,7 @@ async fn finalized_archive_is_idempotent_during_unrelated_work() {
     let (broadcasts, _events) = mpsc::channel(2);
     let readers = ServiceReaders {
         documents: None,
+        tasks: None,
         gate: ServiceReader::from_published_test_service(crate::gate::unavailable_test_service()),
         discuss: ServiceReader::from_published_test_service(Arc::new(UnusedDiscuss)),
         project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
@@ -3122,6 +4151,12 @@ impl DiscussStreamingService for UnusedDiscuss {
         unreachable!()
     }
     async fn send_user_turn(&self, _: SendUserTurnInput) -> Result<SuccessOutput, DiscussError> {
+        unreachable!()
+    }
+    async fn get_session_connection(
+        &self,
+        _: GetSessionConnectionInput,
+    ) -> Result<SessionConnectionOutput, DiscussError> {
         unreachable!()
     }
     async fn answer_permission(&self, _: AnswerPermissionInput) -> Result<SuccessOutput, DiscussError> {
@@ -3234,6 +4269,7 @@ async fn publication_context_reads_and_validates_the_durable_launch() {
     let (broadcasts, _events) = mpsc::channel(1);
     let readers = ServiceReaders {
         documents: None,
+        tasks: None,
         gate: ServiceReader::from_published_test_service(crate::gate::unavailable_test_service()),
         discuss: ServiceReader::from_published_test_service(Arc::new(UnusedDiscuss)),
         project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
@@ -3487,6 +4523,7 @@ async fn publication_context_is_read_from_the_durable_launch() {
     let (broadcasts, _events) = mpsc::channel(4);
     let readers = ServiceReaders {
         documents: None,
+        tasks: None,
         gate: ServiceReader::from_published_test_service(crate::gate::unavailable_test_service()),
         discuss: ServiceReader::from_published_test_service(Arc::new(UnusedDiscuss)),
         project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
@@ -3893,5 +4930,673 @@ mod my_allocation_tests {
             )
             .await;
         assert!(matches!(reply.await.unwrap(), Err(TicketError::CallerUnverified)));
+    }
+}
+#[cfg(test)]
+mod ticket_file_fold_tests {
+    use crate::project::{ProjectFileNoteReason, ProjectFileState, TicketFileEvidence};
+    use crate::tasks::{
+        ListTaskSchemaCaptureFieldsInput, ReadTicketFileDeclarationsInput, SetTaskSchemaCaptureFieldInput, TaskError,
+        TaskFileDeclaration, TaskSchemaCaptureFieldSetOutput, TaskSchemaCaptureFieldsListedOutput, TaskSudoService,
+        TicketFileDeclarationsReadOutput,
+    };
+    use crate::ticket::files::{FoldInput, TicketFileNoteKind, TicketFileState, fold_ticket_files};
+    use aves::runtime::ServiceReader;
+    use serde_json::{Value, json};
+    use std::{future::Future, pin::Pin, sync::Arc};
+
+    fn input() -> FoldInput {
+        FoldInput {
+            declarations: Vec::new(),
+            omitted_paths: 0,
+            evidence: TicketFileEvidence::default(),
+            unrecorded_stages: Vec::new(),
+            declarations_notes: Vec::new(),
+            proven_before: Vec::new(),
+        }
+    }
+
+    fn declaration(updated_at_ms: i64) -> TaskFileDeclaration {
+        TaskFileDeclaration {
+            task_id: "plan".into(),
+            stage_number: 1,
+            created_at_ms: 1,
+            updated_at_ms,
+            paths: vec!["src/a.rs".into()],
+        }
+    }
+
+    struct MockTasks {
+        fail: bool,
+    }
+
+    impl TaskSudoService for MockTasks {
+        fn set_task_schema_capture_field<'a, 'b>(
+            &'a self,
+            _: SetTaskSchemaCaptureFieldInput,
+        ) -> Pin<Box<dyn Future<Output = Result<TaskSchemaCaptureFieldSetOutput, TaskError>> + Send + 'b>>
+        where
+            'a: 'b,
+            Self: 'b,
+        {
+            Box::pin(async { Err(TaskError::InvalidInput) })
+        }
+        fn list_task_schema_capture_fields<'a, 'b>(
+            &'a self,
+            _: ListTaskSchemaCaptureFieldsInput,
+        ) -> Pin<Box<dyn Future<Output = Result<TaskSchemaCaptureFieldsListedOutput, TaskError>> + Send + 'b>>
+        where
+            'a: 'b,
+            Self: 'b,
+        {
+            Box::pin(async { Err(TaskError::InvalidInput) })
+        }
+        fn read_ticket_file_declarations<'a, 'b>(
+            &'a self,
+            _: ReadTicketFileDeclarationsInput,
+        ) -> Pin<Box<dyn Future<Output = Result<TicketFileDeclarationsReadOutput, TaskError>> + Send + 'b>>
+        where
+            'a: 'b,
+            Self: 'b,
+        {
+            Box::pin(async move {
+                if self.fail {
+                    Err(TaskError::InvalidInput)
+                } else {
+                    Ok(TicketFileDeclarationsReadOutput {
+                        declarations: vec![declaration(10)],
+                        omitted_paths: 0,
+                    })
+                }
+            })
+        }
+    }
+
+    fn evidence(changes: Vec<Value>, edges: Vec<Value>, notes: Vec<Value>) -> TicketFileEvidence {
+        serde_json::from_value(json!({"changes": changes, "edges": edges, "notes": notes})).unwrap()
+    }
+
+    fn edge(task: &str, at_ms: Option<i64>) -> Value {
+        json!({"task_id": task, "path": "src/a.rs", "state": "Completed", "stage_number": 1,
+            "execution_id": "old", "current_attempt": false, "at_ms": at_ms})
+    }
+
+    fn change(execution: &str, state: ProjectFileState, stage: u32) -> Value {
+        json!({"path": "src/a.rs", "state": state, "stage_number": stage,
+            "execution_id": execution, "current_attempt": execution == "new", "added": false})
+    }
+
+    #[test]
+    fn later_other_capture_replaces_only_older_declarations() {
+        for (updated, time, expected) in [
+            (10, Some(11), false),
+            (11, Some(10), true),
+            (10, Some(10), true),
+            (10, None, true),
+        ] {
+            let mut value = input();
+            value.declarations.push(declaration(updated));
+            value.evidence = evidence(vec![], vec![edge("other", time)], vec![]);
+            let result = fold_ticket_files(value);
+            assert_eq!(result.files[0].planned, expected);
+        }
+    }
+
+    #[test]
+    fn own_capture_without_strictly_later_time_keeps_plan() {
+        for time in [None, Some(9), Some(10)] {
+            let mut value = input();
+            value.declarations.push(declaration(10));
+            value.evidence = evidence(vec![], vec![edge("plan", time)], vec![]);
+            assert_eq!(fold_ticket_files(value).files[0].planned_tasks, ["plan"]);
+        }
+    }
+
+    #[test]
+    fn checkpoint_or_later_acceptance_of_earlier_edit_keeps_plan() {
+        let mut value = input();
+        value.declarations.push(declaration(10));
+        value.evidence = evidence(vec![change("old", ProjectFileState::Completed, 1)], vec![], vec![]);
+        assert!(fold_ticket_files(value).files[0].planned);
+    }
+
+    #[test]
+    fn reopened_stage_and_cross_stage_require_proven_chronology() {
+        for later_stage in [1, 2] {
+            let mut value = input();
+            value.declarations.push(declaration(10));
+            value.evidence = evidence(
+                vec![
+                    change("old", ProjectFileState::Completed, 1),
+                    change("new", ProjectFileState::InProgress, later_stage),
+                ],
+                vec![],
+                vec![],
+            );
+            value.proven_before.push(("old".into(), "new".into()));
+            let file = &fold_ticket_files(value).files[0];
+            assert!(file.planned && file.completed && file.in_progress);
+            assert_eq!(file.earlier_state, Some(TicketFileState::Completed));
+        }
+    }
+
+    #[test]
+    fn ambiguous_and_conflicting_attempt_order_has_no_earlier_state() {
+        for ordering in [vec![], vec![("old".into(), "new".into()), ("new".into(), "old".into())]] {
+            let mut value = input();
+            value.evidence = evidence(
+                vec![
+                    change("old", ProjectFileState::Completed, 1),
+                    change("new", ProjectFileState::InProgress, 2),
+                ],
+                vec![],
+                vec![],
+            );
+            value.proven_before = ordering;
+            assert_eq!(fold_ticket_files(value).files[0].earlier_state, None);
+        }
+    }
+
+    #[test]
+    fn evidence_limitations_retain_known_paths() {
+        let mut value = input();
+        value.declarations.push(declaration(10));
+        let notes = [
+            ProjectFileNoteReason::TreeBound,
+            ProjectFileNoteReason::AssociationAbsent,
+            ProjectFileNoteReason::UnboundRecord,
+        ]
+        .into_iter()
+        .map(|reason| json!({"reason": reason, "stage_number": 1}))
+        .collect();
+        value.evidence = evidence(vec![], vec![], notes);
+        let result = fold_ticket_files(value);
+        assert_eq!(result.files[0].path, "src/a.rs");
+        assert_eq!(
+            result
+                .notes
+                .iter()
+                .map(|note| note.kind)
+                .collect::<Vec<_>>(),
+            [
+                TicketFileNoteKind::EvidenceCutShort,
+                TicketFileNoteKind::CoverageUnknown,
+                TicketFileNoteKind::CoverageUnknown
+            ]
+        );
+    }
+
+    #[test]
+    fn rename_evidence_keeps_both_changed_paths_without_marking_destination_new() {
+        let mut value = input();
+        let source = change("old", ProjectFileState::Completed, 1);
+        let mut destination = change("old", ProjectFileState::Completed, 1);
+        destination["path"] = json!("src/renamed.rs");
+        value.evidence = evidence(vec![source, destination], vec![], vec![]);
+        let result = fold_ticket_files(value);
+        assert_eq!(result.files.len(), 2);
+        assert_eq!(result.files[0].path, "src/a.rs");
+        assert_eq!(result.files[1].path, "src/renamed.rs");
+        assert!(result.files.iter().all(|file| file.completed));
+        assert!(!result.files[1].is_new);
+    }
+
+    #[test]
+    fn distinct_declaring_and_capturing_tasks_are_deduplicated() {
+        let mut value = input();
+        value.declarations.push(declaration(10));
+        value.evidence = evidence(vec![], vec![edge("other", Some(11)), edge("plan", Some(11))], vec![]);
+        let result = fold_ticket_files(value);
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(result.files[0].tasks, ["other", "plan"]);
+    }
+
+    #[test]
+    fn newly_added_file_stays_new_after_modification() {
+        let mut value = input();
+        let mut added = change("old", ProjectFileState::Completed, 1);
+        added["added"] = json!(true);
+        value.evidence = evidence(
+            vec![added, change("new", ProjectFileState::InProgress, 2)],
+            vec![],
+            vec![],
+        );
+        let result = fold_ticket_files(value);
+        assert!(result.files[0].is_new);
+        assert!(result.files[0].completed && result.files[0].in_progress);
+    }
+
+    #[test]
+    fn unattributed_binary_completed_change_has_no_tasks() {
+        let mut value = input();
+        let mut binary = change("old", ProjectFileState::Completed, 1);
+        binary["path"] = json!("assets/icon.bin");
+        value.evidence = evidence(vec![binary], vec![], vec![]);
+        let result = fold_ticket_files(value);
+        assert!(result.files[0].completed);
+        assert!(result.files[0].tasks.is_empty());
+    }
+
+    #[test]
+    fn discard_without_change_never_reports_completed() {
+        let mut value = input();
+        value.declarations.push(declaration(10));
+        let result = fold_ticket_files(value);
+        assert!(result.files[0].planned);
+        assert!(!result.files[0].completed);
+    }
+
+    fn archive() -> crate::ticket::types::ArchivedTicketDetail {
+        use crate::ticket::types::{
+            ArchivedStagePlan, ArchivedTask, ArchivedTicketDetail, ProjectId, Ticket, TicketId, TicketState,
+        };
+        let ticket = Ticket {
+            id: TicketId("ticket".into()),
+            project_id: ProjectId("project".into()),
+            creation_key: None,
+            just_do_it: false,
+            title: "ticket".into(),
+            work_instruction: None,
+            tags: vec![],
+            state: TicketState::Active,
+            current_stage: 1,
+            entries: vec![],
+            closed_at: None,
+        };
+        ArchivedTicketDetail {
+            detail: crate::ticket::read_model::artifact_detail(ticket, "project".into(), vec![], None),
+            fields: vec![],
+            shapes: vec![],
+            reopen_history: vec![],
+            provenance: vec![],
+            receipts: vec![],
+            tasks: vec![
+                ArchivedTask {
+                    id: "kept".into(),
+                    stage: Some(1),
+                    title: "kept".into(),
+                    fields: serde_json::json!({"files": ["src/kept.rs"]}),
+                    progress: "pending".into(),
+                    dependencies: vec![],
+                    created_at: 1,
+                    updated_at: 2,
+                },
+                ArchivedTask {
+                    id: "cancelled".into(),
+                    stage: Some(1),
+                    title: "cancelled".into(),
+                    fields: serde_json::json!({"files": ["src/cancelled.rs"]}),
+                    progress: "cancelled".into(),
+                    dependencies: vec![],
+                    created_at: 1,
+                    updated_at: 2,
+                },
+            ],
+            stage_plans: vec![ArchivedStagePlan {
+                stage: 1,
+                plan: serde_json::json!({"dynamic_schema": {"capture_field": "files"}}),
+            }],
+            reviews: vec![],
+            builds: vec![],
+            documents: vec![],
+            gallery: vec![],
+            chats: vec![],
+        }
+    }
+
+    async fn read_archive(
+        archive: crate::ticket::types::ArchivedTicketDetail,
+    ) -> crate::ticket::files::TicketFilesAggregate {
+        use crate::ticket::files::{FilesSources, TicketFilesSubject, read_ticket_files};
+        use crate::ticket::types::TicketId;
+        use aves::runtime::ServiceReader;
+        let sources = FilesSources {
+            config_dir: Default::default(),
+            tasks: None,
+            project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
+        };
+        read_ticket_files(
+            sources,
+            TicketFilesSubject::Archived(Box::new(archive)),
+            TicketId("ticket".into()),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn archived_declarations_survive_failed_project_read_and_exclude_cancelled() {
+        let result = read_archive(archive()).await;
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(result.files[0].path, "src/kept.rs");
+        assert_eq!(result.files[0].planned_tasks, ["kept"]);
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.kind == TicketFileNoteKind::EvidenceUnreadable)
+        );
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.kind == TicketFileNoteKind::CoverageUnknown)
+        );
+    }
+
+    #[tokio::test]
+    async fn undecodable_archived_plan_keeps_other_stage_paths_and_reports_gap() {
+        use crate::ticket::types::ArchivedStagePlan;
+        let mut value = archive();
+        value.stage_plans.push(ArchivedStagePlan {
+            stage: 2,
+            plan: serde_json::json!("undecodable"),
+        });
+        let result = read_archive(value).await;
+        assert_eq!(result.files[0].path, "src/kept.rs");
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.kind == TicketFileNoteKind::DeclarationsUnavailable && n.stage_number == Some(2))
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_archived_plan_reports_unknown_coverage() {
+        let mut value = archive();
+        value.stage_plans.clear();
+        let result = read_archive(value).await;
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.kind == TicketFileNoteKind::CoverageUnknown)
+        );
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.kind == TicketFileNoteKind::DeclarationsUnavailable)
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_archive_reports_both_missing_sources() {
+        use crate::ticket::files::{FilesSources, TicketFilesSubject, read_ticket_files};
+        use crate::ticket::types::TicketId;
+        use aves::runtime::ServiceReader;
+        let sources = FilesSources {
+            config_dir: Default::default(),
+            tasks: None,
+            project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
+        };
+        let ticket = archive().detail.view.ticket;
+        let result = read_ticket_files(
+            sources,
+            TicketFilesSubject::Legacy(Box::new(ticket)),
+            TicketId("ticket".into()),
+        )
+        .await
+        .unwrap();
+        assert!(result.files.is_empty());
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.kind == TicketFileNoteKind::DeclarationsUnavailable)
+        );
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.kind == TicketFileNoteKind::EvidenceUnreadable)
+        );
+    }
+
+    #[tokio::test]
+    async fn live_declarations_survive_failed_project_evidence_read() {
+        use crate::ticket::files::{FilesSources, TicketFilesSubject, read_ticket_files};
+        use crate::ticket::types::TicketId;
+        let sources = FilesSources {
+            config_dir: Default::default(),
+            tasks: Some(ServiceReader::from_published_test_service(
+                Arc::new(MockTasks { fail: false }) as Arc<dyn TaskSudoService>,
+            )),
+            project: ServiceReader::from_published_test_service(crate::project::unavailable_test_service()),
+        };
+        let ticket = archive().detail.view.ticket;
+        let result = read_ticket_files(
+            sources,
+            TicketFilesSubject::Live(Box::new(ticket)),
+            TicketId("ticket".into()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.files[0].path, "src/a.rs");
+        assert!(result.files[0].planned);
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.kind == TicketFileNoteKind::EvidenceUnreadable)
+        );
+    }
+
+    #[tokio::test]
+    async fn live_evidence_survives_failed_declarations_read() {
+        use crate::project::{ProjectRequestPayload, ProjectResponse};
+        use crate::ticket::files::{FilesSources, TicketFilesSubject, read_ticket_files};
+        use crate::ticket::types::TicketId;
+
+        let (service, mut requests) = crate::project::recording_test_service();
+        let receiver = tokio::spawn(async move {
+            let request = requests.recv().await.unwrap();
+            assert!(matches!(
+                request.payload,
+                ProjectRequestPayload::ReadTicketFileEvidence { .. }
+            ));
+            let evidence = evidence(vec![change("run", ProjectFileState::Completed, 1)], vec![], vec![]);
+            request
+                .reply_to
+                .send(Ok(ProjectResponse::TicketFileEvidenceRead { evidence }))
+                .unwrap();
+        });
+        let sources = FilesSources {
+            config_dir: Default::default(),
+            tasks: Some(ServiceReader::from_published_test_service(
+                Arc::new(MockTasks { fail: true }) as Arc<dyn TaskSudoService>,
+            )),
+            project: ServiceReader::from_published_test_service(service),
+        };
+        let ticket = archive().detail.view.ticket;
+        let result = read_ticket_files(
+            sources,
+            TicketFilesSubject::Live(Box::new(ticket)),
+            TicketId("ticket".into()),
+        )
+        .await
+        .unwrap();
+        receiver.await.unwrap();
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(result.files[0].path, "src/a.rs");
+        assert!(result.files[0].completed);
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.kind == TicketFileNoteKind::DeclarationsUnavailable)
+        );
+    }
+
+    async fn composition_fixture() -> (crate::ticket::files::TicketFilesAggregate, Vec<String>, Vec<String>) {
+        use crate::ticket::files::{FilesSources, TicketFilesSubject, read_ticket_files};
+        use crate::ticket::types::{
+            EntryStatus, FinishedStage, SequenceDefinition, SequenceState, StageLandingState, StageWorkspace,
+            TicketEntry,
+        };
+        use crate::utils::{database::open_local_db, migrations::apply_all_migrations};
+        use aves::flow::{FlowExecutionId, FlowId};
+        use aves::utils::database::connect_database;
+        use uuid::Uuid;
+
+        let dir = tempfile::tempdir().unwrap();
+        apply_all_migrations(dir.path()).await.unwrap();
+        let db = open_local_db(dir.path()).await.unwrap();
+        let connection = connect_database(&db).await.unwrap();
+        let mut ticket = archive().detail.view.ticket;
+        let ids: Vec<_> = (1..=4)
+            .map(|n| FlowExecutionId(Uuid::from_u128(n)))
+            .collect();
+        for (index, id) in ids.iter().enumerate() {
+            let flow = FlowId(Uuid::from_u128(100 + index as u128));
+            let mut definition = super::task_stage("stage");
+            if index == 3
+                && let SequenceDefinition::Stage { stage } = &mut definition
+            {
+                stage.workspace = StageWorkspace::User;
+            }
+            ticket.entries.push(TicketEntry {
+                stage_number: index as u32 + 1,
+                definition,
+                status: EntryStatus::Finished {
+                    outcome: FinishedStage::Completed,
+                },
+                child_flow_id: Some(flow),
+                execution_id: Some(*id),
+                session_id: None,
+                session_state: None,
+                launch_failure: None,
+                reopen_reason: None,
+                sequence_state: Some(SequenceState {
+                    landing: if index == 0 {
+                        StageLandingState::Landed {
+                            record_location: "record".into(),
+                            has_work: true,
+                            work_commit: None,
+                        }
+                    } else {
+                        StageLandingState::NotLanded { reason: None }
+                    },
+                    gate: crate::gate::GateEvaluation::WaitingForWork,
+                    handoff_pending: false,
+                }),
+            });
+        }
+        connection.execute("INSERT INTO ticket_landing_dispositions (execution_id, ticket_id, stage_number, flow_id, decision, basis, landing_effect) VALUES (?1, 'ticket', 3, ?2, 'discarded', 'gate', 'pending')", (ids[2].to_string(), ticket.entries[2].child_flow_id.unwrap().to_string())).await.unwrap();
+        let (service, mut requests) = crate::project::recording_test_service();
+        let expected = ids.clone();
+        let receiver = tokio::spawn(async move {
+            let request = requests.recv().await.unwrap();
+            let crate::project::ProjectRequestPayload::ReadTicketFileEvidence { attempts, .. } = request.payload else {
+                panic!("expected evidence request")
+            };
+            let requested = attempts
+                .iter()
+                .map(|a| a.execution_id.clone())
+                .collect::<Vec<_>>();
+            let mut old = change("reopened-old", ProjectFileState::Completed, 2);
+            old["path"] = json!("src/reopened.rs");
+            let mut current = change(&expected[1].to_string(), ProjectFileState::InProgress, 2);
+            current["path"] = old["path"].clone();
+            current["current_attempt"] = json!(true);
+            let evidence = evidence(
+                vec![
+                    change(&expected[0].to_string(), ProjectFileState::Completed, 1),
+                    change(&expected[1].to_string(), ProjectFileState::InProgress, 2),
+                    old,
+                    current,
+                ],
+                vec![],
+                vec![],
+            );
+            request
+                .reply_to
+                .send(Ok(crate::project::ProjectResponse::TicketFileEvidenceRead { evidence }))
+                .unwrap();
+            requested
+        });
+        let sources = FilesSources {
+            config_dir: dir.path().into(),
+            tasks: None,
+            project: ServiceReader::from_published_test_service(service),
+        };
+        let result = read_ticket_files(
+            sources,
+            TicketFilesSubject::Live(Box::new(ticket)),
+            crate::ticket::types::TicketId("ticket".into()),
+        )
+        .await
+        .unwrap();
+        let requested = receiver.await.unwrap();
+        (result, requested, ids.iter().map(ToString::to_string).collect())
+    }
+
+    #[tokio::test]
+    async fn composition_requests_only_non_discarded_managed_attempts() {
+        let (_, requested, ids) = composition_fixture().await;
+        assert_eq!(requested, [ids[0].clone(), ids[1].clone()]);
+    }
+
+    #[tokio::test]
+    async fn composition_notes_user_workspace_without_recorded_evidence() {
+        let (result, _, _) = composition_fixture().await;
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.kind == TicketFileNoteKind::NoRecordedEvidence && n.stage_number == Some(4))
+        );
+    }
+
+    #[tokio::test]
+    async fn composition_orders_same_stage_reopened_attempts() {
+        let (result, _, _) = composition_fixture().await;
+        assert_eq!(result.files[1].earlier_state, Some(TicketFileState::Completed));
+    }
+
+    #[tokio::test]
+    async fn composition_orders_accepted_stage_before_later_stage() {
+        let (result, _, _) = composition_fixture().await;
+        assert_eq!(result.files[0].earlier_state, Some(TicketFileState::Completed));
+    }
+
+    #[tokio::test]
+    async fn unavailable_archive_keeps_accepted_project_paths() {
+        use crate::ticket::files::{FilesSources, TicketFilesSubject, read_ticket_files};
+        let (service, mut requests) = crate::project::recording_test_service();
+        let receiver = tokio::spawn(async move {
+            let request = requests.recv().await.unwrap();
+            let crate::project::ProjectRequestPayload::ReadTicketFileEvidence { attempts, .. } = request.payload else {
+                panic!("expected evidence request")
+            };
+            assert!(attempts.is_empty());
+            let evidence = evidence(vec![change("accepted", ProjectFileState::Completed, 1)], vec![], vec![]);
+            request
+                .reply_to
+                .send(Ok(crate::project::ProjectResponse::TicketFileEvidenceRead { evidence }))
+                .unwrap();
+        });
+        let ticket = archive().detail.view.ticket;
+        let sources = FilesSources {
+            config_dir: Default::default(),
+            tasks: None,
+            project: ServiceReader::from_published_test_service(service),
+        };
+        let result = read_ticket_files(
+            sources,
+            TicketFilesSubject::Legacy(Box::new(ticket)),
+            crate::ticket::types::TicketId("ticket".into()),
+        )
+        .await
+        .unwrap();
+        receiver.await.unwrap();
+        assert_eq!(result.files[0].path, "src/a.rs");
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.kind == TicketFileNoteKind::DeclarationsUnavailable)
+        );
     }
 }

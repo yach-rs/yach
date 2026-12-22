@@ -173,6 +173,45 @@ fn after_start(mut started: watch::Receiver<bool>, work: impl Future<Output = ()
     });
 }
 
+/// Retries remote build recovery while the Project actor remains alive.
+fn schedule_remote_build_recovery(
+    started: watch::Receiver<bool>,
+    recovery: Actor,
+    lifetime: mpsc::WeakSender<ProjectRequest>,
+    recovery_boot: i64,
+) {
+    after_start(started, async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+        let mut last_sweep = None;
+        let mut startup_done = false;
+        loop {
+            interval.tick().await;
+            if lifetime.upgrade().is_none() {
+                break;
+            }
+            if !startup_done {
+                match recovery.recover_startup_orphans(recovery_boot).await {
+                    Ok(()) => startup_done = true,
+                    Err(error) => {
+                        tracing::warn!(%error, "remote build startup recovery deferred");
+                        continue;
+                    }
+                }
+            }
+            if let Err(error) = recovery.run_recovery().await {
+                tracing::warn!(%error, "remote build recovery deferred");
+            }
+            if last_sweep.is_none_or(|at: Instant| at.elapsed() >= std::time::Duration::from_secs(3600)) {
+                if let Err(error) = recovery.sweep_executor().await {
+                    tracing::warn!(%error, "remote build executor sweep deferred");
+                } else {
+                    last_sweep = Some(Instant::now());
+                }
+            }
+        }
+    });
+}
+
 /// Captures optional peer inputs without assuming the Machine service is installed.
 pub(super) fn delegation_peer(facade: &mut ConstructionFacade<'_, EventBus<YachBroadcast>>) -> Option<DelegationPeer> {
     let pairing_owner = facade.input::<PairingOwner>().cloned();
@@ -234,15 +273,6 @@ where
     }
     // Startup work sends on the bus, so it waits for `start`, when every domain is registered.
     let (started_tx, started) = watch::channel(false);
-    if let Some(peer) = peer.clone() {
-        let config = config_dir.clone();
-        let bus = context.clone();
-        after_start(started.clone(), async move {
-            if let Err(error) = super::routine_handoff::retry_pending(&config, &bus, &peer).await {
-                tracing::warn!(%error, "task handoff startup recovery deferred");
-            }
-        });
-    }
     after_start(
         started.clone(),
         super::delegation::results::recover(config_dir.clone(), context.clone(), peer.clone()),
@@ -254,13 +284,30 @@ where
     {
         let config = config_dir.clone();
         let bus = context.clone();
+        let enclave = enclave.clone();
         let machine_signing = machine_signing.clone();
         let peer = peer.clone();
         after_start(started.clone(), async move {
-            if let Err(error) =
-                super::rotation_delivery::retry_pending(&config, &bus, &machine_signing, peer.as_ref()).await
-            {
-                tracing::warn!(%error, "certificate rotation delivery deferred");
+            // Peer dial timeouts must not hold the workspace landing or release queue.
+            let mut retry = tokio::time::interval(std::time::Duration::from_secs(30));
+            retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                retry.tick().await;
+                if let Err(error) =
+                    super::removal::recover(&config, &bus, &enclave, &machine_signing, peer.as_ref()).await
+                {
+                    tracing::warn!(%error, cause = ?error, "machine removal recovery deferred");
+                }
+                if let Err(error) =
+                    super::rotation_delivery::retry_pending(&config, &bus, &machine_signing, peer.as_ref()).await
+                {
+                    tracing::warn!(%error, "certificate rotation delivery deferred");
+                }
+                if let Some(peer) = &peer
+                    && let Err(error) = super::routine_handoff::retry_pending(&config, &bus, peer).await
+                {
+                    tracing::warn!(%error, "task handoff recovery deferred");
+                }
             }
         });
     }
@@ -318,12 +365,6 @@ where
             hook.set_project_broadcasts(actor_broadcast_tx.clone());
             hook.set_landing_handoff(landing_tx.clone());
             hook.set_task_fence(context.clone(), disable_tx);
-            let removal = super::removal::RemovalWorker {
-                enclave: enclave.clone(),
-                machine_signing: machine_signing.clone(),
-                peer: peer.clone(),
-                broadcasts: actor_broadcast_tx.clone(),
-            };
             after_start(
                 started.clone(),
                 run_landing_worker_with_results(
@@ -333,59 +374,48 @@ where
                     disable_rx,
                     context.clone(),
                     config_dir.clone(),
-                    Some(removal),
                 ),
             );
         }
         None => {
-            let config = config_dir.clone();
-            let bus = context.clone();
-            let enclave = enclave.clone();
-            let machine_signing = machine_signing.clone();
-            let peer = peer.clone();
-            let broadcasts = actor_broadcast_tx.clone();
-            after_start(started.clone(), async move {
-                let mut retry = tokio::time::interval(std::time::Duration::from_secs(30));
-                loop {
-                    retry.tick().await;
-                    if let Err(error) =
-                        super::removal::recover(&config, &bus, &enclave, &machine_signing, peer.as_ref(), &broadcasts)
-                            .await
-                    {
-                        tracing::warn!(%error, cause = ?error, "machine removal recovery deferred");
-                    }
-                    if let Err(error) =
-                        super::rotation_delivery::retry_pending(&config, &bus, &machine_signing, peer.as_ref()).await
-                    {
-                        tracing::warn!(%error, "certificate rotation delivery deferred");
-                    }
-                    if let Some(peer) = &peer
-                        && let Err(error) = super::routine_handoff::retry_pending(&config, &bus, peer).await
-                    {
-                        tracing::warn!(%error, "task handoff recovery deferred");
-                    }
-                }
-            });
             tokio::spawn(refuse_landing_handoffs(landing_rx));
         }
     }
     let (service, service_rx) = ProjectSudoServiceImpl::channel(DEFAULT_BUFFER_SIZE);
 
-    tokio::spawn(run_actor(
-        Actor::new(roots, settings, actor_tasks_rx, actor_broadcast_tx, tickets, context)
-            .with_user(facade.reader::<dyn crate::user::UserSudoService>())
-            .with_gate(gate)
-            .with_discuss(discuss)
-            .with_enclave(enclave)
-            .with_root_signing(root_signing)
-            .with_machine_signing(machine_signing)
-            .with_auth(auth)
-            .with_delegation_peer(peer)
-            .with_machine_peer(machine_peer)
-            .with_workspace_hook(hook)
-            .with_publishing_shared_records(facade.reader::<dyn PublishingSharedRecordsService>())
-            .with_landing(landing_for_actor),
-    ));
+    let actor = Actor::new(
+        roots.clone(),
+        settings.clone(),
+        actor_tasks_rx,
+        actor_broadcast_tx.clone(),
+        tickets.clone(),
+        context.clone(),
+    )
+    .with_user(facade.reader::<dyn crate::user::UserSudoService>())
+    .with_gate(gate)
+    .with_discuss(discuss)
+    .with_enclave(enclave)
+    .with_root_signing(root_signing)
+    .with_machine_signing(machine_signing)
+    .with_auth(auth)
+    .with_delegation_peer(peer.clone())
+    .with_machine_peer(machine_peer)
+    .with_workspace_hook(hook)
+    .with_publishing_shared_records(facade.reader::<dyn PublishingSharedRecordsService>())
+    .with_landing(landing_for_actor);
+    let (_unused_sender, recovery_requests) = mpsc::channel(1);
+    let mut recovery =
+        Actor::new(roots, settings, recovery_requests, actor_broadcast_tx, tickets, context).with_delegation_peer(peer);
+    recovery.remote_owners = actor.remote_owners.clone();
+    recovery.local_outcome_watchers = actor.local_outcome_watchers.clone();
+    let report_owner = Actor::report_owner(&config_dir);
+    let lifetime = actor_tasks.downgrade();
+    let recovery_boot = chrono::Utc::now().timestamp();
+    schedule_remote_build_recovery(started.clone(), recovery, lifetime, recovery_boot);
+    tokio::spawn(async move {
+        let _report_owner = report_owner;
+        run_actor(actor).await;
+    });
     assert!(
         service_publisher.publish(service).is_ok(),
         "Project sudo service must publish once"
@@ -407,6 +437,7 @@ async fn wake_change_registrations(
     loop {
         match events.recv().await {
             Ok(YachBroadcast::User(crate::user::UserBroadcast::StateChanged))
+            | Ok(YachBroadcast::Coordination(CoordinationBroadcast::ChainAdvanced { .. }))
             | Err(broadcast::error::RecvError::Lagged(_)) => {
                 let Some(sender) = sender.upgrade() else { break };
                 let _ = sender.send(crate::project::workspace::LandingWork::ReconcileChanges);

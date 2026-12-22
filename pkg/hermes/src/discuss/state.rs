@@ -51,6 +51,14 @@ impl SessionPhase {
     }
 }
 
+/// Connection capabilities for one worker revision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionRecord {
+    pub revision: u64,
+    pub worker_ready: bool,
+    pub audio_input: bool,
+}
+
 #[derive(Clone)]
 pub struct SessionSnapshot {
     pub id: DiscussSessionId,
@@ -68,6 +76,8 @@ pub struct SessionSnapshot {
     pub command_error: Option<String>,
     /// Per-session stream epoch; advances when a terminal or failed-start session is reconnected.
     pub connection_generation: u64,
+    pub connection: Option<ConnectionRecord>,
+    pub connection_resync: bool,
     /// Whether this connection received an explicit SessionReady broadcast.
     pub ready_broadcast: bool,
     /// Corv's own record of a prompt in flight; a provider's history replay never sets it.
@@ -83,6 +93,8 @@ pub struct SessionSnapshot {
 pub struct SessionRevision {
     phase: SessionPhase,
     connection_generation: u64,
+    connection: Option<ConnectionRecord>,
+    connection_resync: bool,
     ready_broadcast: bool,
     turn_active: bool,
     epoch_start_offset: u64,
@@ -100,6 +112,8 @@ impl SessionSnapshot {
         SessionRevision {
             phase: self.phase,
             connection_generation: self.connection_generation,
+            connection: self.connection.clone(),
+            connection_resync: self.connection_resync,
             ready_broadcast: self.ready_broadcast,
             turn_active: self.turn_active,
             epoch_start_offset: self.epoch_start_offset,
@@ -128,6 +142,8 @@ impl SessionSnapshot {
             epoch_start_offset: self.epoch_start_offset,
             command_error: self.command_error.clone(),
             connection_generation: self.connection_generation,
+            connection: self.connection.clone(),
+            connection_resync: self.connection_resync,
             ready_broadcast: self.ready_broadcast,
             turn_active: self.turn_active,
             last_sequence: self.last_sequence,
@@ -138,6 +154,16 @@ impl SessionSnapshot {
 
     pub fn is_ready(&self) -> bool {
         self.phase == SessionPhase::Ready
+    }
+
+    /// Whether this connection can accept direct audio now.
+    pub fn direct_audio_available(&self) -> bool {
+        !self.phase.terminal()
+            && !self.connection_resync
+            && self
+                .connection
+                .as_ref()
+                .is_some_and(|record| record.worker_ready && record.audio_input)
     }
 
     pub fn connection_failed(&self) -> bool {
@@ -272,6 +298,50 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn apply_connection_fact(&mut self, id: DiscussSessionId, record: ConnectionRecord) {
+        if let Some(session) = self.sessions.get_mut(&id)
+            && !(session.phase.terminal() && record.audio_input)
+            && session
+                .connection
+                .as_ref()
+                .is_none_or(|old| record.revision > old.revision || *old == record)
+        {
+            session.connection = Some(record);
+        }
+    }
+
+    pub(super) fn apply_connection_seed(
+        &mut self,
+        id: DiscussSessionId,
+        generation: u64,
+        record: ConnectionRecord,
+    ) -> bool {
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return false;
+        };
+        if session.connection_generation != generation || session.phase.terminal() {
+            return false;
+        }
+        if let Some(old) = &session.connection {
+            if old.revision == record.revision && *old != record {
+                return false;
+            }
+            if old.revision > record.revision {
+                session.connection_resync = false;
+                return true;
+            }
+        }
+        session.connection = Some(record);
+        session.connection_resync = false;
+        true
+    }
+
+    pub(super) fn mark_connection_unknown(&mut self, id: DiscussSessionId) {
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.connection = None;
+            session.connection_resync = true;
+        }
+    }
     pub(super) fn recipient_eligibility(&self, id: DiscussSessionId) -> Option<SessionEligibility> {
         let session = self.sessions.get(&id)?;
         Some(SessionEligibility {
@@ -445,7 +515,7 @@ impl State {
         self.sessions.get(&id).map(SessionSnapshot::revision)
     }
 
-    fn session(&mut self, id: DiscussSessionId) -> Option<&mut SessionSnapshot> {
+    pub(super) fn session(&mut self, id: DiscussSessionId) -> Option<&mut SessionSnapshot> {
         if !self.sessions.contains_key(&id) && self.sessions.len() == SESSION_LIMIT {
             let oldest = self
                 .sessions
@@ -475,6 +545,8 @@ impl State {
             epoch_start_offset: 0,
             command_error: None,
             connection_generation: 0,
+            connection: None,
+            connection_resync: true,
             ready_broadcast: false,
             turn_active: false,
             idle_revision: 0,
@@ -484,6 +556,12 @@ impl State {
     }
 
     pub(super) fn stream(&mut self, event: DiscussStreamEvent) -> Option<DiscussSessionId> {
+        let mut value = serde_json::to_value(&event).ok()?;
+        let event = if redact_audio(&mut value) {
+            serde_json::from_value(value).ok()?
+        } else {
+            event
+        };
         let id = session_id(&event);
         match session_update_kind(&event) {
             Some("config_option_update") => {
@@ -517,6 +595,7 @@ impl State {
         match event.as_ref() {
             DiscussStreamEvent::SessionFailed { .. } => {
                 session.phase = SessionPhase::Failed;
+                session.connection = None;
                 session.pending.clear();
                 session.background_unavailable();
             }
@@ -559,6 +638,7 @@ impl State {
         generation: u64,
         text: &str,
         image_types: &[String],
+        audio_types: &[String],
     ) -> Option<u64> {
         let session = self.sessions.get(&id)?;
         if session.connection_generation != generation || session.phase.terminal() {
@@ -578,7 +658,10 @@ impl State {
         let images = image_types
             .iter()
             .map(|mime_type| serde_json::json!({"type": "image", "data": "", "mimeType": mime_type}));
-        let contents: Vec<_> = text.into_iter().chain(images).collect();
+        let audio = audio_types
+            .iter()
+            .map(|mime_type| serde_json::json!({"type": "audio", "data": "", "mimeType": mime_type}));
+        let contents: Vec<_> = text.into_iter().chain(images).chain(audio).collect();
         if contents.is_empty() {
             return None;
         }
@@ -607,6 +690,21 @@ impl State {
 
     pub(super) fn broadcast(&mut self, event: DiscussBroadcast) {
         match event {
+            DiscussBroadcast::SessionConnection {
+                discuss_session_id,
+                revision,
+                worker_ready,
+                audio_input,
+            } => {
+                self.apply_connection_fact(
+                    discuss_session_id,
+                    ConnectionRecord {
+                        revision,
+                        worker_ready,
+                        audio_input,
+                    },
+                );
+            }
             DiscussBroadcast::SessionReady { discuss_session_id } => {
                 if let Some(session) = self.session(discuss_session_id)
                     && !session.phase.terminal()
@@ -656,6 +754,7 @@ impl State {
             }
             DiscussBroadcast::ServerStopped => {
                 for session in self.sessions.values_mut() {
+                    session.connection = None;
                     if !session.phase.terminal() {
                         session.phase = SessionPhase::Stopped;
                     }
@@ -689,6 +788,7 @@ impl State {
                 SessionPhase::Cancelled
             };
             session.pending.clear();
+            session.connection = None;
             session.command_error = None;
             session.turn_active = false;
             session.background_unavailable();
@@ -713,6 +813,8 @@ impl State {
                 .saturating_add(session.events.len() as u64);
             session.phase = SessionPhase::Starting;
             session.connection_generation = session.connection_generation.wrapping_add(1);
+            session.connection = None;
+            session.connection_resync = true;
             session.ready_broadcast = false;
             session.turn_active = false;
             session.command_error = None;
@@ -734,6 +836,11 @@ impl State {
         };
         if reserved {
             session.turn_active = active_turn;
+        } else if !session.is_inspector && matches!(session.phase, SessionPhase::Starting | SessionPhase::Ready) {
+            // Invalidate reads issued before this ensure, including when it reuses a worker.
+            session.connection_generation = session.connection_generation.wrapping_add(1);
+            session.connection = None;
+            session.connection_resync = true;
         }
         Ok(
             (!session.is_inspector && matches!(session.phase, SessionPhase::Starting | SessionPhase::Ready))
@@ -750,6 +857,8 @@ impl State {
         {
             session.phase = SessionPhase::Ready;
             session.command_error = None;
+            session.connection = None;
+            session.connection_resync = true;
         }
     }
 
@@ -792,11 +901,25 @@ impl State {
             .map(|session| session.pending.clone())
             .unwrap_or_default();
         if replace {
+            let connection = self.sessions.get(&id).map(|session| {
+                (
+                    session.connection.clone(),
+                    session.connection_resync,
+                    session.connection_generation,
+                )
+            });
             self.sessions.remove(&id);
             self.held_options.remove(&id);
             self.held_modes.remove(&id);
             if let Some(session) = self.session(id) {
-                session.connection_generation = epoch;
+                if let Some((record, resync, generation)) = connection.filter(|(_, _, generation)| *generation == epoch)
+                {
+                    session.connection = record;
+                    session.connection_resync = resync;
+                    session.connection_generation = generation;
+                } else {
+                    session.connection_generation = epoch;
+                }
                 session.truncated_events = start;
                 session.epoch_start_offset = start;
             }
@@ -830,6 +953,30 @@ impl State {
         for session in self.sessions.values_mut() {
             session.background_unavailable();
         }
+    }
+}
+
+fn redact_audio(value: &mut serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(object) => {
+            let mut redacted = false;
+            if object.get("type").and_then(serde_json::Value::as_str) == Some("audio") {
+                object.insert("data".into(), serde_json::Value::String(String::new()));
+                redacted = true;
+            }
+            for value in object.values_mut() {
+                redacted |= redact_audio(value);
+            }
+            redacted
+        }
+        serde_json::Value::Array(values) => {
+            let mut redacted = false;
+            for value in values {
+                redacted |= redact_audio(value);
+            }
+            redacted
+        }
+        _ => false,
     }
 }
 
@@ -878,13 +1025,122 @@ fn session_update_kind(event: &DiscussStreamEvent) -> Option<&str> {
 mod tests {
     use super::*;
 
+    fn record(revision: u64, worker_ready: bool, audio_input: bool) -> ConnectionRecord {
+        ConnectionRecord {
+            revision,
+            worker_ready,
+            audio_input,
+        }
+    }
+
+    #[test]
+    fn connection_revisions_and_guarded_seeds() {
+        let mut state = State::default();
+        let id = DiscussSessionId::new();
+        state.session(id).unwrap().phase = SessionPhase::Ready;
+        state.apply_connection_fact(id, record(2, true, true));
+        assert!(!state.sessions[&id].direct_audio_available());
+        assert!(!state.apply_connection_seed(id, 1, record(3, true, true)));
+        assert!(!state.apply_connection_seed(id, 0, record(2, false, false)));
+        assert!(state.sessions[&id].connection_resync);
+        assert!(state.apply_connection_seed(id, 0, record(1, false, false)));
+        assert!(state.sessions[&id].direct_audio_available());
+        state.apply_connection_fact(id, record(2, true, true));
+        state.apply_connection_fact(id, record(2, false, false));
+        state.apply_connection_fact(id, record(1, false, false));
+        assert_eq!(state.sessions[&id].connection, Some(record(2, true, true)));
+        state.apply_connection_fact(id, record(3, true, false));
+        assert_eq!(state.sessions[&id].connection, Some(record(3, true, false)));
+        state.close(id, false);
+        state.apply_connection_fact(id, record(4, true, true));
+        assert_eq!(state.sessions[&id].connection, None);
+        state.apply_connection_fact(id, record(4, false, false));
+        assert_eq!(state.sessions[&id].connection, Some(record(4, false, false)));
+        assert!(!state.apply_connection_seed(id, 0, record(5, false, false)));
+        assert!(state.prepare_reconnect(id).unwrap());
+        assert_eq!(state.sessions[&id].connection, None);
+        assert!(state.sessions[&id].connection_resync);
+        assert!(!state.sessions[&id].direct_audio_available());
+        assert!(!state.apply_connection_seed(id, 0, record(5, true, true)));
+        assert!(state.apply_connection_seed(id, 1, record(5, true, true)));
+        state.mark_connection_unknown(id);
+        assert!(state.sessions[&id].connection_resync);
+        assert_eq!(state.sessions[&id].connection, None);
+    }
+
+    #[test]
+    fn connection_clears_and_replacement_preserves_it() {
+        let mut state = State::default();
+        let id = DiscussSessionId::new();
+        state.session(id).unwrap().phase = SessionPhase::Ready;
+        assert!(state.apply_connection_seed(id, 0, record(1, true, true)));
+        state.follow_events(id, true, (0, 0), vec![]);
+        assert_eq!(state.sessions[&id].connection, Some(record(1, true, true)));
+        assert!(!state.sessions[&id].connection_resync);
+        assert_eq!(state.sessions[&id].connection_generation, 0);
+        state.follow_events(id, true, (7, 0), vec![]);
+        assert_eq!(state.sessions[&id].connection_generation, 7);
+        assert_eq!(state.sessions[&id].connection, None);
+        assert!(state.sessions[&id].connection_resync);
+        state.follow_events(id, true, (0, 0), vec![]);
+        state.acknowledge_sonya_reconnect(id, 0);
+        assert!(state.sessions[&id].connection_resync);
+        assert!(state.apply_connection_seed(id, 0, record(2, true, true)));
+        state.broadcast(DiscussBroadcast::ServerStopped);
+        assert_eq!(state.sessions[&id].connection, None);
+    }
+
+    #[test]
+    fn failure_clears_connection() {
+        let mut state = State::default();
+        let id = DiscussSessionId::new();
+        state.session(id).unwrap().phase = SessionPhase::Ready;
+        assert!(state.apply_connection_seed(id, 0, record(1, true, true)));
+        state.stream(DiscussStreamEvent::SessionFailed {
+            discuss_session_id: id,
+            error: corv::DiscussError::ProviderSessionNotFound,
+            terminal_auth_methods: vec![],
+        });
+        assert_eq!(state.sessions[&id].phase, SessionPhase::Failed);
+        assert_eq!(state.sessions[&id].connection, None);
+    }
+
+    #[test]
+    fn audio_is_redacted_and_audio_only_turn_is_retained() {
+        let mut state = State::default();
+        let id = DiscussSessionId::new();
+        state.session(id).unwrap().phase = SessionPhase::Ready;
+        state.stream(DiscussStreamEvent::AgentMessage {
+            discuss_session_id: id, acp_session_id: "".into(), turn_usage: None, turn_author: None,
+            payload: AcpAgentMessagePayload::Dispatch { session_id: String::new(), dispatch: AcpDispatchPayload::Notification {
+                method: "session/update".into(), params: serde_json::json!({"update":{"content":{"type":"audio","mimeType":"audio/wav","data":"secret"}}}),
+            }},
+        });
+        assert_eq!(state.accepted_turn(id, 0, "", &[], &["audio/wav".into()]), Some(1));
+        for event in &state.sessions[&id].events {
+            let DiscussStreamEvent::AgentMessage {
+                payload:
+                    AcpAgentMessagePayload::Dispatch {
+                        dispatch: AcpDispatchPayload::Notification { params, .. },
+                        ..
+                    },
+                ..
+            } = event.as_ref()
+            else {
+                panic!("expected notification")
+            };
+            assert_eq!(params["update"]["content"]["data"], "");
+            assert_eq!(params["update"]["content"]["mimeType"], "audio/wav");
+        }
+    }
+
     #[test]
     fn retained_history_evicts_the_oldest_completed_turn_at_its_boundary() {
         let mut state = State::default();
         let id = DiscussSessionId::new();
         for _ in 0..11 {
             state.session(id).unwrap().phase = SessionPhase::Ready;
-            assert!(state.accepted_turn(id, 0, "hello", &[]).is_some());
+            assert!(state.accepted_turn(id, 0, "hello", &[], &[]).is_some());
             state.stream(DiscussStreamEvent::AgentMessage {
                 discuss_session_id: id,
                 acp_session_id: "".into(),
@@ -908,8 +1164,11 @@ mod tests {
         let mut state = State::default();
         let id = DiscussSessionId::new();
         state.session(id).unwrap().phase = SessionPhase::Ready;
-        assert_eq!(state.accepted_turn(id, 0, "look", &["image/png".to_owned()]), Some(0));
-        assert_eq!(state.accepted_turn(id, 1, "stale connection", &[]), None);
+        assert_eq!(
+            state.accepted_turn(id, 0, "look", &["image/png".to_owned()], &[]),
+            Some(0)
+        );
+        assert_eq!(state.accepted_turn(id, 1, "stale connection", &[], &[]), None);
         let retained = state.session_ref(id).unwrap();
         assert_eq!(retained.events.len(), 2);
         let DiscussStreamEvent::AgentMessage {
@@ -1013,7 +1272,7 @@ mod tests {
         let session = &state.sessions[&id];
         assert!(session.is_ready());
         assert!(!session.connection_failed());
-        assert_eq!(session.connection_generation, 0);
+        assert_eq!(session.connection_generation, 1);
     }
 
     #[test]

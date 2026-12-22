@@ -225,6 +225,8 @@ impl ChatPage {
             agent_menu: cx.new(|_| super::AgentMenu::default()),
             agent_config_option_id: None,
             composers: HashMap::new(),
+            speaking: Default::default(),
+            speech_error: None,
             selecting_provider: false,
             session_before_new_session: None,
             launch_error: None,
@@ -771,6 +773,7 @@ impl ChatPage {
     }
 
     fn navigation_away_from_current_session(&mut self, cx: &mut Context<Self>) {
+        self.stop_read_aloud(cx);
         if let Some(id) = self.session_id
             && let Some(composer) = self.composers.get(&id)
         {
@@ -857,6 +860,7 @@ impl ChatPage {
             match loaded {
                 Err(error) => Err(error),
                 Ok(output) => {
+                    let _ = bridge.session_opened(id);
                     let decoded = decode_persisted(&output.turns);
                     // A harness-driven session stays with the harness; attaching here would fight it.
                     let harness = bridge.is_harness_driven(id).await;
@@ -1453,6 +1457,14 @@ impl ChatPage {
             .filter(|_| agent && !advertised && self.team_leaders.iter().any(|leader| leader.value == value))
             .map(|provider| (provider, value.clone()));
         let model_change = selected.is_some_and(is_model);
+        if agent || model_change {
+            if let Some(composer) = self.composers.get(&id) {
+                composer
+                    .view
+                    .update(cx, |composer, cx| composer.cancel_voice(cx));
+            }
+            self.stop_read_aloud(cx);
+        }
         let effort = selected.is_some_and(|option| is_effort(option, agent_id.as_deref()));
         let model = options
             .iter()

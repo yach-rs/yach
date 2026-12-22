@@ -93,10 +93,107 @@ fn capture_values_follow_the_pinned_designation_and_all_agent_fields() {
         paths,
         ["src/c", "src/d:0", "src/e:9-3", "src/f:1-2-3"].map(std::path::PathBuf::from)
     );
+    task.payload
+        .insert("files".into(), json!(["src/g", "../outside", "./a", "src/g#L1"]));
+    let (paths, _) = capture_values(&schema, &task).unwrap();
+    assert_eq!(paths, ["src/g", "../outside", "./a"].map(std::path::PathBuf::from));
     task.payload.insert("files".into(), json!([]));
     assert!(capture_values(&schema, &task).is_none());
     schema.capture_field = None;
     assert!(capture_values(&schema, &task).is_none());
+}
+
+#[test]
+fn declaration_value_extraction_rejects_unsafe_and_deduplicates() {
+    use crate::tasks::declared_file_paths;
+    let payload = json!({"files": ["src/a#L2", "src/a:3", "", "/tmp/a", "../a", "./a", "a\\b", "a:bad", "src/b"]});
+    assert_eq!(
+        declared_file_paths(&payload, "files"),
+        (vec!["src/a".into(), "src/b".into()], 6)
+    );
+    assert_eq!(declared_file_paths(&json!({"files": "no"}), "files"), (vec![], 0));
+    assert_eq!(declared_file_paths(&json!({}), "files"), (vec![], 0));
+}
+
+#[test]
+fn declaration_paths_normalize_equivalent_spellings_but_preserve_case() {
+    use crate::tasks::declared_file_paths;
+
+    let payload = json!({"files": ["src//a", "src/./a", "src/a", "src/A", "Src/a"]});
+    assert_eq!(
+        declared_file_paths(&payload, "files"),
+        (vec!["src/a".into(), "src/A".into(), "Src/a".into()], 0)
+    );
+    let dot_first = json!({"files": ["src/./a", "src/a"]});
+    assert_eq!(declared_file_paths(&dot_first, "files"), (vec!["src/a".into()], 0));
+}
+
+#[tokio::test]
+async fn ticket_file_declarations_read_pinned_stages_and_exclude_cancelled() {
+    let (_dir, actor, _) = setup().await;
+    seed(&actor).await;
+    let schema = actor
+        .save_task_schema(SaveTaskSchemaInput {
+            id: None,
+            name: "Files".into(),
+            fields: vec![TaskField {
+                name: "files".into(),
+                kind: TaskFieldKind::FileList,
+                required: false,
+            }],
+        })
+        .await
+        .unwrap();
+    actor
+        .set_capture_field(schema.id, Some("files".into()))
+        .await
+        .unwrap();
+    attach_schema(&actor, &schema).await;
+    for stage in [1, 2] {
+        attach(&actor, stage, &StageTaskSetup::Dynamic { schema_id: schema.id }).await;
+    }
+    let db = open_local_db(&actor.config_dir).await.unwrap();
+    let conn = connect_database(&db).await.unwrap();
+    for (id, stage, data, cancelled, superseded) in [
+        (
+            "one",
+            1_i64,
+            r#"{"files":["src/a#L1","src/a:2","../bad"]}"#,
+            0_i64,
+            None,
+        ),
+        ("two", 2, r#"{"files":["src/a"]}"#, 0, None),
+        ("cancelled", 1, r#"{"files":["/bad"]}"#, 1, None),
+        ("superseded", 1, r#"{"files":["/bad"]}"#, 1, Some("one")),
+    ] {
+        conn.execute("INSERT INTO todo_todos (id,ticket_id,stage_number,kind,title,payload,progress,created_at,updated_at,cancelled,superseded_by) VALUES (?1,'ticket',?2,'dynamic','work',?3,'pending',10,20,?4,?5)", (id, stage, data, cancelled, superseded)).await.unwrap();
+    }
+    let (declarations, omitted) = actor
+        .read_ticket_file_declarations(&ticket())
+        .await
+        .unwrap();
+    assert_eq!(omitted, 1);
+    assert_eq!(declarations.len(), 2);
+    assert_eq!(declarations[0].task_id, "one");
+    assert_eq!(
+        (
+            declarations[0].stage_number,
+            declarations[0].created_at_ms,
+            declarations[0].updated_at_ms
+        ),
+        (1, 10, 20)
+    );
+    assert_eq!(declarations[0].paths, ["src/a"]);
+    assert_eq!(declarations[1].task_id, "two");
+    assert_eq!(
+        (
+            declarations[1].stage_number,
+            declarations[1].created_at_ms,
+            declarations[1].updated_at_ms
+        ),
+        (2, 10, 20)
+    );
+    assert_eq!(declarations[1].paths, ["src/a"]);
 }
 
 fn entry(title: &str) -> TaskListEntry {

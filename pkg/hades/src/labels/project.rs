@@ -22,6 +22,9 @@ pub(crate) fn session_message_text(agent: &str, source: &SessionMessageSource, t
 pub(crate) const INVALID_VAULT_ROOT: &str = "The vault root must resolve inside the project directory.";
 pub(crate) const INVALID_BROADCAST_SELECTOR: &str = "broadcast selector requires non-empty domain and variant strings";
 pub(crate) const INVALID_CONTEXT_PATH: &str = "The selected path must be relative to and inside the project directory.";
+pub(crate) const RECEIVED_REVIEW_INVALID: &str = "The received review is invalid or has an unsupported version.";
+pub(crate) const RECEIVED_REVIEW_RETRY_NOT_NEEDED: &str = "This received review registration does not need a retry.";
+pub(crate) const RECEIVED_REVIEW_ENCODING: &str = "The received review could not be encoded or decoded.";
 pub(crate) const CONTEXT_UNAVAILABLE: &str = "The selected project document is unavailable.";
 pub(crate) const REPOSITORY_TEXT_OVERSIZED: &str = "The selected repository file exceeds the text size limit.";
 pub(crate) const INVALID_FRONTMATTER: &str = "The document frontmatter could not be read.";
@@ -80,3 +83,6 @@ mod tests {
 pub const INVALID_TASK_TRIGGER: &str = "Choose exactly one valid routine trigger.";
 pub(crate) const ARCHIVE_UNAVAILABLE: &str = "Only projects with no work in flight can be archived.";
 pub(crate) const PROJECT_ARCHIVED: &str = "This project is archived on this machine.";
+pub(crate) const REMOTE_BUILD_REFUSED: &str = "The remote build was refused.";
+pub(crate) const REMOTE_BUILD_INVALID: &str = "The remote build request or its recorded data is invalid.";
+pub(crate) const REMOTE_BUILD_JOURNAL: &str = "The remote build journal could not be accessed.";

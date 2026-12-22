@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use hades::ticket::{
     BuildRun, BuildRunReadOutput, BuildRunState, ListRunningBuildsInput, TicketBroadcast, TicketError, TicketId,
-    TicketSudoService, build_log_paths,
+    TicketSudoService, build_log_paths, recorded_log_paths,
 };
 use hades::utils::events::YachBroadcast;
 
@@ -76,6 +76,164 @@ impl Store {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, OpenOptions};
+    use std::io::Write as _;
+    use std::sync::{Arc, Mutex};
+
+    use aves::{auth::Jwt, bus::BusRpcContext, utils::test_support::MockBus};
+    use hades::ticket::{BuildRun, BuildRunReadOutput, BuildRunState, TicketId, recorded_log_paths};
+    use tokio::sync::broadcast;
+    use uuid::Uuid;
+
+    use super::{BuildRunFeed, LiveLogs, LogReader, Store};
+    use crate::store::host::Reads;
+    use crate::store::types::{Inner, State};
+
+    fn store() -> Store {
+        let (sender, _bus) = MockBus::new(8);
+        Store {
+            inner: Arc::new(Inner {
+                reads: Reads {
+                    requests: BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned())),
+                    remote: None,
+                },
+                events: broadcast::channel(1).1,
+                runtime: tokio::runtime::Handle::current(),
+                state: Mutex::new(State::default()),
+                changes: broadcast::channel(32).0,
+                live: LiveLogs::default(),
+                recipients: Default::default(),
+            }),
+        }
+    }
+
+    fn run(state: BuildRunState) -> BuildRun {
+        BuildRun {
+            run_id: Uuid::new_v4(),
+            ticket_id: Some(TicketId("ticket".into())),
+            stage_number: Some(1),
+            machine_id: "machine".into(),
+            workspace_identity: "workspace".into(),
+            build_work_item_id: Uuid::new_v4(),
+            build_name: "build".into(),
+            state,
+            exit_code: None,
+            failure_category: None,
+            started_at: 0,
+            finished_at: None,
+            source_machine_id: None,
+            dispatch_role: None,
+            remote_phase: None,
+            log_destination: None,
+            output_complete: Some(false),
+            omissions: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn log_reads_append_once_without_replay() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let paths = (dir.join("stdout"), dir.join("stderr"));
+        fs::write(&paths.0, b"first").unwrap();
+        fs::write(&paths.1, b"error").unwrap();
+        let (reader, first) = LogReader::new(paths.clone(), true).read_blocking().await;
+        assert_eq!(first.stdout, b"first");
+        assert_eq!(first.stderr, b"error");
+        assert!(first.output_incomplete);
+        assert!(!first.unavailable);
+        OpenOptions::new()
+            .append(true)
+            .open(&paths.0)
+            .unwrap()
+            .write_all(b" second")
+            .unwrap();
+        OpenOptions::new()
+            .append(true)
+            .open(&paths.1)
+            .unwrap()
+            .write_all(b" again")
+            .unwrap();
+        let (mut reader, second) = reader.read_blocking().await;
+        assert_eq!(second.stdout, b"first second");
+        assert_eq!(second.stderr, b"error again");
+        assert!(second.output_incomplete);
+        assert_eq!(reader.read(), second);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn missing_log_file_is_unavailable_after_prior_output() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let paths = (dir.join("stdout"), dir.join("stderr"));
+        fs::write(&paths.0, b"first second").unwrap();
+        fs::write(&paths.1, b"error again").unwrap();
+        let (mut reader, first) = LogReader::new(paths.clone(), true).read_blocking().await;
+        assert!(!first.unavailable);
+        assert_eq!(first.stderr, b"error again");
+        fs::remove_file(&paths.1).unwrap();
+        let missing = reader.read();
+        assert!(missing.unavailable);
+        assert_eq!(missing.stderr, b"error again");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn finished_feed_preserves_incomplete() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let store = store();
+        let mut finished = run(BuildRunState::Succeeded);
+        finished.log_destination = Some(dir.to_str().unwrap().to_owned());
+        let paths = recorded_log_paths(finished.log_destination.as_deref().unwrap(), finished.run_id);
+        fs::write(&paths.0, b"output").unwrap();
+        fs::write(&paths.1, b"").unwrap();
+        let feed = store
+            .build_run(&TicketId("ticket".into()), finished.run_id, || async {
+                Ok(BuildRunReadOutput { run: finished.clone() })
+            })
+            .await
+            .unwrap();
+        let BuildRunFeed::Finished { logs, .. } = feed else {
+            panic!("expected finished feed")
+        };
+        assert!(logs.output_incomplete);
+        assert_eq!(logs.stdout, b"output");
+        assert!(!logs.unavailable);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn running_feed_preserves_incomplete() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let store = store();
+        let mut running = run(BuildRunState::Running);
+        running.log_destination = Some(dir.to_str().unwrap().to_owned());
+        let paths = recorded_log_paths(running.log_destination.as_deref().unwrap(), running.run_id);
+        fs::write(&paths.0, b"output").unwrap();
+        fs::write(&paths.1, b"").unwrap();
+        let feed = store
+            .build_run(&TicketId("ticket".into()), running.run_id, || async {
+                Ok(BuildRunReadOutput { run: running.clone() })
+            })
+            .await
+            .unwrap();
+        let BuildRunFeed::Running { mut logs, .. } = feed else {
+            panic!("expected running feed")
+        };
+        assert!(logs.borrow().output_incomplete);
+        logs.changed().await.unwrap();
+        assert!(logs.borrow().output_incomplete);
+        assert_eq!(logs.borrow().stdout, b"output");
+        store.inner.live.end(running.run_id);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 /// Maximum retained bytes per log stream; the files retain the full output.
 const LOG_LIMIT: usize = 256 * 1024;
 const WATCH_RETRY: Duration = Duration::from_secs(1);
@@ -87,6 +245,8 @@ pub struct BuildLogs {
     pub stderr: Vec<u8>,
     /// A log file could not be read (for example, the workspace was cleaned up).
     pub unavailable: bool,
+    /// The run reports that its captured output is incomplete.
+    pub output_incomplete: bool,
     /// The watcher could not be started or failed; output may lag until it recovers.
     pub watch_failed: bool,
 }
@@ -137,11 +297,14 @@ struct LogReader {
 }
 
 impl LogReader {
-    fn new(paths: (PathBuf, PathBuf)) -> Self {
+    fn new(paths: (PathBuf, PathBuf), output_incomplete: bool) -> Self {
         Self {
             paths,
             offsets: [0; 2],
-            logs: BuildLogs::default(),
+            logs: BuildLogs {
+                output_incomplete,
+                ..BuildLogs::default()
+            },
         }
     }
 
@@ -156,6 +319,7 @@ impl LogReader {
     async fn read_blocking(self) -> (Self, BuildLogs) {
         let mut reader = self;
         let paths = reader.paths.clone();
+        let output_incomplete = reader.logs.output_incomplete;
         match spawn_blocking(move || {
             let logs = reader.read();
             (reader, logs)
@@ -164,7 +328,7 @@ impl LogReader {
         {
             Ok(read) => read,
             Err(_) => {
-                let mut reader = Self::new(paths);
+                let mut reader = Self::new(paths, output_incomplete);
                 reader.logs.unavailable = true;
                 let logs = reader.logs.clone();
                 (reader, logs)
@@ -238,15 +402,17 @@ impl Store {
             return Ok(self.finished(ticket_id, row, paths).await);
         }
         let Some(paths) = paths else {
+            let output_incomplete = row.output_complete == Some(false);
             return Ok(BuildRunFeed::Finished {
                 run: row,
                 logs: Arc::new(BuildLogs {
                     unavailable: true,
+                    output_incomplete,
                     ..BuildLogs::default()
                 }),
             });
         };
-        let logs = self.follow_build_logs(run_id, paths);
+        let logs = self.follow_build_logs(run_id, paths, row.output_complete == Some(false));
         // A finish that landed while the stream was being opened leaves the row stale; read it again.
         let current = self
             .build_run_row(ticket_id, run_id, &row_key, &read)
@@ -279,8 +445,11 @@ impl Store {
         Ok(Arc::new(output.run.clone()))
     }
 
-    /// The run's two log files, from its workspace and its project's log folder setting.
+    /// The run's recorded log files, or its workspace and project's log folder for local runs.
     fn log_paths(&self, ticket_id: &TicketId, run: &BuildRun) -> Option<(PathBuf, PathBuf)> {
+        if let Some(destination) = &run.log_destination {
+            return Some(recorded_log_paths(destination, run.run_id));
+        }
         let project_id = self.ticket(ticket_id)?.view.ticket.project_id.0;
         let projects = self.projects()?.ok()?;
         let project = projects.iter().find(|project| project.id == project_id)?;
@@ -298,12 +467,19 @@ impl Store {
         paths: Option<(PathBuf, PathBuf)>,
     ) -> BuildRunFeed {
         let key = ["build-logs:", run.run_id.to_string().as_str()].concat();
+        let output_incomplete = run.output_complete == Some(false);
         let logs = self
             .query(Scope::Ticket, &ticket_id.0, &key, |_| async move {
                 Ok::<_, Infallible>(match paths {
-                    Some(paths) => LogReader::new(paths).read_blocking().await.1,
+                    Some(paths) => {
+                        LogReader::new(paths, output_incomplete)
+                            .read_blocking()
+                            .await
+                            .1
+                    }
                     None => BuildLogs {
                         unavailable: true,
+                        output_incomplete,
                         ..BuildLogs::default()
                     },
                 })
@@ -317,14 +493,22 @@ impl Store {
     }
 
     /// Subscribes to the run's live stream, starting its watcher when nobody follows it yet.
-    fn follow_build_logs(&self, run_id: Uuid, paths: (PathBuf, PathBuf)) -> watch::Receiver<Arc<BuildLogs>> {
+    fn follow_build_logs(
+        &self,
+        run_id: Uuid,
+        paths: (PathBuf, PathBuf),
+        output_incomplete: bool,
+    ) -> watch::Receiver<Arc<BuildLogs>> {
         let mut live = self.inner.live.lock();
         if let Some(entry) = live.get(&run_id)
             && !entry.task.is_finished()
         {
             return entry.sender.subscribe();
         }
-        let (sender, receiver) = watch::channel(Arc::new(BuildLogs::default()));
+        let (sender, receiver) = watch::channel(Arc::new(BuildLogs {
+            output_incomplete,
+            ..BuildLogs::default()
+        }));
         let sender = Arc::new(sender);
         let store = self.clone();
         let task = self
@@ -334,7 +518,7 @@ impl Store {
                 store,
                 run_id,
                 Arc::clone(&sender),
-                LogReader::new(paths),
+                LogReader::new(paths, output_incomplete),
             ))
             .abort_handle();
         live.insert(run_id, LiveLog { sender, task });
@@ -345,7 +529,7 @@ impl Store {
     async fn watch_logs(store: Store, run_id: Uuid, sender: Arc<watch::Sender<Arc<BuildLogs>>>, reader: LogReader) {
         let (events, mut incoming) = mpsc::channel(1);
         let names = (reader.paths.0.clone(), reader.paths.1.clone());
-        let filter = LogReader::new(names);
+        let filter = LogReader::new(names, false);
         let watcher = recommended_watcher(move |event: NotifyResult<Event>| match event {
             Ok(event) if filter.concerns(&event) => {
                 let _ = events.try_send(true);

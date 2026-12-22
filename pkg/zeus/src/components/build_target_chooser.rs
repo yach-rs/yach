@@ -1,10 +1,9 @@
 //! Shared selection of a build's execution target.
 
 use gpui::{Context, EventEmitter, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
-use gpui_kit::component::{Selectable as _, button::ButtonVariants as _};
 use hades::ticket::BuildChoice;
 
-use crate::components::Button;
+use crate::components::library;
 use crate::labels::builds as labels;
 
 /// A choice made by the user, independent of persistence or execution.
@@ -38,6 +37,10 @@ impl BuildTargetChooser {
         cx.notify();
     }
 
+    pub(crate) fn selected(&self) -> &BuildChoice {
+        &self.selected
+    }
+
     fn choose(&mut self, choice: BuildChoice, cx: &mut Context<Self>) {
         self.selected = choice.clone();
         cx.emit(BuildTargetChosen(choice));
@@ -54,19 +57,27 @@ impl Render for BuildTargetChooser {
         choices.push((BuildChoice::Local, labels::target_local().to_owned()));
         choices.extend(self.machines.iter().map(|(id, name)| {
             let choice = BuildChoice::Machine { machine_id: id.clone() };
-            let label = labels::target_label(&choice, name);
-            (choice, label)
+            (choice, name.clone())
         }));
 
-        let mut column = div().flex().flex_col().gap_2();
-        for (index, (choice, label)) in choices.into_iter().enumerate() {
-            let active = self.selected == choice;
-            let button = Button::new(("build-target-choice", index))
-                .label(label)
-                .selected(active);
-            let button = if active { button.primary() } else { button.outline() };
-            column = column.child(button.on_click(cx.listener(move |this, _, _, cx| this.choose(choice.clone(), cx))));
-        }
-        column
+        let current = choices
+            .iter()
+            .position(|(choice, _)| *choice == self.selected);
+        let (targets, names): (Vec<_>, Vec<_>) = choices.into_iter().unzip();
+        div()
+            .id("build-target-scroll")
+            .min_w_0()
+            .overflow_x_scroll()
+            .child(library::segmented(
+                "build-target-choice",
+                names.into_iter().map(Into::into),
+                current,
+                false,
+                cx.listener(move |this, index: &usize, _, cx| {
+                    if let Some(choice) = targets.get(*index) {
+                        this.choose(choice.clone(), cx);
+                    }
+                }),
+            ))
     }
 }

@@ -3,10 +3,10 @@
 use std::{borrow::Cow, sync::Arc};
 
 use gpui::{
-    AnyElement, App, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    AnyElement, App, AssetSource as _, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, div, px,
 };
-use gpui_kit::assets::IconName;
+use gpui_kit::assets::{IconName, icon_assets};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, button::ButtonVariants as _,
@@ -459,14 +459,25 @@ impl TranscriptView<'_> {
             || speakable_utterances(turn).is_some(),
             |projection| projection.turn_utterances(&identity).is_some(),
         );
-        if let Some(label) = read_aloud_label(self.speech_available, eligible, self.speaking == Some(&identity)) {
+        let speaking = self.speaking == Some(&identity);
+        if let Some(label) = read_aloud_label(self.speech_available, eligible, speaking) {
             let on_action = Arc::clone(self.on_action);
             let spoken = identity.clone();
+            let icon = if speaking {
+                Icon::new(IconName::Square)
+            } else {
+                SpeechIcons
+                    .load(IconName::Volume2.path().as_ref())
+                    .ok()
+                    .flatten()
+                    .map_or_else(|| Icon::new(IconName::Play), |data| Icon::default().data(&data))
+            };
             cluster = cluster.child(
                 Button::new(element_key("chat-read-aloud", &identity, 0))
                     .outline()
-                    .label(label)
+                    .icon(icon)
                     .accessibility_label(label)
+                    .tooltip(label)
                     .on_click(move |_, _, app| on_action(TranscriptUiAction::ReadAloud(spoken.clone()), app)),
             );
         }
@@ -568,6 +579,8 @@ impl TranscriptView<'_> {
             .into_any_element()
     }
 }
+
+icon_assets!(SpeechIcons, [Volume2]);
 
 fn read_aloud_label(available: bool, eligible: bool, speaking: bool) -> Option<&'static str> {
     (available && eligible).then_some(if speaking {

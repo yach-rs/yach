@@ -25,7 +25,7 @@ use crate::labels::project_view as labels;
 #[derive(Clone)]
 struct Loaded {
     builds: Vec<ProjectBuild>,
-    machines: Vec<(String, String)>,
+    machines: Vec<String>,
     targeting: BuildTargeting,
 }
 
@@ -97,7 +97,7 @@ impl View {
                                 machines: machines
                                     .machines
                                     .into_iter()
-                                    .map(|m| (m.machine_id, m.name))
+                                    .map(|m| m.machine_id)
                                     .collect(),
                                 targeting: targeting.targeting,
                             }),
@@ -132,7 +132,11 @@ impl View {
                                     machine_id: machine_id.clone(),
                                 },
                             });
-                        let machines = loaded.machines.clone();
+                        let machines = loaded
+                            .machines
+                            .iter()
+                            .map(|key| (key.clone(), view.domains.machine_name(key)))
+                            .collect();
                         let chooser = cx.new(|cx| BuildTargetChooser::new(machines, selected, true, cx));
                         let subscription = cx.subscribe(&chooser, move |view, _, event: &BuildTargetChosen, cx| {
                             view.change(Change::Default(id, event.0.clone()), cx);
@@ -274,23 +278,19 @@ impl Render for View {
                 );
             }
             body = body.child(labels::BUILD_ALLOWED_MACHINES);
-            for (index, (id, name)) in loaded.machines.iter().enumerate() {
+            for (index, id) in loaded.machines.iter().enumerate() {
                 let id = id.clone();
+                let name = self.domains.machine_name(&id);
                 let checked = loaded.targeting.allowed_machines.contains(&id);
                 body = body.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(name.clone())
-                        .child(
-                            Switch::new(("build-allowed-machine", index))
-                                .checked(checked)
-                                .disabled(self.busy || self.loading)
-                                .on_change(cx.listener(move |view, value: &bool, _, cx| {
-                                    view.change(Change::Allowed(id.clone(), *value), cx)
-                                })),
-                        ),
+                    div().flex().items_center().gap_2().child(name).child(
+                        Switch::new(("build-allowed-machine", index))
+                            .checked(checked)
+                            .disabled(self.busy || self.loading)
+                            .on_change(cx.listener(move |view, value: &bool, _, cx| {
+                                view.change(Change::Allowed(id.clone(), *value), cx)
+                            })),
+                    ),
                 );
             }
         }

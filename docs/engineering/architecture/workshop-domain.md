@@ -48,27 +48,13 @@ Payloads are versioned (`RoomPayload`, `ROOM_PAYLOAD_VERSION = 1`); a missing or
 
 ## Domain layout
 
-Inspect in the order `domain.rs` → `handle.rs` → `messages.rs` → `types.rs` → `actor.rs` → other files → `mod.rs`.
-
-- Registration (`backend.rs` `domains()`): listed after the Project, Ticket, Gate, User, Enclave and Publishing domains and before the Flow domain, which must be last. Published to agents as `yach workshop`. Excluded from remote operations: `remote_operations()` returns no operations for the `workshop` route.
-- `domain.rs`: `aves::domain!` identity (`target = "workshop"`), the public request set, the `WorkshopSudoService` privileged set, and the outbound broadcasts (`TrialsChanged`, `WorkChanged`, `LinksChanged`, `SuggestionsChanged`, `DraftsChanged`). Construction reads the boot directories (`ProfileRoots`: data and cache roots) and the User, Project and Discuss identity services.
-- `handle.rs`: starts the observer, actor and forwarder tasks in that order.
-- `forwarder.rs`: the identity gate for agent submissions (below).
-- `actor.rs`, with `trials*.rs`, `apply*.rs`, `links.rs`, `project_patch.rs`, `bill_*.rs`, `observer.rs`: behaviour, implemented as `impl Actor` methods.
-- Tests live in `actor/tests.rs`; the selector is `workshop::actor::tests`.
+Inspect in order: `domain.rs` → `handle.rs` → `messages.rs` → `types.rs` → `actor.rs` → other files → `mod.rs`. Registration (`backend.rs` `domains()`): listed after Project, Ticket, Gate, User, Enclave, Publishing, before Flow (which must be last). Published to agents as `yach workshop`. Excluded from remote operations. `domain.rs`: `aves::domain!` identity, public request set, `WorkshopSudoService` privileged set, outbound broadcasts. Construction reads boot directories and identity services. `handle.rs`: starts observer, actor, forwarder. `forwarder.rs`: identity gate for agent submissions. `actor.rs` with trials, apply, links, project_patch, bill, observer: behaviour as `impl Actor` methods. Tests in `actor/tests.rs`; selector `workshop::actor::tests`.
 
 ## Operations and privilege
 
 Public operations (agent-callable) include `submitWorkshopSuggestion`, `proposeWorkshopTrial`, `recordWorkshopTrialComparison`, `checkWorkshopReadiness`, `proposeProjectPatch`, `submitRoomBillEvidence`, `getLinkedContextTeam` and the `list*` queries. Trial proposals and readiness checks take `payload`, `source` and `baseline`; the payload determines the room. Readiness returns a report without persisting it. Project patches do not attach to an intent.
 
-Human actions are `#[privileged(reason = ...)]` with `#[serde(skip)]`, so they are absent from the agent catalog and reachable only through `WorkshopSudoService`:
-
-- `DismissSuggestion`, `RunTrial`, `AcceptWorkshopTrial`
-- `SaveStageSet` (writes a Stages or Context revision with no trial, closes its draft, optionally links a project), `DismissStageDraft`
-- `ApproveProjectPatch`, `DismissProjectPatch`
-- `LinkWork`, `CopyWork`, `UnlinkWork`, `SwitchWork`, `ApplyLinkedPlacement`
-
-Flow-only operations are also privileged: `RecordContextLaunch`, `RecordContextLaunchSession`, `MaterializeDelegatedContext`.
+Human actions are `#[privileged(reason = ...)]` with `#[serde(skip)]`, absent from agent catalog, reachable only through `WorkshopSudoService`: `DismissSuggestion`, `RunTrial`, `AcceptWorkshopTrial`, `SaveStageSet` (writes Stages or Context revision with no trial, closes draft, optionally links project), `DismissStageDraft`, `ApproveProjectPatch`, `DismissProjectPatch`, `LinkWork`, `CopyWork`, `UnlinkWork`, `SwitchWork`, `ApplyLinkedPlacement`. Flow-only privileged: `RecordContextLaunch`, `RecordContextLaunchSession`, `MaterializeDelegatedContext`.
 
 Suggestions appear in Sonya's sidebar. A `research` suggestion's Start action opens the room researcher's chat with its objective, then dismisses the suggestion; `tweak` is the other suggestion kind.
 
@@ -114,28 +100,15 @@ Each room has a Bill 03 variant. Sonya submits evidence; `bill_verify.rs` checks
 
 ## Linked application
 
-Stage linking first checks task schema eligibility through the Tasks domain's `checkTaskSetupEligibility` operation. Any issue (unknown or unattached schema or list) fails with `TaskSchemasUnattached`; a failed read fails with `TaskEligibilityReadFailed`. The Tasks segment of the Phases tab (`tasks_room.rs`) edits schemas and lists through the Tasks domain's public operations.
-
-Accepted work reaches projects by link or copy. Each room has its own applier (`apply_*.rs`) that records an `AppliedTarget` and journals progress in `workshop_links`. Context teams are composed at launch from the linked and copied skills. See [Workshop links and adoption](../concepts/workshop-links-and-adoption.md) and [Workshop Context delivery](../concepts/workshop-context-delivery.md).
+Stage linking checks task schema eligibility via Tasks domain's `checkTaskSetupEligibility`. Any issue (unknown or unattached schema/list) fails with `TaskSchemasUnattached`; failed read fails with `TaskEligibilityReadFailed`. Tasks segment of Phases tab (`tasks_room.rs`) edits schemas and lists through Tasks domain public operations. Accepted work reaches projects by link or copy. Each room has its own applier (`apply_*.rs`) that records `AppliedTarget` and journals progress in `workshop_links`. Context teams composed at launch from linked and copied skills. See [Workshop links and adoption](../concepts/workshop-links-and-adoption.md) and [Workshop Context delivery](../concepts/workshop-context-delivery.md).
 
 ## Errors
 
-- `WorkshopError` (`types.rs`): the domain error. Its `rpc_code` is the stable RPC classification.
-- `TrialRuntimeError` (`trials.rs`): runtime failures during trial start, classified per trial.
-- `ContextCompositionError` (`types.rs`): failures composing a Context team; all variants present the same unavailable label.
+`WorkshopError` (`types.rs`): domain error with stable RPC classification. `TrialRuntimeError` (`trials.rs`): runtime failures during trial start, classified per trial. `ContextCompositionError` (`types.rs`): failures composing Context team; all variants present same unavailable label.
 
 ## Known limitations
 
-These are recorded decisions, not defects being fixed:
-
-- The phase editor's Agent row sits between Tasks and Gate for phases with interactive steps (`stages_room.rs`). Accepted; not fixed.
-- Terrain linked placement covers stages only.
-- Refined Terrain live work is local only.
-- Plain-provider stages (subject `None`, including Just do it) get no Context, and the UI says so.
-- Corv has no unsupported-provider signal.
-- The delegated Terrain sweep and launch-time Context composition run inline in the Workshop actor.
-- An interrupted initial task attach can create a duplicate task.
-- Publication pins are caller-supplied on `createTicket`; Bill verification checks the destination only.
+Recorded decisions, not defects: phase editor's Agent row sits between Tasks and Gate for phases with interactive steps (accepted, not fixed); Terrain linked placement covers stages only; refined Terrain live work is local only; plain-provider stages (subject `None`, including Just do it) get no Context (UI says so); Corv has no unsupported-provider signal; delegated Terrain sweep and launch-time Context composition run inline in Workshop actor; interrupted initial task attach can create duplicate task; publication pins caller-supplied on `createTicket`, Bill verification checks destination only.
 
 ## Related
 
@@ -150,29 +123,10 @@ These are recorded decisions, not defects being fixed:
 - [Tasks domain](tasks-domain.md) — stage task schemas, lists and eligibility at linking.
 - [Build management](build-management.md) — build payloads, project links and availability.
 
-## Mobile Workshop access and conversation pairs
+## Mobile Workshop access and agent/tab pairs
 
 Workshop on mobile (`pkg/uranus/src/workshop.rs`) is gated by `Workshop::destination`, which checks `UserState::workshop_visible()` and, for protected destinations, `tabs_unlocked()`. A locked user state shows `Unavailable(Locked)`; a host read error shows `Unavailable(HostError)`.
 
-Workshop has four researcher conversation pairs, each backed by its own `DiscussSession`:
+Workshop has four agent/tab pairs. Sonya is application-scope (not a researcher); the app-scope session prefers the Sonya agent project's reserved provider, with a first-touch fallback. The other three are durable Workshop researcher sessions resolved via Stages (Vera), Context (Clara), and Terrain (Mira). Project Sonya (separate from app-scope Sonya) uses the first-touch provider and can use the Sonya root when the project is rootless.
 
-| Researcher | Room | Scope |
-|---|---|---|
-| Sonya | Application | `sonya_scope::application_session` (global, no project root required; falls back to Sonya's local root when the project has no local binding) |
-| Vera | Stages | `sonya_scope::researcher_session(WorkshopRoom::Stages)` (project-scoped) |
-| Clara | Context | `sonya_scope::researcher_session(WorkshopRoom::Context)` (project-scoped) |
-| Mira | Terrain | `sonya_scope::researcher_session(WorkshopRoom::Terrain)` (project-scoped) |
-
-Each researcher pairs with a listing/editor tab on the shared slide:
-
-| Tab index | View | Paired researcher |
-|---|---|---|
-| 0 | Chat transcript | Sonya / Vera / Clara / Mira (scope selected per conversation) |
-| 4 | Commands | Sonya (saved responses, `WorkshopCommandsView`) |
-| 5 | Builds | Vera (build steps, `WorkshopBuildsView`) |
-| 6 | Vaults | Clara (knowledge documents, `WorkshopVaultsView`) |
-| 7 | Machines | Mira (machine status, `WorkshopMachinesView`) |
-
-Each researcher's session is resolved lazily on first open via `workshop_pane_changed`. The session is cached per host binding; a host change (reproof or reselection) invalidates all four cached sessions. A session that fails to open shows `ErrorWithRetry(HostReason::...)`; a definite failure is retried via `retry_workshop`, but an `OutcomeUnknown` result is not retried.
-
-The shared slide is navigated by the Home wrench (dashboard navigation) and the tab bar; tab 0 shows the chat transcript for the currently selected conversation.
+Each agent pairs with a listing/editor tab on the shared slide: Sonya with Commands (saved responses), Vera with Builds (build steps), Clara with Vaults (knowledge documents), Mira with Machines (machine status). The Home wrench opens the shared slide, navigated by swipe, the next control, and title-menu pane tiles. The selected agent's tab opens from its title menu.

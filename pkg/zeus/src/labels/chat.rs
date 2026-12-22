@@ -8,6 +8,7 @@ use hades::utils::agents;
 pub(crate) const TITLE: &str = "Chat";
 pub(crate) const BUILDS: &str = "Builds";
 pub(crate) const BUILD_RUN: &str = "Run";
+pub(crate) const BUILD_RUN_ON: &str = "Run on…";
 pub(crate) const BUILD_NO_CONTEXT: &str = "There is no current running phase for a build.";
 pub(crate) const BUILD_LOADING: &str = "Loading builds…";
 pub(crate) const BUILD_NONE: &str = "No builds are available for this project.";

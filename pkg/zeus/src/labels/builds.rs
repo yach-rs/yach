@@ -1,7 +1,5 @@
 //! Text for the Workshop Builds lens.
 
-use hades::ticket::BuildChoice;
-
 const TARGET_DEFAULT: &str = "Default";
 const TARGET_LOCAL: &str = "Local";
 
@@ -11,14 +9,6 @@ pub(crate) fn target_default() -> &'static str {
 
 pub(crate) fn target_local() -> &'static str {
     TARGET_LOCAL
-}
-
-pub(crate) fn target_label(choice: &BuildChoice, name: &str) -> String {
-    match choice {
-        BuildChoice::Default | BuildChoice::Legacy => target_default().to_owned(),
-        BuildChoice::Local => target_local().to_owned(),
-        BuildChoice::Machine { .. } => name.to_owned(),
-    }
 }
 
 pub(crate) const BUILDS: &str = "Builds";

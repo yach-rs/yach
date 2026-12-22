@@ -708,7 +708,13 @@ impl ChatPage {
                     .tooltip(labels::NEW_CHAT)
                     .on_click(cx.listener(|page, _, window, cx| page.open_new_chat_dialog(window, cx))),
             );
-        let strip = div().h_full().flex().flex_1().min_w_0().child(tabs).child(add);
+        let strip = div()
+            .h_full()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .child(tabs)
+            .child(add);
         // Dashboard, then All conversations, with no rule between them; the tabs start after a rule.
         let mut row = div()
             .w_full()

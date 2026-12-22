@@ -24,7 +24,7 @@ use uuid::Uuid;
 use crate::application::shell::services::DomainServices;
 use crate::application::theme::ansi_log_text;
 use crate::components::Button;
-use crate::components::build_target_chooser::{BuildTargetChooser, BuildTargetChosen};
+use crate::components::build_target_chooser::BuildTargetChooser;
 use crate::components::library::{BUILDS_LIST, OrderState};
 use crate::components::machine_row::stored_machine_status;
 use crate::components::marks::MarkState;
@@ -78,11 +78,9 @@ pub(super) struct BuildsRail {
     _machine_watch: Option<Subscription>,
     order: Entity<OrderState>,
     _order_watch: Subscription,
-    target_choice: BuildChoice,
     target_machines: Vec<(String, String)>,
     targets_failed: bool,
     targets_generation: u64,
-    target_watch: Option<Subscription>,
     target_chooser: Option<Entity<BuildTargetChooser>>,
 }
 
@@ -123,11 +121,9 @@ impl BuildsRail {
             _machine_watch: machine_watch,
             order,
             _order_watch: order_watch,
-            target_choice: BuildChoice::Default,
             target_machines: Vec::new(),
             targets_failed: false,
             targets_generation: 0,
-            target_watch: None,
             target_chooser: None,
         };
         rail.load_targets(cx);
@@ -173,7 +169,7 @@ impl BuildsRail {
             Ok::<_, ()>(
                 machines
                     .into_iter()
-                    .map(|machine| (machine.machine_id, machine.name))
+                    .map(|machine| machine.machine_id)
                     .collect::<Vec<_>>(),
             )
         });
@@ -185,7 +181,10 @@ impl BuildsRail {
                 }
                 match result.ok().and_then(Result::ok) {
                     Some(machines) => {
-                        rail.target_machines = machines;
+                        rail.target_machines = machines
+                            .into_iter()
+                            .map(|key| (key.clone(), rail.domains.machine_name(&key)))
+                            .collect();
                         if let Some(chooser) = &rail.target_chooser {
                             chooser.update(cx, |chooser, cx| chooser.set_machines(rail.target_machines.clone(), cx));
                         }
@@ -335,7 +334,7 @@ impl BuildsRail {
         }
     }
 
-    fn prompt_run(&mut self, build_id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+    fn prompt_run(&mut self, build_id: Uuid, choose_target: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(build) = self
             .builds
             .iter()
@@ -348,29 +347,31 @@ impl BuildsRail {
         if self.busy || window.has_active_dialog(cx) {
             return;
         }
+        if !choose_target && questions.is_empty() {
+            self.run(build_id, BuildChoice::Default, BTreeMap::new(), cx);
+            return;
+        }
         let name = build.name.clone();
         let fields = questions
             .into_iter()
             .map(|label| (label, cx.new(|cx| InputState::new(window, cx))))
             .collect::<Vec<_>>();
-        self.target_choice = BuildChoice::Default;
-        let machines = self.target_machines.clone();
-        let chooser = cx.new(|cx| BuildTargetChooser::new(machines, BuildChoice::Default, true, cx));
-        self.target_watch = Some(cx.subscribe(&chooser, |rail, _, event: &BuildTargetChosen, cx| {
-            rail.target_choice = event.0.clone();
-            cx.notify();
-        }));
-        self.target_chooser = Some(chooser.clone());
-        self.load_targets(cx);
-        let targets_failed = self.targets_failed;
+        let chooser = choose_target.then(|| {
+            let machines = self.target_machines.clone();
+            let chooser = cx.new(|cx| BuildTargetChooser::new(machines, BuildChoice::Local, false, cx));
+            self.target_chooser = Some(chooser.clone());
+            self.load_targets(cx);
+            chooser
+        });
+        let targets_failed = choose_target && self.targets_failed;
         let rail = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
             let form = div()
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(labels::BUILD_TARGET)
-                .child(chooser.clone())
+                .when(choose_target, |form| form.child(labels::BUILD_TARGET))
+                .children(chooser.clone())
                 .when(targets_failed, |form| form.child(labels::BUILD_TARGETS_FAILED))
                 .children(fields.iter().map(|(label, input)| {
                     div()
@@ -382,6 +383,7 @@ impl BuildsRail {
                 }));
             let fields = fields.clone();
             let rail = rail.clone();
+            let chooser = chooser.clone();
             dialog.title(name.clone()).centered().child(form).child(
                 div()
                     .flex()
@@ -402,8 +404,11 @@ impl BuildsRail {
                                     .iter()
                                     .map(|(label, input)| (label.clone(), input.read(cx).value().to_string()))
                                     .collect();
+                                let target = chooser
+                                    .as_ref()
+                                    .map_or(BuildChoice::Default, |chooser| chooser.read(cx).selected().clone());
                                 window.close_dialog(cx);
-                                let _ = rail.update(cx, |rail, cx| rail.run(build_id, answers, cx));
+                                let _ = rail.update(cx, |rail, cx| rail.run(build_id, target, answers, cx));
                             }),
                     ),
             )
@@ -411,7 +416,7 @@ impl BuildsRail {
     }
 
     /// Starts one build and opens its run.
-    fn run(&mut self, build_id: Uuid, answers: BTreeMap<String, String>, cx: &mut Context<Self>) {
+    fn run(&mut self, build_id: Uuid, target: BuildChoice, answers: BTreeMap<String, String>, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -419,7 +424,6 @@ impl BuildsRail {
         self.generation = self.generation.wrapping_add(1);
         self.start_failed = None;
         let ticket_id = self.ticket.clone();
-        let target = self.target_choice.clone();
         let service = self.domains.ticket.clone();
         let task = self.domains.runtime.spawn(async move {
             service
@@ -586,12 +590,17 @@ impl BuildsRail {
                         .outline()
                         .label(labels::BUILD_RUN)
                         .disabled(self.busy)
-                        .on_click(cx.listener(move |rail, _, window, cx| rail.prompt_run(id, window, cx)));
+                        .on_click(cx.listener(move |rail, _, window, cx| rail.prompt_run(id, false, window, cx)));
+                    let run_on = Button::new(["chat-build-run-on-", &build.work_item_id].concat())
+                        .outline()
+                        .label(labels::BUILD_RUN_ON)
+                        .disabled(self.busy)
+                        .on_click(cx.listener(move |rail, _, window, cx| rail.prompt_run(id, true, window, cx)));
                     list = list.child(
                         RailRow::new(["chat-build-", &build.work_item_id].concat(), build.name.clone())
                             .mark_icon(order.build_icon(&build.work_item_id, cx))
                             .meta(meta)
-                            .trailing(run)
+                            .trailing(div().flex().gap_1().child(run).child(run_on))
                             .render(cx),
                     );
                 }

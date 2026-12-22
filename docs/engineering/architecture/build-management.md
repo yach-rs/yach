@@ -43,7 +43,7 @@ A **build** is a named, ordered list of shell steps stored as a Workshop work it
 | Defaults | `ticket_build_defaults` | Build-wide (project_id NULL) and per-project target defaults, separate from revisions. |
 | Allowlist | `ticket_build_allowed_machines` | Per-project agent allowlist for remote targets. |
 
-Migrations `0108_build_runs.sql` (grant and run tables, `projects.build_log_dir`), `0109_builds_without_scope.sql` (builds are linked, not scoped), and `0142_remote_builds.sql` (source_machine_id, dispatch_role, remote_phase, log_destination, output_complete, omissions, answers, claim_machine_id; `ticket_build_source_claim` index includes running OR `outcome_unknown`; `remote_build_journal` and `remote_build_ledger`) established the schema.
+Migrations `0108_build_runs.sql`, `0109_builds_without_scope.sql`, and `0142_remote_builds.sql` established the schema for grants, runs, and remote build tracking.
 
 ## Who may run a build
 
@@ -61,7 +61,7 @@ The agent path takes no ticket or workspace; the ticket is resolved from the cal
 
 Precedence for explicit Local/Machine: explicit `BuildChoice` wins. Default/Legacy read saved configuration: project default → build-wide default → Local. A target naming the SOURCE normalizes to Local. Legacy resolution still remote fails `BuildClientUnsupported`.
 
-UI: Project → Manage → Build access for per-project defaults and agent allowlist. Workshop Builds detail header for Build-wide default. The desktop chooser removes the stage's source machine from the remote list and appends the local machine; the Hermes machine cache is `query_global(GlobalUnit::Machine, "build-targets", …)`.
+UI: Project → Manage → Build access for per-project defaults and agent allowlist. Workshop Builds detail header for Build-wide default. Desktop chooser removes stage's source machine from remote list and appends local machine.
 
 ## Waiting for a result
 
@@ -92,19 +92,15 @@ Source from running delegation, synthetic `delegated:<execution_id>` at C. Indep
 
 ### Delegation journal and reconciliation
 
-Journal records are keyed by (run_id, role); not every machine holds every role. At startup, ordinary local interruption fails running Ticket rows via `build_store::reconcile_orphans`; Project-side recovery reads the journal and reconciles mirrors and owners. Start is single-use per journal row. Durable eligible pre-start proofs: owner `ClosedBeforeStart` without `start_sent_at`, executor frozen pre-start terminals (Refused, Unconfirmed, FailedBeforeStart, Abandoned). A lost reply to the authority's confirmation call is not proof of withdrawal; the authority's durable state remains the source of truth.
+Journal records keyed by (run_id, role). At startup, ordinary local interruption fails running Ticket rows via `build_store::reconcile_orphans`; Project-side recovery reads journal and reconciles mirrors and owners. Start is single-use per journal row. Durable eligible pre-start proofs: owner `ClosedBeforeStart` without `start_sent_at`, executor frozen pre-start terminals. A lost reply to authority's confirmation call is not proof of withdrawal; authority's durable state remains source of truth.
 
 ## Archive, spool and output
 
-The source captures the workspace locally into `<data_dir>/remote-builds/<run_id>/spool`, then bounded offset-addressed Project peer calls upload that spool to the executor's private staging under its own remote-builds. Retained stdout/stderr at `<data_dir>/remote-build-output/<run_id>` are separate, read by recorded destination, deduped by offsets with no appends after terminal. Archive settlement records the log paths; purge consumes them.
-
-The Hermes feed retains at most 256 KiB per stream (`LOG_LIMIT`); the files hold the full output. A finished run's logs are a held answer read once; a running run's logs are a `watch::Receiver` that ends when the run changes. Output written before the watcher starts appears on the next write or at finish. The watcher exits when the last receiver drops; a detached watcher leaves late output for the finish read. Watcher construction failure sets `watch_failed` and ends the stream; retries use a one-second interval.
-
-`output_complete` is about logs, unrelated to capture omissions. Empty, unavailable and incomplete are distinct log states. Only the owner's terminal pull bound counts stalled reads against the expected lengths; there is no aggregate output cap.
+Source captures workspace locally into `<data_dir>/remote-builds/<run_id>/spool`, then bounded offset-addressed Project peer calls upload spool to executor's private staging. Retained stdout/stderr at `<data_dir>/remote-build-output/<run_id>` are separate, read by recorded destination, deduped by offsets. Archive settlement records log paths; purge consumes them. Hermes feed retains at most 256 KiB per stream; files hold full output. Finished run's logs are held answer read once; running run's logs are `watch::Receiver` that ends when run changes. `output_complete` is about logs, unrelated to capture omissions. Empty, unavailable and incomplete are distinct log states.
 
 ### Capture
 
-Capture is read-only. Linux mount capability fail-closed (`libc::RESOLVE_NO_XDEV` via `openat2`). Metadata excluded at any depth. Ignored and generated content included. Safe relative links preserved; executable bits set on files, not links. First-read retries only (3 attempts in `read_first`). No Git or checkout transfer, no artifact copyback.
+Capture is read-only. Linux mount capability fail-closed. Metadata excluded at any depth. Ignored and generated content included. Safe relative links preserved; executable bits set on files, not links.
 
 ## Agent attribution (`build_attribution.rs`)
 
@@ -112,26 +108,15 @@ The caller's identity is resolved through the identity service before the genera
 
 ## Desktop and mobile surfaces
 
-- **Chat builds rail** (`builds_rail.rs`): project builds with Run; ticket runs newest first. Output from Hermes feed (`store.build_run`), not a local watcher.
-- **Target chooser** (`build_target_chooser.rs`): Default, Local, then machines. The source machine filter is consumer behavior applied by each caller.
-- **Settings → Flow** (`settings/pages/flow.rs`): per-project build log directory. Source-relative path or empty for default.
-- **Mobile builds** (`chat_builds.rs`): retained option model updated with `set_vec`. Fallback only for `TargetUnavailable`, `TransferFailed`, `PreparationFailed`. The Hermes pipe exposes run row status and the build-output feed separately; a legacy client's remote default refusal surfaces generically through the pipe, with the underlying Ticket error `BuildClientUnsupported`.
+Chat builds rail: project builds with Run, ticket runs newest first, output from Hermes feed. Target chooser: Default, Local, then machines; source machine filter is consumer behavior. Settings → Flow: per-project build log directory. Mobile builds: retained option model, fallback only for `TargetUnavailable`, `TransferFailed`, `PreparationFailed`. Legacy client's remote default refusal surfaces generically through pipe with `BuildClientUnsupported` error.
 
 ## Usage
 
-Save a build in Workshop → Builds and link it to the project. Run it from a running phase. To give that phase's agents access, grant the build in Project → Manage → Build access.
-
-```sh
-VERSION={{ What version to prep for release? }} make prep_release
-```
-
-Run asks once for each distinct question, in command order. Agents read `myWork.builds[].questions` and pass an `answers` map keyed by those exact labels.
+Save a build in Workshop → Builds and link it to the project. Run it from a running phase. Grant the build in Project → Manage → Build access to give phase agents access. Run asks once for each distinct question in command order; agents read `myWork.builds[].questions` and pass `answers` map keyed by those labels.
 
 ### Local run from a delegated stage
 
-A stage placed on another machine can still run locally on the source. User selects Local → `BuildChoice::Local` → `BuildTarget::Local`. `prepare_delegated_build` sets `target_machine` to the source, `workspace_identity` to `delegated:<execution_id>`. C claims a Mirror Ticket row with `machine_id` = S, `source_machine_id` = S. On S, the Owner journal advances through pre-start to `prepare_remote_execution` with the admitted run_id; S claims an ordinary ticketless execution row with `machine_id` = S and `source_machine_id` = None.
-
-Choosing C as target when S≠C stages the workspace from S to C. C holds the Mirror Ticket row (`machine_id` = C, `source_machine_id` = S) and, as executor, records its own executor journal and calls `prepare_remote_execution` with the derived execution id. If C=S there is no delegation; the choice normalizes to ordinary Local.
+A stage placed on another machine can still run locally on the source. User selects Local → `BuildChoice::Local` → `BuildTarget::Local`. `prepare_delegated_build` sets `target_machine` to source, `workspace_identity` to `delegated:<execution_id>`. C claims Mirror Ticket row with `machine_id` = S, `source_machine_id` = S. On S, Owner journal advances through pre-start to `prepare_remote_execution` with admitted run_id; S claims ordinary ticketless execution row with `machine_id` = S and `source_machine_id` = None. Choosing C as target when S≠C stages workspace from S to C; C holds Mirror Ticket row and records executor journal. If C=S there is no delegation; choice normalizes to ordinary Local.
 
 ## Fallback
 
@@ -153,8 +138,8 @@ Related: [Ticket domain](ticket-domain.md), [Workshop domain](workshop-domain.md
 
 ## Mobile build editor
 
-`pkg/uranus/src/workshop_builds.rs` holds the mobile build editor as a retained draft (`WorkshopBuilds` struct). The editor retains unsaved changes until an explicit Save; Save sends the whole `BuildPayload` (name + steps), not just the revision. A `dirty` flag tracks local edits but does not gate Save — the host always receives the full current payload.
+The mobile build editor retains an unsaved draft. The editor retains unsaved changes until an explicit Save; Save sends the whole `BuildPayload` (name + steps), not just the revision.
 
-**Projects · N** (the project assignment flyup) requires a saved, clean draft: `can_assign()` returns true only when `id.is_some() && revision.is_some() && !dirty`. Link carries the revision (`LinkBuild { revision }`); unlink does not (`UnlinkBuild`). Rename is draft-only until Save commits the new name to the host.
+**Projects · N** (the project assignment flyup) requires a clean saved revision: `can_assign()` returns true only when `id.is_some() && revision.is_some() && !dirty`. Link carries the revision (`LinkBuild { revision }`); unlink does not (`UnlinkBuild`). Rename is draft-only until Save commits the new name to the host.
 
 The editor requires `HostFeatures.builds` before sending any build operation; a host that doesn't advertise builds returns `CallError::Unsupported`.

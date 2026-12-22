@@ -118,9 +118,9 @@ Each host advertises four independent feature flags in `HostFeatures`:
 | `builds` | `ListBuildLinks`, `SaveBuild`, `DeleteBuild`, `LinkBuild`, `UnlinkBuild` |
 | `machine_names` | `ReadNamedMachines` |
 
-The client discovers these via `Call::ReadBuildRun { run_id: Uuid::nil() }`. This call is not gated by a required feature; older hosts answer it with `HostError` but populate the `features` field in the reply. The client caches the result per connection identity (not per pipe); a reproof or reselection to the same host may re-probe. Multiple concurrent `discover_features()` calls on the same connection join one probe; if the first fails, later callers may probe again. When a call requires a feature the host doesn't advertise, the client returns `CallError::Unsupported` before sending. When discovery itself fails (transport lost, probe unanswered), the client returns `CallError::SupportUnknown`.
+The client discovers these via `Call::ReadBuildRun { run_id: Uuid::nil() }`. This call is not gated by a required feature. Legacy hosts omit the `features` field in their reply (cached as all false for that pipe); new hosts include it regardless of call result. The cache is tied to concrete pipe identity. After an unanswered probe, all waiters see `SupportUnknown`; a later invocation on the same pipe can probe again. When a call requires a feature the host doesn't advertise, the client returns `CallError::Unsupported` before sending. When discovery itself fails, the client returns `CallError::SupportUnknown`.
 
-Every mutation or subscription commit requires both the current installed pipe AND current positive admission (`ConnectionGuard::is_current`).
+Terminal mutations and terminal subscription commits require both the current installed pipe AND current positive admission (`ConnectionGuard::is_current`).
 
 ## Terminal boundaries and input
 
@@ -128,11 +128,11 @@ Every remote terminal call carries an `app_run: TerminalAppRun` identity. A call
 
 The registry caps live sessions plus pending opens per peer at `MAX_TERMINAL_SESSIONS_PER_PEER = 4`. Shell startup runs outside the registry lock; revocation cleanup removes sessions even if disconnected. Grid size is bounded to `MAX_TERMINAL_COLUMNS = 80` and `MAX_TERMINAL_ROWS = 24`. Input is bounded to `MAX_TERMINAL_INPUT_ITEMS = 256` items and `MAX_TERMINAL_INPUT_BYTES = 16 KiB` per batch. Snapshot serialization is bounded to `MAX_TERMINAL_SNAPSHOT_BYTES` (see `payloads.rs`); an oversize snapshot becomes `TerminalFeed::Oversize`.
 
-`PipeClient::send_terminal_input` refuses capacity before enqueue. A failure drains all queued entries with the same error; nothing is replayed. Resizes are coalesced: only the latest grid size is sent, and all waiters receive the same outcome. The Uranus model retains an `OutcomeUnknown` status through a successful later resize for the same session, masking newer definite failures until the next user action or session end. A new grid can still resize; there is no uncertain replay.
+`PipeClient::send_terminal_input` refuses capacity before enqueue. A failure drains all queued entries with the same error; nothing is replayed. Resizes are coalesced: only the latest grid size is sent, and waiters for each coalesced batch see that batch's result. For retained state, a screen update or later definite action does not clear the unknown latch; this may mask a later resize error while a new grid can still dispatch.
 
 ## Legacy host fallback
 
-A host that doesn't advertise `machine_names` (feature index 3) is treated as a legacy host. The client falls back to `readMachineStatus` (an Aves Machine operation) only when `ReadNamedMachines` returns `CallError::Unsupported`. A definite `OutcomeUnknown` is not retried and not downgraded to the legacy path. A fresh unknown read may be replaced after the store marks it stale or after reproof.
+A host that doesn't advertise `machine_names` (feature index 3) is treated as a legacy host. The client falls back to `readMachineStatus` (an Aves Machine operation) only when `ReadNamedMachines` returns `CallError::Unsupported`. A definite `OutcomeUnknown` is not retried and not downgraded to the legacy path. A fresh unknown read is retained; after stale invalidation, including reproof resync, a new read may replace it.
 
 ## Where to find code
 

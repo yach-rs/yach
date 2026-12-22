@@ -119,7 +119,7 @@ impl GlobalTarget {
                             machines
                                 .machines
                                 .into_iter()
-                                .map(|m| (m.machine_id, m.name))
+                                .map(|m| m.machine_id)
                                 .collect::<Vec<_>>(),
                         )),
                         _ => None,
@@ -137,6 +137,10 @@ impl GlobalTarget {
                         Some(BuildTarget::Local) => BuildChoice::Local,
                         Some(BuildTarget::Machine { machine_id }) => BuildChoice::Machine { machine_id },
                     };
+                    let machines = machines
+                        .into_iter()
+                        .map(|key| (key.clone(), view.domains.machine_name(&key)))
+                        .collect();
                     let chooser = cx.new(|cx| BuildTargetChooser::new(machines, choice, true, cx));
                     view.subscription = Some(cx.subscribe(&chooser, |view, _, event: &BuildTargetChosen, cx| {
                         view.save(event.0.clone(), cx)

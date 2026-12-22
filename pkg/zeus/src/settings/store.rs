@@ -137,9 +137,11 @@ static TICKET_FILES_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_ne
 /// The selected presentation of a ticket's files.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) enum FilesViewMode {
+    Overview,
     #[default]
     Tree,
     Map,
+    Feedback,
 }
 
 /// Machine-local file presentation and repository-relative collapsed folders.
@@ -1186,6 +1188,28 @@ mod tests {
         load_assistant_reading_with, publish_registered_change, reset_legacy_keybinding_settings,
         save_assistant_reading_with, update_keybinding_settings,
     };
+
+    #[test]
+    fn ticket_files_modes_preserve_saved_names_and_default() {
+        use super::FilesViewMode;
+
+        for (name, mode) in [
+            ("Overview", FilesViewMode::Overview),
+            ("Tree", FilesViewMode::Tree),
+            ("Map", FilesViewMode::Map),
+            ("Feedback", FilesViewMode::Feedback),
+        ] {
+            assert_eq!(serde_json::from_value::<FilesViewMode>(name.into()).unwrap(), mode);
+            assert_eq!(serde_json::to_value(mode).unwrap(), name);
+        }
+        assert_eq!(super::TicketFilesState::default().mode, FilesViewMode::Tree);
+        assert!(
+            super::TicketFilesSettings::default()
+                .tickets
+                .get("unknown")
+                .is_none()
+        );
+    }
 
     #[test]
     fn ticket_files_evicts_oldest_and_refreshes_written_entry() {

@@ -739,7 +739,7 @@ fn workbook_choice(
 
 /// The selected task: its title and progress, then each field as a labelled row read as words, then its
 /// Workbooks choice.
-fn detail(
+pub(super) fn detail(
     stage: &StageTasks,
     task: &StageTask,
     workbooks: &TaskWorkbookChoices,

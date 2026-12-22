@@ -45,9 +45,9 @@ use super::sharing_work::{
     sharing_submission_is_absent,
 };
 use super::sonya_session::{ScopeSessionSpec, ensure_scope_session};
-use super::types::ProjectError;
 #[cfg(test)]
 use super::types::ProjectSharingState;
+use super::types::{ProjectError, ReviewBasisState, ReviewBasisUnavailable, ReviewCommitPair};
 use super::vaults::VaultRegistry;
 use super::workspace::{
     ExecutionLandingRequest, JobRecordStore, LandingWork, WorkspaceError, YachWorkspaceHook, read_history,
@@ -555,6 +555,17 @@ impl Actor {
         }
         if matches!(
             &request.payload,
+            ProjectRequestPayload::ReadReceivedReview { .. }
+                | ProjectRequestPayload::AcceptReceivedReviewFiles { .. }
+                | ProjectRequestPayload::AddReceivedReviewNote { .. }
+                | ProjectRequestPayload::SubmitReceivedReview { .. }
+                | ProjectRequestPayload::RetryReceivedReviewRegistration { .. }
+        ) {
+            self.spawn_received_review(request, reads);
+            return;
+        }
+        if matches!(
+            &request.payload,
             ProjectRequestPayload::ListReceivedChanges { .. }
                 | ProjectRequestPayload::OpenReceivedChange { .. }
                 | ProjectRequestPayload::ReadReceivedChange { .. }
@@ -985,6 +996,89 @@ impl Actor {
                     },
                 )
                 .await;
+                let _ = request.reply_to.send(result);
+            });
+        } else if let ProjectRequestPayload::ReadReviewBasis {
+            project_id,
+            ticket_id,
+            attempts,
+        } = &request.payload
+        {
+            let prepared = match self.load_project(project_id).await {
+                Ok(Some(project)) => project.local_root().map(|root| root.to_path_buf()),
+                Ok(None) => Err(ProjectError::NotFound),
+                Err(error) => Err(error),
+            };
+            let (project_id, ticket_id, attempts) = (project_id.clone(), ticket_id.clone(), attempts.clone());
+            let config_dir = self.config_dir.clone();
+            reads.spawn(async move {
+                let result = match prepared {
+                    Ok(root) => {
+                        let running = (attempts.len() == 1).then(|| attempts[0].clone());
+                        let basis = if attempts.len() > 1 {
+                            ReviewBasisState::Unavailable(ReviewBasisUnavailable::UnboundAttempt)
+                        } else {
+                            super::workspace::review_basis::read_review_basis(
+                                &root,
+                                &config_dir,
+                                &project_id,
+                                &ticket_id.0,
+                                running.clone(),
+                            )
+                            .await
+                        };
+                        let verified_attempt = if matches!(&basis, ReviewBasisState::Live(_)) {
+                            running
+                        } else {
+                            None
+                        };
+                        Ok(ProjectResponse::ReviewBasisRead {
+                            basis,
+                            verified_attempt,
+                        })
+                    }
+                    Err(error) => Err(error),
+                };
+                let _ = request.reply_to.send(result);
+            });
+        } else if let ProjectRequestPayload::ReadReviewFileDiff {
+            project_id,
+            ticket_id,
+            path,
+            base_commit,
+            landed_commit,
+            running,
+        } = &request.payload
+        {
+            let prepared = match self.load_project(project_id).await {
+                Ok(Some(project)) => project.local_root().map(|root| root.to_path_buf()),
+                Ok(None) => Err(ProjectError::NotFound),
+                Err(error) => Err(error),
+            };
+            let (project_id, ticket_id, path, running) =
+                (project_id.clone(), ticket_id.clone(), path.clone(), running.clone());
+            let pair = ReviewCommitPair {
+                base_commit: base_commit.clone(),
+                landed_commit: landed_commit.clone(),
+            };
+            let config_dir = self.config_dir.clone();
+            reads.spawn(async move {
+                let result = match prepared {
+                    Ok(root) => {
+                        let outcome = super::workspace::review_basis::read_review_file_diff(
+                            &root,
+                            &config_dir,
+                            &project_id,
+                            &ticket_id.0,
+                            &path,
+                            pair,
+                            running,
+                        )
+                        .await;
+                        Ok(ProjectResponse::ReviewFileDiffRead { outcome })
+                    }
+                    Err(error) => Err(error),
+                };
                 let _ = request.reply_to.send(result);
             });
         } else if let ProjectRequestPayload::ReadTicketFileEvidence {

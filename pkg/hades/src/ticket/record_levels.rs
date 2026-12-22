@@ -9,12 +9,15 @@ use tokio::task::JoinSet;
 
 use crate::project::workspace::read_columns;
 use crate::project::{
-    CheckRecordDependencyInput, ProjectRecordDependency, ProjectSudoService, ReadCurrentScriptsInput,
-    ReadLandingColumnsInput, RecordColumns, ResolveTicketCommitInput,
+    CheckRecordDependencyInput, FileEvidenceAttempt, ProjectRecordDependency, ProjectSudoService,
+    ReadCurrentScriptsInput, ReadLandingColumnsInput, ReadReviewBasisInput, RecordColumns, ResolveTicketCommitInput,
+    ReviewBasisState,
 };
+use crate::tasks::{ListStageTasksInput, dispatch_list_stage_tasks};
 use crate::utils::database::open_local_db;
 
 use super::actor::{Actor, OperationCompletion};
+use super::file_review::{FileReviewTaskTitle, compose_review};
 use super::files::{FilesSources, TicketFilesSubject, read_ticket_files};
 use super::messages::{TicketRequest, TicketRequestPayload, TicketResponse};
 use super::types::{ArchivedTicketRead, EntryStatus, RecordNote, Ticket, TicketError};
@@ -329,6 +332,85 @@ impl Actor {
         let config_dir = self.config_dir.clone();
         let context = self.bus_context.clone();
         match &request.payload {
+            TicketRequestPayload::ReadTicketFileReview { ticket_id } => {
+                let ticket = self.get_ticket(ticket_id).await;
+                operations.spawn(async move {
+                    let result =
+                        async {
+                            let ticket = ticket?;
+                            let project = project.ok_or(TicketError::ProjectNotFound)?;
+                            let landed = project
+                                .read_review_basis(ReadReviewBasisInput {
+                                    ticket_id: ticket.id.clone(),
+                                    project_id: ticket.project_id.0.clone(),
+                                    attempts: Vec::new(),
+                                })
+                                .await
+                                .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?;
+                            let attempts: Vec<_> = ticket
+                                .entries
+                                .iter()
+                                .filter(|entry| entry.status == EntryStatus::Running)
+                                .filter_map(|entry| {
+                                    Some(FileEvidenceAttempt {
+                                        stage_number: entry.stage_number,
+                                        flow_id: entry.child_flow_id?.to_string(),
+                                        execution_id: entry.execution_id?.to_string(),
+                                    })
+                                })
+                                .collect();
+                            let (live, verified_attempt) = if attempts.len() == 1 {
+                                let output = project
+                                    .read_review_basis(ReadReviewBasisInput {
+                                        ticket_id: ticket.id.clone(),
+                                        project_id: ticket.project_id.0.clone(),
+                                        attempts,
+                                    })
+                                    .await
+                                    .map_err(|error| TicketError::ProjectValidation(Box::new(error)))?;
+                                (
+                                    match output.basis {
+                                        ReviewBasisState::Live(live) => Some(live),
+                                        _ => None,
+                                    },
+                                    output.verified_attempt,
+                                )
+                            } else {
+                                (None, None)
+                            };
+                            let state = super::file_review::read(&config_dir, &ticket.id).await?;
+                            let mut task_titles = Vec::new();
+                            for entry in &ticket.entries {
+                                if let Ok(output) = dispatch_list_stage_tasks(
+                                    &context,
+                                    ListStageTasksInput {
+                                        ticket_id: ticket.id.clone(),
+                                        stage_number: entry.stage_number,
+                                    },
+                                )
+                                .await
+                                {
+                                    task_titles.extend(output.tasks.tasks.into_iter().map(|task| {
+                                        FileReviewTaskTitle {
+                                            task_id: task.id.0.to_string(),
+                                            title: task.title,
+                                        }
+                                    }));
+                                }
+                            }
+                            let basis = match (&landed.basis, &live) {
+                                (ReviewBasisState::Unavailable(_), Some(live)) => ReviewBasisState::Live(live.clone()),
+                                _ => landed.basis,
+                            };
+                            Ok(TicketResponse::TicketFileReviewRead {
+                                review: compose_review(basis, live, verified_attempt, state, task_titles),
+                            })
+                        }
+                        .await;
+                    let _ = request.reply_to.send(result);
+                    OperationCompletion::Complete
+                });
+            }
             TicketRequestPayload::ReadTicketFiles { ticket_id } => {
                 let ticket_id = ticket_id.clone();
                 let subject = async {

@@ -3594,6 +3594,19 @@ async fn adoption_reset_clears_ticket_tasks_but_preserves_catalog_and_attachment
         .create_ticket("project-1".into(), "ticket".into(), vec![task_stage("one")], None, None)
         .await
         .unwrap();
+    connection.execute_batch("\
+        INSERT INTO ticket_file_review_draft_notes (id, ticket_id, path, anchor_kind, body, author, created_at)
+            SELECT 'draft', id, 'file', 'file', 'note', 'reviewer', 1 FROM tickets;
+        INSERT INTO ticket_file_review_draft_acceptances (ticket_id, path, accepted_commit, reviewer, accepted_at)
+            SELECT id, 'file', 'commit', 'reviewer', 1 FROM tickets;
+        INSERT INTO ticket_file_reviews (id, ticket_id, reviewer, submitted_at, verdict, summary, revision, changed_count, accepted_count, remaining_count)
+            SELECT 'review', id, 'reviewer', 1, 'approve', 'summary', 'commit', 1, 1, 0 FROM tickets;
+        INSERT INTO ticket_file_review_submitted_notes (review_id, id, path, anchor_kind, body, author, created_at)
+            VALUES ('review', 'note', 'file', 'file', 'note', 'reviewer', 1);
+        INSERT INTO ticket_file_review_submitted_acceptances (review_id, path, accepted_commit, reviewer, accepted_at)
+            VALUES ('review', 'file', 'commit', 'reviewer', 1);
+        INSERT INTO ticket_file_review_submitted_reasons (review_id, reason_key) VALUES ('review', 'reason');
+    ").await.unwrap();
     connection
         .execute_batch(include_str!("../../user/queries/adoption_reset.sql"))
         .await
@@ -3602,6 +3615,12 @@ async fn adoption_reset_clears_ticket_tasks_but_preserves_catalog_and_attachment
         "SELECT plan_id FROM todo_stage_plans",
         "SELECT id FROM todo_todos",
         "SELECT todo_id FROM todo_dependencies",
+        "SELECT id FROM ticket_file_review_draft_notes",
+        "SELECT ticket_id FROM ticket_file_review_draft_acceptances",
+        "SELECT id FROM ticket_file_reviews",
+        "SELECT id FROM ticket_file_review_submitted_notes",
+        "SELECT review_id FROM ticket_file_review_submitted_acceptances",
+        "SELECT review_id FROM ticket_file_review_submitted_reasons",
     ] {
         assert!(task_rows(&connection, sql).await.is_empty());
     }
@@ -3617,6 +3636,39 @@ async fn adoption_reset_clears_ticket_tasks_but_preserves_catalog_and_attachment
             .len(),
         1
     );
+    assert_eq!(task_rows(&connection, "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name IN ('ticket_file_review_no_update', 'ticket_file_review_no_delete', 'ticket_file_review_submitted_notes_no_update', 'ticket_file_review_submitted_notes_no_delete', 'ticket_file_review_submitted_acceptances_no_update', 'ticket_file_review_submitted_acceptances_no_delete', 'ticket_file_review_submitted_reasons_no_update', 'ticket_file_review_submitted_reasons_no_delete')").await.len(), 8);
+
+    actor
+        .create_ticket(
+            "project-1".into(),
+            "new ticket".into(),
+            vec![task_stage("one")],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    connection.execute_batch("\
+        INSERT INTO ticket_file_reviews (id, ticket_id, reviewer, submitted_at, verdict, summary, revision, changed_count, accepted_count, remaining_count)
+            SELECT 'new-review', id, 'reviewer', 1, 'approve', 'summary', 'commit', 1, 1, 0 FROM tickets;
+        INSERT INTO ticket_file_review_submitted_notes (review_id, id, path, anchor_kind, body, author, created_at)
+            VALUES ('new-review', 'note', 'file', 'file', 'note', 'reviewer', 1);
+        INSERT INTO ticket_file_review_submitted_acceptances (review_id, path, accepted_commit, reviewer, accepted_at)
+            VALUES ('new-review', 'file', 'commit', 'reviewer', 1);
+        INSERT INTO ticket_file_review_submitted_reasons (review_id, reason_key) VALUES ('new-review', 'reason');
+    ").await.unwrap();
+    for sql in [
+        "UPDATE ticket_file_reviews SET summary = 'changed'",
+        "DELETE FROM ticket_file_reviews",
+        "UPDATE ticket_file_review_submitted_notes SET body = 'changed'",
+        "DELETE FROM ticket_file_review_submitted_notes",
+        "UPDATE ticket_file_review_submitted_acceptances SET reviewer = 'changed'",
+        "DELETE FROM ticket_file_review_submitted_acceptances",
+        "UPDATE ticket_file_review_submitted_reasons SET reason_key = 'changed'",
+        "DELETE FROM ticket_file_review_submitted_reasons",
+    ] {
+        assert!(connection.execute(sql, ()).await.is_err(), "{sql}");
+    }
 }
 
 #[tokio::test]

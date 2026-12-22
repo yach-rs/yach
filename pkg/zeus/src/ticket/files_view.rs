@@ -5,40 +5,95 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Context, Div, ElementId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    Render, ScrollStrategy, StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle,
-    Window, div, px, relative, uniform_list,
+    Anchor, AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollStrategy, StatefulInteractiveElement as _,
+    Styled as _, Subscription, UniformListScrollHandle, Window, div, px,
 };
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, tooltip::Tooltip};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _,
+    button::ButtonVariants as _,
+    input::{Input, InputState},
+    popover::Popover,
+    tooltip::Tooltip,
+};
+use hades::project::{
+    ReceivedReviewRegistration, ReceivedReviewRegistrationOutcome, ReceivedReviewRegistrationState, ReviewBasisState,
+};
+use hades::ticket::{EntryStatus, FileReviewVerdict, TicketId};
+use hermes::DiscussBridge;
 
+use super::files_diff::OpenTask;
 use super::files_model::{
-    FileNode, FilesTree, FolderNode, MapFrame, MapItem, MapKey, RowRef, TintState, VisibleRow, build_tree, layout_map,
-    parent_row, visible_nodes,
+    FilesTree, MapFrame, MapKey, RowRef, TintState, VisibleRow, build_tree, layout_map, visible_nodes,
+};
+use super::files_review::{
+    FilesBackend, FilesBasis, FilesReviewSnapshot, FilesStaleEvidence, FilesWriteOutcome, ReceivedFilesBackend,
+    TicketFilesBackend, basis, controls,
+};
+use super::files_tree_map::{
+    ReviewActions, ReviewCues, Selection, TreeKeyState, TreeReview, handle_map_key, handle_tree_key, map_frame_index,
+    render_map, render_tree,
 };
 use crate::application::shell::services::DomainServices;
-use crate::application::theme::mono_text;
+use crate::components::marks::MarkState;
 use crate::components::project_store::ProjectStore;
-use crate::components::{Icon, marks::MarkState};
+use crate::labels::files_review as review_labels;
 use crate::labels::tickets_ui as labels;
 use crate::settings::store::{FilesViewMode, TicketFilesState, read_ticket_files_state, save_ticket_files_state};
-use hades::ticket::{TicketFilesAggregate, TicketId};
-use hermes::shared;
 
 // Phosphor Icons, copyright (c) 2023 Phosphor Icons, MIT License.
-const FOLDER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M216,72H131.31L104,44.69A15.86,15.86,0,0,0,92.69,40H40A16,16,0,0,0,24,56V200.62A15.4,15.4,0,0,0,39.38,216H216.89A15.13,15.13,0,0,0,232,200.89V88A16,16,0,0,0,216,72ZM40,56H92.69l16,16H40ZM216,200H40V88H216Z"/></svg>"#;
+pub(super) const FOLDER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M216,72H131.31L104,44.69A15.86,15.86,0,0,0,92.69,40H40A16,16,0,0,0,24,56V200.62A15.4,15.4,0,0,0,39.38,216H216.89A15.13,15.13,0,0,0,232,200.89V88A16,16,0,0,0,216,72ZM40,56H92.69l16,16H40ZM216,200H40V88H216Z"/></svg>"#;
 
 enum Load {
     Loading,
     Failed,
-    Ready(TicketFilesAggregate, FilesTree),
+    Ready(FilesReviewSnapshot, FilesTree),
+}
+
+fn effective_paths(selected: &BTreeSet<String>, focused: Option<&str>) -> BTreeSet<String> {
+    if selected.is_empty() {
+        focused.into_iter().map(str::to_owned).collect()
+    } else {
+        selected.clone()
+    }
+}
+
+fn latest_registration(
+    registrations: &[ReceivedReviewRegistration],
+    review_id: uuid::Uuid,
+) -> Option<&ReceivedReviewRegistration> {
+    // The received-review query returns registrations in ascending insertion order.
+    registrations
+        .iter()
+        .rev()
+        .find(|registration| registration.review_id == review_id)
 }
 
 /// Retained ticket-wide file evidence and presentation state.
 pub(crate) struct FilesView {
-    ticket_id: TicketId,
+    feedback: Entity<super::files_feedback::FeedbackPane>,
+    pub(super) open_task: Option<OpenTask>,
+    backend: FilesBackend,
+    pub(super) selected_paths: BTreeSet<String>,
+    pub(super) feedback_anchor: Option<hades::ticket::FileReviewAnchor>,
+    overview_open: BTreeSet<String>,
+    selection_anchor: Option<String>,
+    accept_input: Option<Entity<InputState>>,
+    accept_pending: bool,
+    accept_error: Option<&'static str>,
+    stale_basis: Option<FilesStaleEvidence>,
+    submit_open: bool,
+    submit_input: Option<Entity<InputState>>,
+    submit_verdict: FileReviewVerdict,
+    submit_pending: bool,
+    submit_error: Option<String>,
+    submit_stale: Option<FilesStaleEvidence>,
+    registration_pending: bool,
+    registration_failed: bool,
     domains: DomainServices,
     load: Load,
     state: TicketFilesState,
+    follow_live: bool,
     shown: bool,
     dirty: bool,
     reading: bool,
@@ -51,33 +106,83 @@ pub(crate) struct FilesView {
     map_shown: usize,
     tree_scroll: UniformListScrollHandle,
     focus: FocusHandle,
-    mode_focus: [FocusHandle; 2],
+    mode_focus: [FocusHandle; 4],
     saves: tokio::sync::mpsc::UnboundedSender<TicketFilesState>,
     _ticket_watch: Option<Subscription>,
     _files_watch: Option<Subscription>,
 }
 
 impl FilesView {
-    pub(crate) fn new(ticket_id: TicketId, domains: DomainServices, cx: &mut Context<Self>) -> Self {
-        let ticket_watch = ProjectStore::watch_ticket(&ticket_id, cx, |view: &mut Self, cx| view.changed(cx));
-        let files_watch = ProjectStore::watch_ticket_files(&ticket_id, cx, |view: &mut Self, cx| view.changed(cx));
+    pub(crate) fn new(
+        ticket_id: TicketId,
+        domains: DomainServices,
+        bridge: Option<DiscussBridge>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let backend = FilesBackend::Ticket(TicketFilesBackend {
+            ticket_id,
+            domains: domains.clone(),
+        });
+        Self::with_backend(backend, domains, bridge, cx)
+    }
+
+    pub(crate) fn received(
+        project_id: String,
+        domain: aves::coordination::DomainId,
+        change_id: uuid::Uuid,
+        domains: DomainServices,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let backend = FilesBackend::Received(ReceivedFilesBackend {
+            project_id,
+            domain,
+            change_id,
+            seen: hades::project::ReceivedReviewSeen {
+                committed_height: 0,
+                artifact_digest: String::new(),
+            },
+            domains: domains.clone(),
+        });
+        Self::with_backend(backend, domains, None, cx)
+    }
+
+    fn with_backend(
+        backend: FilesBackend,
+        domains: DomainServices,
+        bridge: Option<DiscussBridge>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let owner = cx.weak_entity();
+        let feedback =
+            cx.new(|cx| super::files_feedback::FeedbackPane::new(backend.clone(), domains.clone(), bridge, owner, cx));
+        let ticket_watch = backend
+            .ticket_id()
+            .and_then(|ticket_id| ProjectStore::watch_ticket(ticket_id, cx, |view: &mut Self, cx| view.changed(cx)));
+        let files_watch = backend.ticket_id().and_then(|ticket_id| {
+            ProjectStore::watch_ticket_files(ticket_id, cx, |view: &mut Self, cx| view.changed(cx))
+        });
         let requests = domains.requests.clone();
-        let id = ticket_id.0.clone();
+        let id = backend.ticket_id().map(|ticket_id| ticket_id.0.clone());
         let (saves, mut pending) = tokio::sync::mpsc::unbounded_channel();
         let save_requests = requests.clone();
         let save_id = id.clone();
         domains.runtime.spawn(async move {
             while let Some(state) = pending.recv().await {
-                if let Err(error) = save_ticket_files_state(&save_requests, &save_id, state).await {
+                if let Some(id) = &save_id
+                    && let Err(error) = save_ticket_files_state(&save_requests, id, state).await
+                {
                     tracing::warn!(%error, "ticket files state save failed");
                 }
             }
         });
-        let task = domains
-            .runtime
-            .spawn(async move { read_ticket_files_state(&requests, &id).await });
+        let task = domains.runtime.spawn(async move {
+            match id {
+                Some(id) => read_ticket_files_state(&requests, &id).await.ok(),
+                None => None,
+            }
+        });
         cx.spawn(async move |weak, cx| {
-            if let Ok(Ok(state)) = task.await {
+            if let Ok(Some(state)) = task.await {
                 let _ = weak.update(cx, |view, cx| {
                     if view.generation == 0 {
                         view.state = state;
@@ -89,10 +194,29 @@ impl FilesView {
         })
         .detach();
         Self {
-            ticket_id,
+            feedback,
+            open_task: None,
+            backend,
+            selected_paths: BTreeSet::new(),
+            feedback_anchor: None,
+            overview_open: BTreeSet::new(),
+            selection_anchor: None,
+            accept_input: None,
+            accept_pending: false,
+            accept_error: None,
+            stale_basis: None,
+            submit_open: false,
+            submit_input: None,
+            submit_verdict: FileReviewVerdict::Comment,
+            submit_pending: false,
+            submit_error: None,
+            submit_stale: None,
+            registration_pending: false,
+            registration_failed: false,
             domains,
             load: Load::Loading,
             state: TicketFilesState::default(),
+            follow_live: false,
             shown: false,
             dirty: true,
             reading: false,
@@ -105,7 +229,7 @@ impl FilesView {
             map_shown: 24,
             tree_scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle().tab_stop(true),
-            mode_focus: [cx.focus_handle().tab_stop(true), cx.focus_handle().tab_stop(true)],
+            mode_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             saves,
             _ticket_watch: ticket_watch,
             _files_watch: files_watch,
@@ -119,7 +243,7 @@ impl FilesView {
         }
     }
 
-    fn changed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
         self.dirty = true;
         if self.shown && !self.reading {
             self.refresh(cx);
@@ -135,13 +259,11 @@ impl FilesView {
         self.reading = true;
         self.read_generation = self.read_generation.wrapping_add(1);
         let generation = self.read_generation;
-        let store = self.domains.store.clone();
-        let id = self.ticket_id.clone();
-        let service = self.domains.ticket.clone();
+        let backend = self.backend.clone();
         let task = self
             .domains
             .runtime
-            .spawn(async move { shared::ticket_files(&id, service).ask(&store).await });
+            .spawn(async move { backend.read().await });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |view, cx| {
@@ -150,12 +272,24 @@ impl FilesView {
                 }
                 view.reading = false;
                 view.load = match result {
-                    Ok(Ok(files)) => {
-                        let tree = build_tree(&files);
-                        Load::Ready((*files).clone(), tree)
+                    Ok(Ok(snapshot)) => {
+                        let tree = build_tree(&snapshot.files);
+                        Load::Ready(snapshot, tree)
                     }
                     _ => Load::Failed,
                 };
+                if let Load::Ready(snapshot, _) = &view.load {
+                    view.feedback.update(cx, |pane, cx| {
+                        pane.set_open_task(view.open_task.clone());
+                        pane.update_scope(
+                            snapshot.files.clone(),
+                            snapshot.review.clone(),
+                            &view.selected_paths,
+                            view.live_projection(&snapshot.review),
+                            cx,
+                        );
+                    });
+                }
                 view.recompute();
                 if view.shown && view.dirty {
                     view.refresh(cx);
@@ -175,6 +309,31 @@ impl FilesView {
     }
 
     fn select_mode(&mut self, mode: FilesViewMode, cx: &mut Context<Self>) {
+        if self.state.mode == FilesViewMode::Feedback
+            && mode != FilesViewMode::Feedback
+            && let Some(path) = self.feedback.read(cx).focused_path()
+        {
+            self.tree_focus = Some(RowRef::File(path.to_owned()));
+            self.map_focus = Some(MapKey::Cell(path.to_owned()));
+        }
+        if mode == FilesViewMode::Feedback
+            && let Load::Ready(snapshot, _) = &self.load
+        {
+            self.feedback.update(cx, |pane, cx| {
+                pane.set_open_task(self.open_task.clone());
+                pane.update_scope(
+                    snapshot.files.clone(),
+                    snapshot.review.clone(),
+                    &self.selected_paths,
+                    self.live_projection(&snapshot.review),
+                    cx,
+                );
+            });
+            if let Some(anchor) = self.feedback_anchor.take() {
+                self.feedback
+                    .update(cx, |pane, cx| pane.open_anchor(anchor, cx));
+            }
+        }
         if self.state.mode != mode {
             self.state.mode = mode;
             self.recompute();
@@ -201,36 +360,462 @@ impl FilesView {
         match self.state.mode {
             FilesViewMode::Tree => self.rows = Rc::new(visible_nodes(tree, &self.state.collapsed)),
             FilesViewMode::Map => self.frames = layout_map(tree, &self.state.collapsed),
+            FilesViewMode::Overview | FilesViewMode::Feedback => {}
         }
+    }
+
+    fn acceptance_paths(&self) -> BTreeSet<String> {
+        let path = match self.state.mode {
+            FilesViewMode::Tree => match &self.tree_focus {
+                Some(RowRef::File(path)) => Some(path),
+                _ => None,
+            },
+            FilesViewMode::Map => match &self.map_focus {
+                Some(MapKey::Cell(path)) => Some(path),
+                _ => None,
+            },
+            _ => None,
+        };
+        effective_paths(&self.selected_paths, path.map(String::as_str))
+    }
+
+    fn running(&self) -> bool {
+        if self.backend.ticket_id().is_none() {
+            return false;
+        }
+        self.backend
+            .ticket_id()
+            .and_then(|ticket_id| self.domains.store.ticket(ticket_id))
+            .and_then(|ticket| ticket.detail)
+            .is_none_or(|detail| {
+                detail
+                    .view
+                    .ticket
+                    .entries
+                    .iter()
+                    .any(|entry| matches!(entry.status, EntryStatus::Running))
+            })
+    }
+
+    fn live_projection(&self, review: &hades::ticket::TicketFileReviewAggregate) -> bool {
+        self.running() && (self.follow_live || !matches!(&review.basis_state, ReviewBasisState::Landed(_)))
+    }
+
+    fn set_follow_live(&mut self, follow: bool, cx: &mut Context<Self>) {
+        self.follow_live = follow;
+        self.submit_open = false;
+        if let Load::Ready(snapshot, _) = &self.load {
+            let live = self.live_projection(&snapshot.review);
+            self.feedback.update(cx, |pane, cx| {
+                pane.update_scope(
+                    snapshot.files.clone(),
+                    snapshot.review.clone(),
+                    &self.selected_paths,
+                    live,
+                    cx,
+                );
+            });
+        }
+        cx.notify();
+    }
+
+    /// The page bar owns the trigger; the retained Files view owns the draft and write.
+    pub(super) fn submission_action(owner: &Entity<Self>, cx: &App) -> Option<AnyElement> {
+        let view = owner.read(cx);
+        let Load::Ready(snapshot, _) = &view.load else {
+            return None;
+        };
+        if !controls(basis(&snapshot.review, view.live_projection(&snapshot.review))).verdict {
+            return None;
+        }
+        let review = snapshot.review.clone();
+        let open = view.submit_open;
+        let input = view.submit_input.clone();
+        let verdict = view.submit_verdict;
+        let pending = view.submit_pending || view.reading;
+        let error = view.submit_error.clone();
+        let stale = view.submit_stale.clone();
+        let changed = owner.clone();
+        let content_owner = owner.clone();
+        Some(
+            Popover::new("files-submit-popover")
+                .anchor(Anchor::TopRight)
+                .open(open)
+                .on_open_change(move |open, window, cx| {
+                    changed.update(cx, |view, cx| {
+                        view.submit_open = *open;
+                        if *open && view.submit_input.is_none() {
+                            view.submit_input =
+                                Some(cx.new(|cx| InputState::new(window, cx).placeholder(review_labels::SUMMARY)));
+                        }
+                        cx.notify();
+                    })
+                })
+                .trigger(
+                    crate::components::Button::new("files-submit-open")
+                        .label(review_labels::feedback_action(review.notes_projection.len()))
+                        .primary()
+                        .small(),
+                )
+                .content(move |_, _, cx| {
+                    let (progress, known) = super::files_review::whole_progress(&review);
+                    let mut body = div()
+                        .w(px(400.0))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(review_labels::SUBMIT_TITLE)
+                        .child(review_labels::submission_evidence(
+                            progress.remaining,
+                            review.complete && known,
+                        ));
+                    let submitted_notes: usize = review.submitted.iter().map(|item| item.notes.len()).sum();
+                    body = body.child(review_labels::NOTES);
+                    for note in review.notes_projection.iter().skip(submitted_notes) {
+                        body = body.child(
+                            div()
+                                .child(super::files_review::note_path(note).to_owned())
+                                .child(note.body.clone()),
+                        );
+                    }
+                    if let Some(input) = &input {
+                        body = body.child(review_labels::SUMMARY).child(
+                            Input::new(input)
+                                .aria_label(review_labels::SUMMARY)
+                                .disabled(pending),
+                        );
+                    }
+                    let choice_owner = content_owner.clone();
+                    body = body
+                        .child(review_labels::VERDICT)
+                        .child(crate::components::library::segmented(
+                            "files-submit-verdict",
+                            [
+                                review_labels::APPROVE.into(),
+                                review_labels::REQUEST_CHANGES.into(),
+                                review_labels::COMMENT.into(),
+                            ],
+                            Some(match verdict {
+                                FileReviewVerdict::Approve => 0,
+                                FileReviewVerdict::RequestChanges => 1,
+                                FileReviewVerdict::Comment => 2,
+                            }),
+                            pending,
+                            move |index, _, cx| {
+                                choice_owner.update(cx, |view, cx| {
+                                    view.submit_verdict = [
+                                        FileReviewVerdict::Approve,
+                                        FileReviewVerdict::RequestChanges,
+                                        FileReviewVerdict::Comment,
+                                    ][*index];
+                                    cx.notify();
+                                })
+                            },
+                        ));
+                    if let Some(error) = &error {
+                        body = body.child(
+                            div()
+                                .text_color(cx.theme().danger)
+                                .child(review_labels::SUBMIT_FAILED)
+                                .child(error.clone()),
+                        );
+                    }
+                    if let Some(stale) = &stale {
+                        body = body.child(stale.notice(true)).child(stale.detail());
+                    }
+                    let submit_owner = content_owner.clone();
+                    body.child(
+                        crate::components::Button::new("files-submit-confirm")
+                            .label(review_labels::SUBMIT)
+                            .primary()
+                            .small()
+                            .disabled(pending)
+                            .on_click(move |_, _, cx| submit_owner.update(cx, |view, cx| view.submit_review(cx))),
+                    )
+                    .into_any_element()
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn submit_review(&mut self, cx: &mut Context<Self>) {
+        if self.submit_pending || self.reading {
+            return;
+        }
+        let Load::Ready(snapshot, _) = &self.load else { return };
+        if !controls(basis(&snapshot.review, self.live_projection(&snapshot.review))).verdict {
+            return;
+        }
+        let Some(head) = snapshot.review.head_commit.clone() else {
+            return;
+        };
+        let summary = self
+            .submit_input
+            .as_ref()
+            .map(|input| input.read(cx).value().to_string())
+            .unwrap_or_default();
+        let verdict = self.submit_verdict;
+        let backend = self.backend.clone();
+        self.submit_pending = true;
+        self.submit_error = None;
+        let task = self
+            .domains
+            .runtime
+            .spawn(async move { backend.submit(head, summary, verdict).await });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |view, cx| {
+                view.submit_pending = false;
+                match result {
+                    Ok(Ok(FilesWriteOutcome::Applied)) => {
+                        view.submit_open = false;
+                        view.submit_input = None;
+                        view.submit_stale = None;
+                        view.submit_verdict = FileReviewVerdict::Comment;
+                        view.changed(cx);
+                    }
+                    Ok(Ok(FilesWriteOutcome::Stale(basis))) => {
+                        view.submit_stale = Some(basis);
+                        view.changed(cx);
+                    }
+                    Ok(Err(error)) => view.submit_error = Some(error.to_string()),
+                    Err(_) => view.submit_error = Some(review_labels::SUBMIT_FAILED.to_owned()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn retry_registration(&mut self, registration_id: uuid::Uuid, cx: &mut Context<Self>) {
+        if self.registration_pending {
+            return;
+        }
+        self.registration_pending = true;
+        self.registration_failed = false;
+        let FilesBackend::Received(backend) = self.backend.clone() else {
+            self.registration_pending = false;
+            return;
+        };
+        let task = self
+            .domains
+            .runtime
+            .spawn(async move { backend.retry_registration(registration_id).await });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |view, cx| {
+                view.registration_pending = false;
+                view.registration_failed = !matches!(result, Ok(Ok(_)));
+                view.changed(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn registration_line(&self, registration: &ReceivedReviewRegistration, cx: &mut Context<Self>) -> Div {
+        let mut line = div().flex().items_center().gap_2();
+        if registration.state == ReceivedReviewRegistrationState::Committed {
+            return line.child(review_labels::RECEIVED_ADDED);
+        }
+        let (status, reason, retry) = match &registration.outcome {
+            None => (review_labels::RECEIVED_ADDING, None, false),
+            Some(ReceivedReviewRegistrationOutcome::Pending { reason, .. }) => (
+                review_labels::RECEIVED_REGISTRATION_PENDING,
+                Some(reason.clone()),
+                false,
+            ),
+            Some(ReceivedReviewRegistrationOutcome::Rejected { reason, .. }) => {
+                (review_labels::RECEIVED_REJECTED, Some(reason.clone()), true)
+            }
+            Some(ReceivedReviewRegistrationOutcome::SigningRefused { reason, .. }) => {
+                (review_labels::RECEIVED_SIGNING_REFUSED, Some(reason.clone()), true)
+            }
+        };
+        line = line.child(if registration.outcome.is_some() {
+            review_labels::RECEIVED_NOT_ADDED
+        } else {
+            review_labels::RECEIVED_ADDING
+        });
+        line = line.child(match registration.state {
+            ReceivedReviewRegistrationState::None => review_labels::RECEIVED_STEP_NONE,
+            ReceivedReviewRegistrationState::PendingSigning => review_labels::RECEIVED_STEP_SIGNING,
+            ReceivedReviewRegistrationState::PendingSubmission => review_labels::RECEIVED_STEP_SUBMISSION,
+            ReceivedReviewRegistrationState::PendingCommit => review_labels::RECEIVED_STEP_COMMIT,
+            ReceivedReviewRegistrationState::Committed => review_labels::RECEIVED_ADDED,
+        });
+        if registration.outcome.is_some() {
+            line = line.child(status);
+        }
+        line = line.children(reason);
+        if retry {
+            let id = registration.registration_id;
+            line = line.child(
+                crate::components::Button::new(ElementId::Name(["received-retry-", &id.to_string()].concat().into()))
+                    .ghost()
+                    .small()
+                    .disabled(self.registration_pending)
+                    .label(labels::RETRY)
+                    .on_click(cx.listener(move |view, _, _, cx| view.retry_registration(id, cx))),
+            );
+        }
+        line
+    }
+
+    fn open_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.accept_pending {
+            return;
+        }
+        self.accept_input = Some(cx.new(|cx| InputState::new(window, cx).placeholder(review_labels::ACCEPT_NOTE)));
+        self.accept_error = None;
+        cx.notify();
+    }
+
+    fn accept_selected(&mut self, cx: &mut Context<Self>) {
+        if self.accept_pending {
+            return;
+        }
+        let Load::Ready(snapshot, _) = &self.load else { return };
+        if !controls(basis(&snapshot.review, self.live_projection(&snapshot.review))).acceptance {
+            return;
+        }
+        let note = self
+            .accept_input
+            .as_ref()
+            .map(|input| input.read(cx).value().to_string())
+            .unwrap_or_default();
+        let Some(batch) = self
+            .backend
+            .acceptance_batch(&snapshot.review, &self.acceptance_paths(), &note)
+        else {
+            self.accept_error = Some(review_labels::ACCEPT_UNAVAILABLE);
+            cx.notify();
+            return;
+        };
+        self.accept_pending = true;
+        self.accept_error = None;
+        let backend = self.backend.clone();
+        let task = self
+            .domains
+            .runtime
+            .spawn(async move { backend.accept(batch).await });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |view, cx| {
+                view.accept_pending = false;
+                match result {
+                    Ok(Ok(FilesWriteOutcome::Applied)) => {
+                        view.selected_paths.clear();
+                        view.selection_anchor = None;
+                        view.accept_input = None;
+                        view.stale_basis = None;
+                        view.changed(cx);
+                    }
+                    Ok(Ok(FilesWriteOutcome::Stale(basis))) => {
+                        view.stale_basis = Some(basis);
+                        view.changed(cx);
+                    }
+                    _ => view.accept_error = Some(review_labels::ACCEPT_FAILED),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 }
 
-impl Render for FilesView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl FilesView {
+    fn render_submissions(&self, snapshot: &FilesReviewSnapshot, mut body: Div, cx: &mut Context<Self>) -> Div {
+        if snapshot.registrations.is_some() && snapshot.review.submitted.is_empty() {
+            body = body.child(review_labels::RECEIVED_NOT_SUBMITTED);
+        }
+        if !snapshot.review.submitted.is_empty() {
+            let mut strip = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(review_labels::SUBMITTED_REVIEWS);
+            let mut submitted: Vec<_> = snapshot.review.submitted.iter().collect();
+            submitted.sort_by_key(|item| std::cmp::Reverse(item.at_ms));
+            for item in submitted {
+                strip = strip.child(review_labels::submitted_review(
+                    review_labels::note_author(&item.reviewer),
+                    &crate::labels::reviews::decided_at(item.at_ms),
+                    &item.summary,
+                    review_labels::verdict(item.verdict),
+                ));
+                if let Some(registrations) = &snapshot.registrations {
+                    if let Some(registration) = latest_registration(registrations, item.id) {
+                        strip = strip.child(self.registration_line(registration, cx));
+                    } else {
+                        strip = strip.child(review_labels::RECEIVED_NOT_ADDED);
+                    }
+                }
+                strip = strip.child(review_labels::submission_evidence(
+                    item.coverage.remaining as usize,
+                    item.coverage.incomplete.is_empty(),
+                ));
+                for reason in &item.coverage.incomplete {
+                    strip = strip.child(review_labels::incomplete_reason(reason));
+                }
+                for note in &item.notes {
+                    strip = strip.child(
+                        div()
+                            .child(super::files_review::note_path(note).to_owned())
+                            .child(note.body.clone()),
+                    );
+                }
+            }
+            if self.registration_failed {
+                strip = strip.child(review_labels::RECEIVED_WRITE_FAILED);
+            }
+            body = body.child(strip);
+        }
+        body
+    }
+
+    fn render_header(&self, window: &mut Window, cx: &mut Context<Self>) -> (Div, Div) {
         use crate::components::{layout, library};
         let weak = cx.weak_entity();
         let group = library::segmented(
             "files-mode",
-            [labels::FILES_TREE.into(), labels::FILES_MAP.into()],
-            Some(if self.state.mode == FilesViewMode::Tree { 0 } else { 1 }),
+            [
+                review_labels::OVERVIEW.into(),
+                review_labels::TREE.into(),
+                review_labels::MAP.into(),
+                review_labels::FEEDBACK.into(),
+            ],
+            Some(match self.state.mode {
+                FilesViewMode::Overview => 0,
+                FilesViewMode::Tree => 1,
+                FilesViewMode::Map => 2,
+                FilesViewMode::Feedback => 3,
+            }),
             false,
             move |index, _, cx| {
                 let _ = weak.update(cx, |view, cx| {
-                    view.select_mode(
-                        if *index == 0 {
-                            FilesViewMode::Tree
-                        } else {
-                            FilesViewMode::Map
-                        },
-                        cx,
-                    )
+                    if let Some(mode) = [
+                        FilesViewMode::Overview,
+                        FilesViewMode::Tree,
+                        FilesViewMode::Map,
+                        FilesViewMode::Feedback,
+                    ]
+                    .get(*index)
+                    {
+                        view.select_mode(*mode, cx);
+                    }
                 });
             },
         );
         let mut focus_stops = div().flex();
         for (index, (label, mode)) in [
-            (labels::FILES_TREE, FilesViewMode::Tree),
-            (labels::FILES_MAP, FilesViewMode::Map),
+            (review_labels::VIEW_OVERVIEW, FilesViewMode::Overview),
+            (review_labels::VIEW_TREE, FilesViewMode::Tree),
+            (review_labels::VIEW_MAP, FilesViewMode::Map),
+            (review_labels::VIEW_FEEDBACK, FilesViewMode::Feedback),
         ]
         .into_iter()
         .enumerate()
@@ -264,6 +849,17 @@ impl Render for FilesView {
             .items_center()
             .gap_3()
             .text_color(cx.theme().muted_foreground);
+        if self.running()
+            && matches!(&self.load, Load::Ready(snapshot, _) if matches!(&snapshot.review.basis_state, ReviewBasisState::Landed(_)))
+        {
+            legend = legend.child(
+                gpui_kit::component::switch::Switch::new("files-follow-live")
+                    .checked(self.follow_live)
+                    .label(review_labels::FOLLOW_LIVE)
+                    .accessibility_label(review_labels::FOLLOW_LIVE)
+                    .on_change(cx.listener(|view, value: &bool, _, cx| view.set_follow_live(*value, cx))),
+            );
+        }
         for (state, label) in [
             (TintState::Planned, labels::FILES_LEGEND_PLANNED),
             (TintState::InProgress, labels::FILES_LEGEND_IN_PROGRESS),
@@ -287,7 +883,12 @@ impl Render for FilesView {
             steps,
             labels::FILES_LEGEND_STEPS,
         ));
-        let body = match &self.load {
+        (header, legend)
+    }
+
+    fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::components::layout;
+        match &self.load {
             Load::Loading => layout::loading_line(labels::FILES_LOADING, cx).into_any_element(),
             Load::Failed => crate::components::rail::rail_failure(
                 "files-retry",
@@ -296,8 +897,10 @@ impl Render for FilesView {
                 cx,
             )
             .into_any_element(),
-            Load::Ready(files, tree) => {
+            Load::Ready(snapshot, tree) => {
+                let files = &snapshot.files;
                 let mut body = div().flex().flex_col().gap_2();
+                body = self.render_submissions(snapshot, body, cx);
                 if tree.omitted {
                     body = body.child(
                         div()
@@ -331,12 +934,53 @@ impl Render for FilesView {
                     let on_toggle = move |path, cx: &mut App| {
                         let _ = weak.update(cx, |view, cx| view.toggle(path, cx));
                     };
+                    let cues = (basis(&snapshot.review, self.live_projection(&snapshot.review)) == FilesBasis::Landed)
+                        .then(|| ReviewCues {
+                            review: snapshot.review.clone(),
+                            files: snapshot.files.clone(),
+                        });
+                    let paths = self.acceptance_paths();
+                    let actions = (controls(basis(&snapshot.review, self.live_projection(&snapshot.review)))
+                        .acceptance
+                        && !paths.is_empty()
+                        && paths.iter().all(|path| {
+                            snapshot
+                                .review
+                                .paths
+                                .iter()
+                                .any(|delta| &delta.path == path)
+                        }))
+                    .then(|| {
+                        let owner = cx.weak_entity();
+                        let accept = Rc::new(move |window: &mut Window, cx: &mut App| {
+                            let _ = owner.update(cx, |view, cx| view.open_accept(window, cx));
+                        });
+                        let owner = cx.weak_entity();
+                        let feedback = Rc::new(move |_: &mut Window, cx: &mut App| {
+                            let _ = owner.update(cx, |view, cx| {
+                                let paths = view.acceptance_paths();
+                                view.selected_paths = paths;
+                                view.select_mode(FilesViewMode::Feedback, cx);
+                            });
+                        });
+                        ReviewActions {
+                            count: paths.len(),
+                            disabled: self.accept_pending || self.reading,
+                            accept,
+                            feedback,
+                        }
+                    });
                     let content = match self.state.mode {
                         FilesViewMode::Tree => render_tree(
                             self.rows.clone(),
                             &self.state.collapsed,
                             self.tree_focus.as_ref(),
                             &self.tree_scroll,
+                            &TreeReview {
+                                cues: cues.as_ref(),
+                                selected_paths: &self.selected_paths,
+                                actions: actions.as_ref(),
+                            },
                             on_toggle,
                             cx,
                         )
@@ -344,12 +988,125 @@ impl Render for FilesView {
                         FilesViewMode::Map => render_map(
                             &self.frames[..self.frames.len().min(self.map_shown)],
                             self.map_focus.as_ref(),
+                            cues,
+                            &self.selected_paths,
+                            actions,
                             on_toggle,
                             cx,
                         )
                         .into_any_element(),
+                        FilesViewMode::Overview => {
+                            let owner = cx.weak_entity();
+                            let toggle = Rc::new(move |key: String, cx: &mut App| {
+                                let _ = owner.update(cx, |view, cx| {
+                                    if !view.overview_open.remove(&key) {
+                                        view.overview_open.insert(key);
+                                    }
+                                    cx.notify();
+                                });
+                            });
+                            let owner = cx.weak_entity();
+                            let open = Rc::new(
+                                move |paths: BTreeSet<String>,
+                                      anchor: Option<hades::ticket::FileReviewAnchor>,
+                                      cx: &mut App| {
+                                    let _ = owner.update(cx, |view, cx| {
+                                        view.selected_paths = paths;
+                                        view.feedback_anchor = anchor;
+                                        view.select_mode(FilesViewMode::Feedback, cx);
+                                    });
+                                },
+                            );
+                            let owner = cx.weak_entity();
+                            let accept = Rc::new(move |paths: BTreeSet<String>, window: &mut Window, cx: &mut App| {
+                                let _ = owner.update(cx, |view, cx| {
+                                    view.selected_paths = paths;
+                                    view.open_accept(window, cx);
+                                });
+                            });
+                            let owner = cx.weak_entity();
+                            let select = Rc::new(move |paths: BTreeSet<String>, cx: &mut App| {
+                                let _ = owner.update(cx, |view, cx| {
+                                    let ordered: Vec<_> = paths.into_iter().collect();
+                                    super::files_review::select(
+                                        &mut view.selected_paths,
+                                        &ordered,
+                                        None,
+                                        "",
+                                        super::files_review::FilesSelectionAction::ToggleAll,
+                                    );
+                                    cx.notify();
+                                });
+                            });
+                            let overview_actions = super::files_overview::Actions {
+                                toggle,
+                                open,
+                                accept,
+                                select,
+                            };
+                            super::files_overview::render_overview(
+                                &super::files_overview::OverviewInput {
+                                    tree,
+                                    review: &snapshot.review,
+                                    running: self.live_projection(&snapshot.review),
+                                    expanded: &self.overview_open,
+                                    selected: &self.selected_paths,
+                                    disabled: self.accept_pending || self.reading,
+                                    actions: &overview_actions,
+                                },
+                                cx,
+                            )
+                            .into_any_element()
+                        }
+                        FilesViewMode::Feedback => self.feedback.clone().into_any_element(),
                     };
                     body = body.child(content);
+                    if controls(basis(&snapshot.review, self.live_projection(&snapshot.review))).acceptance
+                        && matches!(
+                            self.state.mode,
+                            FilesViewMode::Overview | FilesViewMode::Tree | FilesViewMode::Map
+                        )
+                    {
+                        if let Some(input) = &self.accept_input {
+                            body = body.child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_end()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .w(px(280.0))
+                                            .child(Input::new(input).aria_label(review_labels::ACCEPT_NOTE)),
+                                    )
+                                    .child(
+                                        crate::components::Button::new("files-confirm-accept")
+                                            .label(review_labels::ACCEPT)
+                                            .primary()
+                                            .small()
+                                            .disabled(self.accept_pending || self.reading)
+                                            .on_click(cx.listener(|view, _, _, cx| view.accept_selected(cx))),
+                                    ),
+                            );
+                        }
+                        if self.accept_pending {
+                            body = body.child(review_labels::ACCEPT_SAVING);
+                        }
+                        if let Some(error) = self.accept_error {
+                            body = body.child(div().text_color(cx.theme().danger).child(error));
+                        }
+                    }
+                    if let Some(stale) = &self.stale_basis {
+                        body = body.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(stale.notice(false))
+                                .child(stale.detail()),
+                        );
+                    }
                     if self.state.mode == FilesViewMode::Map && self.map_shown < self.frames.len() {
                         body = body.child(
                             div()
@@ -374,7 +1131,14 @@ impl Render for FilesView {
                 }
                 body.into_any_element()
             }
-        };
+        }
+    }
+}
+
+impl Render for FilesView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (header, legend) = self.render_header(window, cx);
+        let body = self.render_body(cx);
         let focused = self.focus.is_focused(window);
         div()
             .id("ticket-files")
@@ -388,23 +1152,62 @@ impl Render for FilesView {
                     .id("ticket-files-content")
                     .track_focus(&self.focus)
                     .when(focused, |body| body.border_1().border_color(cx.theme().primary))
-                    .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
-                        let Load::Ready(_, tree) = &view.load else { return };
+                    .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                        if !view.focus.is_focused(window) {
+                            return;
+                        }
+                        let Load::Ready(snapshot, tree) = &view.load else {
+                            return;
+                        };
+                        let landed =
+                            basis(&snapshot.review, view.live_projection(&snapshot.review)) == FilesBasis::Landed;
+                        let changed_paths: BTreeSet<_> = snapshot
+                            .review
+                            .paths
+                            .iter()
+                            .map(|path| path.path.as_str())
+                            .collect();
+                        let ordered: Vec<_> = visible_nodes(tree, &BTreeSet::new())
+                            .iter()
+                            .filter_map(|row| match row {
+                                VisibleRow::File(file, _) if changed_paths.contains(file.path.as_str()) => {
+                                    Some(file.path.clone())
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        let mut selection = Selection {
+                            paths: &mut view.selected_paths,
+                            anchor: &mut view.selection_anchor,
+                            ordered: &ordered,
+                            files: &snapshot.files,
+                        };
+                        let shift = event.keystroke.modifiers.shift;
+                        let secondary = event.keystroke.modifiers.secondary(cx);
                         let old = view.state.collapsed.clone();
                         let changed = match view.state.mode {
                             FilesViewMode::Tree => handle_tree_key(
                                 tree,
                                 &view.rows,
                                 &mut view.state.collapsed,
-                                &mut view.tree_focus,
+                                TreeKeyState {
+                                    focused: &mut view.tree_focus,
+                                    selection: landed.then_some(&mut selection),
+                                },
                                 &event.keystroke.key,
+                                shift,
+                                secondary,
                             ),
                             FilesViewMode::Map => handle_map_key(
                                 &view.frames,
                                 &mut view.state.collapsed,
                                 &mut view.map_focus,
                                 &event.keystroke.key,
+                                shift,
+                                secondary,
+                                landed.then_some(&mut selection),
                             ),
+                            FilesViewMode::Overview | FilesViewMode::Feedback => false,
                         };
                         if changed {
                             if old != view.state.collapsed {
@@ -437,7 +1240,7 @@ impl Render for FilesView {
     }
 }
 
-fn mark_state(state: TintState) -> MarkState {
+pub(super) fn mark_state(state: TintState) -> MarkState {
     match state {
         TintState::Planned => MarkState::Upcoming,
         TintState::InProgress => MarkState::Running,
@@ -445,7 +1248,7 @@ fn mark_state(state: TintState) -> MarkState {
     }
 }
 
-fn state_label(state: TintState) -> &'static str {
+pub(super) fn state_label(state: TintState) -> &'static str {
     match state {
         TintState::Planned => labels::FILES_STATE_PLANNED,
         TintState::InProgress => labels::FILES_STATE_IN_PROGRESS,
@@ -488,747 +1291,39 @@ pub(super) fn is_new_mark(cx: &App) -> gpui::Stateful<Div> {
         .child("+")
 }
 
-fn states(file: &FileNode) -> Vec<TintState> {
-    [
-        (TintState::Planned, file.entry.planned),
-        (TintState::InProgress, file.entry.in_progress),
-        (TintState::Completed, file.entry.completed),
-    ]
-    .into_iter()
-    .filter_map(|(state, present)| present.then_some(state))
-    .collect()
-}
-
-fn state_words(states: &[TintState]) -> String {
-    states
-        .iter()
-        .map(|state| state_label(*state))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-fn marks(states: &[TintState], cx: &App) -> Div {
-    let mut column = div().flex().items_center();
-    for state in states {
-        column = column.child(state_mark(*state, cx));
-    }
-    column
-}
-
-fn base_row(id: String, indent: usize, selected: bool, detail: String, cx: &App) -> gpui::Stateful<Div> {
-    let tip = detail.clone();
-    div()
-        .id(ElementId::Name(id.into()))
-        .aria_label(detail)
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .relative()
-        .w_full()
-        .h(px(32.0))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .pl(px(8.0 + indent as f32 * 16.0))
-        .pr(px(8.0))
-        .border_b_1()
-        .border_color(cx.theme().border.opacity(0.4))
-        .when(selected, |row| row.border_1().border_color(cx.theme().primary))
-}
-
-fn render_file(file: &FileNode, depth: usize, selected: bool, cx: &App) -> gpui::Stateful<Div> {
-    let states = states(file);
-    let detail = labels::files_cell_detail(&file.path, &state_words(&states), file.task_count);
-    base_row(["file-", &file.path].concat(), depth, selected, detail, cx)
-        .bg(mark_state(file.tint)
-            .color(cx)
-            .opacity(0.08 * f32::from(file.step)))
-        .child(div().w(px(16.0)))
-        .child(
-            Icon::new(IconName::FileText)
-                .xsmall()
-                .text_color(cx.theme().muted_foreground),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap_1()
-                .pl_2()
-                .when(file.is_new, |name| name.child(is_new_mark(cx)))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .child(mono_text(file.name.clone())),
-                ),
-        )
-        .child(div().w(px(72.0)).flex_shrink_0().child(marks(&states, cx)))
-        .child(
-            div()
-                .w(px(120.0))
-                .text_right()
-                .child(labels::task_count(file.task_count)),
-        )
-}
-
-fn render_folder(
-    folder: &FolderNode,
-    depth: usize,
-    collapsed: bool,
-    selected: bool,
-    on_toggle: impl Fn(String, &mut App) + 'static,
-    cx: &App,
-) -> gpui::Stateful<Div> {
-    let detail = labels::files_folder_detail(&folder.path, &state_words(&folder.states), folder.files, folder.tasks);
-    let path = folder.path.clone();
-    let action = if collapsed {
-        labels::FILES_EXPAND
-    } else {
-        labels::FILES_COLLAPSE
-    };
-    base_row(["folder-", &folder.path].concat(), depth, selected, detail, cx)
-        .bg(mark_state(folder.dominant).color(cx).opacity(0.09))
-        .child(
-            div()
-                .id("toggle")
-                .aria_label(action)
-                .tooltip(move |window, cx| Tooltip::new(action).build(window, cx))
-                .cursor_pointer()
-                .on_click(move |_, _, cx| on_toggle(path.clone(), cx))
-                .child(
-                    Icon::new(if collapsed {
-                        IconName::ChevronRight
-                    } else {
-                        IconName::ChevronDown
-                    })
-                    .xsmall(),
-                ),
-        )
-        .child(
-            Icon::default()
-                .data(FOLDER)
-                .xsmall()
-                .text_color(cx.theme().muted_foreground),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .pl_2()
-                .truncate()
-                .child(mono_text(folder.name.clone())),
-        )
-        .child(
-            div()
-                .w(px(72.0))
-                .flex_shrink_0()
-                .child(marks(&folder.states, cx)),
-        )
-        .child(
-            div()
-                .w(px(120.0))
-                .text_right()
-                .child(labels::files_and_tasks(folder.files, folder.tasks)),
-        )
-        .child(map_bar(&folder.weights, cx))
-}
-
-pub(super) fn render_tree(
-    rows: Rc<Vec<VisibleRow>>,
-    collapsed: &BTreeSet<String>,
-    focused: Option<&RowRef>,
-    scroll: &UniformListScrollHandle,
-    on_toggle: impl Fn(String, &mut App) + Clone + 'static,
-    cx: &App,
-) -> Div {
-    let detail = focused
-        .and_then(|key| rows.iter().find(|row| &row.key() == key))
-        .map(|row| match row {
-            VisibleRow::Folder(folder, _) => {
-                labels::files_folder_detail(&folder.path, &state_words(&folder.states), folder.files, folder.tasks)
-            }
-            VisibleRow::File(file, _) => {
-                labels::files_cell_detail(&file.path, &state_words(&states(file)), file.task_count)
-            }
-        });
-    let count = rows.len();
-    let collapsed = collapsed.clone();
-    let focused = focused.cloned();
-    let list = uniform_list("files-tree-list", count, move |range, _, cx| {
-        range
-            .map(|index| {
-                let row = &rows[index];
-                let selected = focused.as_ref() == Some(&row.key());
-                match row {
-                    VisibleRow::Folder(folder, depth) => render_folder(
-                        folder,
-                        *depth,
-                        collapsed.contains(&folder.path),
-                        selected,
-                        on_toggle.clone(),
-                        cx,
-                    ),
-                    VisibleRow::File(file, depth) => render_file(file, *depth, selected, cx),
-                }
-            })
-            .collect::<Vec<_>>()
-    })
-    .track_scroll(scroll)
-    .w_full()
-    .h(px((count.min(12) as f32 * 32.0).max(32.0)))
-    .border_1()
-    .border_color(cx.theme().border);
-    div()
-        .flex()
-        .flex_col()
-        .child(list)
-        .children(detail.map(|text| {
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(text)
-        }))
-}
-
-/// Applies a tree key; returns whether it changed navigation or folder state.
-pub(super) fn handle_tree_key(
-    tree: &FilesTree,
-    rows: &[VisibleRow],
-    collapsed: &mut BTreeSet<String>,
-    focused: &mut Option<RowRef>,
-    key: &str,
-) -> bool {
-    let index = focused
-        .as_ref()
-        .and_then(|row| rows.iter().position(|item| &item.key() == row));
-    match key {
-        "down" | "j" if !rows.is_empty() => {
-            *focused = rows
-                .get(index.map_or(0, |i| (i + 1).min(rows.len() - 1)))
-                .map(VisibleRow::key)
-        }
-        "up" | "k" if !rows.is_empty() => {
-            *focused = rows
-                .get(index.map_or(0, |i| i.saturating_sub(1)))
-                .map(VisibleRow::key)
-        }
-        "right" => match focused.as_ref() {
-            Some(RowRef::Folder(path)) if collapsed.remove(path) => {}
-            _ => return false,
-        },
-        "left" => match focused.as_ref() {
-            Some(RowRef::Folder(path)) if !collapsed.contains(path) => {
-                collapsed.insert(path.clone());
-            }
-            Some(row) => match parent_row(tree, row) {
-                Some(parent) => *focused = Some(parent),
-                None => return false,
-            },
-            None => return false,
-        },
-        "enter" => match focused.as_ref() {
-            Some(RowRef::Folder(path)) => {
-                if !collapsed.remove(path) {
-                    collapsed.insert(path.clone());
-                }
-            }
-            _ => return false,
-        },
-        _ => return false,
-    }
-    true
-}
-
-fn map_bar(weights: &[(TintState, u32); 3], cx: &App) -> Div {
-    let total: u32 = weights.iter().map(|(_, weight)| *weight).sum();
-    let mut bar = div()
-        .absolute()
-        .bottom_0()
-        .left_0()
-        .w_full()
-        .h(px(3.0))
-        .flex();
-    if total > 0 {
-        for (state, weight) in weights {
-            if *weight > 0 {
-                bar = bar.child(
-                    div()
-                        .h_full()
-                        .w(relative(*weight as f32 / total as f32))
-                        .bg(mark_state(*state).color(cx)),
-                );
-            }
-        }
-    }
-    bar
-}
-
-fn map_detail(item: &MapItem) -> Option<String> {
-    match item {
-        MapItem::Segment {
-            path,
-            states,
-            files,
-            tasks,
-            ..
-        } => Some(labels::files_folder_detail(path, &state_words(states), *files, *tasks)),
-        MapItem::Cell { path, node, .. } => Some(labels::files_cell_detail(
-            path,
-            &state_words(&states(node)),
-            node.task_count,
-        )),
-        MapItem::Blank { .. } => None,
-    }
-}
-
-fn map_item(
-    item: &MapItem,
-    focused: Option<&MapKey>,
-    on_toggle: impl Fn(String, &mut App) + 'static,
-    cx: &App,
-) -> Option<gpui::Stateful<Div>> {
-    let detail = map_detail(item)?;
-    let tip = detail.clone();
-    let (path, left, width) = match item {
-        MapItem::Segment { path, left, width, .. } | MapItem::Cell { path, left, width, .. } => (path, *left, *width),
-        MapItem::Blank { .. } => return None,
-    };
-    let key = match item {
-        MapItem::Segment { .. } => MapKey::Segment(path.clone()),
-        MapItem::Cell { .. } => MapKey::Cell(path.clone()),
-        MapItem::Blank { .. } => return None,
-    };
-    let base = div()
-        .id(ElementId::Name(
-            [
-                if matches!(key, MapKey::Segment(_)) {
-                    "map-segment-"
-                } else {
-                    "map-cell-"
-                },
-                path,
-            ]
-            .concat()
-            .into(),
-        ))
-        .aria_label(detail)
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .absolute()
-        .left(relative(left))
-        .w(relative(width))
-        .h_full()
-        .min_w_0()
-        .border_1()
-        .border_color(if focused == Some(&key) {
-            cx.theme().primary
-        } else {
-            cx.theme().border
-        })
-        .overflow_hidden();
-    Some(match item {
-        MapItem::Segment {
-            name,
-            collapsed,
-            tasks,
-            states,
-            weights,
-            ..
-        } => {
-            let path = path.clone();
-            base.bg(cx.theme().muted)
-                .cursor_pointer()
-                .on_click(move |_, _, cx| on_toggle(path.clone(), cx))
-                .child(
-                    div()
-                        .h_full()
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .min_w_0()
-                        .child(
-                            Icon::new(if *collapsed {
-                                IconName::ChevronRight
-                            } else {
-                                IconName::ChevronDown
-                            })
-                            .xsmall(),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(mono_text(name.clone())),
-                        )
-                        .child(marks(states, cx))
-                        .child(labels::task_count(*tasks)),
-                )
-                .child(map_bar(weights, cx))
-        }
-        MapItem::Cell { name, node, band, .. } => {
-            let cell = base
-                .bg(mark_state(node.tint)
-                    .color(cx)
-                    .opacity(0.08 * f32::from(node.step)))
-                .child(
-                    div()
-                        .h_full()
-                        .px_2()
-                        .flex()
-                        .flex_col()
-                        .justify_between()
-                        .min_w_0()
-                        .child(div().flex().justify_end().child(marks(&states(node), cx)))
-                        .child(
-                            div()
-                                .flex()
-                                .min_w_0()
-                                .items_center()
-                                .gap_1()
-                                .when(node.is_new, |name| name.child(is_new_mark(cx)))
-                                .child(div().min_w_0().truncate().child(mono_text(name.clone()))),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(labels::task_count(node.task_count)),
-                        ),
-                );
-            if let Some(state) = band {
-                cell.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .h_full()
-                        .w(px(3.0))
-                        .bg(mark_state(*state).color(cx)),
-                )
-            } else {
-                cell
-            }
-        }
-        MapItem::Blank { .. } => unreachable!(),
-    })
-}
-
-/// Render the model's fractional extents without reflowing children across parents.
-pub(super) fn render_map(
-    frames: &[MapFrame],
-    focused: Option<&MapKey>,
-    on_toggle: impl Fn(String, &mut App) + Clone + 'static,
-    cx: &App,
-) -> Div {
-    let mut output = div().w_full().flex().flex_wrap().gap_2();
-    let mut focused_detail = None;
-    for frame in frames {
-        let mut panel = div()
-            .flex_1()
-            .min_w(px(280.0))
-            .flex()
-            .flex_col()
-            .border_1()
-            .border_color(cx.theme().border);
-        if let Some(name) = &frame.name {
-            let detail =
-                labels::files_folder_detail(&frame.path, &state_words(&frame.states), frame.files, frame.tasks);
-            if focused == Some(&MapKey::Frame(frame.path.clone())) {
-                focused_detail = Some(detail.clone());
-            }
-            let tip = detail.clone();
-            let path = frame.path.clone();
-            let toggle = on_toggle.clone();
-            panel = panel.child(
-                div()
-                    .id(ElementId::Name(["map-frame-", &frame.path].concat().into()))
-                    .aria_label(detail)
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .h(px(40.0))
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .cursor_pointer()
-                    .when(focused == Some(&MapKey::Frame(frame.path.clone())), |header| {
-                        header.border_1().border_color(cx.theme().primary)
-                    })
-                    .on_click(move |_, _, cx| toggle(path.clone(), cx))
-                    .child(
-                        Icon::new(if frame.collapsed {
-                            IconName::ChevronRight
-                        } else {
-                            IconName::ChevronDown
-                        })
-                        .xsmall(),
-                    )
-                    .child(div().min_w_0().truncate().child(mono_text(name.clone())))
-                    .child(marks(&frame.states, cx))
-                    .child(div().flex_1())
-                    .child(labels::files_and_tasks(frame.files, frame.tasks)),
-            );
-        }
-        for row in &frame.rows {
-            let mut line = div().relative().w_full().h(px(64.0));
-            for item in row {
-                if let MapItem::Blank { left, width } = item {
-                    line = line.child(
-                        div()
-                            .absolute()
-                            .left(relative(*left))
-                            .w(relative(*width))
-                            .h_full(),
-                    );
-                    continue;
-                }
-                if let Some(detail) = map_detail(item) {
-                    let key = match item {
-                        MapItem::Segment { path, .. } => MapKey::Segment(path.clone()),
-                        MapItem::Cell { path, .. } => MapKey::Cell(path.clone()),
-                        MapItem::Blank { .. } => unreachable!(),
-                    };
-                    if focused == Some(&key) {
-                        focused_detail = Some(detail);
-                    }
-                }
-                if let Some(element) = map_item(item, focused, on_toggle.clone(), cx) {
-                    line = line.child(element);
-                }
-            }
-            panel = panel.child(line);
-        }
-        output = output.child(panel);
-    }
-    div()
-        .flex()
-        .flex_col()
-        .child(output)
-        .children(focused_detail.map(|text| {
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(text)
-        }))
-}
-
-struct MapPosition {
-    key: MapKey,
-    frame: usize,
-    row: usize,
-    center: f32,
-}
-
-fn map_frame_index(frames: &[MapFrame], key: &MapKey) -> Option<usize> {
-    frames.iter().position(|frame| {
-        (frame.name.is_some() && key == &MapKey::Frame(frame.path.clone()))
-            || frame.rows.iter().flatten().any(|item| match item {
-                MapItem::Segment { path, .. } => key == &MapKey::Segment(path.clone()),
-                MapItem::Cell { path, .. } => key == &MapKey::Cell(path.clone()),
-                MapItem::Blank { .. } => false,
-            })
-    })
-}
-
-/// Move within a row or to the nearest item in an adjacent row; Enter toggles folders.
-pub(super) fn handle_map_key(
-    frames: &[MapFrame],
-    collapsed: &mut BTreeSet<String>,
-    focused: &mut Option<MapKey>,
-    key: &str,
-) -> bool {
-    let mut positions = Vec::new();
-    for (frame_index, frame) in frames.iter().enumerate() {
-        if frame.name.is_some() {
-            positions.push(MapPosition {
-                key: MapKey::Frame(frame.path.clone()),
-                frame: frame_index,
-                row: 0,
-                center: 0.5,
-            });
-        }
-        for (row_index, row) in frame.rows.iter().enumerate() {
-            for item in row {
-                let (key, left, width) = match item {
-                    MapItem::Segment { path, left, width, .. } => (MapKey::Segment(path.clone()), left, width),
-                    MapItem::Cell { path, left, width, .. } => (MapKey::Cell(path.clone()), left, width),
-                    MapItem::Blank { .. } => continue,
-                };
-                positions.push(MapPosition {
-                    key,
-                    frame: frame_index,
-                    row: row_index + 1,
-                    center: left + width / 2.0,
-                });
-            }
-        }
-    }
-    let Some(current) = focused
-        .as_ref()
-        .and_then(|key| positions.iter().find(|position| &position.key == key))
-    else {
-        if matches!(key, "up" | "down" | "left" | "right")
-            && let Some(first) = positions.first()
-        {
-            *focused = Some(first.key.clone());
-            return true;
-        }
-        return false;
-    };
-    if key == "enter"
-        && let MapKey::Frame(path) | MapKey::Segment(path) = &current.key
-    {
-        if !collapsed.remove(path) {
-            collapsed.insert(path.clone());
-        }
-        return true;
-    }
-    let target = match key {
-        "left" | "right" => positions
-            .iter()
-            .filter(|p| {
-                p.frame == current.frame
-                    && p.row == current.row
-                    && if key == "left" {
-                        p.center < current.center
-                    } else {
-                        p.center > current.center
-                    }
-            })
-            .min_by(|a, b| {
-                (a.center - current.center)
-                    .abs()
-                    .total_cmp(&(b.center - current.center).abs())
-            })
-            .or_else(|| {
-                let frame = if key == "left" {
-                    current.frame.checked_sub(1)
-                } else {
-                    current.frame.checked_add(1)
-                }?;
-                positions
-                    .iter()
-                    .filter(|p| p.frame == frame)
-                    .min_by(|a, b| {
-                        a.row
-                            .abs_diff(current.row)
-                            .cmp(&b.row.abs_diff(current.row))
-                            .then_with(|| {
-                                (a.center - current.center)
-                                    .abs()
-                                    .total_cmp(&(b.center - current.center).abs())
-                            })
-                    })
-            }),
-        "up" | "down" => positions
-            .iter()
-            .filter(|p| {
-                p.frame == current.frame
-                    && if key == "up" {
-                        p.row < current.row
-                    } else {
-                        p.row > current.row
-                    }
-            })
-            .min_by(|a, b| {
-                a.row
-                    .abs_diff(current.row)
-                    .cmp(&b.row.abs_diff(current.row))
-                    .then_with(|| {
-                        (a.center - current.center)
-                            .abs()
-                            .total_cmp(&(b.center - current.center).abs())
-                    })
-            }),
-        _ => return false,
-    };
-    if let Some(target) = target {
-        *focused = Some(target.key.clone());
-        true
-    } else {
-        false
-    }
-}
-
 #[cfg(test)]
-mod map_tests {
-    use std::collections::BTreeSet;
+mod registration_tests {
+    use super::*;
 
-    use super::{MapFrame, MapItem, MapKey, TintState, handle_map_key};
+    #[test]
+    fn feedback_scope_uses_focused_file_or_explicit_selection() {
+        let empty = BTreeSet::new();
+        assert_eq!(effective_paths(&empty, Some("b.rs")), BTreeSet::from(["b.rs".into()]));
+        let selected = BTreeSet::from(["a.rs".into(), "b.rs".into()]);
+        assert_eq!(effective_paths(&selected, Some("c.rs")), selected);
+        assert!(effective_paths(&empty, None).is_empty());
+    }
 
-    fn frame(path: &str) -> MapFrame {
-        let weights = [
-            (TintState::Planned, 1),
-            (TintState::InProgress, 0),
-            (TintState::Completed, 0),
+    #[test]
+    fn latest_registration_uses_the_last_row_for_the_review() {
+        let review = uuid::Uuid::from_u128(1);
+        let registration = |id, review_id| ReceivedReviewRegistration {
+            registration_id: uuid::Uuid::from_u128(id),
+            review_id,
+            state: ReceivedReviewRegistrationState::None,
+            outcome: None,
+            signed_record: None,
+            pin: None,
+        };
+        let rows = [
+            registration(2, review),
+            registration(3, uuid::Uuid::from_u128(9)),
+            registration(4, review),
         ];
-        let segment = |name: &str, left| MapItem::Segment {
-            path: name.to_owned(),
-            name: name.to_owned(),
-            left,
-            width: 0.5,
-            collapsed: false,
-            files: 1,
-            tasks: 1,
-            states: vec![TintState::Planned],
-            weights,
-        };
-        MapFrame {
-            name: Some(path.to_owned()),
-            path: path.to_owned(),
-            collapsed: false,
-            files: 2,
-            tasks: 2,
-            states: vec![TintState::Planned],
-            rows: vec![vec![segment("a", 0.0), segment("b", 0.5)]],
-        }
-    }
-
-    #[test]
-    fn map_keys_navigate_toggle_and_leave_unused_keys_unhandled() {
-        let frames = [frame("root"), frame("other")];
-        let mut collapsed = BTreeSet::new();
-        let mut focus = None;
-        assert!(handle_map_key(&frames, &mut collapsed, &mut focus, "down"));
-        assert_eq!(focus, Some(MapKey::Frame("root".into())));
-        assert!(handle_map_key(&frames, &mut collapsed, &mut focus, "down"));
-        assert_eq!(focus, Some(MapKey::Segment("a".into())));
-        assert!(handle_map_key(&frames, &mut collapsed, &mut focus, "right"));
-        assert_eq!(focus, Some(MapKey::Segment("b".into())));
-        assert!(handle_map_key(&frames, &mut collapsed, &mut focus, "enter"));
-        assert!(collapsed.contains("b"));
-        assert!(!handle_map_key(&frames, &mut collapsed, &mut focus, "escape"));
-        assert!(handle_map_key(&frames, &mut collapsed, &mut focus, "up"));
-        assert!(handle_map_key(&frames, &mut collapsed, &mut focus, "right"));
-        assert_eq!(focus, Some(MapKey::Frame("other".into())));
-    }
-
-    #[test]
-    fn map_focus_separates_same_path_folder_and_file() {
-        use hades::ticket::{TicketFileEntry, TicketFilesAggregate};
-        let entry = |path: &str| TicketFileEntry {
-            path: path.into(),
-            tasks: vec![],
-            planned_tasks: vec![],
-            in_progress_tasks: vec![],
-            completed_tasks: vec![],
-            planned: true,
-            in_progress: false,
-            completed: false,
-            earlier_state: None,
-            is_new: false,
-        };
-        let tree = super::build_tree(&TicketFilesAggregate {
-            files: vec![entry("same"), entry("same/child")],
-            notes: vec![],
-        });
-        let frames = super::layout_map(&tree, &BTreeSet::new());
-        let mut collapsed = BTreeSet::new();
-        let mut focus = Some(MapKey::Cell("same".into()));
-        assert!(!handle_map_key(&frames, &mut collapsed, &mut focus, "enter"));
-        focus = Some(MapKey::Frame("same".into()));
-        assert!(handle_map_key(&frames, &mut collapsed, &mut focus, "enter"));
-        assert!(collapsed.contains("same"));
+        assert_eq!(
+            latest_registration(&rows, review).unwrap().registration_id,
+            uuid::Uuid::from_u128(4)
+        );
+        assert!(latest_registration(&rows, uuid::Uuid::from_u128(10)).is_none());
     }
 }

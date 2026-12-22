@@ -27,10 +27,35 @@ use crate::ticket::TicketId;
 use crate::utils::database::open_local_db;
 
 use super::task_capture::decode_capture_description;
+use super::task_capture::{read_chain, read_close, read_head};
 use super::{JobRecordStore, WorkspaceIntent, supported_root};
 
 const STAGE_EXECUTION: &str = include_str!("queries/task_capture_stage_execution.sql");
 const ASSOCIATION: &str = include_str!("queries/task_capture_association_read.sql");
+
+/// Resolve only the capture head recorded for this execution and identity.
+pub(in crate::project) async fn read_live_attribution(
+    config_dir: &Path,
+    execution: &str,
+    ticket: &str,
+    stage: u32,
+) -> Option<String> {
+    let db = open_local_db(config_dir).await.ok()?;
+    let connection = connect_database(&db).await.ok()?;
+    let rows = read_chain(&connection, execution).await.ok()?;
+    if rows.is_empty()
+        || rows
+            .iter()
+            .any(|row| row.ticket_id != ticket || row.stage_number != i64::from(stage))
+    {
+        return None;
+    }
+    let head = match read_close(&connection, execution).await.ok()? {
+        Some(head) => head,
+        None => read_head(&connection, execution).await.ok()?,
+    }?;
+    (rows.last()?.commit_id == head).then_some(head)
+}
 
 #[derive(Clone)]
 pub(in crate::project) struct BoundLanding {
@@ -201,9 +226,55 @@ async fn annotate(
     snapshot: &str,
 ) -> Option<Vec<LandedLineAttribution>> {
     let landed = read_blob(&bound.root, &bound.binding.landed_commit_id, path)?;
-    let git_repo = gix::open(&bound.root).ok()?;
-    let head = CommitId::try_from_hex(&bound.head)?;
-    let base = CommitId::try_from_hex(&bound.base)?;
+    let lines = annotate_capture_tasks(
+        settings,
+        cache,
+        CaptureHistory {
+            root: &bound.root,
+            head: &bound.head,
+            base: &bound.base,
+        },
+        ticket,
+        stage,
+        path,
+        &landed,
+    )
+    .await?;
+    let landed_to_snapshot = matching_lines(landed.as_bytes(), snapshot.as_bytes());
+    Some(
+        landed_to_snapshot
+            .into_iter()
+            .enumerate()
+            .map(|(line, index)| LandedLineAttribution {
+                line,
+                stage_number: stage,
+                task_id: index
+                    .and_then(|index| lines.get(index))
+                    .and_then(|value| value.task_id.clone()),
+            })
+            .collect(),
+    )
+}
+
+pub(in crate::project) struct CaptureHistory<'a> {
+    pub(in crate::project) root: &'a Path,
+    pub(in crate::project) head: &'a str,
+    pub(in crate::project) base: &'a str,
+}
+
+/// Attribute target lines against one execution's recorded capture history.
+pub(in crate::project) async fn annotate_capture_tasks(
+    settings: &UserSettings,
+    cache: &Path,
+    history: CaptureHistory<'_>,
+    ticket: &TicketId,
+    stage: u32,
+    path: &Path,
+    target: &str,
+) -> Option<Vec<LandedLineAttribution>> {
+    let git_repo = gix::open(history.root).ok()?;
+    let head = CommitId::try_from_hex(history.head)?;
+    let base = CommitId::try_from_hex(history.base)?;
     let (_directory, repo, head_commit) = annotation_repo(settings, cache, git_repo.path(), &head).await?;
     let domain = ResolvedRevsetExpression::commit(head)
         .ancestors()
@@ -221,18 +292,15 @@ async fn annotate(
             Some(identity.task_id.0.to_string())
         })
         .collect();
-    let head_to_landed = matching_lines(annotation.text(), landed.as_bytes());
-    let landed_to_snapshot = matching_lines(landed.as_bytes(), snapshot.as_bytes());
+    let head_to_target = matching_lines(annotation.text(), target.as_bytes());
     Some(
-        landed_to_snapshot
+        head_to_target
             .into_iter()
             .enumerate()
-            .map(|(line, landed)| LandedLineAttribution {
+            .map(|(line, origin)| LandedLineAttribution {
                 line,
                 stage_number: stage,
-                task_id: landed
-                    .and_then(|index| head_to_landed.get(index).copied().flatten())
-                    .and_then(|index| origins.get(index).cloned().flatten()),
+                task_id: origin.and_then(|index| origins.get(index).cloned().flatten()),
             })
             .collect(),
     )

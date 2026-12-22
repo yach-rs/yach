@@ -3,11 +3,11 @@
 use chrono::{DateTime, Utc};
 use chrono_humanize::HumanTime;
 
-pub(crate) const RAIL_TITLE: &str = "Reviews";
-pub(crate) const RAIL_BUTTON: &str = "Reviews";
-pub(crate) const REVIEWS: &str = "Reviews";
+pub(crate) const RAIL_TITLE: &str = "Findings";
+pub(crate) const RAIL_BUTTON: &str = "Findings";
+pub(crate) const REVIEWS: &str = "Findings";
 pub(crate) const META_SEPARATOR: &str = " · ";
-pub(crate) const NO_PHASE_REVIEWS: &str = "No reviews for this flow.";
+pub(crate) const NO_PHASE_REVIEWS: &str = "No findings for this flow.";
 pub(crate) const PROPOSED_TASKS: &str = "Proposed tasks";
 pub(crate) const RESOLVED: &str = "Resolved";
 pub(crate) const VERIFIED: &str = "Verified";
@@ -40,12 +40,12 @@ pub(crate) fn finding_location(location: &hades::reviews::ReviewLocation) -> Str
         _ => path.clone(),
     }
 }
-pub(crate) const NEW_REVIEW: &str = "New review";
+pub(crate) const NEW_REVIEW: &str = "New finding";
 pub(crate) const REVIEW_REQUEST: &str = "What should be reviewed?";
 pub(crate) const REVIEW_SCHEMA: &str = "Review schema";
 pub(crate) const PHASE_DEFAULT_SCHEMA: &str = "Use phase default";
 pub(crate) const REVIEW_SCHEMAS_FAILED: &str = "Review schemas could not be loaded.";
-pub(crate) const REVIEW_CREATE_FAILED: &str = "The review could not be created.";
+pub(crate) const REVIEW_CREATE_FAILED: &str = "The finding could not be created.";
 
 pub(crate) const NO_FINDINGS_YET: &str = "No findings yet.";
 pub(crate) const FINDINGS: &str = "Findings";
@@ -140,4 +140,4 @@ pub(crate) const ARCHIVED_READ_ONLY: &str = "This ticket is archived. Reviews ar
 
 pub(crate) const DECISION_FAILED: &str = "Could not record the decision.";
 pub(crate) const FINALIZE_FAILED: &str = "Could not finalize the review.";
-pub(crate) const LOAD_FAILED: &str = "Could not load reviews.";
+pub(crate) const LOAD_FAILED: &str = "Could not load findings.";

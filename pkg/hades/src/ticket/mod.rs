@@ -24,6 +24,7 @@ mod debate_outcome;
 mod decisions;
 mod domain;
 mod engine;
+pub mod file_review;
 mod files;
 mod handle;
 mod history_export;
@@ -68,6 +69,12 @@ pub(crate) use compose::configure_graph_agents;
 #[cfg(feature = "qa")]
 pub use compose::single_node as qa_single_node;
 pub use compose::{InstructionEligibility, instruction_eligibility, interactive_child};
+pub use file_review::{
+    FileReviewAcceptance, FileReviewAnchor, FileReviewBatch, FileReviewBatchFile, FileReviewCoverage, FileReviewDraft,
+    FileReviewEvidence, FileReviewNote, FileReviewNoteDraft, FileReviewNotePlacement, FileReviewSide, FileReviewState,
+    FileReviewUnit, FileReviewVerdict, FileReviewWriteOutcome, SubmittedFileReview,
+};
+pub use file_review::{FileReviewTaskTitle, LOCAL_USER_KEY, TicketFileReviewAggregate};
 pub use files::{TicketFileEntry, TicketFileNote, TicketFileNoteKind, TicketFileState, TicketFilesAggregate};
 pub use messages::AuthorizeRemoteBuildInput;
 pub use messages::CancelBuildRunInput;
@@ -127,6 +134,10 @@ pub use messages::ReadPublicationContextInput;
 pub use messages::ReadWorkbookMessageInput;
 pub use messages::ShareArchivedTicketInput;
 pub use messages::{
+    AddFileReviewNoteInput, FileReviewWrittenOutput, FileReviewsFoundOutput, MyFileReviewsInput,
+    SetFileReviewAcceptanceInput, SubmitFileReviewInput, dispatch_my_file_reviews,
+};
+pub use messages::{
     AddTicketTagInput, ApproveStageInput, ArchiveTicketInput, CancelTicketInput, CaptureLandingInput,
     CaptureTicketValuesInput, CreateJustDoItInput, CurrentGateTargetInput, GetInteractiveSessionRootInput,
     GetJoinOutcomeInput, GetSessionDriverInput, GetTicketDetailInput, GetTicketInput, HandOverSessionInput,
@@ -142,6 +153,7 @@ pub use messages::{
     dispatch_request_messaging_approval, dispatch_retry_review, dispatch_set_stage_placement,
     dispatch_set_upcoming_stages, ticket_operation_descriptors_with_root_error,
 };
+pub use messages::{ReadTicketFileReviewInput, TicketFileReviewReadOutput};
 pub use messages::{ReadTicketFilesInput, TicketFilesReadOutput};
 pub use read_model::{
     CurrentFactKind, GateReadView, ReconciliationStatus, ReviewPurpose, ReviewStatus, StagePlacementView, TicketDetail,

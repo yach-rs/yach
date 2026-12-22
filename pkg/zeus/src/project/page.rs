@@ -106,6 +106,13 @@ pub(crate) enum ProjectViewEvent {
     OpenTicket(TicketId),
     /// Opens the ticket's full page rather than its flyover.
     OpenTicketPage(TicketId),
+    /// Open a received collaborator change without creating a local ticket.
+    OpenReceivedChange {
+        project_id: ProjectId,
+        domain: aves::coordination::DomainId,
+        change_id: uuid::Uuid,
+        artifact: hades::ticket::CollaboratorArtifact,
+    },
     /// Archive a closed ticket from the list, staying on the project page.
     ArchiveTicket(TicketId),
     /// Reopen a closed ticket from the list with a new Just-do-it-style stage.
@@ -781,7 +788,11 @@ impl ProjectView {
             if tab == TicketTab::Files && archived.files.is_none() {
                 let ticket_id = archived.detail.view.ticket.id.clone();
                 let domains = self.domains.clone();
-                archived.files = Some(cx.new(|cx| crate::ticket::FilesView::new(ticket_id, domains, cx)));
+                let bridge = self
+                    .chat_inputs
+                    .as_ref()
+                    .map(|inputs| inputs.bridge.clone());
+                archived.files = Some(cx.new(|cx| crate::ticket::FilesView::new(ticket_id, domains, bridge, cx)));
             }
             if let Some(files) = &archived.files {
                 files.update(cx, |files, cx| {

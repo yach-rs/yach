@@ -16,6 +16,7 @@ use super::canvas::ProjectCanvasContext;
 use super::delegation::DelegationManifest;
 use super::doc_inspector::ProjectVaultSelection;
 use super::domain::ProjectDomain;
+use super::received_reviews::{ReceivedReviewNote, ReceivedReviewSeen};
 use super::remote_build::{AdmissionRecord, RemoteReportNotice};
 use super::scripts::{CanvasTab, ProjectCanvasScripts, ScriptSurface};
 use super::sonya_session::{EnsureMode, SonyaScope};
@@ -29,6 +30,7 @@ use super::workbooks::{WorkbookFileRef, WorkbookFileRole, WorkbookLevel};
 use crate::coordination::{
     ChangeRegistered, MachineBound, MachineUnbound, ScopedPublicationKey, ShareScope, SharingNoticeKey,
 };
+use crate::ticket::FileReviewVerdict;
 use crate::utils::broadcast_selector::BroadcastSelector;
 
 use crate::enclave::certificates::{Anchor, RotationLink};
@@ -238,6 +240,25 @@ pub enum ProjectRequestPayload {
         snapshot: String,
         binding: Option<LandedSnapshotBinding>,
     },
+    /// Read the recorded landed basis or one bound running attempt.
+    #[privileged(reason = "Only the user's viewer may read landed review content")]
+    #[serde(skip)]
+    ReadReviewBasis {
+        ticket_id: TicketId,
+        project_id: String,
+        attempts: Vec<FileEvidenceAttempt>,
+    },
+    /// Read a path only for a pair issued by the ticket's review basis.
+    #[privileged(reason = "Only the user's viewer may read landed review content")]
+    #[serde(skip)]
+    ReadReviewFileDiff {
+        ticket_id: TicketId,
+        project_id: String,
+        path: String,
+        base_commit: String,
+        landed_commit: String,
+        running: Option<FileEvidenceAttempt>,
+    },
     /// Queue a text message to an eligible session in the caller's project.
     #[operation(name = "queueSessionMessage", kind = "mutation", response = SessionMessageResultOutput, response_variant = "SessionMessageResult")]
     QueueSessionMessage {
@@ -371,6 +392,43 @@ pub enum ProjectRequestPayload {
         key: ScopedPublicationKey,
         execution_id: FlowExecutionId,
     },
+    /// Read local received-review state.
+    #[privileged(reason = "received review drafts are available only to the user")]
+    #[serde(skip)]
+    ReadReceivedReview { domain: DomainId, change_id: Uuid },
+    /// Accept received files and optionally add file notes.
+    #[privileged(reason = "only the user may review received changes")]
+    #[serde(skip)]
+    AcceptReceivedReviewFiles {
+        domain: DomainId,
+        change_id: Uuid,
+        seen: ReceivedReviewSeen,
+        paths: Vec<String>,
+        note: Option<String>,
+    },
+    /// Add an anchored note to a received review.
+    #[privileged(reason = "only the user may review received changes")]
+    #[serde(skip)]
+    AddReceivedReviewNote {
+        domain: DomainId,
+        change_id: Uuid,
+        seen: ReceivedReviewSeen,
+        note: ReceivedReviewNote,
+    },
+    /// Submit a received review.
+    #[privileged(reason = "only the user may submit received reviews")]
+    #[serde(skip)]
+    SubmitReceivedReview {
+        domain: DomainId,
+        change_id: Uuid,
+        seen: ReceivedReviewSeen,
+        verdict: FileReviewVerdict,
+        summary: String,
+    },
+    /// Retry a refused received-review registration.
+    #[privileged(reason = "only the user may retry received-review registration")]
+    #[serde(skip)]
+    RetryReceivedReviewRegistration { registration_id: Uuid },
     /// List collaborator changes available in a shared project.
     #[operation(name = "listReceivedChanges", kind = "query", response = ReceivedChangesListedOutput, response_variant = "ReceivedChangesListed")]
     ListReceivedChanges { project_id: String },
@@ -1277,14 +1335,16 @@ pub use super::message_responses::{
     ProjectUserCopyComparedOutput, ProjectVaultFoundOutput, ProjectVaultRootSetOutput, ProjectsListedOutput,
     PublicationContextReadOutput, PublicationRecordsReadOutput, ReceivedChangeDeletedOutput,
     ReceivedChangeNoticeDismissedOutput, ReceivedChangeOpenedOutput, ReceivedChangeReadOutput,
-    ReceivedChangesListedOutput, ReceivedStoriesListedOutput, ReceivedStoryDeletedOutput,
-    ReceivedStoryNoticeDismissedOutput, ReceivedStoryNoticesListedOutput, ReceivedStoryOpenedOutput,
-    RecordDependencyCheckedOutput, RemoteBuildAbandonedOutput, RemoteBuildAdmissionConfirmedOutput,
-    RemoteBuildAdmittedOutput, RemoteBuildCancelAnsweredOutput, RemoteBuildCancelRequestedOutput,
-    RemoteBuildChunkStagedOutput, RemoteBuildDispatchedOutput, RemoteBuildReadOutput, RemoteBuildReleasedOutput,
-    RemoteBuildReportedOutput, RemoteBuildStagingBegunOutput, RemoteBuildStagingCompletedOutput,
-    RemoteBuildStartedOutput, RepositoryPackPublishedOutput, ResearcherProjectEnsuredOutput,
-    ResearcherSessionsListedOutput, RotatedCertificatesAppliedOutput, RotationDeliveriesListedOutput,
+    ReceivedChangesListedOutput, ReceivedReviewFilesAcceptedOutput, ReceivedReviewNoteAddedOutput,
+    ReceivedReviewReadOutput, ReceivedReviewRegistrationRetriedOutput, ReceivedReviewSubmittedOutput,
+    ReceivedStoriesListedOutput, ReceivedStoryDeletedOutput, ReceivedStoryNoticeDismissedOutput,
+    ReceivedStoryNoticesListedOutput, ReceivedStoryOpenedOutput, RecordDependencyCheckedOutput,
+    RemoteBuildAbandonedOutput, RemoteBuildAdmissionConfirmedOutput, RemoteBuildAdmittedOutput,
+    RemoteBuildCancelAnsweredOutput, RemoteBuildCancelRequestedOutput, RemoteBuildChunkStagedOutput,
+    RemoteBuildDispatchedOutput, RemoteBuildReadOutput, RemoteBuildReleasedOutput, RemoteBuildReportedOutput,
+    RemoteBuildStagingBegunOutput, RemoteBuildStagingCompletedOutput, RemoteBuildStartedOutput,
+    RepositoryPackPublishedOutput, ResearcherProjectEnsuredOutput, ResearcherSessionsListedOutput,
+    ReviewBasisReadOutput, ReviewFileDiffReadOutput, RotatedCertificatesAppliedOutput, RotationDeliveriesListedOutput,
     RuntimeStartedOutput, SessionMessageResultOutput, ShareGrantSetOutput, SharedChangeEnvelopeReadOutput,
     SharedChangeOpenedOutput, SharedChangesListedOutput, SharedRecipientEnvelopeReadOutput, SharedStoriesListedOutput,
     SharedStoryOpenedOutput, SharingAcceptanceSubmittedOutput, SharingAcceptancesListedOutput,
@@ -1327,6 +1387,11 @@ pub enum ProjectBroadcast {
     /// Project-owned file evidence for a ticket changed.
     TicketEvidenceChanged {
         ticket_id: String,
+    },
+    /// A received review registration changed its durable state or outcome.
+    ReceivedReviewChanged {
+        project_id: String,
+        change_id: Uuid,
     },
     /// User-level canvas defaults changed.
     GlobalCanvasChanged,

@@ -627,6 +627,7 @@ impl YachUserInterface {
     }
 
     pub(crate) fn open_project(&mut self, project_id: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
+        self.received_page_active = false;
         let reuse = self
             .project_view
             .as_ref()
@@ -662,6 +663,14 @@ impl YachUserInterface {
                     ProjectViewEvent::OpenTicketPage(id) => shell
                         .pending_dashboard_events
                         .push(DashboardEvent::OpenTicketPage(id.clone())),
+                    ProjectViewEvent::OpenReceivedChange {
+                        project_id,
+                        domain,
+                        change_id,
+                        artifact,
+                    } => {
+                        shell.open_received_change(project_id.clone(), *domain, *change_id, artifact.clone(), cx);
+                    }
                     ProjectViewEvent::ExecuteCommand(id, context) => shell
                         .pending_host_events
                         .push(HostEvent::ExecuteCommand(id, context.clone())),
@@ -697,13 +706,60 @@ impl YachUserInterface {
         self.select_workspace(Workspace::Project, cx);
     }
 
+    pub(crate) fn open_received_change(
+        &mut self,
+        project_id: ProjectId,
+        domain: aves::coordination::DomainId,
+        change_id: uuid::Uuid,
+        artifact: hades::ticket::CollaboratorArtifact,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(domains) = self.runtime_services.domains.clone() else {
+            return;
+        };
+        let page = cx.new(|cx| {
+            crate::ticket::received_page::ReceivedPage::new(
+                project_id.clone(),
+                domain,
+                change_id,
+                artifact,
+                domains,
+                cx,
+            )
+        });
+        let events = cx.subscribe(&page, |shell, _, event, cx| match event {
+            crate::ticket::received_page::ReceivedPageEvent::Back(project) => {
+                shell.received_page_active = false;
+                shell.command_context = CommandContext::Project(project.clone());
+                cx.notify();
+            }
+        });
+        self.received_page = Some(page);
+        self.received_page_events = Some(events);
+        self.received_page_active = true;
+        self.command_context = CommandContext::Project(project_id);
+        self.select_workspace(Workspace::Project, cx);
+    }
+
     /// Opens a Ticket workspace using identities from its durable Ticket record.
     pub(crate) fn open_ticket(&mut self, ticket: &Ticket, window: &mut Window, cx: &mut Context<Self>) {
+        self.received_page_active = false;
         if let (Some(domains), Some((bridge, reading))) = (
             self.runtime_services.domains.clone(),
             self.ticket_session_inputs.clone(),
         ) {
             let page = cx.new(|cx| TicketPage::new(ticket.id.clone(), domains, bridge, reading, window, cx));
+            let overlays = self.overlays.downgrade();
+            let ticket_id = ticket.id.clone();
+            page.update(cx, |page, _| {
+                page.on_open_task_flyover(std::rc::Rc::new(move |stage, task, window, cx| {
+                    let ticket = ticket_id.clone();
+                    let _ = overlays.update(cx, |host, cx| {
+                        host.open_task_flyover(ticket, stage, task, window, cx);
+                        cx.notify();
+                    });
+                }));
+            });
             let subscription = cx.subscribe(&page, move |shell, _, event, cx| match event {
                 TicketPageEvent::Chat(event) => {
                     shell.pending_chat_events.push(event.clone());

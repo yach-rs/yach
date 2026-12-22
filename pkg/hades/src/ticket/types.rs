@@ -1500,6 +1500,12 @@ pub enum TicketError {
     /// The gate or the latest reviewer attempt does not permit a retry.
     #[error("This review cannot be retried for the current gate.")]
     ReviewRetryNotAllowed,
+    /// A persisted file review contains an invalid value.
+    #[error("{}", ticket_labels::FILE_REVIEW_RECORD_INVALID)]
+    FileReviewRecordInvalid,
+    /// A submission's coverage and revision do not agree.
+    #[error("{}", ticket_labels::FILE_REVIEW_SUBMISSION_INVALID)]
+    FileReviewSubmissionInvalid,
     /// The messaging request is missing a required destination or duration.
     #[error("Choose a connection, provider, destination and positive duration for the approval request.")]
     MessagingRequestInvalid,
@@ -1670,6 +1676,8 @@ impl TicketError {
             Self::StageNumberInvalid => "stage_number_invalid",
             Self::StageFrozen => "stage_frozen",
             Self::ReviewRetryNotAllowed => "review_retry_not_allowed",
+            Self::FileReviewRecordInvalid => "file_review_record_invalid",
+            Self::FileReviewSubmissionInvalid => "file_review_submission_invalid",
             Self::MessagingRequestInvalid => "messaging_request_invalid",
             Self::MessagingRequestNotAllowed => "messaging_request_not_allowed",
             Self::ReopenInteractiveRequired => "reopen_interactive_required",

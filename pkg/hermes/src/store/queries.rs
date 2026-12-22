@@ -20,6 +20,7 @@ use crate::errors::BusError;
 
 type Reading<T, E> = Pin<Box<dyn Future<Output = Result<T, Option<E>>> + Send>>;
 pub(super) const FILES_DETAIL: &str = "files";
+pub(super) const FILE_REVIEW_DETAIL: &str = "file-review";
 
 /// A referenceable workbook, including the ticket's own pinned workbook.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -403,7 +404,8 @@ impl Store {
                 .queries
                 .keys()
                 .filter_map(|(_, scope, id, detail)| {
-                    (*scope == Scope::Ticket && detail == FILES_DETAIL).then_some(TicketId(id.clone()))
+                    (*scope == Scope::Ticket && (detail == FILES_DETAIL || detail == FILE_REVIEW_DETAIL))
+                        .then_some(TicketId(id.clone()))
                 })
                 .collect::<HashSet<_>>();
             Self::mark_queries(&mut state, Scope::Project, None);
@@ -423,6 +425,7 @@ impl Store {
 
 /// The questions both interfaces ask, each with the one key its answer is held under.
 pub mod shared {
+    use aves::coordination::DomainId;
     use corv::{DiscussError, ListSessionsInput, SessionListOutput, dispatch_list_sessions};
     use hades::documents::{
         DocumentId, DocumentsError, GetTicketBundleInput, GetTicketDocumentInput, GetWorkbookSchemaInput,
@@ -432,10 +435,10 @@ pub mod shared {
         documents_operation_descriptors_with_root_error,
     };
     use hades::project::{
-        ListSonyaScopeSessionsInput, ListWorkbooksInput, ListWorkspaceSetupInput, ProjectError,
-        SonyaScopeSessionsListedOutput, WorkbooksListedOutput, WorkspaceSetupListedOutput,
-        dispatch_list_sonya_scope_sessions, dispatch_list_workbooks, dispatch_list_workspace_setup,
-        project_operation_descriptors_with_root_error,
+        ListSonyaScopeSessionsInput, ListWorkbooksInput, ListWorkspaceSetupInput, ProjectError, ProjectSudoService,
+        ReadReceivedReviewInput, ReceivedReviewReadOutput, SonyaScopeSessionsListedOutput, WorkbooksListedOutput,
+        WorkspaceSetupListedOutput, dispatch_list_sonya_scope_sessions, dispatch_list_workbooks,
+        dispatch_list_workspace_setup, project_operation_descriptors_with_root_error,
     };
     use hades::reviews::{
         ListReviewsInput, ReadReviewInput, ReviewError, ReviewId, ReviewReadOutput, ReviewsListedOutput,
@@ -445,17 +448,42 @@ pub mod shared {
         GetStageTaskInput, ListStageTasksInput, StageTaskReadOutput, StageTasksListedOutput, TaskError, TaskId,
         dispatch_get_stage_task, dispatch_list_stage_tasks, task_operation_descriptors_with_root_error,
     };
-    use hades::ticket::{ReadTicketFilesInput, TicketError, TicketFilesAggregate, TicketId, TicketSudoService};
+    use hades::ticket::{
+        ReadTicketFileReviewInput, ReadTicketFilesInput, TicketError, TicketFileReviewAggregate, TicketFilesAggregate,
+        TicketId, TicketSudoService,
+    };
     use hades::workshop::{
         ListProjectBuildsInput, ProjectBuildsListedOutput, WorkshopError, dispatch_list_project_builds,
         workshop_operation_descriptors_with_root_error,
     };
     use std::sync::Arc;
 
-    use super::{FILES_DETAIL, Held, Scope};
+    use super::{FILE_REVIEW_DETAIL, FILES_DETAIL, Held, Scope};
 
     fn ticket(ticket: &TicketId, detail: String) -> (Scope, String, String) {
         (Scope::Ticket, ticket.0.clone(), detail)
+    }
+
+    /// A received review, including its private draft, read only with desktop authority.
+    pub fn received_file_review(
+        project_id: &str,
+        domain: DomainId,
+        change_id: uuid::Uuid,
+        service: Arc<dyn ProjectSudoService>,
+    ) -> Held<ReceivedReviewReadOutput, ProjectError> {
+        let domain_key = domain
+            .as_bytes()
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(".");
+        let key = ["received-file-review:", &domain_key, ":", &change_id.to_string()].concat();
+        Held::read_by((Scope::Project, project_id.to_owned(), key), async move {
+            service
+                .read_received_review(ReadReceivedReviewInput { domain, change_id })
+                .await
+                .map_err(Some)
+        })
     }
 
     /// File evidence for a ticket, read using the desktop's existing authority.
@@ -471,6 +499,23 @@ pub mod shared {
                 .read_ticket_files(input)
                 .await
                 .map(|output| output.files)
+                .map_err(Some)
+        })
+    }
+
+    /// The draft and submitted file reviews for one ticket, read with desktop authority.
+    pub fn ticket_file_review(
+        ticket_id: &TicketId,
+        service: Arc<dyn TicketSudoService>,
+    ) -> Held<TicketFileReviewAggregate, TicketError> {
+        let input = ReadTicketFileReviewInput {
+            ticket_id: ticket_id.clone(),
+        };
+        Held::read_by(ticket(ticket_id, FILE_REVIEW_DETAIL.to_owned()), async move {
+            service
+                .read_ticket_file_review(input)
+                .await
+                .map(|output| output.review)
                 .map_err(Some)
         })
     }

@@ -20,6 +20,9 @@ use super::build_targeting::{
 };
 use super::capture::TicketLandingCapture;
 use super::domain::TicketDomain;
+use super::file_review::{
+    FileReviewBatch, FileReviewVerdict, FileReviewWriteOutcome, SubmittedFileReview, TicketFileReviewAggregate,
+};
 use super::join_results::JoinOutcome;
 use super::my_allocation::{AllocationCaller, MyAllocation};
 use super::my_work::MyWorkCaller;
@@ -81,6 +84,10 @@ pub enum TicketRequestPayload {
     #[privileged(reason = "file information can name protected repository paths and task attribution")]
     #[serde(skip)]
     ReadTicketFiles { ticket_id: TicketId },
+    /// Read the user's private file review and its recorded evidence.
+    #[privileged(reason = "file review includes private feedback and protected repository paths")]
+    #[serde(skip)]
+    ReadTicketFileReview { ticket_id: TicketId },
     #[operation(name = "createTicket", kind = "mutation", response = TicketCreatedOutput, response_variant = "TicketCreated")]
     CreateTicket {
         project_id: String,
@@ -405,6 +412,31 @@ pub enum TicketRequestPayload {
     /// resolved from your verified identity. Sessions outside a ticket phase learn what kind of session they are.
     #[operation(name = "myWork", kind = "query", response = MyWorkFoundOutput, response_variant = "MyWorkFound")]
     MyWork,
+    /// Read only reviews submitted on the verified caller's ticket.
+    #[operation(name = "myFileReviews", kind = "query", response = FileReviewsFoundOutput, response_variant = "FileReviewsFound")]
+    MyFileReviews,
+    #[serde(skip)]
+    AttributedMyFileReviews { caller: MyWorkCaller },
+    #[privileged(reason = "Only the user may accept reviewed files")]
+    #[serde(skip)]
+    SetFileReviewAcceptance {
+        ticket_id: TicketId,
+        batch: FileReviewBatch,
+    },
+    #[privileged(reason = "Only the user may write file review notes")]
+    #[serde(skip)]
+    AddFileReviewNote {
+        ticket_id: TicketId,
+        batch: FileReviewBatch,
+    },
+    #[privileged(reason = "Only the user may submit a file review")]
+    #[serde(skip)]
+    SubmitFileReview {
+        ticket_id: TicketId,
+        seen_head: String,
+        summary: String,
+        verdict: FileReviewVerdict,
+    },
     /// Read-only caller-scoped allocation; unavailable unless the caller's credential scope is verified.
     #[operation(name = "myAllocation", kind = "query", response = MyAllocationFoundOutput, response_variant = "MyAllocationFound")]
     MyAllocation,
@@ -502,9 +534,10 @@ mod responses {
     use super::{
         AdmissionRecord, AdmissionVerdict, ArchivedTicketRead, ArchivedTicketSummary, BTreeMap, BuildGrant,
         BuildOutputLengths, BuildResult, BuildRun, BuildStep, BuildTarget, BuildTargeting, DiscussSessionId,
-        JoinOutcome, MyAllocation, MyWork, PathBuf, PublicationContext, SessionDriver, SessionStageResolution,
-        StageLaunch, Ticket, TicketDetail, TicketHistoryImportResult, TicketHistoryRecord, TicketId,
-        TicketLandingCapture, TicketReadView, TicketRecordView, TicketState, Uuid, Value,
+        FileReviewWriteOutcome, JoinOutcome, MyAllocation, MyWork, PathBuf, PublicationContext, SessionDriver,
+        SessionStageResolution, StageLaunch, SubmittedFileReview, Ticket, TicketDetail, TicketFileReviewAggregate,
+        TicketHistoryImportResult, TicketHistoryRecord, TicketId, TicketLandingCapture, TicketReadView,
+        TicketRecordView, TicketState, Uuid, Value,
     };
     use serde::{Deserialize, Serialize};
 
@@ -512,6 +545,12 @@ mod responses {
     #[aves::bus_responses]
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub enum TicketResponse {
+        FileReviewsFound {
+            reviews: Vec<SubmittedFileReview>,
+        },
+        FileReviewWritten {
+            outcome: FileReviewWriteOutcome,
+        },
         TicketHistoryExported {
             records: Vec<TicketHistoryRecord>,
             next: Option<TicketId>,
@@ -534,6 +573,9 @@ mod responses {
         },
         TicketFilesRead {
             files: TicketFilesAggregate,
+        },
+        TicketFileReviewRead {
+            review: TicketFileReviewAggregate,
         },
         TakeoffOverrideSet,
         MergeBackSessionResolved,
@@ -718,23 +760,23 @@ pub use responses::{
     BuildAllowedMachineSetOutput, BuildCancellationRequestedOutput, BuildDefaultClearedOutput, BuildDefaultReadOutput,
     BuildDefaultSetOutput, BuildGrantClearedOutput, BuildGrantSetOutput, BuildGrantsListedOutput,
     BuildResultAwaitedOutput, BuildRunReadOutput, BuildRunsListedOutput, BuildStartedOutput,
-    BuildTargetingListedOutput, CurrentGateTargetReadOutput, InteractiveFailureRecordedOutput,
-    InteractiveSessionCancelledOutput, InteractiveSessionRootFoundOutput, InteractiveSessionStartedOutput,
-    InteractiveSessionTickedOutput, JoinOutcomeFoundOutput, JoinOutcomeRecordedOutput, JustDoItCreatedOutput,
-    JustDoItStageCheckedOutput, LandingCapturedOutput, MergeBackRerunOutput, MergeBackSessionResolvedOutput,
-    MessagingApprovalRequestedOutput, MyAllocationFoundOutput, MyWorkFoundOutput, ProjectTicketIdsListedOutput,
-    PublicationContextReadOutput, RecordedSessionRootFoundOutput, RemoteBuildAuthorizedOutput,
-    RemoteBuildFactsUpdatedOutput, RemoteBuildFinishedOutput, RemoteBuildOutputAppendedOutput,
-    RemoteBuildRunClaimedOutput, RemoteBuildUnknownMarkedOutput, ReviewRetriedOutput, RunningBuildsListedOutput,
-    SequencesReconciledOutput, SessionDriverFoundOutput, SessionHandedOverOutput, SessionStageResolvedOutput,
-    SessionTakenBackOutput, SessionTicketStateReadOutput, StageApprovedOutput, StageBaseRefreshedOutput,
-    StageLaunchedOutput, StagePlacementSetOutput, StageRenamedOutput, TakeoffOverrideSetOutput,
-    TicketArchiveRequestedOutput, TicketCancellationRequestedOutput, TicketCreatedOutput, TicketDetailFoundOutput,
-    TicketFilesReadOutput, TicketFoundOutput, TicketHistoryExportedOutput, TicketHistoryFoundOutput,
-    TicketHistoryImportedOutput, TicketRecordFoundOutput, TicketRenamedOutput, TicketResponse,
-    TicketSessionsListedOutput, TicketTagAddedOutput, TicketTagRemovedOutput, TicketValueUpsertedOutput,
-    TicketValuesCapturedOutput, TicketViewsListedOutput, TicketsListedOutput, UpcomingStagesSetOutput,
-    WorkbookMessageReadOutput,
+    BuildTargetingListedOutput, CurrentGateTargetReadOutput, FileReviewWrittenOutput, FileReviewsFoundOutput,
+    InteractiveFailureRecordedOutput, InteractiveSessionCancelledOutput, InteractiveSessionRootFoundOutput,
+    InteractiveSessionStartedOutput, InteractiveSessionTickedOutput, JoinOutcomeFoundOutput, JoinOutcomeRecordedOutput,
+    JustDoItCreatedOutput, JustDoItStageCheckedOutput, LandingCapturedOutput, MergeBackRerunOutput,
+    MergeBackSessionResolvedOutput, MessagingApprovalRequestedOutput, MyAllocationFoundOutput, MyWorkFoundOutput,
+    ProjectTicketIdsListedOutput, PublicationContextReadOutput, RecordedSessionRootFoundOutput,
+    RemoteBuildAuthorizedOutput, RemoteBuildFactsUpdatedOutput, RemoteBuildFinishedOutput,
+    RemoteBuildOutputAppendedOutput, RemoteBuildRunClaimedOutput, RemoteBuildUnknownMarkedOutput, ReviewRetriedOutput,
+    RunningBuildsListedOutput, SequencesReconciledOutput, SessionDriverFoundOutput, SessionHandedOverOutput,
+    SessionStageResolvedOutput, SessionTakenBackOutput, SessionTicketStateReadOutput, StageApprovedOutput,
+    StageBaseRefreshedOutput, StageLaunchedOutput, StagePlacementSetOutput, StageRenamedOutput,
+    TakeoffOverrideSetOutput, TicketArchiveRequestedOutput, TicketCancellationRequestedOutput, TicketCreatedOutput,
+    TicketDetailFoundOutput, TicketFileReviewReadOutput, TicketFilesReadOutput, TicketFoundOutput,
+    TicketHistoryExportedOutput, TicketHistoryFoundOutput, TicketHistoryImportedOutput, TicketRecordFoundOutput,
+    TicketRenamedOutput, TicketResponse, TicketSessionsListedOutput, TicketTagAddedOutput, TicketTagRemovedOutput,
+    TicketValueUpsertedOutput, TicketValuesCapturedOutput, TicketViewsListedOutput, TicketsListedOutput,
+    UpcomingStagesSetOutput, WorkbookMessageReadOutput,
 };
 
 /// Changes to ticket records.

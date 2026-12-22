@@ -34,13 +34,6 @@ pub struct RemovalStatus {
     pub pending_peers: Vec<String>,
 }
 
-#[derive(Clone)]
-pub(crate) struct RemovalWorker {
-    pub(crate) enclave: ServiceReader<dyn EnclaveManagementService>,
-    pub(crate) machine_signing: ServiceReader<dyn YachCoordinationSudoService>,
-    pub(crate) peer: Option<DelegationPeer>,
-}
-
 /// Records the body and the complete recipient snapshot before signing.
 pub(crate) async fn create_intent(config: &Path, body: &MachineUnbound, peers: &[String]) -> Result<(), ProjectError> {
     let db = open_local_db(config).await?;

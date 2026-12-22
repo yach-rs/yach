@@ -1,6 +1,9 @@
 //! Shared selection of a build's execution target.
 
-use gpui::{Context, EventEmitter, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
+use gpui::{
+    Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
+};
 use hades::ticket::BuildChoice;
 
 use crate::components::library;

@@ -45,8 +45,7 @@ async fn run_landing_worker(
     let (_disable_sender, disable_receiver) = mpsc::channel(1);
     let weak = sender.downgrade();
     drop(sender);
-    landing_worker::run_landing_worker_with_results(hook, requests, weak, disable_receiver, bus, config_dir, None)
-        .await;
+    landing_worker::run_landing_worker_with_results(hook, requests, weak, disable_receiver, bus, config_dir).await;
 }
 
 #[test]

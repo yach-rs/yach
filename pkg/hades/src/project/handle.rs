@@ -273,15 +273,6 @@ where
     }
     // Startup work sends on the bus, so it waits for `start`, when every domain is registered.
     let (started_tx, started) = watch::channel(false);
-    if let Some(peer) = peer.clone() {
-        let config = config_dir.clone();
-        let bus = context.clone();
-        after_start(started.clone(), async move {
-            if let Err(error) = super::routine_handoff::retry_pending(&config, &bus, &peer).await {
-                tracing::warn!(%error, "task handoff startup recovery deferred");
-            }
-        });
-    }
     after_start(
         started.clone(),
         super::delegation::results::recover(config_dir.clone(), context.clone(), peer.clone()),
@@ -293,13 +284,30 @@ where
     {
         let config = config_dir.clone();
         let bus = context.clone();
+        let enclave = enclave.clone();
         let machine_signing = machine_signing.clone();
         let peer = peer.clone();
         after_start(started.clone(), async move {
-            if let Err(error) =
-                super::rotation_delivery::retry_pending(&config, &bus, &machine_signing, peer.as_ref()).await
-            {
-                tracing::warn!(%error, "certificate rotation delivery deferred");
+            // Peer dial timeouts must not hold the workspace landing or release queue.
+            let mut retry = tokio::time::interval(std::time::Duration::from_secs(30));
+            retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                retry.tick().await;
+                if let Err(error) =
+                    super::removal::recover(&config, &bus, &enclave, &machine_signing, peer.as_ref()).await
+                {
+                    tracing::warn!(%error, cause = ?error, "machine removal recovery deferred");
+                }
+                if let Err(error) =
+                    super::rotation_delivery::retry_pending(&config, &bus, &machine_signing, peer.as_ref()).await
+                {
+                    tracing::warn!(%error, "certificate rotation delivery deferred");
+                }
+                if let Some(peer) = &peer
+                    && let Err(error) = super::routine_handoff::retry_pending(&config, &bus, peer).await
+                {
+                    tracing::warn!(%error, "task handoff recovery deferred");
+                }
             }
         });
     }
@@ -357,11 +365,6 @@ where
             hook.set_project_broadcasts(actor_broadcast_tx.clone());
             hook.set_landing_handoff(landing_tx.clone());
             hook.set_task_fence(context.clone(), disable_tx);
-            let removal = super::removal::RemovalWorker {
-                enclave: enclave.clone(),
-                machine_signing: machine_signing.clone(),
-                peer: peer.clone(),
-            };
             after_start(
                 started.clone(),
                 run_landing_worker_with_results(
@@ -371,37 +374,10 @@ where
                     disable_rx,
                     context.clone(),
                     config_dir.clone(),
-                    Some(removal),
                 ),
             );
         }
         None => {
-            let config = config_dir.clone();
-            let bus = context.clone();
-            let enclave = enclave.clone();
-            let machine_signing = machine_signing.clone();
-            let peer = peer.clone();
-            after_start(started.clone(), async move {
-                let mut retry = tokio::time::interval(std::time::Duration::from_secs(30));
-                loop {
-                    retry.tick().await;
-                    if let Err(error) =
-                        super::removal::recover(&config, &bus, &enclave, &machine_signing, peer.as_ref()).await
-                    {
-                        tracing::warn!(%error, cause = ?error, "machine removal recovery deferred");
-                    }
-                    if let Err(error) =
-                        super::rotation_delivery::retry_pending(&config, &bus, &machine_signing, peer.as_ref()).await
-                    {
-                        tracing::warn!(%error, "certificate rotation delivery deferred");
-                    }
-                    if let Some(peer) = &peer
-                        && let Err(error) = super::routine_handoff::retry_pending(&config, &bus, peer).await
-                    {
-                        tracing::warn!(%error, "task handoff recovery deferred");
-                    }
-                }
-            });
             tokio::spawn(refuse_landing_handoffs(landing_rx));
         }
     }

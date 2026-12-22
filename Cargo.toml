@@ -6,7 +6,7 @@ resolver = "3"
 
 [workspace.package]
 edition = "2024"
-version = "0.7.0"
+version = "0.8.0"
 publish = false
 
 [workspace.lints.clippy]
@@ -22,11 +22,11 @@ zeus = { path = "pkg/zeus" }
 uranus = { path = "pkg/uranus" }
 
 # framework
-aves = { package = "aves", version = "=0.49.0" }
-corv = { package = "aves-corv", version = "=0.49.0" }
-kea = { package = "aves-kea", version = "=0.49.0" }
-tyto = { package = "aves-tyto", version = "=0.49.0" }
-aves-utils = { git = "https://github.com/aves-rs/aves", tag = "v0.49.0" }
+aves = { package = "aves", version = "=0.50.0" }
+corv = { package = "aves-corv", version = "=0.50.0" }
+kea = { package = "aves-kea", version = "=0.50.0" }
+tyto = { package = "aves-tyto", version = "=0.50.0" }
+aves-utils = { git = "https://github.com/aves-rs/aves", tag = "v0.50.0" }
 
 # external
 agent-client-protocol = { version = "=5.9.0", features = ["process", "schemars", "unstable_mcp_over_acp"] }

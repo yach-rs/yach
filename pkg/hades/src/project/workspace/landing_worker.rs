@@ -38,7 +38,6 @@ pub(crate) async fn run_landing_worker_with_results(
     mut task_disables: mpsc::Receiver<(FlowId, String)>,
     bus: BusRpcContext,
     config_dir: PathBuf,
-    removal: Option<crate::project::removal::RemovalWorker>,
 ) {
     if let Err(error) = hook.reconcile_execution_effects().await {
         tracing::warn!(%error, "execution-chain startup reconciliation deferred");
@@ -83,30 +82,6 @@ pub(crate) async fn run_landing_worker_with_results(
                 }
                 if let Err(error) = hook.reconcile_received_registrations().await {
                     tracing::warn!(%error, "received review recovery deferred");
-                }
-                if let Some(worker) = &removal {
-                    if let Err(error) = crate::project::removal::recover(
-                        &config_dir,
-                        &bus,
-                        &worker.enclave,
-                        &worker.machine_signing,
-                        worker.peer.as_ref(),
-                    ).await {
-                        tracing::warn!(%error, cause = ?error, "machine removal recovery deferred");
-                    }
-                    if let Err(error) = crate::project::rotation_delivery::retry_pending(
-                        &config_dir,
-                        &bus,
-                        &worker.machine_signing,
-                        worker.peer.as_ref(),
-                    ).await {
-                        tracing::warn!(%error, "certificate rotation delivery deferred");
-                    }
-                    if let Some(peer) = &worker.peer
-                        && let Err(error) = crate::project::routine_handoff::retry_pending(&config_dir, &bus, peer).await
-                    {
-                        tracing::warn!(%error, "task handoff recovery deferred");
-                    }
                 }
                 match terminal_pending(&config_dir).await {
                     Ok(ids) => for id in ids {

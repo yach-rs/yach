@@ -44,6 +44,7 @@ struct RecordingDiscuss {
 #[derive(Clone, Copy)]
 enum SendMode {
     Accept,
+    LateAccept,
     Busy,
     AudioUnavailable,
     Timeout,
@@ -93,6 +94,10 @@ impl corv::DiscussStreamingService for RecordingDiscuss {
         let mode = *self.send_mode.lock().unwrap();
         match mode {
             SendMode::Accept => Ok(corv::SuccessOutput {}),
+            SendMode::LateAccept => {
+                tokio::time::sleep(Duration::from_secs(22)).await;
+                Ok(corv::SuccessOutput {})
+            }
             SendMode::Busy => Err(corv::DiscussError::Validation {
                 message: "user turn received while the prior turn is active".into(),
             }),
@@ -280,6 +285,19 @@ async fn finished(events: &mut broadcast::Receiver<(DiscussSessionId, super::Que
             return outcome;
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_text_acceptance_clears_the_claim_without_resending() {
+    let id = DiscussSessionId::new();
+    let (bridge, service, responder) = recording_bridge(id, SendMode::LateAccept);
+    let mut events = bridge.subscribe_queue();
+    bridge.enqueue_turn(id, "carry on".into(), vec![]);
+    deliver_next(&bridge, id).await;
+    assert!(matches!(finished(&mut events).await, super::QueueOutcome::Accepted { .. }));
+    assert!(bridge.read_turn_queue(id, |queue| queue.is_empty() && !queue.failed()));
+    assert_eq!(service.turns.lock().unwrap().len(), 1);
+    responder.abort();
 }
 
 #[tokio::test]

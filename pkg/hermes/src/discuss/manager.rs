@@ -1524,7 +1524,13 @@ impl DiscussBridge {
                 .service
                 .as_ref()
                 .ok_or(BridgeError::ServiceUnavailable)?;
-            timeout(Duration::from_secs(15), service.send_user_turn(input)).await??;
+            if input.audio.is_empty() {
+                // Dropping the reply cannot cancel a dispatched turn. Keep the batch claimed
+                // until Corv answers rather than offering a duplicate retry on a slow send.
+                service.send_user_turn(input).await?;
+            } else {
+                timeout(Duration::from_secs(15), service.send_user_turn(input)).await??;
+            }
             Ok(Some(()))
         } else {
             self.call(

@@ -336,6 +336,24 @@ impl FilesView {
         }
     }
 
+    /// Drops the file selection so Feedback lists every file again, keeping the open file.
+    pub(super) fn show_all_files(&mut self, cx: &mut Context<Self>) {
+        self.selected_paths.clear();
+        self.selection_anchor = None;
+        if let Load::Ready(snapshot, _) = &self.load {
+            self.feedback.update(cx, |pane, cx| {
+                pane.update_scope(
+                    snapshot.files.clone(),
+                    snapshot.review.clone(),
+                    &self.selected_paths,
+                    self.running(),
+                    cx,
+                );
+            });
+        }
+        cx.notify();
+    }
+
     fn toggle(&mut self, path: String, cx: &mut Context<Self>) {
         if !self.state.collapsed.remove(&path) {
             self.state.collapsed.insert(path);

@@ -290,6 +290,20 @@ impl Composer {
     }
 
     pub(super) fn queue_event(&mut self, event: QueueEvent, cx: &mut Context<Self>) {
+        let current = match &event {
+            QueueEvent::Changed => None,
+            _ => self
+                .bridge
+                .read_session(self.session_id, |session| session.connection_generation)
+                .ok()
+                .flatten(),
+        };
+        if let QueueEvent::Started { generation, .. } | QueueEvent::Finished { generation, .. } = &event
+            && current.is_some_and(|current| current != *generation)
+        {
+            self.refresh_queue(cx);
+            return;
+        }
         match event {
             QueueEvent::Changed => {}
             QueueEvent::Started {
@@ -322,12 +336,7 @@ impl Composer {
                 offset,
                 outcome,
             } => {
-                let same_generation = self
-                    .bridge
-                    .read_session(self.session_id, |session| session.connection_generation)
-                    .ok()
-                    .flatten()
-                    == Some(generation);
+                let same_generation = current == Some(generation);
                 match outcome {
                     QueueOutcome::Accepted { text, raw_text, images } => {
                         self.restore_queue_input(None, cx);

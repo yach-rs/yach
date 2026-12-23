@@ -18,8 +18,8 @@ pub(super) struct FileNode {
     pub(super) name: String,
     pub(super) path: String,
     pub(super) entry: TicketFileEntry,
-    pub(super) tint: TintState,
-    pub(super) step: u8,
+    /// Tasks per state; a file no task names weighs one under each state its evidence shows.
+    pub(super) weights: [(TintState, u32); 3],
     pub(super) task_count: u32,
     pub(super) is_new: bool,
 }
@@ -32,7 +32,6 @@ pub(super) struct FolderNode {
     pub(super) tasks: u32,
     pub(super) states: Vec<TintState>,
     pub(super) weights: [(TintState, u32); 3],
-    pub(super) dominant: TintState,
     pub(super) folders: Vec<FolderNode>,
     pub(super) file_nodes: Vec<FileNode>,
 }
@@ -82,7 +81,6 @@ pub(super) fn visible_nodes(tree: &FilesTree, collapsed: &BTreeSet<String>) -> V
                     tasks: folder.tasks,
                     states: folder.states.clone(),
                     weights: folder.weights,
-                    dominant: folder.dominant,
                     folders: Vec::new(),
                     file_nodes: Vec::new(),
                 },
@@ -105,8 +103,6 @@ pub(super) fn visible_nodes(tree: &FilesTree, collapsed: &BTreeSet<String>) -> V
 }
 
 const STATES: [TintState; 3] = [TintState::InProgress, TintState::Planned, TintState::Completed];
-/// Which state a file counts under when it holds several: the furthest along wins.
-const TINT_PRIORITY: [TintState; 3] = [TintState::Completed, TintState::InProgress, TintState::Planned];
 const MAX_PATH_DEPTH: usize = 64;
 const MAX_NODES: usize = 100_000;
 
@@ -130,34 +126,35 @@ fn entry_states(entry: &TicketFileEntry) -> impl Iterator<Item = TintState> {
     .filter_map(|(state, present)| present.then_some(state))
 }
 
-/// The single state a file counts under.
-fn leading_state(present: &[TintState]) -> TintState {
-    TINT_PRIORITY
-        .into_iter()
-        .find(|state| present.contains(state))
-        .unwrap_or(TintState::Planned)
-}
-
-/// How many files count under each state; every file counts once, under its own tint.
-pub(super) fn state_weights<'a>(files: impl Iterator<Item = &'a FileNode> + Clone) -> [(TintState, u32); 3] {
+/// How many of a file's tasks sit in each state it holds.
+fn file_weights(entry: &TicketFileEntry) -> [(TintState, u32); 3] {
+    let distinct = |tasks: &[String]| tasks.iter().collect::<BTreeSet<_>>().len() as u32;
     STATES.map(|state| {
-        let count = files.clone().filter(|file| file.tint == state).count();
-        (state, count as u32)
+        let (present, tasks) = match state {
+            TintState::InProgress => (entry.in_progress, &entry.in_progress_tasks),
+            TintState::Planned => (entry.planned, &entry.planned_tasks),
+            TintState::Completed => (entry.completed, &entry.completed_tasks),
+        };
+        (state, if present { distinct(tasks).max(1) } else { 0 })
     })
 }
 
-/// The state holding the most files; ties go to the state furthest along.
-fn dominant_state(weights: &[(TintState, u32); 3]) -> TintState {
-    TINT_PRIORITY
-        .into_iter()
-        .rev()
-        .max_by_key(|state| weights.iter().find(|(s, _)| s == state).map(|(_, weight)| *weight))
-        .unwrap_or(TintState::Planned)
+/// The per-state task weights of the files summed, in the same unit a file's own bar uses.
+pub(super) fn state_weights<'a>(files: impl Iterator<Item = &'a FileNode> + Clone) -> [(TintState, u32); 3] {
+    STATES.map(|state| {
+        let sum = files
+            .clone()
+            .flat_map(|file| file.weights)
+            .filter(|(weighed, _)| *weighed == state)
+            .map(|(_, weight)| weight)
+            .sum();
+        (state, sum)
+    })
 }
 
 fn file_node(entry: TicketFileEntry) -> FileNode {
     let task_count = entry.tasks.iter().collect::<BTreeSet<_>>().len() as u32;
-    let tint = leading_state(&entry_states(&entry).collect::<Vec<_>>());
+    let weights = file_weights(&entry);
     FileNode {
         name: entry
             .path
@@ -166,8 +163,7 @@ fn file_node(entry: TicketFileEntry) -> FileNode {
             .unwrap_or(&entry.path)
             .to_owned(),
         path: entry.path.clone(),
-        tint,
-        step: opacity_step(task_count),
+        weights,
         task_count,
         is_new: entry.is_new,
         entry,
@@ -253,7 +249,6 @@ fn make_folder(mut name: String, mut path: String, mut pending: PendingFolder) -
         })
         .collect();
     let weights = state_weights(all.iter().copied());
-    let dominant = dominant_state(&weights);
     FolderNode {
         name,
         path,
@@ -261,7 +256,6 @@ fn make_folder(mut name: String, mut path: String, mut pending: PendingFolder) -
         tasks: tasks.len() as u32,
         states,
         weights,
-        dominant,
         folders,
         file_nodes,
     }
@@ -427,7 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn folder_rollups_deduplicate_tasks_and_weigh_states_by_files() {
+    fn folder_rollups_deduplicate_tasks_and_weigh_states_by_file_tasks() {
         let mut a = entry("d/a");
         a.tasks = vec!["one".into(), "two".into()];
         a.planned_tasks = vec!["one".into()];
@@ -449,27 +443,39 @@ mod tests {
             folder.weights,
             [
                 (TintState::InProgress, 1),
-                (TintState::Planned, 0),
+                (TintState::Planned, 2),
                 (TintState::Completed, 1)
             ]
         );
-        assert_eq!(folder.dominant, TintState::Completed);
     }
 
     #[test]
-    fn a_file_weighs_once_under_its_furthest_state() {
+    fn a_file_weighs_its_tasks_under_every_state_it_holds() {
         let mut a = entry("d/a");
+        a.planned_tasks = vec!["one".into()];
         a.completed = true;
-        let tree = tree(vec![a]);
+        a.completed_tasks = vec!["two".into(), "three".into()];
+        let mut unnamed = entry("d/b");
+        unnamed.planned = false;
+        unnamed.in_progress = true;
+        let tree = tree(vec![a, unnamed]);
+        let folder = &tree.folders[0];
         assert_eq!(
-            tree.folders[0].weights,
+            folder.file_nodes[0].weights,
             [
                 (TintState::InProgress, 0),
-                (TintState::Planned, 0),
-                (TintState::Completed, 1)
+                (TintState::Planned, 1),
+                (TintState::Completed, 2)
             ]
         );
-        assert_eq!(tree.folders[0].dominant, TintState::Completed);
+        assert_eq!(
+            folder.weights,
+            [
+                (TintState::InProgress, 1),
+                (TintState::Planned, 1),
+                (TintState::Completed, 2)
+            ]
+        );
     }
 
     #[test]
@@ -488,14 +494,15 @@ mod tests {
         c.completed = true;
         let tree = tree(vec![a, b, c]);
         assert_eq!(
-            tree.root_files.iter().map(|f| f.tint).collect::<Vec<_>>(),
-            [TintState::Completed, TintState::Completed, TintState::Completed]
+            tree.root_files.iter().map(|f| f.weights).collect::<Vec<_>>(),
+            [
+                [(TintState::InProgress, 1), (TintState::Planned, 1), (TintState::Completed, 1)],
+                [(TintState::InProgress, 0), (TintState::Planned, 1), (TintState::Completed, 1)],
+                [(TintState::InProgress, 0), (TintState::Planned, 0), (TintState::Completed, 1)],
+            ]
         );
         let file = &tree.root_files[0];
-        assert_eq!(
-            (file.task_count, file.step, file.is_new),
-            (1, 1, true)
-        );
+        assert_eq!((file.task_count, file.is_new), (1, true));
         assert_eq!(file.entry.earlier_state, Some(TicketFileState::Completed));
     }
 }

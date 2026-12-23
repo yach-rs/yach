@@ -103,6 +103,8 @@ pub struct TaskFileDeclaration {
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     pub paths: Vec<String>,
+    /// The declaring task's progress; it sets the state of the paths it names.
+    pub progress: TaskProgress,
 }
 
 /// An authored list entry with object-valued fields.

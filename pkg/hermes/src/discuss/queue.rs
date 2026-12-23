@@ -260,10 +260,12 @@ impl PendingTurnQueue {
     pub(super) fn next_work(&mut self, session: &SessionSnapshot, admitted: bool) -> Option<Work> {
         if let Some(steer) = &mut self.steer {
             if steer.boundary.generation != session.connection_generation || session.phase.terminal() {
+                // The old turn is gone. Cancelling it never dispatched the queued message.
                 self.steer = None;
-                self.release();
-                self.mark_failed();
-                self.cancel_failed = true;
+                self.cancel_failed = false;
+                if !self.failed {
+                    self.release();
+                }
             } else if steer.boundary.ended(session) && !session.turn_active && steer.request != CancelRequest::InFlight
             {
                 self.steer = None;

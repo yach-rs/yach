@@ -4938,8 +4938,8 @@ mod ticket_file_fold_tests {
     use crate::project::{ProjectFileNoteReason, ProjectFileState, TicketFileEvidence};
     use crate::tasks::{
         ListTaskSchemaCaptureFieldsInput, ReadTicketFileDeclarationsInput, SetTaskSchemaCaptureFieldInput, TaskError,
-        TaskFileDeclaration, TaskSchemaCaptureFieldSetOutput, TaskSchemaCaptureFieldsListedOutput, TaskSudoService,
-        TicketFileDeclarationsReadOutput,
+        TaskFileDeclaration, TaskProgress, TaskSchemaCaptureFieldSetOutput, TaskSchemaCaptureFieldsListedOutput,
+        TaskSudoService, TicketFileDeclarationsReadOutput,
     };
     use crate::ticket::files::{FoldInput, TicketFileNoteKind, TicketFileState, fold_ticket_files};
     use aves::runtime::ServiceReader;
@@ -4964,6 +4964,7 @@ mod ticket_file_fold_tests {
             created_at_ms: 1,
             updated_at_ms,
             paths: vec!["src/a.rs".into()],
+            progress: TaskProgress::Pending,
         }
     }
 
@@ -5028,18 +5029,13 @@ mod ticket_file_fold_tests {
     }
 
     #[test]
-    fn later_other_capture_replaces_only_older_declarations() {
-        for (updated, time, expected) in [
-            (10, Some(11), false),
-            (11, Some(10), true),
-            (10, Some(10), true),
-            (10, None, true),
-        ] {
+    fn capture_evidence_never_moves_a_file_its_pending_task_names() {
+        for time in [Some(11), Some(10), None] {
             let mut value = input();
-            value.declarations.push(declaration(updated));
+            value.declarations.push(declaration(10));
             value.evidence = evidence(vec![], vec![edge("other", time)], vec![]);
-            let result = fold_ticket_files(value);
-            assert_eq!(result.files[0].planned, expected);
+            let file = &fold_ticket_files(value).files[0];
+            assert!(file.planned && !file.in_progress && !file.completed);
         }
     }
 
@@ -5065,7 +5061,6 @@ mod ticket_file_fold_tests {
     fn reopened_stage_and_cross_stage_require_proven_chronology() {
         for later_stage in [1, 2] {
             let mut value = input();
-            value.declarations.push(declaration(10));
             value.evidence = evidence(
                 vec![
                     change("old", ProjectFileState::Completed, 1),
@@ -5076,7 +5071,7 @@ mod ticket_file_fold_tests {
             );
             value.proven_before.push(("old".into(), "new".into()));
             let file = &fold_ticket_files(value).files[0];
-            assert!(file.planned && file.completed && file.in_progress);
+            assert!(!file.planned && file.completed && file.in_progress);
             assert_eq!(file.earlier_state, Some(TicketFileState::Completed));
         }
     }

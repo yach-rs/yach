@@ -1088,6 +1088,7 @@ impl DiscussBridge {
         F: FnOnce(Arc<dyn DiscussStreamingService>) -> Fut,
         Fut: Future<Output = Result<T, DiscussError>>,
     {
+        let generation = self.read_session(id, |session| session.connection_generation)?;
         let result: Result<T, BridgeError> = async {
             let service = self
                 .service
@@ -1097,7 +1098,11 @@ impl DiscussBridge {
         }
         .await;
         if let Err(error) = &result {
-            self.update(|state| state.command_failed(id, error.to_string()))?;
+            self.update(|state| {
+                if state.session_ref(id).map(|session| session.connection_generation) == generation {
+                    state.command_failed(id, error.to_string());
+                }
+            })?;
         }
         result
     }

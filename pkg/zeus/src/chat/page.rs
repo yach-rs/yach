@@ -530,6 +530,9 @@ impl ChatPage {
         changed |= self.session_revisions.len() != before;
         for session in sessions.iter().filter(|session| !session.is_inspector) {
             let id = session.id;
+            if session.usable && session.ready_broadcast {
+                changed |= self.reconnect_errors.remove(&id).is_some();
+            }
             if self.session_revisions.get(&id) == Some(&session.revision) {
                 continue;
             }

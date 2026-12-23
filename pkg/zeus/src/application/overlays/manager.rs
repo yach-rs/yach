@@ -82,7 +82,7 @@ pub(crate) struct OverlayManager {
     ticket_flyover: Option<Entity<TicketFlyover>>,
     task_flyover: Option<Entity<TaskFlyover>>,
     task_flyover_events: Option<Subscription>,
-    selected_task: Option<(TicketId, u32, TaskId)>,
+    selected_task: Option<(TicketId, Vec<(u32, TaskId)>)>,
     project_flyover: Option<Entity<ProjectFlyover>>,
     project_flyover_events: Option<Subscription>,
     my_day: Option<Entity<MyDay>>,
@@ -298,12 +298,11 @@ impl OverlayManager {
     pub(crate) fn open_task_flyover(
         &mut self,
         ticket: TicketId,
-        stage_number: u32,
-        task_id: TaskId,
+        tasks: Vec<(u32, TaskId)>,
         window: &Window,
         cx: &App,
     ) {
-        self.selected_task = Some((ticket, stage_number, task_id));
+        self.selected_task = Some((ticket, tasks));
         self.coordinator.open(Overlay::TaskFlyover, window, cx);
     }
 
@@ -725,19 +724,19 @@ impl OverlayManager {
                 surface.into_any_element()
             }
             Overlay::TaskFlyover => {
-                let (ticket, stage, task) = self.selected_task.clone()?;
+                let (ticket, tasks) = self.selected_task.clone()?;
                 let (domains, _, _) = self.ticket_inputs.clone()?;
                 if self
                     .task_flyover
                     .as_ref()
-                    .is_some_and(|surface| surface.read(cx).identity() != (&ticket, stage, task))
+                    .is_some_and(|surface| surface.read(cx).identity() != (&ticket, tasks.as_slice()))
                 {
                     self.task_flyover = None;
                     self.task_flyover_events = None;
                 }
                 let surface = self
                     .task_flyover
-                    .get_or_insert_with(|| cx.new(|cx| TaskFlyover::new(ticket, stage, task, domains, cx)))
+                    .get_or_insert_with(|| cx.new(|cx| TaskFlyover::new(ticket, tasks, domains, cx)))
                     .clone();
                 if self.task_flyover_events.is_none() {
                     self.task_flyover_events = Some(cx.subscribe(&surface, |host, _, _: &TaskFlyoverEvent, cx| {

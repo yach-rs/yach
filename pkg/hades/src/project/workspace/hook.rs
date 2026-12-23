@@ -21,7 +21,7 @@ use jj_lib::backend::{ChangeId, CommitId};
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::settings::UserSettings;
 use tokio::runtime::Handle;
-use tokio::sync::mpsc;
+use tokio::sync::{Mutex, Notify, mpsc};
 
 use super::git_link::{
     create_phase_ref, initialize_worktree_index, register_branch_worktree, register_worktree, remove_worktree,
@@ -53,6 +53,8 @@ pub(crate) fn canonical_execution_blob_uri(hash: &[u8; 32]) -> String {
 }
 
 pub(crate) struct YachWorkspaceHook {
+    pub(super) release_lock: Mutex<()>,
+    pub(super) cleanup_ready: Notify,
     config_dir: PathBuf,
     managed_execution_parent: OnceLock<PathBuf>,
     settings: UserSettings,
@@ -368,6 +370,8 @@ impl YachWorkspaceHook {
 
     pub(crate) fn new(config_dir: PathBuf, settings: UserSettings) -> Self {
         Self {
+            release_lock: Default::default(),
+            cleanup_ready: Default::default(),
             config_dir,
             managed_execution_parent: OnceLock::new(),
             settings,

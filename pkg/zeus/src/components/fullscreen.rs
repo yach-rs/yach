@@ -5,6 +5,8 @@ use gpui::{
     Styled as _, Window, div,
 };
 
+use gpui_kit::component::IconName;
+
 use crate::components::Button;
 use crate::labels::chat as labels;
 
@@ -33,6 +35,7 @@ impl FullscreenFrame {
     pub(crate) fn render<V: EventEmitter<FullscreenEvent> + 'static>(
         &mut self,
         controls: Option<AnyElement>,
+        actions: Option<AnyElement>,
         content: AnyElement,
         footer: Option<AnyElement>,
         window: &mut Window,
@@ -64,9 +67,11 @@ impl FullscreenFrame {
                     .gap_2()
                     .children(controls)
                     .child(div().flex_1())
+                    .children(actions)
                     .child(
                         Button::new("chat-fullscreen-close")
-                            .label(labels::CLOSE_FULLSCREEN)
+                            .icon(IconName::Close)
+                            .label(labels::CLOSE_PANEL)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(FullscreenEvent::Close))),
                     ),
             )

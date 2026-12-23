@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Canvas, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, PathBuilder, Stateful,
+    AnyElement, App, AvailableSpace, Bounds, Canvas, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, PathBuilder, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
 };
 use gpui_kit::component::{
@@ -18,7 +18,7 @@ use crate::components::layout::section_header_meta;
 use crate::components::markdown::markdown;
 use crate::components::marks;
 use crate::components::rail::{RailRow, rail_section};
-use crate::components::task_workbooks::{TaskWorkbookChoices, task_workbook_ids, workbook_labels};
+use crate::components::task_workbooks::{TaskWorkbookChoices, task_workbook_ids};
 use crate::labels::tasks as labels;
 use crate::labels::tickets_ui as ticket_labels;
 use hades::project::WorkbookLevel;
@@ -34,14 +34,14 @@ pub(crate) type OnSetPayload = Rc<dyn Fn(TaskId, BTreeMap<String, Value>, &mut W
 
 pub(crate) struct TaskGraph {
     tasks: Option<Arc<StageTasks>>,
-    unmet: HashMap<TaskId, Vec<String>>,
+    unmet: Arc<HashMap<TaskId, Vec<String>>>,
     selected: Option<TaskId>,
     workbooks: TaskWorkbookChoices,
     /// The sidebar shows the selected task's detail in place of its list.
     opened: bool,
     /// Identifies both pending and completed layouts across progress-only refreshes.
     layout: Option<Arc<PlacementKey>>,
-    placed: Option<Placement>,
+    placed: Option<Arc<Placement>>,
 }
 
 /// What a layout depends on: the tasks in order and the dependencies between them.
@@ -62,7 +62,7 @@ impl TaskGraph {
     pub(crate) fn new() -> Self {
         Self {
             tasks: None,
-            unmet: HashMap::new(),
+            unmet: Arc::default(),
             selected: None,
             workbooks: TaskWorkbookChoices::default(),
             opened: false,
@@ -107,17 +107,17 @@ impl TaskGraph {
         if placement.is_none() {
             self.layout = None;
         }
-        self.placed = placement;
+        self.placed = placement.map(Arc::new);
         true
     }
 
-    /// The project's workbooks, for task labels and the sidebar's workbook choice.
+    /// The project's workbooks for the sidebar's workbook choice.
     pub(crate) fn set_workbooks(&mut self, workbooks: TaskWorkbookChoices) {
         self.workbooks = workbooks;
     }
 
     pub(crate) fn set(&mut self, tasks: Option<StageTasks>) {
-        self.unmet = tasks.as_ref().map_or_else(HashMap::new, unmet_dependencies);
+        self.unmet = Arc::new(tasks.as_ref().map_or_else(HashMap::new, unmet_dependencies));
         self.selected = tasks.as_ref().and_then(|stage| {
             self.selected
                 .filter(|id| stage.tasks.iter().any(|task| task.id == *id))
@@ -196,17 +196,10 @@ impl TaskGraph {
             };
             return Some(section.into_any_element());
         }
-        let graph = self.placed.as_ref().map(|placement| {
-            graph(
-                stage,
-                placement,
-                self.selected,
-                &self.unmet,
-                &self.workbooks,
-                on_select,
-                cx,
-            )
-        });
+        let graph = self
+            .placed
+            .as_ref()
+            .map(|placement| graph(stage, placement, self.selected, &self.unmet, on_select, cx));
         Some(
             div()
                 .flex()
@@ -279,11 +272,10 @@ const LAYER_GAP: f32 = 36.0;
 
 /// The connected tasks as a laid-out DAG, then the tasks with no dependencies either way.
 fn graph(
-    stage: &StageTasks,
-    placement: &Placement,
+    stage: &Arc<StageTasks>,
+    placement: &Arc<Placement>,
     selected: Option<TaskId>,
-    unmet: &HashMap<TaskId, Vec<String>>,
-    workbooks: &TaskWorkbookChoices,
+    unmet: &Arc<HashMap<TaskId, Vec<String>>>,
     on_select: OnSelectTask,
     cx: &App,
 ) -> AnyElement {
@@ -295,35 +287,22 @@ fn graph(
         .fold((placement.width, placement.height), |(width, height), (x, y)| {
             (width.max(x + NODE_WIDTH + 1.0), height.max(y + NODE_HEIGHT + 1.0))
         });
-    let mut drawing = div()
+    let drawing = div()
         .relative()
         .flex_shrink_0()
         .w(px(width))
         .h(px(height))
         .child(
             edge_paths(
-                placement,
+                Arc::clone(placement),
                 selected.and_then(|id| stage.tasks.iter().position(|task| task.id == id)),
-                false,
             )
             .absolute()
             .top_0()
             .left_0()
             .size_full(),
-        );
-    for (index, card) in placement.cards.iter().enumerate() {
-        if let Some((x, y)) = card {
-            drawing = drawing.child(div().absolute().left(px(*x)).top(px(*y)).child(node(
-                stage,
-                &stage.tasks[index],
-                selected,
-                unmet.get(&stage.tasks[index].id).map_or(&[], Vec::as_slice),
-                workbooks,
-                on_select.clone(),
-                cx,
-            )));
-        }
-    }
+        )
+        .child(visible_cards(stage.clone(), placement.clone(), selected, unmet.clone(), on_select.clone()).size_full());
     let isolated: Vec<_> = stage
         .tasks
         .iter()
@@ -336,11 +315,9 @@ fn graph(
         let mut group = div().flex().flex_wrap().gap_2();
         for task in isolated {
             group = group.child(node(
-                stage,
                 task,
                 selected,
                 unmet.get(&task.id).map_or(&[], Vec::as_slice),
-                workbooks,
                 on_select.clone(),
                 cx,
             ));
@@ -364,6 +341,40 @@ fn graph(
         // scrolls; the graph never overflows vertically.
         .overflow_scrollbar()
         .into_any_element()
+}
+
+/// The layout already gives every card a fixed rectangle. Shape only the titles in the scroll viewport.
+fn visible_cards(
+    stage: Arc<StageTasks>,
+    placement: Arc<Placement>,
+    selected: Option<TaskId>,
+    unmet: Arc<HashMap<TaskId, Vec<String>>>,
+    on_select: OnSelectTask,
+) -> Canvas<Vec<AnyElement>> {
+    canvas(
+        move |bounds, window, cx| {
+            let viewport = window.content_mask().bounds;
+            let size = gpui::size(px(NODE_WIDTH), px(NODE_HEIGHT));
+            let mut visible = Vec::new();
+            for (task, card) in stage.tasks.iter().zip(&placement.cards) {
+                let Some((x, y)) = *card else { continue };
+                let origin = bounds.origin + gpui::point(px(x), px(y));
+                if !viewport.intersects(&Bounds::new(origin, size)) {
+                    continue;
+                }
+                let waits = unmet.get(&task.id).map(Vec::as_slice).unwrap_or_default();
+                let mut card = node(task, selected, waits, on_select.clone(), cx).into_any_element();
+                card.prepaint_as_root(origin, size.map(AvailableSpace::Definite), window, cx);
+                visible.push(card);
+            }
+            visible
+        },
+        |_, cards, window, cx| {
+            for mut card in cards {
+                card.paint(window, cx);
+            }
+        },
+    )
 }
 
 /// Lays connected tasks out in dependency order, leaving isolated tasks outside the graph.
@@ -420,48 +431,44 @@ fn place(stage: &StageTasks, connected: &[bool], vertical: bool) -> Placement {
 /// Draws each edge from the dependency's outgoing side to the dependent's incoming side through its routed middle
 /// points, every segment leaving and arriving along the flow. Edges touching the selected task draw on top in the
 /// selection colour.
-fn edge_paths(placement: &Placement, selected: Option<usize>, vertical: bool) -> Canvas<()> {
-    let ports = |index: usize, outgoing: bool| {
-        let (x, y) = placement.cards[index].unwrap_or_default();
-        match (vertical, outgoing) {
-            (false, true) => (x + NODE_WIDTH, y + NODE_HEIGHT / 2.0),
-            (false, false) => (x, y + NODE_HEIGHT / 2.0),
-            (true, true) => (x + NODE_WIDTH / 2.0, y + NODE_HEIGHT),
-            (true, false) => (x + NODE_WIDTH / 2.0, y),
-        }
-    };
-    let routes: Vec<(bool, Vec<(f32, f32)>)> = placement
-        .edges
-        .iter()
-        .map(|edge| {
-            let points = std::iter::once(ports(edge.from, true))
-                .chain(edge.via.iter().copied())
-                .chain(std::iter::once(ports(edge.to, false)))
-                .collect();
-            (
-                selected.is_some_and(|index| index == edge.from || index == edge.to),
-                points,
-            )
-        })
-        .collect();
+fn edge_paths(placement: Arc<Placement>, selected: Option<usize>) -> Canvas<()> {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, cx| {
+            let viewport = window.content_mask().bounds;
+            if !bounds.intersects(&viewport) {
+                return;
+            }
             let at = |(x, y): (f32, f32)| bounds.origin + gpui::point(px(x), px(y));
             for (highlighted, width, color) in [(false, 1.0, cx.theme().border), (true, 1.5, cx.theme().blue)] {
                 let mut path = PathBuilder::stroke(px(width));
-                for (_, points) in routes.iter().filter(|(touches, _)| *touches == highlighted) {
-                    path.move_to(at(points[0]));
-                    for pair in points.windows(2) {
-                        let ((ax, ay), (bx, by)) = (pair[0], pair[1]);
-                        let (a, b) = if vertical {
-                            let bend = (by - ay) / 2.0;
-                            ((ax, ay + bend), (bx, by - bend))
-                        } else {
-                            let bend = (bx - ax) / 2.0;
-                            ((ax + bend, ay), (bx - bend, by))
-                        };
-                        path.cubic_bezier_to(at(pair[1]), at(a), at(b));
+                for edge in &placement.edges {
+                    if selected.is_some_and(|i| i == edge.from || i == edge.to) != highlighted {
+                        continue;
+                    }
+                    let (x, y) = placement.cards[edge.from].unwrap_or_default();
+                    let mut start = (x + NODE_WIDTH, y + NODE_HEIGHT / 2.0);
+                    let (x, y) = placement.cards[edge.to].unwrap_or_default();
+                    let end = (x, y + NODE_HEIGHT / 2.0);
+                    let mut drawing = false;
+                    for (bx, by) in edge.via.iter().copied().chain([end]) {
+                        let (ax, ay) = start;
+                        start = (bx, by);
+                        // Both control points lie inside the endpoint rectangle. Include the stroke margin.
+                        let segment = Bounds::new(
+                            at((ax.min(bx) - width, ay.min(by) - width)),
+                            gpui::size(px((bx - ax).abs() + 2.0 * width), px((by - ay).abs() + 2.0 * width)),
+                        );
+                        if !viewport.intersects(&segment) {
+                            drawing = false;
+                            continue;
+                        }
+                        if !drawing {
+                            path.move_to(at((ax, ay)));
+                            drawing = true;
+                        }
+                        let mid = (ax + bx) / 2.0;
+                        path.cubic_bezier_to(at(start), at((mid, ay)), at((mid, by)));
                     }
                 }
                 if let Ok(path) = path.build() {
@@ -512,11 +519,9 @@ fn unmet_dependencies(stage: &StageTasks) -> HashMap<TaskId, Vec<String>> {
 /// One task card: its state mark, number and title up to two lines, then a quiet line naming what a blocked task
 /// waits on and who owns it, when there is either. Finished tasks recede.
 fn node(
-    stage: &StageTasks,
     task: &StageTask,
     selected: Option<TaskId>,
     unmet: &[String],
-    workbooks: &TaskWorkbookChoices,
     on_select: OnSelectTask,
     cx: &App,
 ) -> Stateful<Div> {
@@ -599,15 +604,6 @@ fn node(
                 .text_color(theme.muted_foreground)
                 .child(status)
         }))
-        .children(
-            workbook_labels(&task_workbook_ids(stage, task), workbooks, cx).map(|marks| {
-                div()
-                    .pl(px(18.0))
-                    .overflow_hidden()
-                    .h(px(18.0))
-                    .child(marks)
-            }),
-        )
         .on_click(move |_, window, cx| on_select(id, window, cx))
 }
 

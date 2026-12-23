@@ -9,7 +9,7 @@ use crate::utils::database::open_local_db;
 use super::actor::TaskActor;
 use super::runtime::capture_paths;
 use super::seam::{AffixedSnapshot, SchemaSnapshot};
-use super::types::{TaskError, TaskFileDeclaration, TaskKind};
+use super::types::{TaskError, TaskFieldKind, TaskFileDeclaration, TaskKind};
 
 const FILE_DECLARATIONS: &str = include_str!("queries/runtime_file_declarations.sql");
 
@@ -79,8 +79,12 @@ impl TaskActor {
                 }
             };
             let payload: Value = serde_json::from_str(&row.get::<String>(4)?)?;
+            // Planning is read-only: a revision without completion capture can still declare paths.
+            let previous_field = row.get::<Option<String>>(9)?;
             let (paths, omitted) = schema
-                .and_then(|s| s.capture_field)
+                .and_then(|s| s.capture_field.or_else(|| previous_field.filter(|name| {
+                    s.fields.iter().any(|field| field.name == *name && field.kind == TaskFieldKind::FileList)
+                })))
                 .map_or_else(|| (Vec::new(), 0), |field| declared_file_paths(&payload, &field));
             omitted_paths = omitted_paths.saturating_add(omitted);
             declarations.push(TaskFileDeclaration {

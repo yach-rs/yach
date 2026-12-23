@@ -1,4 +1,4 @@
-//! Ticket file tree and map presentation and keyboard navigation.
+//! Ticket file tree presentation and keyboard navigation.
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -12,19 +12,20 @@ use gpui::{
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Sizable as _, button::ButtonVariants as _, tooltip::Tooltip,
 };
+use hades::tasks::TaskId;
+use hades::ticket::{TicketFileReviewAggregate, TicketFilesAggregate};
 
-use super::files_model::{
-    FileNode, FilesTree, FolderNode, MapFrame, MapItem, MapKey, RowRef, TintState, VisibleRow, parent_row,
-};
+use super::files_diff::OpenTasks;
+use super::files_model::{FileNode, FilesTree, FolderNode, RowRef, TintState, VisibleRow, opacity_step, parent_row};
 use super::files_review::{FilesBasis, FilesSelectionAction, file_cues, folder_accepted, select, select_container};
 use super::files_view::{FOLDER, is_new_mark, mark_state, state_label, state_mark};
 use crate::application::theme::mono_text;
 use crate::components::Icon;
 use crate::labels::files_review as review_labels;
 use crate::labels::tickets_ui as labels;
-use hades::ticket::{TicketFileReviewAggregate, TicketFilesAggregate};
 
 type ReviewAction = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(super) type OpenFile = Rc<dyn Fn(String, &mut App)>;
 
 #[derive(Clone)]
 pub(super) struct ReviewCues {
@@ -44,6 +45,89 @@ pub(super) struct TreeReview<'a> {
     pub(super) cues: Option<&'a ReviewCues>,
     pub(super) selected_paths: &'a BTreeSet<String>,
     pub(super) actions: Option<&'a ReviewActions>,
+    pub(super) links: Option<&'a TaskLinks>,
+    /// Opens a clicked file in Feedback.
+    pub(super) open: Option<&'a OpenFile>,
+}
+
+/// What a row's task count opens: the tasks of the files that row covers.
+#[derive(Clone)]
+pub(super) struct TaskLinks {
+    pub(super) files: Arc<TicketFilesAggregate>,
+    pub(super) review: Arc<TicketFileReviewAggregate>,
+    pub(super) open: OpenTasks,
+}
+
+/// The files a row covers.
+pub(super) enum TaskScope {
+    File(String),
+    Folder(String),
+    Paths(BTreeSet<String>),
+}
+
+impl TaskLinks {
+    fn show(&self, scope: &TaskScope, window: &mut Window, cx: &mut App) {
+        let covers = |path: &str| match scope {
+            TaskScope::File(file) => path == file,
+            TaskScope::Folder(folder) => path
+                .strip_prefix(folder.as_str())
+                .is_some_and(|rest| rest.starts_with('/')),
+            TaskScope::Paths(paths) => paths.contains(path),
+        };
+        let mut tasks = Vec::new();
+        for id in self
+            .files
+            .files
+            .iter()
+            .filter(|file| covers(&file.path))
+            .flat_map(|file| &file.tasks)
+        {
+            let Some(title) = self
+                .review
+                .task_titles
+                .iter()
+                .find(|title| &title.task_id == id)
+            else {
+                continue;
+            };
+            let Ok(task) = id.parse().map(TaskId) else { continue };
+            if !tasks.contains(&(title.stage_number, task)) {
+                tasks.push((title.stage_number, task));
+            }
+        }
+        if !tasks.is_empty() {
+            (self.open)(tasks, window, cx);
+        }
+    }
+}
+
+/// The task-count column; with tasks and a way to open them, it opens those tasks in the flyover.
+pub(super) fn task_count_cell(
+    label: String,
+    tasks: u32,
+    links: Option<&TaskLinks>,
+    scope: TaskScope,
+    cx: &App,
+) -> gpui::Stateful<Div> {
+    let cell = div()
+        .id("tasks")
+        .w(px(172.0))
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .child(label);
+    match links {
+        Some(links) if tasks > 0 => {
+            let links = links.clone();
+            let primary = cx.theme().primary;
+            cell.cursor_pointer()
+                .hover(move |style| style.text_color(primary))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    links.show(&scope, window, cx);
+                })
+        }
+        _ => cell,
+    }
 }
 
 fn review_actions(actions: &ReviewActions) -> Div {
@@ -123,18 +207,23 @@ impl Selection<'_> {
     }
 }
 
-fn review_column(cues: &ReviewCues, path: &str, cx: &App) -> Div {
-    let mut column = div()
-        .w(px(100.0))
+/// The review column shared by file and folder rows, wide enough for its longest line.
+fn review_cell() -> Div {
+    div()
+        .w(px(160.0))
         .flex_shrink_0()
         .flex()
         .items_center()
-        .justify_end()
-        .gap_2();
+        .gap_2()
+        .whitespace_nowrap()
+}
+
+fn review_column(cues: &ReviewCues, path: &str, cx: &App) -> Div {
+    let mut column = review_cell();
     if let Some((accepted, notes)) = file_cues(&cues.review, FilesBasis::Landed, path) {
         column = column
-            .children((notes > 0).then(|| review_labels::note_count(notes)))
-            .child(crate::components::marks::file_review_mark(accepted, cx));
+            .child(crate::components::marks::file_review_mark(accepted, cx))
+            .children((notes > 0).then(|| review_labels::note_count(notes)));
     }
     column
 }
@@ -182,29 +271,43 @@ fn base_row(id: String, indent: usize, selected: bool, detail: String, cx: &App)
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .relative()
         .w_full()
-        .h(px(32.0))
+        .h(px(48.0))
         .flex_shrink_0()
         .flex()
         .items_center()
-        .pl(px(8.0 + indent as f32 * 16.0))
+        .gap_2()
+        .pl(px(12.0 + indent as f32 * 16.0))
         .pr(px(8.0))
         .border_b_1()
         .border_color(cx.theme().border.opacity(0.4))
         .when(selected, |row| row.border_1().border_color(cx.theme().primary))
 }
 
+/// What a file row shows beyond the file itself.
+pub(super) struct FileRow<'a> {
+    pub(super) cues: Option<&'a ReviewCues>,
+    pub(super) actions: Option<&'a ReviewActions>,
+    pub(super) links: Option<&'a TaskLinks>,
+    pub(super) tinted: bool,
+}
+
 pub(super) fn render_file(
     file: &FileNode,
     depth: usize,
     selected: bool,
-    cues: Option<&ReviewCues>,
-    actions: Option<&ReviewActions>,
+    row: &FileRow<'_>,
     cx: &App,
 ) -> gpui::Stateful<Div> {
+    let FileRow {
+        cues,
+        actions,
+        links,
+        tinted,
+    } = *row;
     let states = states(file);
     let detail = labels::files_cell_detail(&file.path, &state_words(&states), file.task_count);
     base_row(["file-", &file.path].concat(), depth, selected, detail, cx)
-        .when(!states.is_empty(), |row| {
+        .when(tinted && !states.is_empty(), |row| {
             row.bg(mark_state(file.tint)
                 .color(cx)
                 .opacity(0.08 * f32::from(file.step)))
@@ -213,7 +316,7 @@ pub(super) fn render_file(
             cues.is_some_and(|cues| super::files_review::accepted(&cues.review, &file.path)),
             |row| row.text_color(cx.theme().muted_foreground),
         )
-        .child(div().w(px(16.0)))
+        .child(div().w(px(16.0)).flex_shrink_0())
         .child(
             Icon::new(IconName::FileText)
                 .xsmall()
@@ -226,7 +329,6 @@ pub(super) fn render_file(
                 .flex()
                 .items_center()
                 .gap_1()
-                .pl_2()
                 .when(file.is_new, |name| name.child(is_new_mark(cx)))
                 .child(
                     div()
@@ -236,13 +338,14 @@ pub(super) fn render_file(
                 ),
         )
         .children(actions.map(review_actions))
-        .child(div().w(px(72.0)).flex_shrink_0().child(marks(&states, cx)))
-        .child(
-            div()
-                .w(px(120.0))
-                .text_right()
-                .child(labels::task_count(file.task_count)),
-        )
+        .child(div().w(px(48.0)).flex_shrink_0().child(marks(&states, cx)))
+        .child(task_count_cell(
+            labels::task_count(file.task_count),
+            file.task_count,
+            links,
+            TaskScope::File(file.path.clone()),
+            cx,
+        ))
         .children(cues.map(|cues| review_column(cues, &file.path, cx)))
 }
 
@@ -263,10 +366,14 @@ pub(super) fn render_folder(
         labels::FILES_COLLAPSE
     };
     base_row(["folder-", &folder.path].concat(), depth, selected, detail, cx)
-        .bg(mark_state(folder.dominant).color(cx).opacity(0.09))
+        .bg(mark_state(folder.dominant)
+            .color(cx)
+            .opacity(0.08 * f32::from(opacity_step(folder.tasks))))
         .child(
             div()
                 .id("toggle")
+                .w(px(16.0))
+                .flex_shrink_0()
                 .aria_label(action)
                 .tooltip(move |window, cx| Tooltip::new(action).build(window, cx))
                 .cursor_pointer()
@@ -290,27 +397,25 @@ pub(super) fn render_folder(
             div()
                 .flex_1()
                 .min_w_0()
-                .pl_2()
                 .truncate()
                 .child(mono_text(folder.name.clone())),
         )
         .children(review.actions.map(review_actions))
         .child(
             div()
-                .w(px(72.0))
+                .w(px(48.0))
                 .flex_shrink_0()
                 .child(marks(&folder.states, cx)),
         )
-        .child(
-            div()
-                .w(px(120.0))
-                .text_right()
-                .child(labels::files_and_tasks(folder.files, folder.tasks)),
-        )
+        .child(task_count_cell(
+            labels::files_and_tasks(folder.files, folder.tasks),
+            folder.tasks,
+            review.links,
+            TaskScope::Folder(folder.path.clone()),
+            cx,
+        ))
         .children(review.cues.map(|cues| {
-            div()
-                .w(px(100.0))
-                .text_right()
+            review_cell()
                 .child(review_labels::accepted(folder_accepted(
                     &cues.review,
                     &cues.files,
@@ -345,6 +450,8 @@ pub(super) fn render_tree(
     let selected_paths = review.selected_paths.clone();
     let cues = review.cues.cloned();
     let actions = review.actions.cloned();
+    let links = review.links.cloned();
+    let open = review.open.cloned();
     let action_path = match &focused {
         Some(RowRef::File(path)) if selected_paths.is_empty() || selected_paths.contains(path) => Some(path.clone()),
         _ => rows.iter().find_map(|row| match row {
@@ -375,6 +482,8 @@ pub(super) fn render_tree(
                             } else {
                                 None
                             },
+                            links: links.as_ref(),
+                            open: None,
                         },
                         on_toggle.clone(),
                         cx,
@@ -388,16 +497,25 @@ pub(super) fn render_tree(
                         file,
                         *depth,
                         selected,
-                        cues.as_ref(),
-                        if action_folder.is_none() && action_path.as_ref() == Some(&file.path) {
-                            actions.as_ref()
-                        } else {
-                            None
+                        &FileRow {
+                            cues: cues.as_ref(),
+                            actions: if action_folder.is_none() && action_path.as_ref() == Some(&file.path) {
+                                actions.as_ref()
+                            } else {
+                                None
+                            },
+                            links: links.as_ref(),
+                            tinted: true,
                         },
                         cx,
                     )
                     .when(cues.is_some() && selected_paths.contains(&file.path), |row| {
                         row.bg(cx.theme().list_active)
+                    })
+                    .when_some(open.clone(), |row, open| {
+                        let path = file.path.clone();
+                        row.cursor_pointer()
+                            .on_click(move |_, _, cx| open(path.clone(), cx))
                     }),
                 }
             })
@@ -405,10 +523,13 @@ pub(super) fn render_tree(
     })
     .track_scroll(scroll)
     .w_full()
-    .h(px((count.min(12) as f32 * 32.0).max(32.0)))
+    .flex_1()
+    .min_h(px((count.min(12) as f32 * 48.0).max(48.0)))
     .border_1()
     .border_color(cx.theme().border);
     div()
+        .flex_1()
+        .min_h_0()
         .flex()
         .flex_col()
         .child(list)
@@ -529,573 +650,11 @@ pub(super) fn map_bar(weights: &[(TintState, u32); 3], cx: &App) -> Div {
     bar
 }
 
-fn map_detail(item: &MapItem) -> Option<String> {
-    match item {
-        MapItem::Segment {
-            path,
-            states,
-            files,
-            tasks,
-            ..
-        } => Some(labels::files_folder_detail(path, &state_words(states), *files, *tasks)),
-        MapItem::Cell { path, node, .. } => Some(labels::files_cell_detail(
-            path,
-            &state_words(&states(node)),
-            node.task_count,
-        )),
-        MapItem::Blank { .. } => None,
-    }
-}
-
-pub(super) fn map_item(
-    item: &MapItem,
-    focused: Option<&MapKey>,
-    cues: Option<&ReviewCues>,
-    selected_paths: &BTreeSet<String>,
-    actions: Option<&ReviewActions>,
-    on_toggle: impl Fn(String, &mut App) + 'static,
-    cx: &App,
-) -> Option<gpui::Stateful<Div>> {
-    let detail = map_detail(item)?;
-    let tip = detail.clone();
-    let (path, left, width) = match item {
-        MapItem::Segment { path, left, width, .. } | MapItem::Cell { path, left, width, .. } => (path, *left, *width),
-        MapItem::Blank { .. } => return None,
-    };
-    let key = match item {
-        MapItem::Segment { .. } => MapKey::Segment(path.clone()),
-        MapItem::Cell { .. } => MapKey::Cell(path.clone()),
-        MapItem::Blank { .. } => return None,
-    };
-    let base = div()
-        .id(ElementId::Name(
-            [
-                if matches!(key, MapKey::Segment(_)) {
-                    "map-segment-"
-                } else {
-                    "map-cell-"
-                },
-                path,
-            ]
-            .concat()
-            .into(),
-        ))
-        .aria_label(detail)
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .absolute()
-        .left(relative(left))
-        .w(relative(width))
-        .h_full()
-        .min_w_0()
-        .border_1()
-        .border_color(if focused == Some(&key) {
-            cx.theme().primary
-        } else {
-            cx.theme().border
-        })
-        .overflow_hidden();
-    Some(match item {
-        MapItem::Segment {
-            name,
-            collapsed,
-            tasks,
-            states,
-            weights,
-            ..
-        } => {
-            let accepted_count =
-                cues.map(|cues| review_labels::accepted(folder_accepted(&cues.review, &cues.files, path)));
-            let path = path.clone();
-            base.bg(cx.theme().muted)
-                .when(
-                    cues.is_some_and(|cues| container_selected(cues, selected_paths, path.as_str())),
-                    |segment| segment.bg(cx.theme().list_active),
-                )
-                .cursor_pointer()
-                .on_click(move |_, _, cx| on_toggle(path.clone(), cx))
-                .child(
-                    div()
-                        .h_full()
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .min_w_0()
-                        .child(
-                            Icon::new(if *collapsed {
-                                IconName::ChevronRight
-                            } else {
-                                IconName::ChevronDown
-                            })
-                            .xsmall(),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(mono_text(name.clone())),
-                        )
-                        .child(marks(states, cx))
-                        .child(labels::task_count(*tasks))
-                        .children(accepted_count),
-                )
-                .child(map_bar(weights, cx))
-        }
-        MapItem::Cell { name, node, band, .. } => {
-            let cell = base
-                .when(!states(node).is_empty(), |cell| {
-                    cell.bg(mark_state(node.tint)
-                        .color(cx)
-                        .opacity(0.08 * f32::from(node.step)))
-                })
-                .when(cues.is_some() && selected_paths.contains(path), |cell| {
-                    cell.bg(cx.theme().list_active)
-                })
-                .when(
-                    cues.is_some_and(|cues| super::files_review::accepted(&cues.review, path)),
-                    |cell| cell.text_color(cx.theme().muted_foreground),
-                )
-                .child(
-                    div()
-                        .h_full()
-                        .px_2()
-                        .flex()
-                        .flex_col()
-                        .justify_between()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .flex()
-                                .justify_end()
-                                .child(marks(&states(node), cx))
-                                .children(cues.map(|cues| review_column(cues, path, cx))),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .min_w_0()
-                                .items_center()
-                                .gap_1()
-                                .when(node.is_new, |name| name.child(is_new_mark(cx)))
-                                .child(div().min_w_0().truncate().child(mono_text(name.clone()))),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(labels::task_count(node.task_count)),
-                                )
-                                .children(
-                                    (focused == Some(&key))
-                                        .then(|| actions.map(review_actions))
-                                        .flatten(),
-                                ),
-                        ),
-                );
-            if let Some(state) = band {
-                cell.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .h_full()
-                        .w(px(3.0))
-                        .bg(mark_state(*state).color(cx)),
-                )
-            } else {
-                cell
-            }
-        }
-        MapItem::Blank { .. } => unreachable!(),
-    })
-}
-
-/// Render the model's fractional extents without reflowing children across parents.
-pub(super) fn render_map(
-    frames: &[MapFrame],
-    focused: Option<&MapKey>,
-    cues: Option<ReviewCues>,
-    selected_paths: &BTreeSet<String>,
-    actions: Option<ReviewActions>,
-    on_toggle: impl Fn(String, &mut App) + Clone + 'static,
-    cx: &App,
-) -> Div {
-    let mut output = div().w_full().flex().flex_wrap().gap_2();
-    let mut focused_detail = None;
-    for frame in frames {
-        let mut panel = div()
-            .flex_1()
-            .min_w(px(280.0))
-            .flex()
-            .flex_col()
-            .border_1()
-            .border_color(cx.theme().border);
-        if let Some(name) = &frame.name {
-            let detail =
-                labels::files_folder_detail(&frame.path, &state_words(&frame.states), frame.files, frame.tasks);
-            if focused == Some(&MapKey::Frame(frame.path.clone())) {
-                focused_detail = Some(detail.clone());
-            }
-            let tip = detail.clone();
-            let path = frame.path.clone();
-            let toggle = on_toggle.clone();
-            panel =
-                panel.child(
-                    div()
-                        .id(ElementId::Name(["map-frame-", &frame.path].concat().into()))
-                        .aria_label(detail)
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                        .h(px(40.0))
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .cursor_pointer()
-                        .when(
-                            cues.as_ref()
-                                .is_some_and(|cues| container_selected(cues, selected_paths, &frame.path)),
-                            |header| header.bg(cx.theme().list_active),
-                        )
-                        .when(focused == Some(&MapKey::Frame(frame.path.clone())), |header| {
-                            header.border_1().border_color(cx.theme().primary)
-                        })
-                        .on_click(move |_, _, cx| toggle(path.clone(), cx))
-                        .child(
-                            Icon::new(if frame.collapsed {
-                                IconName::ChevronRight
-                            } else {
-                                IconName::ChevronDown
-                            })
-                            .xsmall(),
-                        )
-                        .child(div().min_w_0().truncate().child(mono_text(name.clone())))
-                        .child(marks(&frame.states, cx))
-                        .child(div().flex_1())
-                        .child(labels::files_and_tasks(frame.files, frame.tasks))
-                        .children(cues.as_ref().map(|cues| {
-                            review_labels::accepted(folder_accepted(&cues.review, &cues.files, &frame.path))
-                        })),
-                );
-        }
-        for row in &frame.rows {
-            let mut line = div().relative().w_full().h(px(64.0));
-            for item in row {
-                if let MapItem::Blank { left, width } = item {
-                    line = line.child(
-                        div()
-                            .absolute()
-                            .left(relative(*left))
-                            .w(relative(*width))
-                            .h_full(),
-                    );
-                    continue;
-                }
-                if let Some(detail) = map_detail(item) {
-                    let key = match item {
-                        MapItem::Segment { path, .. } => MapKey::Segment(path.clone()),
-                        MapItem::Cell { path, .. } => MapKey::Cell(path.clone()),
-                        MapItem::Blank { .. } => unreachable!(),
-                    };
-                    if focused == Some(&key) {
-                        focused_detail = Some(detail);
-                    }
-                }
-                if let Some(element) = map_item(
-                    item,
-                    focused,
-                    cues.as_ref(),
-                    selected_paths,
-                    actions.as_ref(),
-                    on_toggle.clone(),
-                    cx,
-                ) {
-                    line = line.child(element);
-                }
-            }
-            panel = panel.child(line);
-        }
-        output = output.child(panel);
-    }
-    div()
-        .flex()
-        .flex_col()
-        .child(output)
-        .children(focused_detail.map(|text| {
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(text)
-        }))
-}
-
-struct MapPosition {
-    key: MapKey,
-    frame: usize,
-    row: usize,
-    center: f32,
-}
-
-pub(super) fn map_frame_index(frames: &[MapFrame], key: &MapKey) -> Option<usize> {
-    frames.iter().position(|frame| {
-        (frame.name.is_some() && key == &MapKey::Frame(frame.path.clone()))
-            || frame.rows.iter().flatten().any(|item| match item {
-                MapItem::Segment { path, .. } => key == &MapKey::Segment(path.clone()),
-                MapItem::Cell { path, .. } => key == &MapKey::Cell(path.clone()),
-                MapItem::Blank { .. } => false,
-            })
-    })
-}
-
-/// Move within a row or to the nearest item in an adjacent row; Enter toggles folders.
-pub(super) fn handle_map_key(
-    frames: &[MapFrame],
-    collapsed: &mut BTreeSet<String>,
-    focused: &mut Option<MapKey>,
-    key: &str,
-    shift: bool,
-    secondary: bool,
-    mut selection: Option<&mut Selection<'_>>,
-) -> bool {
-    if secondary && key == "a" {
-        if let Some(selection) = selection {
-            selection.all();
-            return true;
-        }
-        return false;
-    }
-    if key == "space" {
-        if let (Some(selection), Some(key)) = (selection, focused.as_ref()) {
-            match key {
-                MapKey::Cell(path) => selection.file(path, FilesSelectionAction::Toggle),
-                MapKey::Frame(path) | MapKey::Segment(path) => selection.container(path),
-            }
-            return true;
-        }
-        return false;
-    }
-    if shift
-        && let Some(Selection { anchor, .. }) = selection.as_deref_mut()
-        && anchor.is_none()
-        && let Some(MapKey::Cell(path)) = focused.as_ref()
-    {
-        **anchor = Some(path.clone());
-    }
-    let mut positions = Vec::new();
-    for (frame_index, frame) in frames.iter().enumerate() {
-        if frame.name.is_some() {
-            positions.push(MapPosition {
-                key: MapKey::Frame(frame.path.clone()),
-                frame: frame_index,
-                row: 0,
-                center: 0.5,
-            });
-        }
-        for (row_index, row) in frame.rows.iter().enumerate() {
-            for item in row {
-                let (key, left, width) = match item {
-                    MapItem::Segment { path, left, width, .. } => (MapKey::Segment(path.clone()), left, width),
-                    MapItem::Cell { path, left, width, .. } => (MapKey::Cell(path.clone()), left, width),
-                    MapItem::Blank { .. } => continue,
-                };
-                positions.push(MapPosition {
-                    key,
-                    frame: frame_index,
-                    row: row_index + 1,
-                    center: left + width / 2.0,
-                });
-            }
-        }
-    }
-    let Some(current) = focused
-        .as_ref()
-        .and_then(|key| positions.iter().find(|position| &position.key == key))
-    else {
-        if matches!(key, "up" | "down" | "left" | "right")
-            && let Some(first) = positions.first()
-        {
-            *focused = Some(first.key.clone());
-            return true;
-        }
-        return false;
-    };
-    if key == "enter"
-        && let MapKey::Frame(path) | MapKey::Segment(path) = &current.key
-    {
-        if !collapsed.remove(path) {
-            collapsed.insert(path.clone());
-        }
-        return true;
-    }
-    let target = match key {
-        "left" | "right" => positions
-            .iter()
-            .filter(|p| {
-                p.frame == current.frame
-                    && p.row == current.row
-                    && if key == "left" {
-                        p.center < current.center
-                    } else {
-                        p.center > current.center
-                    }
-            })
-            .min_by(|a, b| {
-                (a.center - current.center)
-                    .abs()
-                    .total_cmp(&(b.center - current.center).abs())
-            })
-            .or_else(|| {
-                let frame = if key == "left" {
-                    current.frame.checked_sub(1)
-                } else {
-                    current.frame.checked_add(1)
-                }?;
-                positions
-                    .iter()
-                    .filter(|p| p.frame == frame)
-                    .min_by(|a, b| {
-                        a.row
-                            .abs_diff(current.row)
-                            .cmp(&b.row.abs_diff(current.row))
-                            .then_with(|| {
-                                (a.center - current.center)
-                                    .abs()
-                                    .total_cmp(&(b.center - current.center).abs())
-                            })
-                    })
-            }),
-        "up" | "down" => positions
-            .iter()
-            .filter(|p| {
-                p.frame == current.frame
-                    && if key == "up" {
-                        p.row < current.row
-                    } else {
-                        p.row > current.row
-                    }
-            })
-            .min_by(|a, b| {
-                a.row
-                    .abs_diff(current.row)
-                    .cmp(&b.row.abs_diff(current.row))
-                    .then_with(|| {
-                        (a.center - current.center)
-                            .abs()
-                            .total_cmp(&(b.center - current.center).abs())
-                    })
-            }),
-        _ => return false,
-    };
-    if let Some(target) = target {
-        *focused = Some(target.key.clone());
-        if shift && let Some(selection) = selection {
-            match &target.key {
-                MapKey::Cell(path) => selection.file(path, FilesSelectionAction::Extend),
-                MapKey::Frame(path) | MapKey::Segment(path) => selection.container(path),
-            }
-        }
-        true
-    } else {
-        false
-    }
-}
-
 #[cfg(test)]
-mod map_tests {
+mod tests {
     use std::collections::BTreeSet;
 
-    use super::super::files_model::{build_tree, layout_map};
-    use super::{MapFrame, MapItem, MapKey, TintState};
-
-    fn handle_map_key(
-        frames: &[MapFrame],
-        collapsed: &mut BTreeSet<String>,
-        focus: &mut Option<MapKey>,
-        key: &str,
-    ) -> bool {
-        super::handle_map_key(frames, collapsed, focus, key, false, false, None)
-    }
-
-    fn frame(path: &str) -> MapFrame {
-        let weights = [
-            (TintState::Planned, 1),
-            (TintState::InProgress, 0),
-            (TintState::Completed, 0),
-        ];
-        let segment = |name: &str, left| MapItem::Segment {
-            path: name.to_owned(),
-            name: name.to_owned(),
-            left,
-            width: 0.5,
-            collapsed: false,
-            files: 1,
-            tasks: 1,
-            states: vec![TintState::Planned],
-            weights,
-        };
-        MapFrame {
-            name: Some(path.to_owned()),
-            path: path.to_owned(),
-            collapsed: false,
-            files: 2,
-            tasks: 2,
-            states: vec![TintState::Planned],
-            rows: vec![vec![segment("a", 0.0), segment("b", 0.5)]],
-        }
-    }
-
-    #[test]
-    fn map_keys_navigate_toggle_and_leave_unused_keys_unhandled() {
-        let frames = [frame("root"), frame("other")];
-        let mut collapsed = BTreeSet::new();
-        let mut focus = None;
-        assert!(handle_map_key(&frames, &mut collapsed, &mut focus, "down"));
-        assert_eq!(focus, Some(MapKey::Frame("root".into())));
-        assert!(handle_map_key(&frames, &mut collapsed, &mut focus, "down"));
-        assert_eq!(focus, Some(MapKey::Segment("a".into())));
-        assert!(handle_map_key(&frames, &mut collapsed, &mut focus, "right"));
-        assert_eq!(focus, Some(MapKey::Segment("b".into())));
-        assert!(handle_map_key(&frames, &mut collapsed, &mut focus, "enter"));
-        assert!(collapsed.contains("b"));
-        assert!(!handle_map_key(&frames, &mut collapsed, &mut focus, "escape"));
-        assert!(handle_map_key(&frames, &mut collapsed, &mut focus, "up"));
-        assert!(handle_map_key(&frames, &mut collapsed, &mut focus, "right"));
-        assert_eq!(focus, Some(MapKey::Frame("other".into())));
-    }
-
-    #[test]
-    fn map_focus_separates_same_path_folder_and_file() {
-        use hades::ticket::{TicketFileEntry, TicketFilesAggregate};
-        let entry = |path: &str| TicketFileEntry {
-            path: path.into(),
-            tasks: vec![],
-            planned_tasks: vec![],
-            in_progress_tasks: vec![],
-            completed_tasks: vec![],
-            planned: true,
-            in_progress: false,
-            completed: false,
-            earlier_state: None,
-            is_new: false,
-        };
-        let tree = build_tree(&TicketFilesAggregate {
-            files: vec![entry("same"), entry("same/child")],
-            notes: vec![],
-        });
-        let frames = layout_map(&tree, &BTreeSet::new());
-        let mut collapsed = BTreeSet::new();
-        let mut focus = Some(MapKey::Cell("same".into()));
-        assert!(!handle_map_key(&frames, &mut collapsed, &mut focus, "enter"));
-        focus = Some(MapKey::Frame("same".into()));
-        assert!(handle_map_key(&frames, &mut collapsed, &mut focus, "enter"));
-        assert!(collapsed.contains("same"));
-    }
-
+    use super::super::files_model::build_tree;
     #[test]
     fn tree_selection_supports_space_range_all_and_folders() {
         use super::super::files_model::{RowRef, visible_nodes};
@@ -1103,6 +662,7 @@ mod map_tests {
         use hades::ticket::{TicketFileEntry, TicketFilesAggregate};
 
         let entry = |path: &str| TicketFileEntry {
+            attribute_groups: Vec::new(),
             path: path.into(),
             tasks: vec![],
             planned_tasks: vec![],

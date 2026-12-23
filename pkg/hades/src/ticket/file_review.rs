@@ -150,6 +150,7 @@ pub struct FileReviewState {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub struct FileReviewTaskTitle {
     pub task_id: String,
+    pub stage_number: u32,
     pub title: String,
 }
 

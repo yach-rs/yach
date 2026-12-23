@@ -220,7 +220,11 @@ impl WorkbookRail {
                     && let Some(service) = self.domains.documents.clone()
                 {
                     group = group.child(
-                        crate::components::workbook_gallery::GalleryReader::new(service, self.domains.runtime.clone())
+                        crate::components::workbook_gallery::GalleryReader::new(
+                            service,
+                            self.domains.runtime.clone(),
+                            self.domains.store.clone(),
+                        )
                             .list(&self.ticket, &bundle.gallery, cx),
                     );
                 }

@@ -137,10 +137,11 @@ static TICKET_FILES_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_ne
 /// The selected presentation of a ticket's files.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) enum FilesViewMode {
-    Overview,
+    /// Also reads the removed Map mode from saved state.
     #[default]
+    #[serde(alias = "Map")]
+    Overview,
     Tree,
-    Map,
     Feedback,
 }
 
@@ -1196,13 +1197,16 @@ mod tests {
         for (name, mode) in [
             ("Overview", FilesViewMode::Overview),
             ("Tree", FilesViewMode::Tree),
-            ("Map", FilesViewMode::Map),
             ("Feedback", FilesViewMode::Feedback),
         ] {
             assert_eq!(serde_json::from_value::<FilesViewMode>(name.into()).unwrap(), mode);
             assert_eq!(serde_json::to_value(mode).unwrap(), name);
         }
-        assert_eq!(super::TicketFilesState::default().mode, FilesViewMode::Tree);
+        assert_eq!(
+            serde_json::from_value::<FilesViewMode>("Map".into()).unwrap(),
+            FilesViewMode::Overview
+        );
+        assert_eq!(super::TicketFilesState::default().mode, FilesViewMode::Overview);
         assert!(
             super::TicketFilesSettings::default()
                 .tickets
@@ -1215,7 +1219,7 @@ mod tests {
     fn ticket_files_evicts_oldest_and_refreshes_written_entry() {
         let mut settings = super::TicketFilesSettings::default();
         let state = super::TicketFilesState {
-            mode: super::FilesViewMode::Map,
+            mode: super::FilesViewMode::Tree,
             ..Default::default()
         };
         for index in 0..super::TICKET_FILES_LIMIT {
@@ -1233,7 +1237,7 @@ mod tests {
     fn ticket_files_default_removes_entry() {
         let mut settings = super::TicketFilesSettings::default();
         let state = super::TicketFilesState {
-            mode: super::FilesViewMode::Map,
+            mode: super::FilesViewMode::Tree,
             ..Default::default()
         };
         settings.save("ticket", state, 1);

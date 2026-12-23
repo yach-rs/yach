@@ -1085,6 +1085,7 @@ impl Actor {
             project_id,
             ticket_id,
             attempts,
+            declared_paths,
         } = &request.payload
         {
             let prepared = match self.load_project(project_id).await {
@@ -1092,6 +1093,7 @@ impl Actor {
                 Ok(None) => Err(ProjectError::NotFound),
                 Err(error) => Err(error),
             };
+            let declared_paths = declared_paths.clone();
             let (project_id, ticket_id, attempts) = (project_id.clone(), ticket_id.clone(), attempts.clone());
             let config_dir = self.config_dir.clone();
             reads.spawn(async move {
@@ -1103,6 +1105,7 @@ impl Actor {
                             &project_id,
                             &ticket_id,
                             attempts,
+                            declared_paths,
                         )
                         .await;
                         Ok(ProjectResponse::TicketFileEvidenceRead { evidence })

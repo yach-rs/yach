@@ -1124,6 +1124,7 @@ async fn archived_files_read_keeps_accepted_paths_when_indexed_artifact_is_missi
             project_id,
             ticket_id,
             attempts,
+            ..
         } = request.payload
         else {
             panic!("expected ticket file evidence request");

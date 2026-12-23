@@ -680,6 +680,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "received_reviews",
         sql: include_str!("../../../migrations/0144_received_reviews.sql"),
     },
+    Migration {
+        version: 145,
+        name: "workspace_cleanup",
+        sql: include_str!("../../../migrations/0145_workspace_cleanup.sql"),
+    },
 ];
 
 pub(crate) async fn apply_all_migrations(config_dir: &Path) -> Result<(), DatabaseError> {

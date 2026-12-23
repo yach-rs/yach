@@ -4,23 +4,18 @@ use hades::ticket::LOCAL_USER_KEY;
 
 pub(crate) const OVERVIEW: &str = "Overview";
 pub(crate) const TREE: &str = "Tree";
-pub(crate) const MAP: &str = "Map";
 pub(crate) const FEEDBACK: &str = "Feedback";
 pub(crate) const VIEW_OVERVIEW: &str = "Show Files overview";
 pub(crate) const VIEW_TREE: &str = "Show Files tree";
-pub(crate) const VIEW_MAP: &str = "Show Files map";
 pub(crate) const VIEW_FEEDBACK: &str = "Show Files feedback";
 
 pub(crate) const FOLLOW_LIVE: &str = "Follow live";
 pub(crate) const ACCEPTED: &str = "Accepted";
 pub(crate) const NOTES: &str = "Notes";
-pub(crate) const BY_KIND: &str = "By file kind";
-pub(crate) const BY_FOLDER: &str = "By folder";
 pub(crate) const KIND_RUST: &str = "Rust";
 pub(crate) const KIND_SQL: &str = "SQL";
 pub(crate) const KIND_MARKDOWN: &str = "Markdown";
 pub(crate) const KIND_OTHER: &str = "Other";
-pub(crate) const ROOT_FOLDER: &str = "Root";
 pub(crate) const INCOMPLETE_EVIDENCE: &str = "Review evidence is incomplete; some landed changes may be unavailable.";
 
 pub(crate) const BINARY_CHANGED: &str = "Binary file changed.";
@@ -144,6 +139,36 @@ pub(crate) const RECEIVED_STEP_COMMIT: &str = "Awaiting chain commit.";
 pub(crate) fn note_count(count: usize) -> String {
     let noun = if count == 1 { "note" } else { "notes" };
     format!("{count} {noun}")
+}
+
+pub(crate) fn notes_heading(count: usize) -> String {
+    format!("{NOTES} · {count}")
+}
+
+pub(crate) fn line_target(line: u32) -> String {
+    format!("L{line}")
+}
+
+pub(crate) fn state_count(count: u32, state: &str) -> String {
+    format!("{count} {state}")
+}
+
+/// Capitalizes the first letter of each word, leaving the rest as written.
+pub(crate) fn title_case(text: &str) -> String {
+    text.split(' ')
+        .map(|word| {
+            let mut letters = word.chars();
+            letters
+                .next()
+                .map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(crate) fn changed_and_notes(changed: usize, notes: usize) -> String {
+    let noun = if changed == 1 { "file" } else { "files" };
+    format!("{changed} {noun} changed · {}", note_count(notes))
 }
 
 pub(crate) fn remaining(count: usize) -> String {

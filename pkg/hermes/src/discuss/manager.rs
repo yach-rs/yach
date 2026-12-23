@@ -8,7 +8,7 @@ use aves::bus::BusRpcContext;
 use aves::config::{GetConfigSectionInput, dispatch_get_config_section};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use tokio::sync::{
-    Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, broadcast, broadcast::error::RecvError, mpsc, oneshot, watch,
+    Mutex as AsyncMutex, broadcast, broadcast::error::RecvError, mpsc, oneshot, watch,
 };
 use tokio::time::timeout;
 
@@ -49,7 +49,8 @@ use crate::plugins::{CaptureResult, PluginService};
 /// Discuss's configuration section, also the default name of its shared agents workspace under the config dir.
 const DISCUSS_SECTION: &str = "discuss";
 /// Maximum concurrent session opens/reloads so provider databases do not hit lock timeouts on boot.
-const SESSION_LOAD_SLOTS: usize = 3;
+const SESSION_LOAD_SLOTS: usize = 2;
+const SESSION_LOAD_RETRIES: u32 = 3;
 /// Safety bound if a provider neither reports ready nor fails after accepting a session start.
 const SESSION_LOAD_TIMEOUT: Duration = Duration::from_secs(45);
 
@@ -57,8 +58,71 @@ type CaptureQueue = Arc<AsyncMutex<VecDeque<(DiscussSessionId, uuid::Uuid, Arc<A
 type DebateReconnects = Arc<Mutex<HashMap<DiscussSessionId, Option<oneshot::Sender<Result<(), DiscussError>>>>>>;
 
 struct SessionLoadGate {
-    slots: Arc<Semaphore>,
-    in_flight: Mutex<HashMap<DiscussSessionId, oneshot::Sender<()>>>,
+    slots: Arc<Mutex<LoadSlots>>,
+    in_flight: Mutex<HashMap<DiscussSessionId, SessionLoad>>,
+}
+
+#[derive(Default)]
+struct LoadSlots {
+    active: usize,
+    selected: Option<DiscussSessionId>,
+    waiting: VecDeque<(Option<DiscussSessionId>, oneshot::Sender<LoadSlot>)>,
+}
+
+struct LoadSlot(Arc<Mutex<LoadSlots>>);
+
+impl SessionLoadGate {
+    /// Retries enter anonymously so a failing foreground chat still goes to the back.
+    async fn acquire(&self, id: Option<DiscussSessionId>) -> Result<LoadSlot, DiscussError> {
+        let rx = {
+            let mut slots = self.slots.lock().map_err(|_| DiscussError::ShuttingDown)?;
+            if slots.active < SESSION_LOAD_SLOTS {
+                slots.active += 1;
+                return Ok(LoadSlot(self.slots.clone()));
+            }
+            let (tx, rx) = oneshot::channel();
+            slots.waiting.push_back((id, tx));
+            rx
+        };
+        rx.await.map_err(|_| DiscussError::ShuttingDown)
+    }
+}
+
+impl Drop for LoadSlot {
+    fn drop(&mut self) {
+        let next = {
+            let Ok(mut slots) = self.0.lock() else { return };
+            slots.waiting.retain(|(_, tx)| !tx.is_closed());
+            let index = slots.selected.and_then(|id| slots.waiting.iter().position(|(key, _)| *key == Some(id)));
+            let Some((_, tx)) = slots.waiting.remove(index.unwrap_or(0)) else {
+                slots.active -= 1;
+                return;
+            };
+            tx
+        };
+        // A cancelled receiver drops the transferred slot, so hand it off outside the lock.
+        let _ = next.send(Self(self.0.clone()));
+    }
+}
+
+enum LoadRequest {
+    Chat(NewSessionInput),
+    Sonya(EnsureSonyaScopeSessionInput),
+}
+
+struct SessionLoad {
+    request: Arc<LoadRequest>,
+    retries: u32,
+    release: Option<oneshot::Sender<()>>,
+}
+
+// Corv preserves the ACP message but not the HTTP status behind OpenCode's -32603.
+fn retryable_open(error: &DiscussError) -> bool {
+    let DiscussError::ProtocolError { message } = error else { return false };
+    matches!(message.as_str(), "Internal error" | "Internal service failure" | "Internal error: Internal service failure")
+        || message.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| {
+            matches!(word.as_bytes(), [b'5', b'0'..=b'9', b'0'..=b'9'])
+        })
 }
 
 fn validate_voice(attachment: &VoiceAttachment) -> Result<(), VoiceAdmissionRefusal> {
@@ -244,6 +308,13 @@ impl DiscussBridge {
         result
     }
 
+    /// Give the selected chat the next free slot without interrupting either current open.
+    pub fn prioritize_session_load(&self, id: DiscussSessionId) {
+        if let Ok(mut slots) = self.load_gate.slots.lock() {
+            slots.selected = Some(id);
+        }
+    }
+
     fn session_already_loaded_or_loading(&self, id: DiscussSessionId) -> bool {
         if self
             .state
@@ -264,56 +335,102 @@ impl DiscussBridge {
             .is_ok_and(|in_flight| in_flight.contains_key(&id))
     }
 
-    fn register_load_waiter(&self, id: DiscussSessionId) -> Option<oneshot::Receiver<()>> {
+    fn register_load_waiter(&self, id: DiscussSessionId, request: LoadRequest) -> Option<oneshot::Receiver<()>> {
         let mut in_flight = self.load_gate.in_flight.lock().ok()?;
         if in_flight.contains_key(&id) {
             return None;
         }
         let (tx, rx) = oneshot::channel();
-        in_flight.insert(id, tx);
+        in_flight.insert(id, SessionLoad { request: Arc::new(request), retries: 0, release: Some(tx) });
         Some(rx)
     }
 
     fn finish_session_load(&self, id: DiscussSessionId) {
-        if let Ok(mut in_flight) = self.load_gate.in_flight.lock()
-            && let Some(tx) = in_flight.remove(&id)
-        {
-            let _ = tx.send(());
+        if let Ok(mut in_flight) = self.load_gate.in_flight.lock() {
+            in_flight.remove(&id);
         }
     }
 
     fn finish_all_session_loads(&self) {
         if let Ok(mut in_flight) = self.load_gate.in_flight.lock() {
-            for (_, tx) in in_flight.drain() {
-                let _ = tx.send(());
-            }
+            in_flight.clear();
         }
     }
 
-    fn hold_load_slot(&self, id: DiscussSessionId, permit: OwnedSemaphorePermit, rx: oneshot::Receiver<()>) {
-        let already_settled = self
-            .state
-            .lock()
-            .ok()
-            .and_then(|state| {
-                state
-                    .session_ref(id)
-                    .map(|s| s.phase == SessionPhase::Ready || s.phase.terminal())
-            })
-            .unwrap_or(false);
-        if already_settled {
-            self.finish_session_load(id);
-            drop(permit);
-            return;
-        }
+    fn hold_load_slot(&self, id: DiscussSessionId, permit: LoadSlot, rx: oneshot::Receiver<()>) {
         let gate = Arc::clone(&self.load_gate);
         tokio::spawn(async move {
             let _permit = permit;
-            let _ = timeout(SESSION_LOAD_TIMEOUT, rx).await;
-            if let Ok(mut in_flight) = gate.in_flight.lock() {
+            if timeout(SESSION_LOAD_TIMEOUT, rx).await.is_err()
+                && let Ok(mut in_flight) = gate.in_flight.lock()
+                && in_flight.get(&id).and_then(|load| load.release.as_ref()).is_some_and(oneshot::Sender::is_closed)
+            {
                 in_flight.remove(&id);
             }
         });
+    }
+
+    /// Release the hot slot before backing off, then join behind existing waiters.
+    fn requeue_open(&self, event: &DiscussStreamEvent, jobs: &mut tokio::task::JoinSet<()>) -> bool {
+        let DiscussStreamEvent::SessionFailed { discuss_session_id: id, error, .. } = event else { return false };
+        let id = *id;
+        if !retryable_open(error) || self.bus_requests.is_none() { return false; }
+        let (request, retry) = {
+            let Ok(mut loads) = self.load_gate.in_flight.lock() else { return false };
+            let Some(load) = loads.get_mut(&id) else { return false };
+            if load.retries >= SESSION_LOAD_RETRIES || load.release.take().is_none() { return false; }
+            load.retries += 1;
+            (load.request.clone(), load.retries)
+        };
+        let bridge = self.clone();
+        let event = event.clone();
+        tracing::warn!(%id, retry, "Requeuing failed session open");
+        jobs.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(1 << (retry - 1))).await;
+            let Ok(permit) = bridge.load_gate.acquire(None).await else { return };
+            let Some(bus) = &bridge.bus_requests else { return };
+            let active = bridge.require_active_ticket_session(bus, id).await;
+            let (tx, rx) = oneshot::channel();
+            {
+                let Ok(mut loads) = bridge.load_gate.in_flight.lock() else { return };
+                let Some(load) = loads.get_mut(&id) else { return };
+                if !Arc::ptr_eq(&load.request, &request) || load.retries != retry { return; }
+                load.release = Some(tx);
+            }
+            let result = match active {
+                Err(error) => Err(error),
+                Ok(()) => match request.as_ref() {
+                    LoadRequest::Chat(input) => Self::send_open(bus, input.clone()).await.map_err(BridgeError::from),
+                    LoadRequest::Sonya(input) => Self::launch_sonya(bus, id, input.clone()).await,
+                },
+            };
+            if let Err(error) = result {
+                tracing::warn!(%id, %error, "Could not dispatch queued session open");
+                let Ok(mut loads) = bridge.load_gate.in_flight.lock() else { return };
+                if !loads.get(&id).is_some_and(|load| Arc::ptr_eq(&load.request, &request) && load.retries == retry) { return; }
+                loads.remove(&id);
+            } else {
+                bridge.hold_load_slot(id, permit, rx);
+                bridge.seed_connection(id);
+                return;
+            }
+            drop(permit);
+            let DiscussStreamEvent::SessionFailed { error, .. } = &event else { return };
+            let failure = RecordInteractiveFailureInput { session_id: id, error: error.clone() };
+            let _ = bridge.notices.send(Arc::new(event.clone()));
+            let _ = bridge.update(|state| { state.stream(event); });
+            if !bridge.finish_debate_reconnect(id, Err(failure.error.clone())) {
+                bridge.relay_session_failure(failure).await;
+            }
+        });
+        true
+    }
+
+    async fn send_open(bus: &BusRpcContext, input: NewSessionInput) -> Result<(), DiscussError> {
+        let jwt = bus.jwt().map_err(DiscussError::from)?;
+        let sender = bus.bus_sender().map_err(DiscussError::from)?;
+        send_new_session(jwt, &sender, input).await.map_err(DiscussError::from)?;
+        Ok(())
     }
 
     pub(crate) async fn start_session_limited(
@@ -323,36 +440,16 @@ impl DiscussBridge {
     ) -> Result<(), DiscussError> {
         let id = input.discuss_session_id;
         if self.session_already_loaded_or_loading(id) {
-            let jwt = bus.jwt().map_err(DiscussError::from)?;
-            let sender = bus.bus_sender().map_err(DiscussError::from)?;
-            send_new_session(jwt, &sender, input)
-                .await
-                .map_err(DiscussError::from)?;
             return Ok(());
         }
-        let permit = Arc::clone(&self.load_gate.slots)
-            .acquire_owned()
-            .await
-            .map_err(|_| DiscussError::ShuttingDown)?;
-        let Some(rx) = self.register_load_waiter(id) else {
-            drop(permit);
-            let jwt = bus.jwt().map_err(DiscussError::from)?;
-            let sender = bus.bus_sender().map_err(DiscussError::from)?;
-            send_new_session(jwt, &sender, input)
-                .await
-                .map_err(DiscussError::from)?;
+        let permit = self.load_gate.acquire(Some(id)).await?;
+        if self.session_already_loaded_or_loading(id) {
+            return Ok(());
+        }
+        let Some(rx) = self.register_load_waiter(id, LoadRequest::Chat(input.clone())) else {
             return Ok(());
         };
-        let sent = async {
-            let jwt = bus.jwt().map_err(DiscussError::from)?;
-            let sender = bus.bus_sender().map_err(DiscussError::from)?;
-            send_new_session(jwt, &sender, input)
-                .await
-                .map_err(DiscussError::from)?;
-            Ok::<(), DiscussError>(())
-        }
-        .await;
-        if let Err(error) = sent {
+        if let Err(error) = Self::send_open(bus, input).await {
             self.finish_session_load(id);
             drop(permit);
             return Err(error);
@@ -427,7 +524,7 @@ impl DiscussBridge {
             state: Arc::new(Mutex::new(State::default())),
             send_locks: Arc::new(Mutex::new(HashMap::new())),
             load_gate: Arc::new(SessionLoadGate {
-                slots: Arc::new(Semaphore::new(SESSION_LOAD_SLOTS)),
+                slots: Arc::default(),
                 in_flight: Mutex::new(HashMap::new()),
             }),
             debate_reconnects: Arc::new(Mutex::new(HashMap::new())),
@@ -628,42 +725,23 @@ impl DiscussBridge {
             .find(|session| session.session_id == id && session.scope == scope)
             .ok_or(ProjectError::NotFound)?
             .provider;
+        let input = EnsureSonyaScopeSessionInput {
+            scope,
+            mode: EnsureMode::Launch,
+            provider,
+            tooling: SessionLaunchConfig::default(),
+        };
         let slot = if !self.session_already_loaded_or_loading(id) {
-            let permit = Arc::clone(&self.load_gate.slots)
-                .acquire_owned()
-                .await
-                .map_err(|_| BridgeError::ServiceUnavailable)?;
-            self.register_load_waiter(id).map(|rx| (permit, rx))
+            let permit = self.load_gate.acquire(Some(id)).await?;
+            self.register_load_waiter(id, LoadRequest::Sonya(input.clone())).map(|rx| (permit, rx))
         } else {
             None
         };
-        let ensured = match dispatch_ensure_sonya_scope_session(
-            bus,
-            EnsureSonyaScopeSessionInput {
-                scope,
-                mode: EnsureMode::Launch,
-                provider,
-                tooling: SessionLaunchConfig::default(),
-            },
-        )
-        .await
+        if (slot.is_some() || !self.load_gate.in_flight.lock()?.contains_key(&id))
+            && let Err(error) = Self::launch_sonya(bus, id, input).await
         {
-            Ok(ensured) => ensured,
-            Err(error) => {
-                self.finish_session_load(id);
-                drop(slot);
-                return Err(error.into());
-            }
-        };
-        if ensured.deferred {
-            self.finish_session_load(id);
-            drop(slot);
-            return Err(BridgeError::SonyaMovePending);
-        }
-        if ensured.session_id != id {
-            self.finish_session_load(id);
-            drop(slot);
-            return Err(ProjectError::NotFound.into());
+            if slot.is_some() { self.finish_session_load(id); }
+            return Err(error);
         }
         if let Some((permit, rx)) = slot {
             self.hold_load_slot(id, permit, rx);
@@ -673,6 +751,13 @@ impl DiscussBridge {
         }
         self.seed_connection(id);
         Ok(true)
+    }
+
+    async fn launch_sonya(bus: &BusRpcContext, id: DiscussSessionId, input: EnsureSonyaScopeSessionInput) -> Result<(), BridgeError> {
+        let ensured = dispatch_ensure_sonya_scope_session(bus, input).await?;
+        if ensured.deferred { return Err(BridgeError::SonyaMovePending); }
+        if ensured.session_id != id { return Err(ProjectError::NotFound.into()); }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -709,6 +794,7 @@ impl DiscussBridge {
                 },
                 event = stream.recv(), if stream_open => match event {
                     Some(event) => {
+                        if self.requeue_open(&event, &mut queue_jobs) { continue; }
                         self.advertise_event(&event);
                         let failure = match &event {
                             DiscussStreamEvent::SessionFailed { discuss_session_id, error, .. } => Some(RecordInteractiveFailureInput { session_id: *discuss_session_id, error: error.clone() }),

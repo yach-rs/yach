@@ -14,7 +14,7 @@ Workspace concerns include:
 - **Commit-back** — ordered staging and create-only ref publication into the project's `.git` during accepted landing.
 - **Setup** — `setup.rs` reads `.config/yach.toml` and `.config/yach.local.toml` from the project folder on disk and runs approved commands through Aves' shell runner. Optional `background` commands run after successful takeoff without delaying the phase or landing; unapproved commands are skipped and failures only logged. Landing commands run after the capture, never before it. Its `[commits] sign` setting (personal file wins) signs the landing commit.
 - **Landing commits** — `git_landing` writes the commit with the user's Git identity, never a Yach identity, and signs it through jj-lib's GPG/SSH/X.509 backends configured from the user's Git signing settings when `sign` is on. A missing identity or failed signature fails the landing.
-- **Release** — the landing worker releases every `done` landing that still has a root record (after each landing, at startup and hourly); it does not wait for Flow's history pruning.
+- **Release** — release only the current execution after landing. Recover outstanding releases at startup and hourly. Persist the cleanup UUID before renaming the checkout under its recorded parent, then deregister the original worktree. Only after the root record is gone may background cleanup remove the renamed directory. Retry at startup and hourly; clear the cleanup row only after deletion succeeds or the directory is already gone.
 
 Production SQL lives in `queries/*.sql` and is bound to module-level constants with `include_str!`. The workspace `WorkspaceIntent` type is defined here.
 
@@ -53,7 +53,7 @@ The Config section `execution_workspace` holds `{ "parent": "/absolute/path" }`.
 - A created root's `managed_parent` is stored in its root record at takeoff. Later decisions use that recorded value, not the current setting.
 - The only managed root is the exact direct child `<parent>/<execution_id>` (`managed_root`). Its canonical child path must not overlap the project root in either direction, and symlinks are refused.
 - Destructive work on a managed root validates the recorded parent. A missing parent refuses destruction. A root without a recorded parent (legacy) is refused for destructive work with `JobRecordPathInvalid`.
-- Recorded roots are cleaned by `cleanup_execution_workspace` on discard, release and landing. Takeoff recovery of an incomplete directory uses `clear_incomplete_takeoff` under the same canonical-child rule. A fresh takeoff that fails at any step rolls back in `rollback_takeoff`: it removes the worktree registration and directory, releases the root record, and returns the generated phase ref to its previous target (deleting it if it was new), only while the ref still holds the takeoff's parent. Explicit, borrowed and Flow-owned roots keep their existing paths.
+- Discard and lost-workspace cleanup use `cleanup_execution_workspace`; normal release validates both the original child and its reserved cleanup sibling with the same canonical-child rule. Takeoff recovery of an incomplete directory uses `clear_incomplete_takeoff` under that rule. A fresh takeoff that fails at any step rolls back in `rollback_takeoff`: it removes the worktree registration and directory, releases the root record, and returns the generated phase ref to its previous target (deleting it if it was new), only while the ref still holds the takeoff's parent. Explicit, borrowed and Flow-owned roots keep their existing paths.
 
 ## Standing project root repair
 

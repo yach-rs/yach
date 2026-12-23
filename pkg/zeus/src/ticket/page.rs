@@ -11,7 +11,7 @@ use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip};
 use tokio::sync::watch;
 
 use super::context_wall::{ContextEvent, ContextWall};
-use super::files_diff::OpenTask;
+use super::files_diff::OpenTasks;
 use super::tasks::TaskGraph;
 
 use crate::application::shell::services::{attribution_loader, file_loader, reader_settings, stored_room_links};
@@ -93,7 +93,7 @@ pub(crate) struct TicketPage {
     context_wall: Entity<ContextWall>,
     files: Option<Entity<super::FilesView>>,
     _files_observer: Option<Subscription>,
-    open_task_flyover: Option<OpenTask>,
+    open_task_flyover: Option<OpenTasks>,
     /// The selected stage's reviews, made again when another stage is selected.
     reviews: Option<(u32, Entity<ReviewsRail>, Subscription)>,
     /// The full page's file viewer; the flyover hands documents to its host instead.
@@ -137,7 +137,7 @@ pub(crate) struct TicketPage {
 impl EventEmitter<TicketPageEvent> for TicketPage {}
 
 impl TicketPage {
-    pub(crate) fn on_open_task_flyover(&mut self, callback: OpenTask) {
+    pub(crate) fn on_open_task_flyover(&mut self, callback: OpenTasks) {
         self.open_task_flyover = Some(callback);
     }
 
@@ -959,7 +959,7 @@ impl TicketPage {
                     Some(self.bridge.clone()),
                     cx,
                 );
-                files.open_task = callback;
+                files.open_tasks = callback;
                 files
             }));
             if let Some(files) = &self.files {

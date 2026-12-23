@@ -17,22 +17,19 @@ use gpui_kit::component::{
     tooltip::Tooltip,
 };
 use hades::project::{
-    ReceivedReviewRegistration, ReceivedReviewRegistrationOutcome, ReceivedReviewRegistrationState, ReviewBasisState,
+    ReceivedReviewRegistration, ReceivedReviewRegistrationOutcome, ReceivedReviewRegistrationState,
 };
 use hades::ticket::{EntryStatus, FileReviewVerdict, TicketId};
 use hermes::DiscussBridge;
 
-use super::files_diff::OpenTask;
-use super::files_model::{
-    FilesTree, MapFrame, MapKey, RowRef, TintState, VisibleRow, build_tree, layout_map, visible_nodes,
-};
+use super::files_diff::{OpenTask, OpenTasks};
+use super::files_model::{FilesTree, RowRef, TintState, VisibleRow, build_tree, visible_nodes};
 use super::files_review::{
     FilesBackend, FilesBasis, FilesReviewSnapshot, FilesStaleEvidence, FilesWriteOutcome, ReceivedFilesBackend,
     TicketFilesBackend, basis, controls,
 };
 use super::files_tree_map::{
-    ReviewActions, ReviewCues, Selection, TreeKeyState, TreeReview, handle_map_key, handle_tree_key, map_frame_index,
-    render_map, render_tree,
+    OpenFile, ReviewActions, ReviewCues, Selection, TaskLinks, TreeKeyState, TreeReview, handle_tree_key, render_tree,
 };
 use crate::application::shell::services::DomainServices;
 use crate::components::marks::MarkState;
@@ -72,7 +69,7 @@ fn latest_registration(
 /// Retained ticket-wide file evidence and presentation state.
 pub(crate) struct FilesView {
     feedback: Entity<super::files_feedback::FeedbackPane>,
-    pub(super) open_task: Option<OpenTask>,
+    pub(super) open_tasks: Option<OpenTasks>,
     backend: FilesBackend,
     pub(super) selected_paths: BTreeSet<String>,
     pub(super) feedback_anchor: Option<hades::ticket::FileReviewAnchor>,
@@ -93,20 +90,16 @@ pub(crate) struct FilesView {
     domains: DomainServices,
     load: Load,
     state: TicketFilesState,
-    follow_live: bool,
     shown: bool,
     dirty: bool,
     reading: bool,
     generation: u64,
     read_generation: u64,
     tree_focus: Option<RowRef>,
-    map_focus: Option<MapKey>,
     rows: Rc<Vec<VisibleRow>>,
-    frames: Vec<MapFrame>,
-    map_shown: usize,
     tree_scroll: UniformListScrollHandle,
     focus: FocusHandle,
-    mode_focus: [FocusHandle; 4],
+    mode_focus: [FocusHandle; 3],
     saves: tokio::sync::mpsc::UnboundedSender<TicketFilesState>,
     _ticket_watch: Option<Subscription>,
     _files_watch: Option<Subscription>,
@@ -195,7 +188,7 @@ impl FilesView {
         .detach();
         Self {
             feedback,
-            open_task: None,
+            open_tasks: None,
             backend,
             selected_paths: BTreeSet::new(),
             feedback_anchor: None,
@@ -216,17 +209,13 @@ impl FilesView {
             domains,
             load: Load::Loading,
             state: TicketFilesState::default(),
-            follow_live: false,
             shown: false,
             dirty: true,
             reading: false,
             generation: 0,
             read_generation: 0,
             tree_focus: None,
-            map_focus: None,
             rows: Rc::new(Vec::new()),
-            frames: Vec::new(),
-            map_shown: 24,
             tree_scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle().tab_stop(true),
             mode_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -280,12 +269,12 @@ impl FilesView {
                 };
                 if let Load::Ready(snapshot, _) = &view.load {
                     view.feedback.update(cx, |pane, cx| {
-                        pane.set_open_task(view.open_task.clone());
+                        pane.set_open_task(view.single_task());
                         pane.update_scope(
                             snapshot.files.clone(),
                             snapshot.review.clone(),
                             &view.selected_paths,
-                            view.live_projection(&snapshot.review),
+                            view.running(),
                             cx,
                         );
                     });
@@ -301,6 +290,12 @@ impl FilesView {
         cx.notify();
     }
 
+    /// Opens one task through the same flyover that shows a row's tasks.
+    fn single_task(&self) -> Option<OpenTask> {
+        let open = self.open_tasks.clone()?;
+        Some(Rc::new(move |stage, task, window, cx| open(vec![(stage, task)], window, cx)))
+    }
+
     fn save(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         if self.saves.send(self.state.clone()).is_err() {
@@ -314,18 +309,17 @@ impl FilesView {
             && let Some(path) = self.feedback.read(cx).focused_path()
         {
             self.tree_focus = Some(RowRef::File(path.to_owned()));
-            self.map_focus = Some(MapKey::Cell(path.to_owned()));
         }
         if mode == FilesViewMode::Feedback
             && let Load::Ready(snapshot, _) = &self.load
         {
             self.feedback.update(cx, |pane, cx| {
-                pane.set_open_task(self.open_task.clone());
+                pane.set_open_task(self.single_task());
                 pane.update_scope(
                     snapshot.files.clone(),
                     snapshot.review.clone(),
                     &self.selected_paths,
-                    self.live_projection(&snapshot.review),
+                    self.running(),
                     cx,
                 );
             });
@@ -354,12 +348,10 @@ impl FilesView {
     fn recompute(&mut self) {
         let Load::Ready(_, tree) = &self.load else {
             self.rows = Rc::new(Vec::new());
-            self.frames.clear();
             return;
         };
         match self.state.mode {
             FilesViewMode::Tree => self.rows = Rc::new(visible_nodes(tree, &self.state.collapsed)),
-            FilesViewMode::Map => self.frames = layout_map(tree, &self.state.collapsed),
             FilesViewMode::Overview | FilesViewMode::Feedback => {}
         }
     }
@@ -368,10 +360,6 @@ impl FilesView {
         let path = match self.state.mode {
             FilesViewMode::Tree => match &self.tree_focus {
                 Some(RowRef::File(path)) => Some(path),
-                _ => None,
-            },
-            FilesViewMode::Map => match &self.map_focus {
-                Some(MapKey::Cell(path)) => Some(path),
                 _ => None,
             },
             _ => None,
@@ -397,35 +385,13 @@ impl FilesView {
             })
     }
 
-    fn live_projection(&self, review: &hades::ticket::TicketFileReviewAggregate) -> bool {
-        self.running() && (self.follow_live || !matches!(&review.basis_state, ReviewBasisState::Landed(_)))
-    }
-
-    fn set_follow_live(&mut self, follow: bool, cx: &mut Context<Self>) {
-        self.follow_live = follow;
-        self.submit_open = false;
-        if let Load::Ready(snapshot, _) = &self.load {
-            let live = self.live_projection(&snapshot.review);
-            self.feedback.update(cx, |pane, cx| {
-                pane.update_scope(
-                    snapshot.files.clone(),
-                    snapshot.review.clone(),
-                    &self.selected_paths,
-                    live,
-                    cx,
-                );
-            });
-        }
-        cx.notify();
-    }
-
     /// The page bar owns the trigger; the retained Files view owns the draft and write.
     pub(super) fn submission_action(owner: &Entity<Self>, cx: &App) -> Option<AnyElement> {
         let view = owner.read(cx);
         let Load::Ready(snapshot, _) = &view.load else {
             return None;
         };
-        if !controls(basis(&snapshot.review, view.live_projection(&snapshot.review))).verdict {
+        if !controls(basis(&snapshot.review, view.running())).verdict {
             return None;
         }
         let review = snapshot.review.clone();
@@ -543,7 +509,7 @@ impl FilesView {
             return;
         }
         let Load::Ready(snapshot, _) = &self.load else { return };
-        if !controls(basis(&snapshot.review, self.live_projection(&snapshot.review))).verdict {
+        if !controls(basis(&snapshot.review, self.running())).verdict {
             return;
         }
         let Some(head) = snapshot.review.head_commit.clone() else {
@@ -678,7 +644,7 @@ impl FilesView {
             return;
         }
         let Load::Ready(snapshot, _) = &self.load else { return };
-        if !controls(basis(&snapshot.review, self.live_projection(&snapshot.review))).acceptance {
+        if !controls(basis(&snapshot.review, self.running())).acceptance {
             return;
         }
         let note = self
@@ -785,14 +751,12 @@ impl FilesView {
             [
                 review_labels::OVERVIEW.into(),
                 review_labels::TREE.into(),
-                review_labels::MAP.into(),
                 review_labels::FEEDBACK.into(),
             ],
             Some(match self.state.mode {
                 FilesViewMode::Overview => 0,
                 FilesViewMode::Tree => 1,
-                FilesViewMode::Map => 2,
-                FilesViewMode::Feedback => 3,
+                FilesViewMode::Feedback => 2,
             }),
             false,
             move |index, _, cx| {
@@ -800,7 +764,6 @@ impl FilesView {
                     if let Some(mode) = [
                         FilesViewMode::Overview,
                         FilesViewMode::Tree,
-                        FilesViewMode::Map,
                         FilesViewMode::Feedback,
                     ]
                     .get(*index)
@@ -814,7 +777,6 @@ impl FilesView {
         for (index, (label, mode)) in [
             (review_labels::VIEW_OVERVIEW, FilesViewMode::Overview),
             (review_labels::VIEW_TREE, FilesViewMode::Tree),
-            (review_labels::VIEW_MAP, FilesViewMode::Map),
             (review_labels::VIEW_FEEDBACK, FilesViewMode::Feedback),
         ]
         .into_iter()
@@ -849,17 +811,6 @@ impl FilesView {
             .items_center()
             .gap_3()
             .text_color(cx.theme().muted_foreground);
-        if self.running()
-            && matches!(&self.load, Load::Ready(snapshot, _) if matches!(&snapshot.review.basis_state, ReviewBasisState::Landed(_)))
-        {
-            legend = legend.child(
-                gpui_kit::component::switch::Switch::new("files-follow-live")
-                    .checked(self.follow_live)
-                    .label(review_labels::FOLLOW_LIVE)
-                    .accessibility_label(review_labels::FOLLOW_LIVE)
-                    .on_change(cx.listener(|view, value: &bool, _, cx| view.set_follow_live(*value, cx))),
-            );
-        }
         for (state, label) in [
             (TintState::Planned, labels::FILES_LEGEND_PLANNED),
             (TintState::InProgress, labels::FILES_LEGEND_IN_PROGRESS),
@@ -871,18 +822,14 @@ impl FilesView {
             is_new_mark(cx),
             labels::FILES_LEGEND_NEW,
         ));
-        let mut steps = div().flex().items_center().gap_1();
-        for step in 1..=5 {
-            steps = steps.child(
-                div()
-                    .size(px(12.0))
-                    .bg(cx.theme().primary.opacity(0.08 * step as f32)),
-            );
+        if let Load::Ready(snapshot, _) = &self.load
+            && basis(&snapshot.review, self.running()) == FilesBasis::Landed
+        {
+            legend = legend.child(review_labels::changed_and_notes(
+                snapshot.review.paths.len(),
+                snapshot.review.notes_projection.len(),
+            ));
         }
-        legend = legend.child(crate::components::marks::legend_entry(
-            steps,
-            labels::FILES_LEGEND_STEPS,
-        ));
         (header, legend)
     }
 
@@ -899,7 +846,14 @@ impl FilesView {
             .into_any_element(),
             Load::Ready(snapshot, tree) => {
                 let files = &snapshot.files;
-                let mut body = div().flex().flex_col().gap_2();
+                let mut body = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .when(
+                        matches!(self.state.mode, FilesViewMode::Tree | FilesViewMode::Feedback),
+                        |body| body.flex_1().min_h_0(),
+                    );
                 body = self.render_submissions(snapshot, body, cx);
                 if tree.omitted {
                     body = body.child(
@@ -908,39 +862,20 @@ impl FilesView {
                             .child(labels::FILES_ENTRIES_OMITTED),
                     );
                 }
-                if !files.notes.is_empty() {
-                    let detail = files
-                        .notes
-                        .iter()
-                        .map(|note| labels::files_note(note.kind, note.stage_number, note.count))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    let tip = detail.clone();
-                    body = body.child(
-                        div()
-                            .id("files-evidence-unavailable")
-                            .aria_label(detail)
-                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(labels::FILES_EVIDENCE_UNAVAILABLE),
-                    );
-                }
                 if files.files.is_empty() {
-                    if files.notes.is_empty() {
-                        body = body.child(labels::FILES_EMPTY);
-                    }
+                    body = body.child(labels::FILES_EMPTY);
                 } else {
                     let weak = cx.weak_entity();
                     let on_toggle = move |path, cx: &mut App| {
                         let _ = weak.update(cx, |view, cx| view.toggle(path, cx));
                     };
-                    let cues = (basis(&snapshot.review, self.live_projection(&snapshot.review)) == FilesBasis::Landed)
+                    let cues = (basis(&snapshot.review, self.running()) == FilesBasis::Landed)
                         .then(|| ReviewCues {
                             review: snapshot.review.clone(),
                             files: snapshot.files.clone(),
                         });
                     let paths = self.acceptance_paths();
-                    let actions = (controls(basis(&snapshot.review, self.live_projection(&snapshot.review)))
+                    let actions = (controls(basis(&snapshot.review, self.running()))
                         .acceptance
                         && !paths.is_empty()
                         && paths.iter().all(|path| {
@@ -970,6 +905,19 @@ impl FilesView {
                             feedback,
                         }
                     });
+                    let links = self.open_tasks.clone().map(|open| TaskLinks {
+                        files: snapshot.files.clone(),
+                        review: snapshot.review.clone(),
+                        open,
+                    });
+                    let owner = cx.weak_entity();
+                    let open_file: OpenFile = Rc::new(move |path: String, cx: &mut App| {
+                        let _ = owner.update(cx, |view, cx| {
+                            view.tree_focus = Some(RowRef::File(path.clone()));
+                            view.selected_paths = BTreeSet::from([path]);
+                            view.select_mode(FilesViewMode::Feedback, cx);
+                        });
+                    });
                     let content = match self.state.mode {
                         FilesViewMode::Tree => render_tree(
                             self.rows.clone(),
@@ -980,17 +928,9 @@ impl FilesView {
                                 cues: cues.as_ref(),
                                 selected_paths: &self.selected_paths,
                                 actions: actions.as_ref(),
+                                links: links.as_ref(),
+                                open: Some(&open_file),
                             },
-                            on_toggle,
-                            cx,
-                        )
-                        .into_any_element(),
-                        FilesViewMode::Map => render_map(
-                            &self.frames[..self.frames.len().min(self.map_shown)],
-                            self.map_focus.as_ref(),
-                            cues,
-                            &self.selected_paths,
-                            actions,
                             on_toggle,
                             cx,
                         )
@@ -1043,12 +983,13 @@ impl FilesView {
                                 open,
                                 accept,
                                 select,
+                                links,
                             };
                             super::files_overview::render_overview(
                                 &super::files_overview::OverviewInput {
                                     tree,
                                     review: &snapshot.review,
-                                    running: self.live_projection(&snapshot.review),
+                                    running: self.running(),
                                     expanded: &self.overview_open,
                                     selected: &self.selected_paths,
                                     disabled: self.accept_pending || self.reading,
@@ -1058,14 +999,16 @@ impl FilesView {
                             )
                             .into_any_element()
                         }
-                        FilesViewMode::Feedback => self.feedback.clone().into_any_element(),
+                        FilesViewMode::Feedback => div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .child(self.feedback.clone())
+                            .into_any_element(),
                     };
                     body = body.child(content);
-                    if controls(basis(&snapshot.review, self.live_projection(&snapshot.review))).acceptance
-                        && matches!(
-                            self.state.mode,
-                            FilesViewMode::Overview | FilesViewMode::Tree | FilesViewMode::Map
-                        )
+                    if controls(basis(&snapshot.review, self.running())).acceptance
+                        && matches!(self.state.mode, FilesViewMode::Overview | FilesViewMode::Tree)
                     {
                         if let Some(input) = &self.accept_input {
                             body = body.child(
@@ -1107,27 +1050,6 @@ impl FilesView {
                                 .child(stale.detail()),
                         );
                     }
-                    if self.state.mode == FilesViewMode::Map && self.map_shown < self.frames.len() {
-                        body = body.child(
-                            div()
-                                .id("files-map-more")
-                                .focusable()
-                                .cursor_pointer()
-                                .text_color(cx.theme().muted_foreground)
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    view.map_shown += 24;
-                                    cx.notify();
-                                }))
-                                .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
-                                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                        view.map_shown += 24;
-                                        cx.stop_propagation();
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(labels::FILES_SHOW_MORE),
-                        );
-                    }
                 }
                 body.into_any_element()
             }
@@ -1140,8 +1062,10 @@ impl Render for FilesView {
         let (header, legend) = self.render_header(window, cx);
         let body = self.render_body(cx);
         let focused = self.focus.is_focused(window);
+        let fills = matches!(self.state.mode, FilesViewMode::Tree | FilesViewMode::Feedback);
         div()
             .id("ticket-files")
+            .when(fills, |view| view.h_full())
             .flex()
             .flex_col()
             .gap_3()
@@ -1151,6 +1075,7 @@ impl Render for FilesView {
                 div()
                     .id("ticket-files-content")
                     .track_focus(&self.focus)
+                    .when(fills, |body| body.flex_1().min_h_0().flex().flex_col())
                     .when(focused, |body| body.border_1().border_color(cx.theme().primary))
                     .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                         if !view.focus.is_focused(window) {
@@ -1160,7 +1085,7 @@ impl Render for FilesView {
                             return;
                         };
                         let landed =
-                            basis(&snapshot.review, view.live_projection(&snapshot.review)) == FilesBasis::Landed;
+                            basis(&snapshot.review, view.running()) == FilesBasis::Landed;
                         let changed_paths: BTreeSet<_> = snapshot
                             .review
                             .paths
@@ -1198,15 +1123,6 @@ impl Render for FilesView {
                                 shift,
                                 secondary,
                             ),
-                            FilesViewMode::Map => handle_map_key(
-                                &view.frames,
-                                &mut view.state.collapsed,
-                                &mut view.map_focus,
-                                &event.keystroke.key,
-                                shift,
-                                secondary,
-                                landed.then_some(&mut selection),
-                            ),
                             FilesViewMode::Overview | FilesViewMode::Feedback => false,
                         };
                         if changed {
@@ -1221,15 +1137,6 @@ impl Render for FilesView {
                             {
                                 view.tree_scroll
                                     .scroll_to_item(index, ScrollStrategy::Nearest);
-                            }
-                            if let Some(index) = view
-                                .map_focus
-                                .as_ref()
-                                .and_then(|key| map_frame_index(&view.frames, key))
-                            {
-                                while index >= view.map_shown {
-                                    view.map_shown += 24;
-                                }
                             }
                             cx.stop_propagation();
                             cx.notify();

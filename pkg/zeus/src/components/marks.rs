@@ -206,6 +206,25 @@ pub(crate) fn file_review_mark(accepted: bool, cx: &App) -> Div {
             .border_color(cx.theme().muted_foreground)
     }
 }
+
+const NOTE_BUBBLE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 2.2a5.8 5.8 0 0 0-5.1 8.6l-.7 3 3-.7A5.8 5.8 0 1 0 8 2.2Z"/></svg>"#;
+
+/// The shared review-note bubble, with its count when one is given.
+pub(crate) fn note_bubble(count: Option<usize>, cx: &App) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .gap_1()
+        .child(
+            svg()
+                .data(NOTE_BUBBLE)
+                .size(px(14.0))
+                .text_color(cx.theme().muted_foreground),
+        )
+        .children(count.map(|count| count.to_string()))
+}
+
 pub(crate) const DIAMOND_FILLED: &[u8] =
     br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><path d="M4.5 0 9 4.5 4.5 9 0 4.5Z"/></svg>"#;
 

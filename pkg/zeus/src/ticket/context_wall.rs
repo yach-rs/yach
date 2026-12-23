@@ -480,7 +480,11 @@ impl Render for ContextWall {
                 && let Some(service) = self.domains.documents.clone()
             {
                 cards.child(
-                    crate::components::workbook_gallery::GalleryReader::new(service, self.domains.runtime.clone())
+                    crate::components::workbook_gallery::GalleryReader::new(
+                        service,
+                        self.domains.runtime.clone(),
+                        self.domains.store.clone(),
+                    )
                         .list(&self.ticket_id, &bundle.gallery, cx),
                 )
             } else {

@@ -63,3 +63,12 @@ pub(crate) fn workbook_summary(docs: usize, exemplars: usize, tokens: usize) -> 
 pub(crate) const GALLERY_TITLE: &str = "Gallery";
 pub(crate) const GALLERY_EMPTY: &str = "No images filed yet.";
 pub(crate) const GALLERY_IMAGE_UNAVAILABLE: &str = "Gallery image unavailable.";
+pub(crate) const GALLERY_COPY: &str = "Copy";
+pub(crate) const GALLERY_DOWNLOAD: &str = "Download";
+pub(crate) const GALLERY_COPIED: &str = "Copied";
+pub(crate) const GALLERY_COPY_FAILED: &str = "The image could not be copied.";
+pub(crate) const GALLERY_DOWNLOAD_FAILED: &str = "The image could not be saved to the project folder.";
+
+pub(crate) fn gallery_saved(name: &str) -> String {
+    format!("Saved {name}")
+}

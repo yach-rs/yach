@@ -51,12 +51,22 @@ pub(crate) async fn run_landing_worker_with_results(
     if let Err(error) = super::preserved::sweep::sweep(&config_dir, hook.settings()).await {
         tracing::warn!(%error, "preserved source startup recovery deferred");
     }
-    hook.release_landed_executions().await;
+    let cleanup = async {
+        loop {
+            hook.cleanup_ready.notified().await;
+            if let Err(error) = hook.drain_cleanup().await {
+                tracing::warn!(%error, "workspace cleanup recovery deferred");
+            }
+        }
+    };
+    tokio::pin!(cleanup);
+    hook.cleanup_ready.notify_one();
     let mut maintenance = tokio::time::interval(std::time::Duration::from_secs(3600));
     let mut retry = tokio::time::interval(std::time::Duration::from_secs(30));
     maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
+            _ = &mut cleanup => break,
             Some((flow_id, trigger_id)) = task_disables.recv() => {
                 match dispatch_list_flow_triggers(&bus, ListFlowTriggersInput { flow_id }).await {
                     Ok(output) => {
@@ -110,7 +120,8 @@ pub(crate) async fn run_landing_worker_with_results(
                     tracing::warn!(%error, "discarded record maintenance deferred");
                 }
                 sweep_recipient_coverage(&config_dir, &bus).await;
-                hook.release_landed_executions().await;
+                hook.release_landed_executions(None).await;
+                hook.cleanup_ready.notify_one();
             }
             request = requests.recv() => {
                 let Some(request) = request else { break };
@@ -155,12 +166,8 @@ pub(crate) async fn run_landing_worker_with_results(
                 let result = hook.decide_landing(&bus, execution_id, request.decision, request.commit_message).await;
                 let landed = result.is_ok();
                 tracing::debug!(%execution_id, elapsed_ms = started.elapsed().as_millis(), landed, "Landing ceremony returned");
-                // Release before replying, so a landed workspace is gone once its landing is acknowledged.
                 if landed {
-                    let started = Instant::now();
-                    tracing::debug!(%execution_id, "Starting release sweep before acknowledging landing");
-                    hook.release_landed_executions().await;
-                    tracing::debug!(%execution_id, elapsed_ms = started.elapsed().as_millis(), "Finished release sweep before acknowledging landing");
+                    hook.release_landed_executions(Some(execution_id)).await;
                 }
                 let _ = request.reply.send(result);
                 if landed {

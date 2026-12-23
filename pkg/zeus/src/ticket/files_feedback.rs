@@ -1,12 +1,13 @@
 //! Retained selected-file feedback presentation.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
-    px,
+    px, relative,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
@@ -22,7 +23,7 @@ use hades::ticket::{
 use hades::utils::session_enqueue::{EnqueueOutcome, EnqueueRefusal, SessionEnqueue};
 use hermes::DiscussBridge;
 
-use super::files_diff::{DiffDisplay, DisplayNote, NamedTask, OpenTask, focused_row, note_line, render_diff};
+use super::files_diff::{DiffDisplay, DisplayNote, LineClick, NamedTask, OpenTask, focused_row, note_line, render_diff};
 use super::files_review::{
     FilesBackend, FilesBasis, FilesStaleEvidence, FilesWriteOutcome, accepted, basis, notes_for_file, scoped_paths,
 };
@@ -32,6 +33,7 @@ use crate::application::theme::mono_text;
 use crate::labels::files_review as labels;
 
 struct DiffSection {
+    syntax: Vec<super::files_diff::LineStyles>,
     name: Option<String>,
     outcome: ReviewDiffOutcome,
     text: Option<String>,
@@ -200,9 +202,19 @@ impl FeedbackPane {
             current.map_or(0, |i| i.saturating_sub(1))
         };
         self.focused_line = Some(lines[index]);
+        self.scroll_anchor = true;
         cx.notify();
     }
 
+    /// Clicking a diff line selects it and opens a note on it unless a note is already being written.
+    fn select_line(&mut self, line: (usize, FileReviewSide, u32), window: &mut Window, cx: &mut Context<Self>) {
+        self.focused_line = Some(line);
+        self.diff_focus.focus(window, cx);
+        if self.draft.is_none() {
+            self.open_composer(window, cx);
+        }
+        cx.notify();
+    }
     fn move_file(&mut self, forward: bool, cx: &mut Context<Self>) {
         let paths = self.visible_paths();
         if paths.is_empty() {
@@ -645,6 +657,8 @@ impl FeedbackPane {
         let backend = self.backend.clone();
         let read_path = path.clone();
         let revision = review.head_commit.clone();
+        let theme = cx.theme().highlight_theme.clone();
+        let language = crate::components::file_viewer::language(&read_path);
         let task = self.domains.runtime.spawn(async move {
             if received {
                 let revision = revision.ok_or(())?;
@@ -653,6 +667,7 @@ impl FeedbackPane {
                     .await?
                     .into_iter()
                     .map(|item| DiffSection {
+                        syntax: super::files_diff::syntax(&item.outcome, language, theme.as_ref()),
                         name: item.name,
                         outcome: item.outcome,
                         text: item.text,
@@ -665,6 +680,7 @@ impl FeedbackPane {
                     .diff(read_path.clone(), base_commit, landed_commit, attempt.clone())
                     .await?;
                 results.push(DiffSection {
+                    syntax: super::files_diff::syntax(&outcome, language, theme.as_ref()),
                     name,
                     outcome,
                     text: None,
@@ -715,12 +731,21 @@ impl FeedbackPane {
 
     fn file_list(&self, cx: &mut Context<Self>) -> gpui::Div {
         let mut list = div()
-            .w(px(260.0))
+            .w(relative(0.32))
+            .max_w(px(520.0))
+            .overflow_hidden()
             .flex_shrink_0()
             .flex()
             .flex_col()
             .border_1()
             .border_color(cx.theme().border);
+        let mut rows = div()
+            .id("feedback-files")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col();
         let owner = cx.weak_entity();
         list = list.child(crate::components::library::segmented(
             "feedback-filter",
@@ -751,19 +776,21 @@ impl FeedbackPane {
             let path = path.clone();
             let label = path.clone();
             let key_path = path.clone();
-            list = list.child(
+            rows = rows.child(
                 div()
                     .id(gpui::ElementId::Name(path.clone().into()))
+                    .flex_shrink_0()
                     .cursor_pointer()
                     .px_2()
                     .py_1()
                     .when(selected, |row| row.bg(cx.theme().list_active))
                     .focusable()
                     .tab_stop(true)
-                    .on_click(cx.listener(move |pane, _, _, cx| {
+                    .on_click(cx.listener(move |pane, _, window, cx| {
                         pane.focused = Some(path.clone());
                         pane.focused_line = None;
                         pane.load_focused(cx);
+                        pane.diff_focus.focus(window, cx);
                         cx.notify();
                     }))
                     .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, window, cx| {
@@ -778,10 +805,9 @@ impl FeedbackPane {
                     }))
                     .flex()
                     .items_center()
-                    .child(div().flex_1().child(label))
+                    .child(div().flex_1().min_w_0().truncate().child(label))
                     .children(cues.map(|(accepted, notes)| {
                         div()
-                            .w(px(100.0))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
@@ -792,19 +818,26 @@ impl FeedbackPane {
                     })),
             );
         }
-        list
+        list.child(rows)
     }
 
     fn diff_column(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let mut content = div()
+        let content = div()
             .id("feedback-diff")
             .track_focus(&self.diff_focus)
+            .p_3()
+            .gap_2()
             .flex_1()
             .min_w_0()
+            .min_h_0()
             .flex()
             .flex_col()
             .border_1()
-            .border_color(cx.theme().border)
+            .border_color(if self.diff_focus.is_focused(window) {
+                cx.theme().primary
+            } else {
+                cx.theme().border
+            })
             .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.modifiers.secondary(cx) && event.keystroke.key == "enter" {
                     pane.send_note(cx);
@@ -833,15 +866,37 @@ impl FeedbackPane {
                     cx.stop_propagation();
                 }
             }));
-        if let Some(path) = self.focused.clone() {
-            content = self.header(content, &path);
-            content = self.diff_body(content, &path, window, cx);
+        let path = self.focused.clone();
+        // A file shown as one diff scrolls inside that diff, so a line can be scrolled to; otherwise the column does.
+        let fill = path
+            .as_ref()
+            .and_then(|path| self.diffs.get(path))
+            .is_some_and(|sections| sections.len() == 1 && sections[0].text.is_none());
+        let mut top = self.composer(
+            div()
+                .id("feedback-top")
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap_2(),
+            cx,
+        );
+        let mut body = div()
+            .id("feedback-diff-body")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .when(!fill, |body| body.overflow_y_scroll());
+        if let Some(path) = path {
+            top = self.header(top, &path);
+            body = self.diff_body(body, &path, window, cx);
         }
-        self.composer(content, cx)
+        content.child(top).child(body)
     }
 
     fn header(&self, mut content: gpui::Stateful<gpui::Div>, path: &str) -> gpui::Stateful<gpui::Div> {
-        content = content.child(path.to_owned());
         if self.planning {
             if let Some(file) = self
                 .files
@@ -862,10 +917,11 @@ impl FeedbackPane {
             match basis(review, self.running) {
                 FilesBasis::Unavailable => content = content.child(labels::NO_EVIDENCE),
                 FilesBasis::Live => {
-                    content = content.child(labels::FOLLOW_LIVE);
+                    let mut status = div().flex().items_center().gap_2().text_sm().child(labels::FOLLOW_LIVE);
                     if let Some(time) = review.live.as_ref().and_then(|live| live.checkpoint_at_ms) {
-                        content = content.child(crate::labels::chat::session_relative_time(time));
+                        status = status.child(crate::labels::chat::session_relative_time(time));
                     }
+                    content = content.child(status);
                 }
                 FilesBasis::Landed => {}
             }
@@ -938,15 +994,26 @@ impl FeedbackPane {
                     self.scroll_anchor = false;
                     cx.on_next_frame(window, move |pane, _, _| pane.diff_scroll.scroll_to_item(row));
                 }
+                let fill = sections.len() == 1;
+                let on_line = (!self.planning && basis(review, self.running) == FilesBasis::Landed).then(|| {
+                    let owner = cx.weak_entity();
+                    let click: LineClick = Rc::new(move |side, number, window, cx| {
+                        let _ = owner.update(cx, |pane, cx| pane.select_line((index, side, number), window, cx));
+                    });
+                    click
+                });
                 content = content.child(render_diff(
                     &section.outcome,
                     &names,
                     &tasks,
                     DiffDisplay {
+                        syntax: &section.syntax,
                         notes: &display,
                         open_task: self.open_task.clone(),
+                        on_line,
                         focused_line: focused,
-                        scroll: focused.map(|_| &self.diff_scroll),
+                        scroll: (fill || focused.is_some()).then_some(&self.diff_scroll),
+                        fill,
                         id: index,
                     },
                     cx,
@@ -1009,8 +1076,15 @@ impl FeedbackPane {
                 }
                 _ => false,
             };
+        let mut actions = div().flex().items_center().gap_2().child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(mono_text(self.focused.clone().unwrap_or_default())),
+        );
         if landed {
-            content = content.child(
+            actions = actions.child(
                 crate::components::Button::new("feedback-accept")
                     .label(labels::ACCEPT)
                     .outline()
@@ -1020,10 +1094,10 @@ impl FeedbackPane {
             );
         }
         if !self.planning && (live || reviewable) {
-            content = content.child(
+            actions = actions.child(
                 crate::components::Button::new("feedback-note")
                     .label(labels::NOTE)
-                    .ghost()
+                    .outline()
                     .small()
                     .disabled(!can_note)
                     .on_click(cx.listener(|pane, _, window, cx| {
@@ -1031,6 +1105,7 @@ impl FeedbackPane {
                     })),
             );
         }
+        content = content.child(actions);
         if self.planning {
             content = content.child(
                 div()
@@ -1055,6 +1130,18 @@ impl FeedbackPane {
                             cx.notify();
                         }
                     }))
+                    .children(match &self.draft_target {
+                        Some(DraftTarget::Landed {
+                            side_line: Some((_, line)),
+                            ..
+                        }) => Some(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(mono_text(labels::line_target(*line))),
+                        ),
+                        _ => None,
+                    })
                     .child(
                         Input::new(input)
                             .aria_label(labels::NOTE)
@@ -1112,7 +1199,14 @@ impl Render for FeedbackPane {
         self.prepare_planning_input(window, cx);
         let list = self.file_list(cx);
         let content = self.diff_column(window, cx);
-        div().flex().gap_2().child(list).child(content)
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .gap_2()
+            .child(list)
+            .child(content)
     }
 }
 

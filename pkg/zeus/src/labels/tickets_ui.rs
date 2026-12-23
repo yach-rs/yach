@@ -1,5 +1,3 @@
-use hades::ticket::TicketFileNoteKind;
-
 pub(crate) const DASHBOARD: &str = "Dashboard";
 pub(crate) const PROJECT_PAGE: &str = "Project";
 pub(crate) const RENAME_TICKET: &str = "Rename ticket";
@@ -17,36 +15,17 @@ pub(crate) const FILES_LEGEND_PLANNED: &str = "Planned";
 pub(crate) const FILES_LEGEND_IN_PROGRESS: &str = "In progress";
 pub(crate) const FILES_LEGEND_COMPLETED: &str = "Completed";
 pub(crate) const FILES_LEGEND_NEW: &str = "New";
-pub(crate) const FILES_LEGEND_STEPS: &str = "1 → 5+ tasks";
 pub(crate) const FILES_EMPTY: &str = "No files yet.";
 pub(crate) const FILES_LOADING: &str = "Loading files…";
 pub(crate) const FILES_LOAD_FAILED: &str = "Files could not be loaded.";
-pub(crate) const FILES_EVIDENCE_UNAVAILABLE: &str = "Some file evidence is unavailable.";
 pub(crate) const FILES_ENTRIES_OMITTED: &str =
     "Some entries were left out because the file list is too large or too deep.";
-pub(crate) const FILES_SHOW_MORE: &str = "Show more";
 pub(crate) const FILES_STATE_PLANNED: &str = "planned";
 pub(crate) const FILES_STATE_IN_PROGRESS: &str = "in progress";
 pub(crate) const FILES_STATE_COMPLETED: &str = "completed";
 pub(crate) const FILES_STATE_NEW: &str = "new";
 pub(crate) const FILES_EXPAND: &str = "Expand";
 pub(crate) const FILES_COLLAPSE: &str = "Collapse";
-
-/// Describes an evidence limitation and its optional flow scope.
-pub(crate) fn files_note(kind: TicketFileNoteKind, stage: Option<u32>, count: u32) -> String {
-    let scope = match stage {
-        Some(stage) => format!("Flow {stage}"),
-        None => "Ticket".to_owned(),
-    };
-    match kind {
-        TicketFileNoteKind::EvidenceUnreadable => format!("{scope}: file evidence could not be read ({count})."),
-        TicketFileNoteKind::EvidenceCutShort => format!("{scope}: file evidence was cut short ({count})."),
-        TicketFileNoteKind::NoRecordedEvidence => format!("{scope}: no file evidence was recorded here ({count})."),
-        TicketFileNoteKind::CoverageUnknown => format!("{scope}: file evidence coverage is unknown ({count})."),
-        TicketFileNoteKind::DeclarationsUnavailable => format!("{scope}: file declarations are unavailable ({count})."),
-        TicketFileNoteKind::DeclaredPathsOmitted => format!("{scope}: declared paths omitted ({count})."),
-    }
-}
 
 pub(crate) fn task_count(n: u32) -> String {
     let noun = if n == 1 { "task" } else { "tasks" };
@@ -191,8 +170,7 @@ pub(crate) fn review_identity(provider: &str, agent: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{files_and_tasks, files_cell_detail, files_folder_detail, files_note, task_count};
-    use hades::ticket::TicketFileNoteKind;
+    use super::{files_and_tasks, files_cell_detail, files_folder_detail, task_count};
 
     #[test]
     fn file_counts_and_details_pluralize_independently() {
@@ -206,22 +184,5 @@ mod tests {
             files_folder_detail("a", "planned, completed", 1, 2),
             "a · planned, completed · 1 file · 2 tasks"
         );
-    }
-
-    #[test]
-    fn each_note_includes_its_scope_and_count() {
-        for kind in [
-            TicketFileNoteKind::EvidenceUnreadable,
-            TicketFileNoteKind::EvidenceCutShort,
-            TicketFileNoteKind::NoRecordedEvidence,
-            TicketFileNoteKind::CoverageUnknown,
-            TicketFileNoteKind::DeclarationsUnavailable,
-            TicketFileNoteKind::DeclaredPathsOmitted,
-        ] {
-            let note = files_note(kind, Some(3), 7);
-            assert!(note.contains("Flow 3"));
-            assert!(note.contains('7'));
-            assert!(files_note(kind, None, 7).contains("Ticket"));
-        }
     }
 }

@@ -94,7 +94,7 @@ The operation is a query, not a write; it does not acquire `REVIEW_WRITES`. The 
 
 ## Overview mode
 
-`render_overview` in `files_overview.rs` shows two group lists — by-kind (Rust, SQL, Markdown, Other) and by-folder — sharing one tree, selection, and landed review basis. Each group row has **Accept all** (opens inline optional note and confirmation) and **Feedback** buttons when landed; Space selects files, Enter expands the group. A notes section appears below on a landed basis.
+`render_overview` in `files_overview.rs` shows a summary line (files per state, totals, and landed review progress) over one list of buckets. A bucket is one file kind (Rust, SQL, Markdown, another language, Other), titled with the kind alone in title case; attribute groups follow. The list shares one tree, selection, and landed review basis with the other views. Each group row has **Accept all** (opens inline optional note and confirmation) when landed; Space selects files, Enter expands the group. A notes section appears below on a landed basis.
 
 ## Received review
 
@@ -127,7 +127,7 @@ Review records do not change gates, landing, or publication and trigger no autom
 | Held question | `hermes/store/queries.rs` | `ticket_file_review` keyed by ticket + `"file-review"` |
 | View | `zeus/ticket/files_view.rs` | Four modes, Follow live, submission action |
 | Feedback | `zeus/ticket/files_feedback.rs` | Draft note input, accept/submit |
-| Overview | `zeus/ticket/files_overview.rs` | By-kind and by-folder groups |
+| Overview | `zeus/ticket/files_overview.rs` | Summary line, one bucket per file kind in an area, plus attribute groups |
 | Review rules | `zeus/ticket/files_review.rs` | Backend contract, basis projection, selection, received adapter |
 | Received page | `zeus/ticket/received_page.rs` | Received review presentation |
 

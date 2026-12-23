@@ -119,6 +119,7 @@ pub(super) async fn read_ticket_files(
                     project_id: ticket.project_id.0.clone(),
                     ticket_id: ticket_id.0,
                     attempts,
+                    declared_paths: input.declarations.iter().flat_map(|d| d.paths.iter().cloned()).collect(),
                 })
                 .await
             {
@@ -304,6 +305,8 @@ pub enum TicketFileState {
 /// A file and the tasks associated with its states.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub struct TicketFileEntry {
+    #[serde(default)]
+    pub attribute_groups: Vec<String>,
     pub path: String,
     /// Distinct union of declaring tasks and both capture-edge sets.
     pub tasks: Vec<String>,
@@ -379,6 +382,7 @@ impl FileFold {
     fn finish(self, path: String, chronology: &[(String, String)]) -> TicketFileEntry {
         let earlier_state = earlier_state(&self.attempts, chronology);
         TicketFileEntry {
+            attribute_groups: Vec::new(),
             path,
             tasks: self.tasks.into_iter().collect(),
             planned: !self.planned.is_empty(),
@@ -457,13 +461,27 @@ fn note_kind(reason: ProjectFileNoteReason) -> TicketFileNoteKind {
 /// Fold declarations and attributed or unattributed evidence without accessing storage.
 pub(super) fn fold_ticket_files(input: FoldInput) -> TicketFilesAggregate {
     let mut files: BTreeMap<String, FileFold> = BTreeMap::new();
+    let evidence = &input.evidence;
+    let completed: HashSet<(&str, u32)> = evidence
+        .changes
+        .iter()
+        .map(|change| (change.path.as_str(), change.state, change.stage_number))
+        .chain(
+            evidence
+                .edges
+                .iter()
+                .map(|edge| (edge.path.as_str(), edge.state, edge.stage_number)),
+        )
+        .filter_map(|(path, state, stage)| (state == ProjectFileState::Completed).then_some((path, stage?)))
+        .collect();
     for declaration in input.declarations {
         for path in declaration.paths {
-            let replaced = input.evidence.edges.iter().any(|edge| {
-                edge.path == path
-                    && edge.task_id != declaration.task_id
-                    && edge.at_ms.is_some_and(|at| at > declaration.updated_at_ms)
-            });
+            let replaced = completed.contains(&(path.as_str(), declaration.stage_number))
+                || evidence.edges.iter().any(|edge| {
+                    edge.path == path
+                        && edge.task_id != declaration.task_id
+                        && edge.at_ms.is_some_and(|at| at > declaration.updated_at_ms)
+                });
             let file = files.entry(path).or_default();
             file.tasks.insert(declaration.task_id.clone());
             if !replaced {
@@ -512,7 +530,12 @@ pub(super) fn fold_ticket_files(input: FoldInput) -> TicketFilesAggregate {
     TicketFilesAggregate {
         files: files
             .into_iter()
-            .map(|(path, file)| file.finish(path, &input.proven_before))
+            .map(|(path, file)| {
+                let groups = input.evidence.attribute_groups.get(&path).cloned().unwrap_or_default();
+                let mut entry = file.finish(path, &input.proven_before);
+                entry.attribute_groups = groups;
+                entry
+            })
             .collect(),
         notes,
     }
@@ -577,6 +600,27 @@ mod tests {
         let file = &fold_ticket_files(value).files[0];
         assert!(!file.planned);
         assert_eq!(file.tasks, ["other", "plan"]);
+    }
+
+    #[test]
+    fn a_stage_completing_a_path_ends_that_stage_plan_only() {
+        let mut value = input();
+        for (task, stage_number) in [("done", 1), ("next", 2)] {
+            value.declarations.push(TaskFileDeclaration {
+                task_id: task.into(),
+                stage_number,
+                created_at_ms: 1,
+                updated_at_ms: 10,
+                paths: vec!["a".into()],
+            });
+        }
+        let change = json!({"path": "a", "state": "Completed", "stage_number": 1,
+            "execution_id": "run", "current_attempt": false, "added": false});
+        value.evidence = evidence(vec![change], vec![], vec![]);
+        let file = &fold_ticket_files(value).files[0];
+        assert!(file.completed && file.planned);
+        assert_eq!(file.planned_tasks, ["next"]);
+        assert_eq!(file.tasks, ["done", "next"]);
     }
 
     #[test]

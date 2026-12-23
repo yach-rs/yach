@@ -2970,7 +2970,27 @@ async fn landed_record_survives_release_and_repeated_release() {
         )
         .await
         .unwrap();
+    fs::write(context.execution_root.join("unfinished-cleanup"), b"artifact").unwrap();
     hook.release_inner(context.clone()).await.unwrap();
+    assert!(!context.execution_root.exists());
+    let mut rows = connection
+        .query(
+            "SELECT cleanup_id FROM workspace_cleanup WHERE execution_id = ?1",
+            (context.execution_id.to_string(),),
+        )
+        .await
+        .unwrap();
+    let id = rows.next().await.unwrap().unwrap().get::<String>(0).unwrap();
+    drop(rows);
+    let pending = context.execution_root.with_file_name(id);
+    assert!(pending.join("unfinished-cleanup").exists());
+    fs::remove_file(pending.join("unfinished-cleanup")).unwrap();
+    let restarted = YachWorkspaceHook::new(temp.path().to_path_buf(), settings());
+    restarted.drain_cleanup().await.unwrap();
+    assert!(!pending.exists());
+    let mut rows = connection.query("SELECT 1 FROM workspace_cleanup", ()).await.unwrap();
+    assert!(rows.next().await.unwrap().is_none());
+    drop(rows);
     let state = store
         .read_landing(context.flow_id, context.execution_id)
         .await

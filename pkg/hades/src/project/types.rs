@@ -266,6 +266,8 @@ pub struct ProjectFileNote {
 /// Project-owned evidence for a ticket's files.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub struct TicketFileEvidence {
+    #[serde(default)]
+    pub attribute_groups: std::collections::BTreeMap<String, Vec<String>>,
     pub changes: Vec<ProjectFileChange>,
     pub edges: Vec<ProjectTaskEdge>,
     pub notes: Vec<ProjectFileNote>,

@@ -393,6 +393,7 @@ impl Actor {
                                     task_titles.extend(output.tasks.tasks.into_iter().map(|task| {
                                         FileReviewTaskTitle {
                                             task_id: task.id.0.to_string(),
+                                            stage_number: entry.stage_number,
                                             title: task.title,
                                         }
                                     }));

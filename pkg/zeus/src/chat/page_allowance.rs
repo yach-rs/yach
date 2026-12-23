@@ -41,6 +41,9 @@ impl ChatPage {
         }
         self.allowance.shown = shown;
         if shown {
+            if let Some(id) = self.session_id {
+                self.bridge.prioritize_session_load(id);
+            }
             self.allowance.selected = None;
         }
         self.reconcile_allowance(cx);

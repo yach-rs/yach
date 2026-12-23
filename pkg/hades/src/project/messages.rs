@@ -1246,6 +1246,7 @@ pub enum ProjectRequestPayload {
         project_id: String,
         ticket_id: String,
         attempts: Vec<FileEvidenceAttempt>,
+        declared_paths: Vec<String>,
     },
     #[privileged(reason = "Publishing verifies its execution workspace and local repository")]
     #[serde(skip)]

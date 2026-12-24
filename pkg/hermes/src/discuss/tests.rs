@@ -31,7 +31,35 @@ use hades::{
 use super::super::BridgeError;
 
 use super::manager::DiscussBridge;
+use super::queue::{PendingTurnQueue, Work};
 use super::state::{SessionPhase, State};
+
+#[test]
+fn reconnect_resumes_an_interrupted_steer_but_never_replays_an_uncertain_send() {
+    let mut state = State::default();
+    let session = state.session(DiscussSessionId::new()).unwrap();
+    session.phase = SessionPhase::Ready;
+    session.turn_active = true;
+    let mut queue = PendingTurnQueue::default();
+    queue.enqueue("next".into(), vec![]);
+    queue.steer(Some(1), session);
+    assert!(matches!(queue.next_work(session, true), Some(Work::Cancel { .. })));
+    let old = session.connection_generation;
+    session.phase = SessionPhase::Failed;
+    assert!(queue.next_work(session, false).is_none());
+    queue.cancel_completed(old, Err(BridgeError::ServiceUnavailable));
+    assert!(!queue.cancel_failed() && !queue.failed());
+    session.connection_generation += 1;
+    session.phase = SessionPhase::Ready;
+    session.turn_active = false;
+    assert!(matches!(queue.next_work(session, true), Some(Work::Send(_))));
+    queue.mark_failed();
+    session.connection_generation += 1;
+    assert!(queue.next_work(session, true).is_none());
+    assert!(queue.failed());
+    queue.retry();
+    assert!(matches!(queue.next_work(session, true), Some(Work::Send(_))));
+}
 
 /// Isolated streaming service for exercising the bridge without a provider.
 struct RecordingDiscuss {

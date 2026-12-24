@@ -84,6 +84,14 @@ pub(crate) use schema_history::{ProjectSchemaSnapshot, read_active_schema_snapsh
 mod routine_events;
 mod routine_handoff;
 mod routine_revision;
+mod routine_source_activation;
+mod routine_source_announce;
+mod routine_source_decision;
+mod routine_source_discovery;
+mod routine_source_dispatch;
+mod routine_source_fire;
+mod routine_source_registrations;
+mod routine_sources;
 mod routines;
 mod scripts;
 mod settings_ops;
@@ -95,6 +103,12 @@ mod workbooks;
 pub(crate) mod workspace;
 mod workspace_ops;
 pub use records::{ExecutionDisposition, ProjectExecutionRecord, PublicationAttestation, PublicationSnapshot};
+pub use routine_sources::{
+    AnnounceRoutineSourceAction, DiscoveredRoutineSource, RoutineMessageSummary, RoutinePullRequestSummary,
+    RoutineSourceAcknowledgement, RoutineSourceAdmissionReason, RoutineSourceAnnounceOutcome,
+    RoutineSourceAnnounceRefusal, RoutineSourceDiscovery, RoutineSourceFireOutcome, RoutineSourceKind,
+    RoutineSourcePair, RoutineSourcePulse, RoutineSourceSelector, RoutineSourceSummary, RoutineTaskActivationState,
+};
 pub use types::{
     LiveReviewBasis, ReviewBasis, ReviewBasisState, ReviewBasisUnavailable, ReviewCommitPair, ReviewDiffLine,
     ReviewDiffLineKind, ReviewDiffOutcome, ReviewDiffSection, ReviewEntryKind, ReviewEntryState, ReviewFileDiff,
@@ -276,6 +290,7 @@ pub use workbooks::{
 pub use workspace::{SetupFile, SetupHook, WorkspaceSetupCommand};
 // --- tasks apply (subtask 09) ---
 pub use messages::{AttachProjectTaskInput, dispatch_attach_project_routine};
+pub use messages::{DiscoverProjectRoutineSourcesInput, dispatch_discover_project_routine_sources};
 pub(crate) use messages::{ReadCurrentScriptsInput, ReadLandingColumnsInput};
 pub use messages::{ResolveCanvasScriptInput, dispatch_resolve_canvas_script};
 pub use scripts::{CanvasTab, ResolvedCanvasScript, ScriptSurface};

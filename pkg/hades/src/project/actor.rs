@@ -5,13 +5,14 @@ use std::time::Instant;
 
 use aves::auth::{AuthSudoService, QualifiedOperation};
 use aves::bus::BusRpcContext;
-use aves::flow::FlowExecutionId;
+use aves::flow::{FlowExecutionId, FlowTriggerSourceService};
 use aves::machine::MachinePeerServices;
 use aves::runtime::ServiceReader;
 use corv::DiscussStreamingService;
 use jj_lib::settings::UserSettings;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::JoinSet;
+use tyto::{HooksManagementService, MessagingRoutineService};
 use uuid::Uuid;
 
 use crate::app::ProfileRoots;
@@ -31,6 +32,7 @@ use super::messages::PrepareStageReviewWorkspaceInput;
 use super::messages::{GetProjectCanvasContextInput, dispatch_get_project_canvas_context};
 use super::messages::{LandingOutcome, ProjectBroadcast, ProjectRequest, ProjectRequestPayload, ProjectResponse};
 use super::remote_build::OwnerCommand;
+use super::routine_source_announce::RoutineSourceServices;
 #[cfg(test)]
 use super::sharing_member_ops::{finish_committed_decision, finish_member_removal};
 #[cfg(test)]
@@ -68,6 +70,11 @@ use super::sharing_recovery::{
 };
 
 type Capture = Result<(Option<scripts::TicketCanvasCapture>, Option<ProjectCanvasContext>), ProjectError>;
+struct RoutineSourceReaders {
+    hooks: ServiceReader<dyn HooksManagementService>,
+    messaging: ServiceReader<dyn MessagingRoutineService>,
+    flow_triggers: ServiceReader<dyn FlowTriggerSourceService>,
+}
 pub(super) type AttachCompletion = (
     oneshot::Sender<Result<ProjectResponse, ProjectError>>,
     String,
@@ -114,6 +121,7 @@ pub(super) struct Actor {
     pub(super) sharing_lock: Arc<Mutex<()>>,
     pub(super) auth: Option<ServiceReader<dyn AuthSudoService>>,
     pub(super) delegation_peer: Option<DelegationPeer>,
+    routine_sources: Option<RoutineSourceReaders>,
     pub(super) remote_owners: Arc<std::sync::Mutex<HashMap<Uuid, mpsc::Sender<OwnerCommand>>>>,
     pub(super) local_outcome_watchers: Arc<std::sync::Mutex<std::collections::HashSet<Uuid>>>,
     pub(super) capture_drivers: Arc<
@@ -162,6 +170,7 @@ impl Actor {
             sharing_lock: Arc::new(Mutex::new(())),
             auth: None,
             delegation_peer: None,
+            routine_sources: None,
             remote_owners: Arc::new(std::sync::Mutex::new(HashMap::new())),
             local_outcome_watchers: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             capture_drivers: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
@@ -186,50 +195,70 @@ impl Actor {
         self.publishing_shared_records = Some(reader);
         self
     }
-
     pub(super) fn with_gate(mut self, gate: ServiceReader<dyn GateSudoService>) -> Self {
         self.gate = Some(gate);
         self
     }
-
     pub(super) fn with_user(mut self, user: ServiceReader<dyn UserSudoService>) -> Self {
         self.user = Some(user);
         self
     }
-
     pub(super) fn with_discuss(mut self, discuss: ServiceReader<dyn DiscussStreamingService>) -> Self {
         self.discuss = Some(discuss);
         self
     }
-
     pub(super) fn with_workspace_hook(mut self, hook: Option<Arc<YachWorkspaceHook>>) -> Self {
         self.workspace_hook = hook;
         self
     }
-
     pub(super) fn with_enclave(mut self, enclave: ServiceReader<dyn EnclaveManagementService>) -> Self {
         self.enclave = Some(enclave);
         self
     }
-
     pub(super) fn with_root_signing(mut self, reader: ServiceReader<dyn EnclaveRootSigningService>) -> Self {
         self.root_signing = Some(reader);
         self
     }
-
     pub(super) fn with_machine_signing(mut self, reader: ServiceReader<dyn YachCoordinationSudoService>) -> Self {
         self.machine_signing = Some(reader);
         self
     }
-
     pub(super) fn with_auth(mut self, auth: ServiceReader<dyn AuthSudoService>) -> Self {
         self.auth = Some(auth);
         self
     }
-
     pub(super) fn with_delegation_peer(mut self, peer: Option<DelegationPeer>) -> Self {
         self.delegation_peer = peer;
         self
+    }
+
+    pub(super) fn with_routine_sources(
+        mut self,
+        hooks: ServiceReader<dyn HooksManagementService>,
+        messaging: ServiceReader<dyn MessagingRoutineService>,
+        flow_triggers: ServiceReader<dyn FlowTriggerSourceService>,
+    ) -> Self {
+        self.routine_sources = Some(RoutineSourceReaders {
+            hooks,
+            messaging,
+            flow_triggers,
+        });
+        self
+    }
+
+    pub(super) fn routine_source_services(&self) -> Result<RoutineSourceServices, ProjectError> {
+        let readers = self
+            .routine_sources
+            .as_ref()
+            .ok_or(ProjectError::RemoteUnavailable)?;
+        Ok(RoutineSourceServices {
+            config_dir: self.config_dir.clone(),
+            context: self.context.clone(),
+            peer: self.delegation_peer.clone(),
+            hooks: readers.hooks.clone(),
+            messaging: readers.messaging.clone(),
+            flow_triggers: readers.flow_triggers.clone(),
+        })
     }
 
     pub(super) fn with_machine_peer(mut self, peer: Option<MachinePeerServices>) -> Self {
@@ -842,56 +871,146 @@ impl Actor {
         ) {
             self.spawn_delegation_control(request, reads).await;
         } else if matches!(
+            &request.payload,
+            ProjectRequestPayload::AnnounceProjectRoutineSource { .. }
+                | ProjectRequestPayload::FireProjectRoutineSource { .. }
+                | ProjectRequestPayload::DiscoverProjectRoutineSources { .. }
+        ) {
+            let services = self.routine_source_services();
+            reads.spawn(async move {
+                let result = async {
+                    let services = services?;
+                    match request.payload {
+                        ProjectRequestPayload::AnnounceProjectRoutineSource {
+                            requester,
+                            routine_id,
+                            source,
+                            pair,
+                            action,
+                        } => {
+                            let output = super::routine_source_announce::announce_routine_source(
+                                &services,
+                                super::messages::AnnounceProjectRoutineSourceInput {
+                                    requester,
+                                    routine_id,
+                                    source,
+                                    pair,
+                                    action,
+                                },
+                            )
+                            .await?;
+                            Ok(ProjectResponse::RoutineSourceAnnounced {
+                                outcome: output.outcome,
+                            })
+                        }
+                        ProjectRequestPayload::FireProjectRoutineSource {
+                            requester,
+                            routine_id,
+                            source_id,
+                            event_id,
+                            pair,
+                            pulse,
+                        } => {
+                            let output = super::routine_source_fire::fire_routine_source(
+                                &services,
+                                super::messages::FireProjectRoutineSourceInput {
+                                    requester,
+                                    routine_id,
+                                    source_id,
+                                    event_id,
+                                    pair,
+                                    pulse,
+                                },
+                            )
+                            .await?;
+                            Ok(ProjectResponse::RoutineSourceFired {
+                                outcome: output.outcome,
+                            })
+                        }
+                        ProjectRequestPayload::DiscoverProjectRoutineSources {
+                            requester,
+                            kind,
+                            target,
+                        } => {
+                            let output = super::routine_source_discovery::discover_routine_sources(
+                                &services.config_dir,
+                                &services.context,
+                                services.peer.clone(),
+                                services.hooks.clone(),
+                                super::messages::DiscoverProjectRoutineSourcesInput {
+                                    requester,
+                                    kind,
+                                    target,
+                                },
+                            )
+                            .await?;
+                            Ok(ProjectResponse::RoutineSourcesDiscovered {
+                                machine: output.machine,
+                                discovery: output.discovery,
+                            })
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                .await;
+                let _ = request.reply_to.send(result);
+            });
+        } else if matches!(
             request.payload,
             ProjectRequestPayload::ApplyTaskRevision { .. } | ProjectRequestPayload::RestoreTaskRevision { .. }
         ) {
-            let config_dir = self.config_dir.clone();
-            let context = self.context.clone();
+            let services = self.routine_source_services();
             reads.spawn(async move {
-                let result = match request.payload {
-                    ProjectRequestPayload::ApplyTaskRevision {
-                        project_id,
-                        task_flow_id,
-                        expected_revision,
-                        definition,
-                        schedule,
-                        event_selector,
-                    } => routine_revision::apply_revision(
-                        &config_dir,
-                        &context,
-                        routine_revision::RevisionRequest {
-                            project_id: &project_id,
-                            flow_id: task_flow_id,
-                            expected: expected_revision,
+                let result = async {
+                    let services = services?;
+                    match request.payload {
+                        ProjectRequestPayload::ApplyTaskRevision {
+                            project_id,
+                            task_flow_id,
+                            expected_revision,
                             definition,
-                            schedule: &schedule,
-                            event_selector: event_selector.as_ref(),
-                        },
-                    )
-                    .await
-                    .map(|(applied_revision, trigger_id)| ProjectResponse::TaskRevisionApplied {
-                        applied_revision,
-                        trigger_id,
-                    }),
-                    ProjectRequestPayload::RestoreTaskRevision {
-                        project_id,
-                        task_flow_id,
-                        revision,
-                        schedule,
-                        event_selector,
-                    } => routine_revision::restore_revision(
-                        &config_dir,
-                        &context,
-                        &project_id,
-                        task_flow_id,
-                        revision,
-                        &schedule,
-                        event_selector.as_ref(),
-                    )
-                    .await
-                    .map(|()| ProjectResponse::TaskRevisionRestored),
-                    _ => unreachable!(),
-                };
+                            schedule,
+                            event_selector,
+                            source,
+                        } => routine_revision::apply_revision(
+                            &services,
+                            routine_revision::RevisionRequest {
+                                project_id: &project_id,
+                                flow_id: task_flow_id,
+                                expected: expected_revision,
+                                definition,
+                                schedule: &schedule,
+                                event_selector: event_selector.as_ref(),
+                                source: source.as_ref(),
+                            },
+                        )
+                        .await
+                        .map(|(applied_revision, trigger_id)| ProjectResponse::TaskRevisionApplied {
+                            applied_revision,
+                            trigger_id,
+                        }),
+                        ProjectRequestPayload::RestoreTaskRevision {
+                            project_id,
+                            task_flow_id,
+                            revision,
+                            schedule,
+                            event_selector,
+                            source,
+                        } => routine_revision::restore_revision(
+                            &services,
+                            &project_id,
+                            task_flow_id,
+                            revision,
+                            &schedule,
+                            event_selector.as_ref(),
+                            source.as_ref(),
+                        )
+                        .await
+                        .map(|()| ProjectResponse::TaskRevisionRestored),
+                        _ => unreachable!(),
+                    }
+                }
+                .await;
                 let _ = request.reply_to.send(result);
             });
         } else if let ProjectRequestPayload::HandOffProjectTask { .. } = &request.payload {
@@ -1255,19 +1374,24 @@ impl Actor {
             name,
             schedule,
             event_selector,
+            source,
             definition,
         } = request.payload
         else {
             unreachable!()
         };
         match self
-            .plan_project_task(project_id.clone(), name, schedule, event_selector, definition)
+            .plan_project_task(project_id.clone(), name, schedule, event_selector, source, definition)
             .await
         {
             Ok(planned) => {
                 let reply_to = request.reply_to;
+                let services = self.routine_source_services();
                 attaches.spawn(async move {
-                    let result = planned.run().await;
+                    let result = match services {
+                        Ok(services) => planned.run(&services).await,
+                        Err(error) => Err(error),
+                    };
                     (reply_to, project_id, result)
                 });
             }

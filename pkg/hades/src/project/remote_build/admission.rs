@@ -114,7 +114,7 @@ fn remote_candidates<'a>(local: &str, admitted: &'a [String]) -> impl Iterator<I
         .filter(move |id| !id.eq_ignore_ascii_case(&local))
 }
 
-pub(super) async fn authorized_machines(
+pub(in crate::project) async fn authorized_machines(
     context: &BusRpcContext,
     config: &Path,
 ) -> Result<Vec<BuildTargetMachine>, ProjectError> {

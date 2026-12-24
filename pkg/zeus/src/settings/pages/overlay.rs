@@ -159,6 +159,8 @@ pub(crate) struct SettingsInputs {
     pub(crate) appearance: watch::Receiver<AppearanceSettings>,
     pub(crate) credential_owner: Arc<CredentialOwner>,
     pub(crate) credential_service: Arc<dyn tyto::MessagingRuntimeService>,
+    pub(crate) hooks_management: Arc<dyn tyto::HooksManagementService>,
+    pub(crate) hooks_secrets: Arc<dyn tyto::HooksSecretService>,
     pub(crate) credential_supply: CredentialSupplyState,
     pub(crate) close: BoxedCloseHandler,
 }
@@ -305,6 +307,8 @@ fn build(
         super::accounts::AccountsServices {
             owner: inputs.credential_owner,
             service: inputs.credential_service,
+            hooks_management: inputs.hooks_management,
+            hooks_secrets: inputs.hooks_secrets,
         },
         inputs.credential_supply,
         [

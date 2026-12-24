@@ -8,7 +8,7 @@ use gpui::{
     App, Div, ElementId, InteractiveElement as _, KeyDownEvent, ParentElement as _, StatefulInteractiveElement as _,
     Styled as _, Window, div, px,
 };
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, button::ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _};
 use hades::ticket::{FileReviewAnchor, TicketFileReviewAggregate};
 
 use super::files_model::{FileNode, FilesTree, FolderNode, TintState, state_weights};
@@ -57,7 +57,7 @@ fn collect<'a>(folder: &'a FolderNode, files: &mut Vec<&'a FileNode>) {
     }
 }
 
-/// One line over the buckets: how many files sit in each state, the totals, and landed review progress.
+/// One line over the buckets: how many files hold each state, the totals, and landed review progress.
 fn summary(groups: &[Group<'_>], review: &TicketFileReviewAggregate, landed: bool, cx: &App) -> Div {
     let mut seen = BTreeSet::new();
     let files: Vec<&FileNode> = groups
@@ -81,7 +81,11 @@ fn summary(groups: &[Group<'_>], review: &TicketFileReviewAggregate, landed: boo
         .px_2()
         .border_1()
         .border_color(cx.theme().border);
-    for (state, count) in weights {
+    for (state, _) in weights {
+        let count = files
+            .iter()
+            .filter(|file| file.weights.iter().any(|(held, weight)| *held == state && *weight > 0))
+            .count() as u32;
         if count > 0 {
             row = row.child(
                 div()
@@ -304,7 +308,6 @@ fn group_section(groups: &[Group<'_>], input: &OverviewInput<'_>, landed: bool, 
                             cues: None,
                             actions: None,
                             links: actions.links.as_ref(),
-                            tinted: false,
                         },
                         cx,
                     )

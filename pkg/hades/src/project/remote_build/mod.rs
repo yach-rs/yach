@@ -9,6 +9,7 @@ mod receiver;
 mod recovery;
 
 pub use admission::BuildTargetMachine;
+pub(in crate::project) use admission::authorized_machines;
 pub use admission::{
     AdmissionHandoff, AdmissionRecord, AdmissionState, BuildRequester, Confirmation, RemoteDelegation,
 };

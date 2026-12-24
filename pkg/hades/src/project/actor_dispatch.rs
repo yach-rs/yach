@@ -427,6 +427,7 @@ impl Actor {
             }),
             // The request forwarder releases the startup work; the actor has nothing to start.
             ProjectRequestPayload::StartRuntime => Ok(ProjectResponse::RuntimeStarted),
+            ProjectRequestPayload::StopRuntime => Ok(ProjectResponse::RuntimeStopped),
             ProjectRequestPayload::ListRotationDeliveries => Ok(ProjectResponse::RotationDeliveriesListed {
                 pending_peers: rotation_delivery::pending(&self.config_dir)
                     .await?
@@ -632,6 +633,9 @@ impl Actor {
                     .await
             }
             ProjectRequestPayload::AttachProjectTask { .. }
+            | ProjectRequestPayload::AnnounceProjectRoutineSource { .. }
+            | ProjectRequestPayload::FireProjectRoutineSource { .. }
+            | ProjectRequestPayload::DiscoverProjectRoutineSources { .. }
             | ProjectRequestPayload::ApplyTaskRevision { .. }
             | ProjectRequestPayload::RestoreTaskRevision { .. }
             | ProjectRequestPayload::HandOffProjectTask { .. }

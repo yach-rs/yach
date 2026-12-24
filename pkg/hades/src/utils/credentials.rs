@@ -10,10 +10,12 @@ use thiserror::Error;
 use tokio::{sync::Mutex, task::JoinError};
 use tyto::{
     ConnectionOutput, ConnectionRecord, ConnectionTransport, ConnectionsOutput, CreateConnectionInput,
-    DeleteConnectionInput, EditConnection, ListConnectionsInput, MessagingCredentials as TytoCredentials,
-    MessagingError, MessagingRuntimeService, NewConnection, RemoveCredentialInput, SupplyCredentialInput,
-    TestConnectionInput, UpdateConnectionInput, dispatch_create_connection, dispatch_delete_connection,
-    dispatch_list_connections, dispatch_test_connection, dispatch_update_connection,
+    DeleteConnectionInput, EditConnection, EditHookSource, HookSource, HooksCreateSourceInput, HooksDeleteSourceInput,
+    HooksEditSourceInput, HooksError, HooksListSourcesInput, HooksManagementService, HooksRemoveSecretInput,
+    HooksSecretService, HooksSupplySecretInput, ListConnectionsInput, MessagingCredentials as TytoCredentials,
+    MessagingError, MessagingRuntimeService, NewConnection, NewHookSource, RemoveCredentialInput,
+    SupplyCredentialInput, TestConnectionInput, UpdateConnectionInput, dispatch_create_connection,
+    dispatch_delete_connection, dispatch_list_connections, dispatch_test_connection, dispatch_update_connection,
 };
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
@@ -53,6 +55,30 @@ pub enum MessagingCredentialsError {
     /// A connection probe failed with a typed Tyto error.
     #[error("The account connection could not be verified.")]
     TestFailed(#[source] MessagingError),
+    /// A webhook operation failed before a source commit was confirmed.
+    #[error("The webhook source could not be saved.")]
+    HookFailed(#[source] HooksError),
+    /// The source commit or cleanup could not be established.
+    #[error("The webhook source may have been saved; cleanup could not be verified.")]
+    HookPartial(#[source] HooksError),
+    /// The source was saved but its old secret could not be cleaned up.
+    #[error("Webhook credential cleanup could not be verified.")]
+    HookCleanup(#[source] HooksError),
+    /// Secret supply failed before source persistence and transient cleanup also failed.
+    #[error("The webhook source was not saved, and credential cleanup could not be verified.")]
+    HookSupplyCleanup(#[source] HooksError),
+    /// The source could not be confirmed deleted.
+    #[error("The webhook source deletion could not be confirmed.")]
+    HookDelete(#[source] HooksError),
+    /// The source was deleted but secret cleanup failed.
+    #[error("The webhook source was deleted, but credential cleanup failed.")]
+    HookDeleteCleanup(#[source] Box<MessagingCredentialsError>),
+    /// Secure storage cleanup failed after a webhook operation.
+    #[error("Webhook credential cleanup could not be verified.")]
+    HookStorageCleanup(#[source] Box<MessagingCredentialsError>),
+    /// The source was saved but secure storage cleanup failed.
+    #[error("The webhook source was saved, but old credential cleanup failed.")]
+    HookSavedCleanup(#[source] Box<MessagingCredentialsError>),
 }
 
 impl fmt::Debug for MessagingCredentialsError {
@@ -68,6 +94,14 @@ impl fmt::Debug for MessagingCredentialsError {
             Self::SavePartial(_) => "SavePartial",
             Self::SaveFailed(_) => "SaveFailed",
             Self::TestFailed(_) => "TestFailed",
+            Self::HookFailed(_) => "HookFailed",
+            Self::HookPartial(_) => "HookPartial",
+            Self::HookCleanup(_) => "HookCleanup",
+            Self::HookSupplyCleanup(_) => "HookSupplyCleanup",
+            Self::HookDelete(_) => "HookDelete",
+            Self::HookDeleteCleanup(_) => "HookDeleteCleanup",
+            Self::HookStorageCleanup(_) => "HookStorageCleanup",
+            Self::HookSavedCleanup(_) => "HookSavedCleanup",
         };
         formatter.write_str(variant)
     }
@@ -97,6 +131,26 @@ pub enum CredentialSupplyFailureKind {
     Missing,
     Invalid,
     Rejected,
+}
+
+/// Startup restoration result, identifying each source that failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HookSupplyState {
+    Supplied {
+        sources: Vec<Uuid>,
+    },
+    Unavailable,
+    Partial {
+        supplied: Vec<Uuid>,
+        failures: Vec<HookSupplyFailure>,
+    },
+}
+
+/// One source whose secret could not be restored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HookSupplyFailure {
+    pub source_id: Uuid,
+    pub kind: CredentialSupplyFailureKind,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -238,6 +292,7 @@ pub struct CredentialOwner {
 #[derive(Default)]
 struct OwnerState {
     drafts: HashMap<Uuid, DraftState>,
+    hook_drafts: HashMap<Uuid, CredentialDraft>,
     next_revision: u64,
 }
 
@@ -246,7 +301,6 @@ impl CredentialOwner {
     pub fn new(config_dir: &Path) -> Result<Self, MessagingCredentialsError> {
         Self::with_store(config_dir, None)
     }
-
     /// Uses a keyring-core SDK store for isolated tests or embedding.
     pub(crate) fn with_store(
         config_dir: &Path,
@@ -595,6 +649,288 @@ impl CredentialOwner {
             false
         }
     }
+    /// Stages a webhook secret without exposing it to Hooks.
+    pub async fn begin_hook_draft(
+        &self,
+        id: Uuid,
+        secret: Zeroizing<String>,
+    ) -> Result<CredentialDraft, MessagingCredentialsError> {
+        let _operation = self.operations.lock().await;
+        if secret.is_empty() {
+            return Err(MessagingCredentialsError::OperationUnavailable);
+        }
+        let token = {
+            let mut state = self.state.lock().await;
+            state.next_revision = state
+                .next_revision
+                .checked_add(1)
+                .ok_or(MessagingCredentialsError::OperationUnavailable)?;
+            CredentialDraft {
+                id,
+                revision: state.next_revision,
+                credential_id: Uuid::new_v4(),
+            }
+        };
+        if let Err(error) = self
+            .write_secret(token.credential_id, Zeroizing::new(secret.as_bytes().to_vec()))
+            .await
+        {
+            return match self.delete_secret(token.credential_id).await {
+                Ok(_) => Err(error),
+                Err(cleanup) => Err(MessagingCredentialsError::HookStorageCleanup(Box::new(cleanup))),
+            };
+        }
+        let old = self.state.lock().await.hook_drafts.get(&id).copied();
+        if let Some(old) = old
+            && let Err(error) = self.delete_secret(old.credential_id).await
+        {
+            let _ = self.delete_secret(token.credential_id).await;
+            return Err(MessagingCredentialsError::HookStorageCleanup(Box::new(error)));
+        }
+        self.state.lock().await.hook_drafts.insert(id, token);
+        Ok(token)
+    }
+
+    /// Cancels only the matching staged generation.
+    pub async fn cancel_hook_draft(&self, token: CredentialDraft) -> Result<bool, MessagingCredentialsError> {
+        let _operation = self.operations.lock().await;
+        if self.state.lock().await.hook_drafts.get(&token.id) != Some(&token) {
+            return Ok(false);
+        }
+        self.delete_secret(token.credential_id).await?;
+        self.state.lock().await.hook_drafts.remove(&token.id);
+        Ok(true)
+    }
+
+    /// Restores source secrets and reports success and failure by source identity.
+    pub async fn supply_hooks_startup(
+        &self,
+        management: Option<Arc<dyn HooksManagementService>>,
+        secrets: Option<Arc<dyn HooksSecretService>>,
+    ) -> HookSupplyState {
+        let _operation = self.operations.lock().await;
+        let (Some(management), Some(secrets)) = (management, secrets) else {
+            return HookSupplyState::Unavailable;
+        };
+        let Ok(output) = management.list_sources(HooksListSourcesInput {}).await else {
+            return HookSupplyState::Unavailable;
+        };
+        let mut supplied = Vec::new();
+        let mut failures = Vec::new();
+        for source in output.sources {
+            let result = match Uuid::parse_str(&source.secret_ref) {
+                Ok(id) => match self.hook_secret(id).await {
+                    Ok(Some(secret)) => secrets
+                        .supply_secret(HooksSupplySecretInput {
+                            secret_ref: source.secret_ref,
+                            secret,
+                        })
+                        .await
+                        .map(|_| ())
+                        .map_err(|_| CredentialSupplyFailureKind::Rejected),
+                    Ok(None) => Err(CredentialSupplyFailureKind::Missing),
+                    Err(_) => Err(CredentialSupplyFailureKind::Invalid),
+                },
+                Err(_) => Err(CredentialSupplyFailureKind::Invalid),
+            };
+            match result {
+                Ok(()) => supplied.push(source.id.0),
+                Err(kind) => failures.push(HookSupplyFailure {
+                    source_id: source.id.0,
+                    kind,
+                }),
+            }
+        }
+        if failures.is_empty() {
+            HookSupplyState::Supplied { sources: supplied }
+        } else {
+            HookSupplyState::Partial { supplied, failures }
+        }
+    }
+
+    /// Commits a new source after supplying its staged secret.
+    pub async fn save_hook_new(
+        &self,
+        management: &dyn HooksManagementService,
+        secrets: &dyn HooksSecretService,
+        token: CredentialDraft,
+        mut input: NewHookSource,
+    ) -> Result<HookSource, MessagingCredentialsError> {
+        let _operation = self.operations.lock().await;
+        self.prepare_hook(token, secrets).await?;
+        input.secret_ref = token.credential_id.to_string();
+        match management
+            .create_source(HooksCreateSourceInput { input })
+            .await
+        {
+            Ok(output) => {
+                self.state.lock().await.hook_drafts.remove(&token.id);
+                Ok(output.source)
+            }
+            Err(error) => {
+                self.compensate_hook(token, management, secrets, error)
+                    .await
+            }
+        }
+    }
+
+    /// Commits source edits, retaining the old secret when no draft is supplied.
+    pub async fn save_hook_edit(
+        &self,
+        management: &dyn HooksManagementService,
+        secrets: &dyn HooksSecretService,
+        previous: &HookSource,
+        token: Option<CredentialDraft>,
+        mut input: EditHookSource,
+    ) -> Result<HookSource, MessagingCredentialsError> {
+        let _operation = self.operations.lock().await;
+        if let Some(token) = token {
+            self.prepare_hook(token, secrets).await?;
+            input.secret_ref = token.credential_id.to_string();
+        } else {
+            input.secret_ref = previous.secret_ref.clone();
+        }
+        match management
+            .edit_source(HooksEditSourceInput { id: previous.id, input })
+            .await
+        {
+            Ok(output) => {
+                if let Some(token) = token {
+                    self.state.lock().await.hook_drafts.remove(&token.id);
+                    self.cleanup_hook(&previous.secret_ref, management, secrets)
+                        .await
+                        .map_err(|error| MessagingCredentialsError::HookSavedCleanup(Box::new(error)))?;
+                }
+                Ok(output.source)
+            }
+            Err(error) => match token {
+                Some(token) => {
+                    self.compensate_hook(token, management, secrets, error)
+                        .await
+                }
+                None => Err(MessagingCredentialsError::HookPartial(error)),
+            },
+        }
+    }
+
+    /// Deletes a source before cleaning up its unreferenced secret.
+    pub async fn delete_hook_source(
+        &self,
+        management: &dyn HooksManagementService,
+        secrets: &dyn HooksSecretService,
+        source: &HookSource,
+    ) -> Result<(), MessagingCredentialsError> {
+        let _operation = self.operations.lock().await;
+        management
+            .delete_source(HooksDeleteSourceInput { id: source.id })
+            .await
+            .map_err(MessagingCredentialsError::HookDelete)?;
+        self.cleanup_hook(&source.secret_ref, management, secrets)
+            .await
+            .map(|_| ())
+            .map_err(|error| MessagingCredentialsError::HookDeleteCleanup(Box::new(error)))
+    }
+
+    async fn hook_secret(&self, id: Uuid) -> Result<Option<Zeroizing<String>>, MessagingCredentialsError> {
+        self.read_secret(id)
+            .await?
+            .map(|bytes| {
+                let value = std::str::from_utf8(&bytes).map_err(|_| MessagingCredentialsError::OperationUnavailable)?;
+                if value.is_empty() {
+                    return Err(MessagingCredentialsError::OperationUnavailable);
+                }
+                Ok(Zeroizing::new(value.to_owned()))
+            })
+            .transpose()
+    }
+
+    async fn prepare_hook(
+        &self,
+        token: CredentialDraft,
+        secrets: &dyn HooksSecretService,
+    ) -> Result<(), MessagingCredentialsError> {
+        if self.state.lock().await.hook_drafts.get(&token.id) != Some(&token) {
+            return Err(MessagingCredentialsError::OperationUnavailable);
+        }
+        let secret = match self.hook_secret(token.credential_id).await {
+            Ok(Some(secret)) => secret,
+            result => {
+                self.delete_secret(token.credential_id).await?;
+                self.state.lock().await.hook_drafts.remove(&token.id);
+                return Err(result
+                    .err()
+                    .unwrap_or(MessagingCredentialsError::OperationUnavailable));
+            }
+        };
+        if let Err(error) = secrets
+            .supply_secret(HooksSupplySecretInput {
+                secret_ref: token.credential_id.to_string(),
+                secret,
+            })
+            .await
+        {
+            let removed = secrets
+                .remove_secret(HooksRemoveSecretInput {
+                    secret_ref: token.credential_id.to_string(),
+                })
+                .await;
+            let deleted = self.delete_secret(token.credential_id).await;
+            if deleted.is_ok() {
+                self.state.lock().await.hook_drafts.remove(&token.id);
+            }
+            return match (removed, deleted) {
+                (Ok(_), Ok(_)) => Err(MessagingCredentialsError::HookFailed(error)),
+                (Err(cleanup), _) => Err(MessagingCredentialsError::HookSupplyCleanup(cleanup)),
+                (_, Err(cleanup)) => Err(MessagingCredentialsError::HookStorageCleanup(Box::new(cleanup))),
+            };
+        }
+        Ok(())
+    }
+
+    async fn compensate_hook(
+        &self,
+        token: CredentialDraft,
+        management: &dyn HooksManagementService,
+        secrets: &dyn HooksSecretService,
+        source: HooksError,
+    ) -> Result<HookSource, MessagingCredentialsError> {
+        let reference = token.credential_id.to_string();
+        let result = self.cleanup_hook(&reference, management, secrets).await;
+        self.state.lock().await.hook_drafts.remove(&token.id);
+        match result {
+            Ok(true) => Err(MessagingCredentialsError::HookFailed(source)),
+            _ => Err(MessagingCredentialsError::HookPartial(source)),
+        }
+    }
+
+    /// Returns false if another source still uses the reference.
+    async fn cleanup_hook(
+        &self,
+        reference: &str,
+        management: &dyn HooksManagementService,
+        secrets: &dyn HooksSecretService,
+    ) -> Result<bool, MessagingCredentialsError> {
+        let sources = management
+            .list_sources(HooksListSourcesInput {})
+            .await
+            .map_err(MessagingCredentialsError::HookCleanup)?;
+        if sources
+            .sources
+            .iter()
+            .any(|source| source.secret_ref == reference)
+        {
+            return Ok(false);
+        }
+        let id = Uuid::parse_str(reference).map_err(|_| MessagingCredentialsError::OperationUnavailable)?;
+        secrets
+            .remove_secret(HooksRemoveSecretInput {
+                secret_ref: reference.to_owned(),
+            })
+            .await
+            .map_err(MessagingCredentialsError::HookCleanup)?;
+        self.delete_secret(id).await?;
+        Ok(true)
+    }
 }
 
 #[cfg(test)]
@@ -607,6 +943,682 @@ mod tests {
     };
     use uuid::Uuid;
     use zeroize::Zeroizing;
+
+    #[derive(Default)]
+    struct HookSecrets {
+        supplied: tokio::sync::Mutex<Vec<String>>,
+        removed: tokio::sync::Mutex<Vec<String>>,
+        supply_fails: bool,
+        remove_fails: bool,
+        reject_ref: Option<String>,
+    }
+
+    impl tyto::HooksSecretService for HookSecrets {
+        fn supply_secret<'life0, 'async_trait>(
+            &'life0 self,
+            input: tyto::HooksSupplySecretInput,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Result<tyto::HooksSuccessOutput, tyto::HooksError>>
+                    + Send
+                    + 'async_trait,
+            >,
+        >
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move {
+                let rejected = self.reject_ref.as_ref() == Some(&input.secret_ref);
+                self.supplied.lock().await.push(input.secret_ref);
+                if self.supply_fails || rejected {
+                    Err(tyto::HooksError::Store)
+                } else {
+                    Ok(tyto::HooksSuccessOutput {})
+                }
+            })
+        }
+
+        fn remove_secret<'life0, 'async_trait>(
+            &'life0 self,
+            input: tyto::HooksRemoveSecretInput,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Result<tyto::HooksSuccessOutput, tyto::HooksError>>
+                    + Send
+                    + 'async_trait,
+            >,
+        >
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move {
+                self.removed.lock().await.push(input.secret_ref);
+                if self.remove_fails {
+                    Err(tyto::HooksError::Store)
+                } else {
+                    Ok(tyto::HooksSuccessOutput {})
+                }
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct HookManagement {
+        sources: tokio::sync::Mutex<Vec<tyto::HookSource>>,
+        fail_commit: bool,
+        commit_then_fail: bool,
+        fail_list: bool,
+        check_old_at_commit: Option<super::KeyringStore>,
+    }
+
+    macro_rules! unused_hook_method {
+        ($name:ident, $input:ty, $output:ty) => {
+            fn $name<'life0, 'async_trait>(
+                &'life0 self,
+                _input: $input,
+            ) -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<$output, tyto::HooksError>> + Send + 'async_trait>,
+            >
+            where
+                'life0: 'async_trait,
+                Self: 'async_trait,
+            {
+                Box::pin(async move { panic!("unexpected management operation") })
+            }
+        };
+    }
+
+    impl tyto::HooksManagementService for HookManagement {
+        fn list_sources<'life0, 'async_trait>(
+            &'life0 self,
+            _: tyto::HooksListSourcesInput,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Result<tyto::HooksSourcesOutput, tyto::HooksError>>
+                    + Send
+                    + 'async_trait,
+            >,
+        >
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move {
+                if self.fail_list {
+                    return Err(tyto::HooksError::Store);
+                }
+                Ok(tyto::HooksSourcesOutput {
+                    sources: self.sources.lock().await.clone(),
+                })
+            })
+        }
+        fn create_source<'life0, 'async_trait>(
+            &'life0 self,
+            input: tyto::HooksCreateSourceInput,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Result<tyto::HooksSourceOutput, tyto::HooksError>>
+                    + Send
+                    + 'async_trait,
+            >,
+        >
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move {
+                if self.fail_commit {
+                    return Err(tyto::HooksError::Store);
+                }
+                let i = input.input;
+                let source = tyto::HookSource {
+                    id: aves::utils::uuid::SpectaUuid(Uuid::new_v4()),
+                    display_name: i.display_name,
+                    provider: i.provider,
+                    repository: i.repository,
+                    event_filter: i.event_filter,
+                    enabled: i.enabled,
+                    secret_ref: i.secret_ref,
+                    version: 1,
+                };
+                self.sources.lock().await.push(source.clone());
+                if self.commit_then_fail {
+                    Err(tyto::HooksError::Store)
+                } else {
+                    Ok(tyto::HooksSourceOutput { source })
+                }
+            })
+        }
+        fn edit_source<'life0, 'async_trait>(
+            &'life0 self,
+            input: tyto::HooksEditSourceInput,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Result<tyto::HooksSourceOutput, tyto::HooksError>>
+                    + Send
+                    + 'async_trait,
+            >,
+        >
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move {
+                if self.fail_commit {
+                    return Err(tyto::HooksError::Store);
+                }
+                let mut sources = self.sources.lock().await;
+                let source = sources.iter_mut().find(|s| s.id == input.id).unwrap();
+                if let Some(store) = &self.check_old_at_commit {
+                    assert!(
+                        store
+                            .read(Uuid::parse_str(&source.secret_ref).unwrap())
+                            .unwrap()
+                            .is_some()
+                    );
+                }
+                let i = input.input;
+                source.display_name = i.display_name;
+                source.provider = i.provider;
+                source.repository = i.repository;
+                source.event_filter = i.event_filter;
+                source.secret_ref = i.secret_ref;
+                let source = source.clone();
+                if self.commit_then_fail {
+                    Err(tyto::HooksError::Store)
+                } else {
+                    Ok(tyto::HooksSourceOutput { source })
+                }
+            })
+        }
+        fn delete_source<'life0, 'async_trait>(
+            &'life0 self,
+            input: tyto::HooksDeleteSourceInput,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Result<tyto::HooksSuccessOutput, tyto::HooksError>>
+                    + Send
+                    + 'async_trait,
+            >,
+        >
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move {
+                self.sources.lock().await.retain(|s| s.id != input.id);
+                Ok(tyto::HooksSuccessOutput {})
+            })
+        }
+        unused_hook_method!(enable_source, tyto::HooksEnableSourceInput, tyto::HooksSuccessOutput);
+        unused_hook_method!(disable_source, tyto::HooksDisableSourceInput, tyto::HooksSuccessOutput);
+        unused_hook_method!(read_endpoint, tyto::HooksReadEndpointInput, tyto::HooksEndpointOutput);
+        unused_hook_method!(set_endpoint, tyto::HooksSetEndpointInput, tyto::HooksSuccessOutput);
+        unused_hook_method!(clear_endpoint, tyto::HooksClearEndpointInput, tyto::HooksSuccessOutput);
+        unused_hook_method!(
+            discover_sources,
+            tyto::HooksDiscoverSourcesInput,
+            tyto::HooksDiscoveryOutput
+        );
+        unused_hook_method!(lookup_source, tyto::HooksLookupSourceInput, tyto::HooksLookupOutput);
+        unused_hook_method!(take_receipts, tyto::HooksTakeReceiptsInput, tyto::HooksReceiptsOutput);
+    }
+
+    fn hook_input() -> tyto::NewHookSource {
+        tyto::NewHookSource {
+            display_name: "example".into(),
+            provider: tyto::HookProvider::GitHub,
+            repository: "owner/repo".into(),
+            event_filter: tyto::HookEventFilter {
+                kinds: vec![tyto::HookEventKind::PullRequestOpened],
+            },
+            enabled: true,
+            secret_ref: String::new(),
+        }
+    }
+
+    fn hook_edit(source: &tyto::HookSource) -> tyto::EditHookSource {
+        tyto::EditHookSource {
+            display_name: source.display_name.clone(),
+            provider: source.provider,
+            repository: source.repository.clone(),
+            event_filter: source.event_filter.clone(),
+            secret_ref: String::new(),
+        }
+    }
+
+    fn hook_owner() -> (TempDir, CredentialOwner) {
+        let directory = tempfile::tempdir().unwrap();
+        let owner =
+            CredentialOwner::with_store(directory.path(), Some(keyring_core::mock::Store::new().unwrap())).unwrap();
+        (directory, owner)
+    }
+
+    async fn create_hook(
+        owner: &CredentialOwner,
+        management: &HookManagement,
+        secrets: &HookSecrets,
+    ) -> tyto::HookSource {
+        let draft = owner
+            .begin_hook_draft(Uuid::new_v4(), Zeroizing::new("secret".into()))
+            .await
+            .unwrap();
+        owner
+            .save_hook_new(management, secrets, draft, hook_input())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn hook_draft_and_supply_failure_do_not_commit() {
+        let (_dir, owner) = hook_owner();
+        let management = HookManagement::default();
+        let secrets = HookSecrets {
+            supply_fails: true,
+            ..Default::default()
+        };
+        let draft = owner
+            .begin_hook_draft(Uuid::new_v4(), Zeroizing::new("secret".into()))
+            .await
+            .unwrap();
+        assert!(secrets.supplied.lock().await.is_empty());
+        assert!(matches!(
+            owner
+                .save_hook_new(&management, &secrets, draft, hook_input())
+                .await,
+            Err(MessagingCredentialsError::HookFailed(_))
+        ));
+        assert!(management.sources.lock().await.is_empty());
+        assert_eq!(*secrets.removed.lock().await, vec![draft.credential_id().to_string()]);
+        assert!(
+            owner
+                .read_secret(draft.credential_id())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let setup_secrets = HookSecrets::default();
+        let previous = create_hook(&owner, &management, &setup_secrets).await;
+        let draft = owner
+            .begin_hook_draft(Uuid::new_v4(), Zeroizing::new("new".into()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            owner
+                .save_hook_edit(&management, &secrets, &previous, Some(draft), hook_edit(&previous))
+                .await,
+            Err(MessagingCredentialsError::HookFailed(_))
+        ));
+        assert_eq!(*management.sources.lock().await, vec![previous.clone()]);
+        assert!(
+            owner
+                .read_secret(draft.credential_id())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            owner
+                .read_secret(Uuid::parse_str(&previous.secret_ref).unwrap())
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            secrets
+                .removed
+                .lock()
+                .await
+                .contains(&draft.credential_id().to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn hook_commit_failure_preserves_previous_and_cleans_new() {
+        let (_dir, owner) = hook_owner();
+        let secrets = HookSecrets::default();
+        let management = HookManagement::default();
+        let previous = create_hook(&owner, &management, &secrets).await;
+        let failed = HookManagement {
+            sources: tokio::sync::Mutex::new(vec![previous.clone()]),
+            fail_commit: true,
+            ..Default::default()
+        };
+        let draft = owner
+            .begin_hook_draft(Uuid::new_v4(), Zeroizing::new("new".into()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            owner
+                .save_hook_edit(&failed, &secrets, &previous, Some(draft), hook_edit(&previous))
+                .await,
+            Err(MessagingCredentialsError::HookFailed(_))
+        ));
+        assert_eq!(*failed.sources.lock().await, vec![previous.clone()]);
+        assert!(
+            owner
+                .read_secret(draft.credential_id())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            owner
+                .read_secret(Uuid::parse_str(&previous.secret_ref).unwrap())
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            secrets
+                .removed
+                .lock()
+                .await
+                .contains(&draft.credential_id().to_string())
+        );
+        assert!(!secrets.removed.lock().await.contains(&previous.secret_ref));
+    }
+
+    #[tokio::test]
+    async fn hook_lost_reply_and_failed_listing_keep_new_secret() {
+        for lost_reply in [true, false] {
+            let (_dir, owner) = hook_owner();
+            let secrets = HookSecrets::default();
+            let management = HookManagement {
+                commit_then_fail: lost_reply,
+                fail_commit: !lost_reply,
+                fail_list: !lost_reply,
+                ..Default::default()
+            };
+            let draft = owner
+                .begin_hook_draft(Uuid::new_v4(), Zeroizing::new("new".into()))
+                .await
+                .unwrap();
+            assert!(matches!(
+                owner
+                    .save_hook_new(&management, &secrets, draft, hook_input())
+                    .await,
+                Err(MessagingCredentialsError::HookPartial(_))
+            ));
+            assert!(
+                owner
+                    .read_secret(draft.credential_id())
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+            assert!(secrets.removed.lock().await.is_empty());
+            assert_eq!(management.sources.lock().await.len(), usize::from(lost_reply));
+        }
+    }
+
+    #[tokio::test]
+    async fn hook_replacement_cleanup_respects_sharing_and_failures() {
+        for (shared, fail_cleanup) in [(false, false), (true, false), (false, true)] {
+            let (_dir, owner) = hook_owner();
+            let setup = HookSecrets::default();
+            let management = HookManagement {
+                check_old_at_commit: Some(owner.store.clone()),
+                ..Default::default()
+            };
+            let previous = create_hook(&owner, &management, &setup).await;
+            if shared {
+                let mut other = previous.clone();
+                other.id = aves::utils::uuid::SpectaUuid(Uuid::new_v4());
+                management.sources.lock().await.push(other);
+            }
+            let secrets = HookSecrets {
+                remove_fails: fail_cleanup,
+                ..Default::default()
+            };
+            let draft = owner
+                .begin_hook_draft(Uuid::new_v4(), Zeroizing::new("new".into()))
+                .await
+                .unwrap();
+            let result = owner
+                .save_hook_edit(&management, &secrets, &previous, Some(draft), hook_edit(&previous))
+                .await;
+            if fail_cleanup {
+                assert!(matches!(result, Err(MessagingCredentialsError::HookSavedCleanup(_))));
+            } else {
+                assert!(result.is_ok());
+            }
+            let sources = management.sources.lock().await;
+            assert_eq!(sources[0].secret_ref, draft.credential_id().to_string());
+            assert!(
+                owner
+                    .read_secret(draft.credential_id())
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+            assert_eq!(
+                owner
+                    .read_secret(Uuid::parse_str(&previous.secret_ref).unwrap())
+                    .await
+                    .unwrap()
+                    .is_some(),
+                shared || fail_cleanup
+            );
+            assert_eq!(secrets.removed.lock().await.contains(&previous.secret_ref), !shared);
+        }
+    }
+
+    #[tokio::test]
+    async fn hook_edit_without_draft_keeps_reference_without_secret_calls() {
+        let (_dir, owner) = hook_owner();
+        let management = HookManagement::default();
+        let previous = create_hook(&owner, &management, &HookSecrets::default()).await;
+        let secrets = HookSecrets::default();
+        let edited = owner
+            .save_hook_edit(&management, &secrets, &previous, None, hook_edit(&previous))
+            .await
+            .unwrap();
+        assert_eq!(edited.secret_ref, previous.secret_ref);
+        assert!(secrets.supplied.lock().await.is_empty());
+        assert!(secrets.removed.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn hook_delete_removes_only_unshared_secret() {
+        for shared in [false, true] {
+            let (_dir, owner) = hook_owner();
+            let management = HookManagement::default();
+            let secrets = HookSecrets::default();
+            let source = create_hook(&owner, &management, &secrets).await;
+            if shared {
+                let mut other = source.clone();
+                other.id = aves::utils::uuid::SpectaUuid(Uuid::new_v4());
+                management.sources.lock().await.push(other);
+            }
+            owner
+                .delete_hook_source(&management, &secrets, &source)
+                .await
+                .unwrap();
+            assert_eq!(
+                owner
+                    .read_secret(Uuid::parse_str(&source.secret_ref).unwrap())
+                    .await
+                    .unwrap()
+                    .is_some(),
+                shared
+            );
+            assert_eq!(secrets.removed.lock().await.contains(&source.secret_ref), !shared);
+        }
+    }
+
+    #[tokio::test]
+    async fn hook_startup_reports_restored_missing_and_rejected_by_source() {
+        use super::{CredentialSupplyFailureKind, HookSupplyFailure, HookSupplyState};
+        use std::sync::Arc;
+        let (_dir, owner) = hook_owner();
+        let management = Arc::new(HookManagement::default());
+        let setup = HookSecrets::default();
+        let restored = create_hook(&owner, &management, &setup).await;
+        let missing = create_hook(&owner, &management, &setup).await;
+        let rejected = create_hook(&owner, &management, &setup).await;
+        owner
+            .delete_secret(Uuid::parse_str(&missing.secret_ref).unwrap())
+            .await
+            .unwrap();
+        let secrets = Arc::new(HookSecrets {
+            reject_ref: Some(rejected.secret_ref.clone()),
+            ..Default::default()
+        });
+        assert_eq!(
+            owner
+                .supply_hooks_startup(Some(management), Some(secrets))
+                .await,
+            HookSupplyState::Partial {
+                supplied: vec![restored.id.0],
+                failures: vec![
+                    HookSupplyFailure {
+                        source_id: missing.id.0,
+                        kind: CredentialSupplyFailureKind::Missing
+                    },
+                    HookSupplyFailure {
+                        source_id: rejected.id.0,
+                        kind: CredentialSupplyFailureKind::Rejected
+                    },
+                ],
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_hook_supply_cleans_staged_secret_without_touching_a_source() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = keyring_core::mock::Store::new().unwrap();
+        let owner = CredentialOwner::with_store(directory.path(), Some(store)).unwrap();
+        let secrets = HookSecrets {
+            supply_fails: true,
+            ..HookSecrets::default()
+        };
+        let draft = owner
+            .begin_hook_draft(Uuid::new_v4(), Zeroizing::new("secret".into()))
+            .await
+            .unwrap();
+        assert!(secrets.supplied.lock().await.is_empty());
+        assert!(matches!(
+            owner.prepare_hook(draft, &secrets).await,
+            Err(MessagingCredentialsError::HookFailed(_))
+        ));
+        assert_eq!(*secrets.removed.lock().await, vec![draft.credential_id().to_string()]);
+        assert!(
+            owner
+                .read_secret(draft.credential_id())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_hook_supply_and_removal_report_unconfirmed_cleanup() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = keyring_core::mock::Store::new().unwrap();
+        let owner = CredentialOwner::with_store(directory.path(), Some(store)).unwrap();
+        let secrets = HookSecrets {
+            supply_fails: true,
+            remove_fails: true,
+            ..HookSecrets::default()
+        };
+        let draft = owner
+            .begin_hook_draft(Uuid::new_v4(), Zeroizing::new("secret".into()))
+            .await
+            .unwrap();
+        let error = owner.prepare_hook(draft, &secrets).await.unwrap_err();
+        assert!(matches!(error, MessagingCredentialsError::HookSupplyCleanup(_)));
+        assert!(error.to_string().contains("not saved"));
+        assert!(
+            owner
+                .read_secret(draft.credential_id())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn mock_keyring_reuses_entries_by_service_and_user() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = keyring_core::mock::Store::new().unwrap();
+        let owner = CredentialOwner::with_store(directory.path(), Some(store)).unwrap();
+        let id = Uuid::new_v4();
+        owner.store.write(id, b"synthetic secret").unwrap();
+        let actual = owner.store.read(id).unwrap().unwrap();
+        assert_eq!(&**actual, b"synthetic secret");
+        assert!(owner.store.delete(id).unwrap());
+        assert!(owner.store.read(id).unwrap().is_none());
+    }
+
+    #[test]
+    fn hook_errors_redact_source_details() {
+        let hook_error = || tyto::HooksError::BusDispatch {
+            message: "sensitive-source-detail".into(),
+        };
+        let errors = [
+            MessagingCredentialsError::HookFailed(hook_error()),
+            MessagingCredentialsError::HookPartial(hook_error()),
+            MessagingCredentialsError::HookCleanup(hook_error()),
+            MessagingCredentialsError::HookSupplyCleanup(hook_error()),
+            MessagingCredentialsError::HookDelete(hook_error()),
+            MessagingCredentialsError::HookDeleteCleanup(Box::new(
+                MessagingCredentialsError::HookCleanup(hook_error()),
+            )),
+            MessagingCredentialsError::HookSavedCleanup(Box::new(MessagingCredentialsError::HookCleanup(hook_error()))),
+            MessagingCredentialsError::HookStorageCleanup(Box::new(MessagingCredentialsError::HookCleanup(
+                hook_error(),
+            ))),
+        ];
+        for error in errors {
+            assert!(!error.to_string().contains("sensitive-source-detail"));
+            let mut debug = String::new();
+            std::fmt::write(&mut debug, format_args!("{error:?}")).unwrap();
+            assert!(!debug.contains("sensitive-source-detail"));
+        }
+    }
+
+    #[tokio::test]
+    async fn hook_draft_cancel_is_generation_safe() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = keyring_core::mock::Store::new().unwrap();
+        let owner = CredentialOwner::with_store(directory.path(), Some(store)).unwrap();
+        let id = Uuid::new_v4();
+        let first = owner
+            .begin_hook_draft(id, Zeroizing::new("first".into()))
+            .await
+            .unwrap();
+        let second = owner
+            .begin_hook_draft(id, Zeroizing::new("second".into()))
+            .await
+            .unwrap();
+        assert!(!owner.cancel_hook_draft(first).await.unwrap());
+        assert!(
+            owner
+                .read_secret(first.credential_id())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            owner
+                .read_secret(second.credential_id())
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(owner.cancel_hook_draft(second).await.unwrap());
+        assert!(
+            owner
+                .read_secret(second.credential_id())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[derive(Default)]
     struct RuntimeService {

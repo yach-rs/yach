@@ -685,11 +685,29 @@ const MIGRATIONS: &[Migration] = &[
         name: "workspace_cleanup",
         sql: include_str!("../../../migrations/0145_workspace_cleanup.sql"),
     },
+    Migration {
+        version: 146,
+        name: "routine_sources",
+        sql: include_str!("../../../migrations/0146_routine_sources.sql"),
+    },
 ];
 
 pub(crate) async fn apply_all_migrations(config_dir: &Path) -> Result<(), DatabaseError> {
     let database = open_local_db(config_dir).await?;
     MigrationRunner::new("__yach_migrations", MIGRATIONS)
+        .apply(&database)
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) async fn apply_migrations_before_routine_sources(config_dir: &Path) -> Result<(), DatabaseError> {
+    let database = open_local_db(config_dir).await?;
+    let end = MIGRATIONS
+        .iter()
+        .position(|migration| migration.name == "routine_sources")
+        .unwrap();
+    MigrationRunner::new("__yach_migrations", &MIGRATIONS[..end])
         .apply(&database)
         .await?;
     Ok(())

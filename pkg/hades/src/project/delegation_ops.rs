@@ -97,8 +97,7 @@ impl Actor {
             unreachable!()
         };
         let project_id = project_id.clone();
-        let config_dir = self.config_dir.clone();
-        let context = self.context.clone();
+        let services = self.routine_source_services();
         let root = match self.load_project(&project_id).await {
             Ok(Some(project)) => project
                 .local_root()
@@ -114,6 +113,7 @@ impl Actor {
                 definition,
                 schedule,
                 event_selector,
+                source,
                 next_fire_at,
                 last_fired_at,
                 fence_generation,
@@ -121,17 +121,17 @@ impl Actor {
             else {
                 unreachable!()
             };
-            let result = match root {
-                Ok(root) => {
+            let result = match (root, services) {
+                (Ok(root), Ok(services)) => {
                     super::routines::adopt_project_task(
-                        &config_dir,
-                        &context,
+                        &services,
                         &project_id,
                         super::routines::Adoption {
                             task_id,
                             definition,
                             schedule,
                             event_selector,
+                            source,
                             next_fire_at,
                             last_fired_at,
                             fence_generation,
@@ -140,7 +140,7 @@ impl Actor {
                     )
                     .await
                 }
-                Err(error) => Err(error),
+                (Err(error), _) | (_, Err(error)) => Err(error),
             };
             (request.reply_to, project_id, result)
         });
@@ -156,17 +156,13 @@ impl Actor {
             unreachable!()
         };
         let (project_id, task_id, target) = (project_id.clone(), *task_id, target.clone());
-        let config_dir = self.config_dir.clone();
-        let context = self.context.clone();
-        let peer = self.delegation_peer.clone();
+        let services = self.routine_source_services();
         reads.spawn(async move {
-            let result = match peer {
-                Some(peer) => {
-                    super::routine_handoff::handoff(&config_dir, &context, &peer, &project_id, task_id, target)
-                        .await
-                        .map(|()| ProjectResponse::ProjectTaskHandedOff)
-                }
-                None => Err(ProjectError::RemoteUnavailable),
+            let result = match services {
+                Ok(services) => super::routine_handoff::handoff(&services, &project_id, task_id, target)
+                    .await
+                    .map(|()| ProjectResponse::ProjectTaskHandedOff),
+                Err(error) => Err(error),
             };
             let _ = request.reply_to.send(result);
         });

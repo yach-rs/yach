@@ -37,6 +37,10 @@ use super::remote_build::{
     RemoteOutcome,
 };
 use super::removal::RemovalStatus;
+use super::routine_sources::{
+    RoutineSourceAnnounceOutcome, RoutineSourceDiscovery, RoutineSourceFireOutcome, RoutineSourcePair,
+    RoutineTaskActivationState,
+};
 use super::scripts::{ProjectCanvasScripts, ResolvedCanvasScript};
 use super::shared_records::{ReceivedStory, ReceivedStoryNotice, ReceivedStoryRecord};
 use super::sonya_session::SonyaScope;
@@ -241,6 +245,7 @@ pub enum ProjectResponse {
         pending_peers: Vec<String>,
     },
     RuntimeStarted,
+    RuntimeStopped,
     PairingBundleRead {
         bundle: PairingBundle,
     },
@@ -403,7 +408,10 @@ pub enum ProjectResponse {
         commands: Vec<WorkspaceSetupCommand>,
     },
     WorkspaceSetupApproved,
-    TaskAdopted,
+    TaskAdopted {
+        #[serde(default)]
+        prepared: Option<RoutineSourcePair>,
+    },
     TaskRevisionApplied {
         applied_revision: i64,
         trigger_id: Uuid,
@@ -412,8 +420,20 @@ pub enum ProjectResponse {
     ProjectTaskAttached {
         flow_id: FlowId,
         trigger_id: Uuid,
+        #[serde(default)]
+        activation_state: Option<RoutineTaskActivationState>,
     },
     ProjectTaskHandedOff,
+    RoutineSourceAnnounced {
+        outcome: RoutineSourceAnnounceOutcome,
+    },
+    RoutineSourceFired {
+        outcome: RoutineSourceFireOutcome,
+    },
+    RoutineSourcesDiscovered {
+        machine: String,
+        discovery: RoutineSourceDiscovery,
+    },
     ProjectTasksListed {
         tasks: Vec<ProjectTaskView>,
     },

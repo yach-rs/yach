@@ -6,13 +6,13 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
-    px, relative,
+    ParentElement as _, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity,
+    Window, div,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     button::ButtonVariants as _,
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
 };
 use hades::project::ReviewDiffOutcome;
 use hades::tasks::TaskId;
@@ -21,7 +21,7 @@ use hades::ticket::{
     FileReviewSide, TicketFileReviewAggregate, TicketFilesAggregate,
 };
 use hades::utils::session_enqueue::{EnqueueOutcome, EnqueueRefusal, SessionEnqueue};
-use hermes::DiscussBridge;
+use hermes::{DiscussBridge, rank_mention_matches};
 
 use super::files_diff::{DiffDisplay, DisplayNote, LineClick, NamedTask, OpenTask, focused_row, note_line, render_diff};
 use super::files_review::{
@@ -30,7 +30,10 @@ use super::files_review::{
 use super::files_view::FilesView;
 use crate::application::shell::services::DomainServices;
 use crate::application::theme::mono_text;
+use crate::components::Button;
+use crate::components::library::{self, Detail, LibrarySwitch, Sidebar};
 use crate::labels::files_review as labels;
+use crate::labels::tickets_ui::FILES_HEADING;
 
 struct DiffSection {
     syntax: Vec<super::files_diff::LineStyles>,
@@ -97,6 +100,7 @@ pub(super) struct FeedbackPane {
     bridge: Option<DiscussBridge>,
     open_task: Option<OpenTask>,
     paths: Vec<String>,
+    search: Option<(Entity<InputState>, Subscription)>,
     focused: Option<String>,
     focused_line: Option<(usize, FileReviewSide, u32)>,
     pending_anchor: Option<(Option<String>, FileReviewSide, u32)>,
@@ -136,6 +140,7 @@ impl FeedbackPane {
             bridge,
             open_task: None,
             paths: Vec::new(),
+            search: None,
             focused: None,
             focused_line: None,
             pending_anchor: None,
@@ -216,7 +221,7 @@ impl FeedbackPane {
         cx.notify();
     }
     fn move_file(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let paths = self.visible_paths();
+        let paths = self.matching_paths(cx);
         if paths.is_empty() {
             return;
         }
@@ -246,6 +251,22 @@ impl FeedbackPane {
                 })
             })
             .cloned()
+            .collect()
+    }
+
+    fn matching_paths(&self, cx: &Context<Self>) -> Vec<String> {
+        let paths = self.visible_paths();
+        let Some((input, _)) = &self.search else {
+            return paths;
+        };
+        let query = input.read(cx).value();
+        let query = query.trim();
+        if query.is_empty() {
+            return paths;
+        }
+        rank_mention_matches(&paths, query, |path| [path.rsplit('/').next(), Some(path.as_str())])
+            .into_iter()
+            .map(|index| paths[index].clone())
             .collect()
     }
 
@@ -729,51 +750,45 @@ impl FeedbackPane {
         }
     }
 
-    fn file_list(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut list = div()
-            .w(relative(0.32))
-            .max_w(px(520.0))
-            .overflow_hidden()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .border_1()
-            .border_color(cx.theme().border);
-        let mut rows = div()
-            .id("feedback-files")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col();
+    fn file_list(&self, search: &Entity<InputState>, cx: &mut Context<Self>) -> Sidebar {
+        let mut rows = div().flex().flex_col();
         let owner = cx.weak_entity();
-        list = list.child(crate::components::library::segmented(
-            "feedback-filter",
-            [labels::REMAINING.into(), labels::ACCEPTED.into()],
-            Some(usize::from(self.show_accepted)),
-            false,
-            move |index, _, cx| {
-                let _ = owner.update(cx, |pane, cx| pane.select_filter(*index == 1, cx));
-            },
-        ));
-        for path in &self.paths {
-            if let Some(review) = &self.review
-                && basis(review, self.running) == FilesBasis::Landed
-                && review.paths.iter().any(|item| &item.path == path)
-                && accepted(review, path) != self.show_accepted
-            {
-                continue;
-            }
-            let selected = self.focused.as_ref() == Some(path);
+        let scoped = self
+            .files
+            .as_ref()
+            .is_some_and(|files| self.paths.len() < files.files.len());
+        let view = self.owner.clone();
+        let switch = LibrarySwitch {
+            id: "feedback-filter",
+            segments: vec![labels::REMAINING, labels::ACCEPTED],
+            current: usize::from(self.show_accepted),
+            on_select: Rc::new(move |index, _, cx| {
+                let _ = owner.update(cx, |pane, cx| pane.select_filter(index == 1, cx));
+            }),
+        };
+        let all_files = div().children(scoped.then(|| {
+            Button::new("feedback-all-files")
+                .label(labels::ALL_FILES)
+                .outline()
+                .small()
+                .on_click(move |_, _, cx| {
+                    let _ = view.update(cx, |view, cx| view.show_all_files(cx));
+                })
+        }));
+        let paths = self.matching_paths(cx);
+        if paths.is_empty() && !search.read(cx).value().trim().is_empty() {
+            rows = rows.child(library::list_note(labels::NO_MATCHING_FILES, cx));
+        }
+        for path in paths {
+            let selected = self.focused.as_ref() == Some(&path);
             let cues = self
                 .review
                 .as_ref()
                 .filter(|review| {
                     basis(review, self.running) == FilesBasis::Landed
-                        && review.paths.iter().any(|item| &item.path == path)
+                        && review.paths.iter().any(|item| item.path == path)
                 })
-                .map(|review| (accepted(review, path), notes_for_file(review, path).len()));
-            let path = path.clone();
+                .map(|review| (accepted(review, &path), notes_for_file(review, &path).len()));
             let label = path.clone();
             let key_path = path.clone();
             rows = rows.child(
@@ -781,7 +796,7 @@ impl FeedbackPane {
                     .id(gpui::ElementId::Name(path.clone().into()))
                     .flex_shrink_0()
                     .cursor_pointer()
-                    .px_2()
+                    .px_3()
                     .py_1()
                     .when(selected, |row| row.bg(cx.theme().list_active))
                     .focusable()
@@ -818,7 +833,15 @@ impl FeedbackPane {
                     })),
             );
         }
-        list.child(rows)
+        library::sidebar_with(
+            "feedback-files",
+            FILES_HEADING,
+            all_files,
+            Input::new(search),
+            Some(&switch),
+            rows,
+            cx,
+        )
     }
 
     fn diff_column(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
@@ -832,11 +855,8 @@ impl FeedbackPane {
             .min_h_0()
             .flex()
             .flex_col()
-            .border_1()
-            .border_color(if self.diff_focus.is_focused(window) {
-                cx.theme().primary
-            } else {
-                cx.theme().border
+            .when(self.diff_focus.is_focused(window), |pane| {
+                pane.border_1().border_color(cx.theme().primary)
             })
             .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.modifiers.secondary(cx) && event.keystroke.key == "enter" {
@@ -897,21 +917,8 @@ impl FeedbackPane {
     }
 
     fn header(&self, mut content: gpui::Stateful<gpui::Div>, path: &str) -> gpui::Stateful<gpui::Div> {
+        content = content.children(self.file_tasks(path));
         if self.planning {
-            if let Some(file) = self
-                .files
-                .as_ref()
-                .and_then(|files| files.files.iter().find(|file| file.path == path))
-            {
-                for task in &file.planned_tasks {
-                    let title = self
-                        .review
-                        .as_ref()
-                        .and_then(|review| review.task_titles.iter().find(|item| &item.task_id == task))
-                        .map_or(task.as_str(), |item| item.title.as_str());
-                    content = content.child(title.to_owned());
-                }
-            }
             content = content.child(labels::NOTHING_WRITTEN);
         } else if let Some(review) = &self.review {
             match basis(review, self.running) {
@@ -927,6 +934,36 @@ impl FeedbackPane {
             }
         }
         content
+    }
+
+    /// File-level links do not depend on a diff or on attribution to a particular hunk.
+    fn file_tasks(&self, path: &str) -> Option<gpui::Div> {
+        let file = self.files.as_ref()?.files.iter().find(|file| file.path == path)?;
+        if file.tasks.is_empty() {
+            return None;
+        }
+        let mut row = div().flex().flex_wrap().items_center().gap_2();
+        for task in &file.tasks {
+            let title = self
+                .review
+                .as_ref()
+                .and_then(|review| review.task_titles.iter().find(|item| &item.task_id == task));
+            let name = title.map_or(task.as_str(), |item| item.title.as_str()).to_owned();
+            if let (Some(open), Some(title), Ok(id)) = (&self.open_task, title, task.parse().map(TaskId)) {
+                let open = open.clone();
+                let stage = title.stage_number;
+                row = row.child(
+                    Button::new(gpui::ElementId::Name(["feedback-task-", task].concat().into()))
+                        .label(name)
+                        .ghost()
+                        .small()
+                        .on_click(move |_, window, cx| open(stage, id, window, cx)),
+                );
+            } else {
+                row = row.child(name);
+            }
+        }
+        Some(row)
     }
 
     fn diff_body(
@@ -1197,16 +1234,19 @@ impl FeedbackPane {
 impl Render for FeedbackPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare_planning_input(window, cx);
-        let list = self.file_list(cx);
+        let (search, _) = self.search.get_or_insert_with(|| {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(labels::SEARCH_FILES));
+            let subscription = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
+            (input, subscription)
+        });
+        let search = search.clone();
+        let list = self.file_list(&search, cx);
         let content = self.diff_column(window, cx);
-        div()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .flex()
-            .gap_2()
-            .child(list)
-            .child(content)
+        library::frame(list, Detail::self_contained(content), cx)
     }
 }
 

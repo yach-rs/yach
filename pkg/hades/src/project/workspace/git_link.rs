@@ -106,6 +106,13 @@ pub(super) fn restore_phase_ref(
     Ok(())
 }
 
+/// The commit a generated phase branch currently names, read without touching its worktree.
+pub(super) fn phase_branch_tip(repo: &gix::Repository, branch: &str) -> Option<ObjectId> {
+    let name = phase_ref_name(branch).ok()?;
+    let id = repo.try_find_reference(name.as_str()).ok()??.try_id()?.detach();
+    repo.find_commit(id).is_ok().then_some(id)
+}
+
 /// Verify the retained workspace still points at its recorded, resolvable branch.
 pub(super) fn verify_phase_worktree(root: &Path, destination: &Path, branch: &str) -> Result<(), WorkspaceError> {
     let name = phase_ref_name(branch)?;

@@ -9,7 +9,7 @@ use aves::tasks::TasksBroadcast;
 use aves_utils::SubscriptionBroadcast;
 use corv::{DebateBroadcast, DiscussBroadcast};
 use kea::KnowledgeBroadcast;
-use tyto::MessagingBroadcast;
+use tyto::{HooksBroadcast, MessagingBroadcast};
 
 use crate::documents::DocumentsBroadcast;
 use crate::enclave::EnclaveBroadcast;
@@ -113,6 +113,17 @@ impl From<FlowBroadcast> for YachBroadcast {
     }
 }
 
+impl TryFrom<YachBroadcast> for FlowBroadcast {
+    type Error = ();
+
+    fn try_from(event: YachBroadcast) -> Result<Self, Self::Error> {
+        match event {
+            YachBroadcast::Flow(event) => Ok(event),
+            _ => Err(()),
+        }
+    }
+}
+
 impl From<MachineBroadcast> for YachBroadcast {
     fn from(event: MachineBroadcast) -> Self {
         Self::Machine(event)
@@ -134,6 +145,12 @@ impl From<KnowledgeBroadcast> for YachBroadcast {
 impl From<MessagingBroadcast> for YachBroadcast {
     fn from(event: MessagingBroadcast) -> Self {
         Self::Messaging(event)
+    }
+}
+
+impl From<HooksBroadcast> for YachBroadcast {
+    fn from(event: HooksBroadcast) -> Self {
+        match event {}
     }
 }
 

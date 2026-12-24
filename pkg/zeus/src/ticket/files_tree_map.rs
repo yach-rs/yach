@@ -288,7 +288,6 @@ pub(super) struct FileRow<'a> {
     pub(super) cues: Option<&'a ReviewCues>,
     pub(super) actions: Option<&'a ReviewActions>,
     pub(super) links: Option<&'a TaskLinks>,
-    pub(super) tinted: bool,
 }
 
 pub(super) fn render_file(
@@ -302,16 +301,11 @@ pub(super) fn render_file(
         cues,
         actions,
         links,
-        tinted,
     } = *row;
     let states = states(file);
     let detail = labels::files_cell_detail(&file.path, &state_words(&states), file.task_count);
     base_row(["file-", &file.path].concat(), depth, selected, detail, cx)
-        .when(tinted && !states.is_empty(), |row| {
-            row.bg(mark_state(file.tint)
-                .color(cx)
-                .opacity(0.08 * f32::from(file.step)))
-        })
+        .children(tint_layers(&file.weights, cx))
         .when(
             cues.is_some_and(|cues| super::files_review::accepted(&cues.review, &file.path)),
             |row| row.text_color(cx.theme().muted_foreground),
@@ -366,9 +360,6 @@ pub(super) fn render_folder(
         labels::FILES_COLLAPSE
     };
     base_row(["folder-", &folder.path].concat(), depth, selected, detail, cx)
-        .bg(mark_state(folder.dominant)
-            .color(cx)
-            .opacity(0.08 * f32::from(opacity_step(folder.tasks))))
         .child(
             div()
                 .id("toggle")
@@ -505,7 +496,6 @@ pub(super) fn render_tree(
                                 None
                             },
                             links: links.as_ref(),
-                            tinted: true,
                         },
                         cx,
                     )
@@ -624,6 +614,22 @@ pub(super) fn handle_tree_key(
         }
     }
     true
+}
+
+/// One translucent layer per state a row holds, stacked Planned, In progress, Completed; each layer's strength
+/// follows that state's task weight, so the row's colour is the blend.
+fn tint_layers(weights: &[(TintState, u32); 3], cx: &App) -> Vec<Div> {
+    [TintState::Planned, TintState::InProgress, TintState::Completed]
+        .into_iter()
+        .filter_map(|state| {
+            let weight = weights.iter().find(|(held, _)| *held == state)?.1;
+            (weight > 0).then(|| {
+                div().absolute().inset_0().bg(mark_state(state)
+                    .color(cx)
+                    .opacity(0.08 * f32::from(opacity_step(weight))))
+            })
+        })
+        .collect()
 }
 
 pub(super) fn map_bar(weights: &[(TintState, u32); 3], cx: &App) -> Div {

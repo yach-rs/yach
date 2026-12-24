@@ -9,7 +9,7 @@ use crate::utils::database::open_local_db;
 use super::actor::TaskActor;
 use super::runtime::capture_paths;
 use super::seam::{AffixedSnapshot, SchemaSnapshot};
-use super::types::{TaskError, TaskFieldKind, TaskFileDeclaration, TaskKind};
+use super::types::{TaskError, TaskFieldKind, TaskFileDeclaration, TaskKind, TaskProgress};
 
 const FILE_DECLARATIONS: &str = include_str!("queries/runtime_file_declarations.sql");
 
@@ -93,6 +93,7 @@ impl TaskActor {
                 created_at_ms: row.get(2)?,
                 updated_at_ms: row.get(3)?,
                 paths,
+                progress: TaskProgress::from_db(&row.get::<String>(10)?)?,
             });
         }
         Ok((declarations, omitted_paths))

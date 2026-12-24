@@ -155,7 +155,10 @@ fn permission() -> PermissionState {
     if !super::macos::declares_usage_string("NSMicrophoneUsageDescription") {
         return PermissionState::Undetermined;
     }
-    let status = unsafe { AVCaptureDevice::authorizationStatusForMediaType(AVMediaTypeAudio) };
+    let Some(audio) = (unsafe { AVMediaTypeAudio }) else {
+        return PermissionState::Undetermined;
+    };
+    let status = unsafe { AVCaptureDevice::authorizationStatusForMediaType(audio) };
     if status == AVAuthorizationStatus::Authorized {
         PermissionState::Granted
     } else if status == AVAuthorizationStatus::Denied || status == AVAuthorizationStatus::Restricted {
@@ -178,6 +181,10 @@ fn request_permission(token: VoiceToken, done: VoiceDone<PermissionState>) {
         done(token, PermissionState::Undetermined);
         return;
     }
+    let Some(audio) = (unsafe { AVMediaTypeAudio }) else {
+        done(token, PermissionState::Undetermined);
+        return;
+    };
     let done = Mutex::new(Some(done));
     let block = RcBlock::new(move |granted: objc2::runtime::Bool| {
         if let Ok(mut done) = done.lock()
@@ -194,7 +201,7 @@ fn request_permission(token: VoiceToken, done: VoiceDone<PermissionState>) {
         }
     });
     unsafe {
-        AVCaptureDevice::requestAccessForMediaType_completionHandler(AVMediaTypeAudio, &block);
+        AVCaptureDevice::requestAccessForMediaType_completionHandler(audio, &block);
     }
 }
 

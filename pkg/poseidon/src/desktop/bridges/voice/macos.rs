@@ -48,8 +48,11 @@ fn dictation_permission() -> PermissionState {
         return PermissionState::Undetermined;
     }
     unsafe {
+        let Some(audio) = AVMediaTypeAudio else {
+            return PermissionState::Undetermined;
+        };
         let speech = SFSpeechRecognizer::authorizationStatus();
-        let microphone = AVCaptureDevice::authorizationStatusForMediaType(AVMediaTypeAudio);
+        let microphone = AVCaptureDevice::authorizationStatusForMediaType(audio);
         if speech == SFSpeechRecognizerAuthorizationStatus::Denied
             || speech == SFSpeechRecognizerAuthorizationStatus::Restricted
             || microphone == AVAuthorizationStatus::Denied
@@ -105,6 +108,10 @@ impl VoiceDictation for MacDictation {
         }
         thread::spawn(move || {
             autoreleasepool(|_| unsafe {
+                let Some(audio) = AVMediaTypeAudio else {
+                    done(token, PermissionState::Undetermined);
+                    return;
+                };
                 let (tx, rx) = mpsc::channel();
                 let callback = RcBlock::new(move |status| {
                     let _ = tx.send(status);
@@ -118,7 +125,7 @@ impl VoiceDictation for MacDictation {
                 let callback = RcBlock::new(move |granted| {
                     let _ = tx.send(granted);
                 });
-                AVCaptureDevice::requestAccessForMediaType_completionHandler(AVMediaTypeAudio, &callback);
+                AVCaptureDevice::requestAccessForMediaType_completionHandler(audio, &callback);
                 if rx.recv().is_err() {
                     done(token, PermissionState::Undetermined);
                     return;
@@ -229,7 +236,7 @@ fn install_tap(
             }
             request.append(buffer);
         });
-        input.installTapOnBus_bufferSize_format_block(0, 1024, Some(&format), &block);
+        input.installTapOnBus_bufferSize_format_block(0, 1024, Some(&format), RcBlock::as_ptr(&block));
     }
 }
 

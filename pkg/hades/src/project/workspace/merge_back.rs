@@ -7,6 +7,8 @@ use gix::{
     ObjectId, Repository,
     refs::transaction::{PreviousValue, RefEdit},
 };
+#[cfg(unix)]
+use rustix::process::{Pid, Signal, kill_process_group};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -107,11 +109,10 @@ impl GitCommand {
             if let Some(group) = process_group
                 .and_then(|id| i32::try_from(id).ok())
                 .filter(|id| *id > 1)
+                .and_then(Pid::from_raw)
+                && let Err(error) = kill_process_group(group, Signal::KILL)
             {
-                // SAFETY: the child is the leader of the group created at spawn and is not yet reaped.
-                if unsafe { libc::killpg(group, libc::SIGKILL) } != 0 {
-                    tracing::warn!(error = %std::io::Error::last_os_error(), "Unable to terminate merge-back process group");
-                }
+                tracing::warn!(%error, "Unable to terminate merge-back process group");
             }
             let _ = child.start_kill();
             let _ = child.wait().await;

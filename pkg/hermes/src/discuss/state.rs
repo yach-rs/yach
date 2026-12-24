@@ -595,6 +595,8 @@ impl State {
         match event.as_ref() {
             DiscussStreamEvent::SessionFailed { .. } => {
                 session.phase = SessionPhase::Failed;
+                session.turn_active = false;
+                session.ready_broadcast = false;
                 session.connection = None;
                 session.pending.clear();
                 session.background_unavailable();
@@ -709,6 +711,9 @@ impl State {
                 if let Some(session) = self.session(discuss_session_id)
                     && !session.phase.terminal()
                 {
+                    if !session.ready_broadcast {
+                        session.command_error = None;
+                    }
                     session.phase = SessionPhase::Ready;
                     session.ready_broadcast = true;
                 }
@@ -717,7 +722,9 @@ impl State {
                 discuss_session_id,
                 active,
             } => {
-                if let Some(session) = self.session(discuss_session_id) {
+                if let Some(session) = self.session(discuss_session_id)
+                    && !session.phase.terminal()
+                {
                     session.turn_active = active;
                     if !active {
                         session.idle_revision = session.idle_revision.wrapping_add(1);
@@ -754,6 +761,8 @@ impl State {
             }
             DiscussBroadcast::ServerStopped => {
                 for session in self.sessions.values_mut() {
+                    session.turn_active = false;
+                    session.ready_broadcast = false;
                     session.connection = None;
                     if !session.phase.terminal() {
                         session.phase = SessionPhase::Stopped;
@@ -791,6 +800,7 @@ impl State {
             session.connection = None;
             session.command_error = None;
             session.turn_active = false;
+            session.ready_broadcast = false;
             session.background_unavailable();
         }
     }
@@ -818,6 +828,9 @@ impl State {
             session.ready_broadcast = false;
             session.turn_active = false;
             session.command_error = None;
+            if matches!(session.warning, Some(SessionIssue::ProviderWarning(_))) {
+                session.warning = None;
+            }
             session.background_unavailable();
             return Ok(true);
         }
@@ -1091,10 +1104,11 @@ mod tests {
     }
 
     #[test]
-    fn failure_clears_connection() {
+    fn failure_clears_connection_and_late_activity_cannot_revive_it() {
         let mut state = State::default();
         let id = DiscussSessionId::new();
-        state.session(id).unwrap().phase = SessionPhase::Ready;
+        state.broadcast(DiscussBroadcast::SessionReady { discuss_session_id: id });
+        state.session(id).unwrap().turn_active = true;
         assert!(state.apply_connection_seed(id, 0, record(1, true, true)));
         state.stream(DiscussStreamEvent::SessionFailed {
             discuss_session_id: id,
@@ -1103,6 +1117,13 @@ mod tests {
         });
         assert_eq!(state.sessions[&id].phase, SessionPhase::Failed);
         assert_eq!(state.sessions[&id].connection, None);
+        assert!(!state.sessions[&id].ready_broadcast);
+        assert!(!state.sessions[&id].turn_active);
+        state.broadcast(DiscussBroadcast::SessionActivity {
+            discuss_session_id: id,
+            active: true,
+        });
+        assert!(!state.sessions[&id].turn_active);
     }
 
     #[test]

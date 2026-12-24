@@ -791,6 +791,7 @@ impl ChatPage {
     pub(in crate::chat) fn select_session(&mut self, session: DiscussSessionInfo, cx: &mut Context<Self>) {
         let id = session.discuss_session_id;
         if self.embedded_session.is_none() {
+            self.bridge.prioritize_session_load(id);
             self.open_tab(id, cx);
         }
         self.workspace_open_error = None;

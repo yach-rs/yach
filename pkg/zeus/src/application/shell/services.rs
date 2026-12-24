@@ -957,6 +957,8 @@ impl UserInterfaceSurfaces for LiveSettingsSurfaceFactory {
                 appearance: self.appearance.clone(),
                 credential_owner: Arc::clone(&self.credential_owner),
                 credential_service: self.application.messaging_runtime_service(),
+                hooks_management: self.application.hooks_management_service(),
+                hooks_secrets: self.application.hooks_secret_service(),
                 credential_supply: self.credential_supply.clone(),
                 close,
             },

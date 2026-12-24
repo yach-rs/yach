@@ -1,6 +1,6 @@
 //! Stateless file-review rules and the subject-specific backend contract.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use aves::coordination::DomainId;
@@ -394,6 +394,7 @@ pub(super) fn received_files_model(paths: &[ReceivedPathEntry]) -> TicketFilesAg
         .iter()
         .filter_map(|entry| match entry {
             ReceivedPathEntry::File { path, is_new, .. } => Some(TicketFileEntry {
+                attribute_groups: Vec::new(),
                 path: path.clone(),
                 tasks: Vec::new(),
                 planned_tasks: Vec::new(),
@@ -475,6 +476,7 @@ fn received_tree_model(paths: &[ReceivedPathEntry], artifact: &CollaboratorArtif
                 .iter()
                 .filter(|file| !named.contains(&file.path))
                 .map(|file| TicketFileEntry {
+                    attribute_groups: Vec::new(),
                     path: file.path.clone(),
                     tasks: Vec::new(),
                     planned_tasks: Vec::new(),
@@ -1054,6 +1056,7 @@ pub(super) enum FileKind {
     Rust,
     Sql,
     Markdown,
+    Language(&'static str),
     Other,
 }
 
@@ -1062,7 +1065,8 @@ pub(super) fn file_kind(path: &str) -> FileKind {
         "rust" => FileKind::Rust,
         "sql" => FileKind::Sql,
         "markdown" => FileKind::Markdown,
-        _ => FileKind::Other,
+        "text" => FileKind::Other,
+        language => FileKind::Language(language),
     }
 }
 
@@ -1130,23 +1134,6 @@ pub(super) fn file_progress(review: &TicketFileReviewAggregate, paths: &BTreeSet
 
 pub(super) fn accepted(review: &TicketFileReviewAggregate, path: &str) -> bool {
     review.paths.iter().any(|delta| delta.path == path) && !review.remaining.iter().any(|item| item == path)
-}
-
-pub(super) fn kind_progress(
-    review: &TicketFileReviewAggregate,
-    scope: &BTreeSet<String>,
-) -> BTreeMap<FileKind, FileProgress> {
-    let mut groups: BTreeMap<FileKind, BTreeSet<String>> = BTreeMap::new();
-    for path in scope {
-        groups
-            .entry(file_kind(path))
-            .or_default()
-            .insert(path.clone());
-    }
-    groups
-        .into_iter()
-        .map(|(kind, paths)| (kind, file_progress(review, &paths)))
-        .collect()
 }
 
 pub(super) fn folder_progress(
@@ -1311,6 +1298,7 @@ mod tests {
 
     fn entry(path: &str) -> TicketFileEntry {
         TicketFileEntry {
+            attribute_groups: Vec::new(),
             path: path.into(),
             tasks: vec![],
             planned_tasks: vec![],
@@ -1489,7 +1477,6 @@ mod tests {
             scoped_paths(&all, Some(&group), Some(&filter), None),
             BTreeSet::from(["b".into()])
         );
-        assert!(kind_progress(&empty_review(), &all).contains_key(&FileKind::Other));
     }
 
     #[test]
@@ -1560,9 +1547,6 @@ mod tests {
                 notes: 0
             }
         );
-        let kinds = kind_progress(&review, &paths);
-        assert_eq!(kinds[&FileKind::Rust].remaining, 0);
-        assert_eq!(kinds[&FileKind::Sql].remaining, 1);
         let files = TicketFilesAggregate {
             files: vec![entry("src/a.rs"), entry("src/b.sql")],
             notes: vec![],

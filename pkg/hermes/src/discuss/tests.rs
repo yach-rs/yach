@@ -31,7 +31,35 @@ use hades::{
 use super::super::BridgeError;
 
 use super::manager::DiscussBridge;
+use super::queue::{PendingTurnQueue, Work};
 use super::state::{SessionPhase, State};
+
+#[test]
+fn reconnect_resumes_an_interrupted_steer_but_never_replays_an_uncertain_send() {
+    let mut state = State::default();
+    let session = state.session(DiscussSessionId::new()).unwrap();
+    session.phase = SessionPhase::Ready;
+    session.turn_active = true;
+    let mut queue = PendingTurnQueue::default();
+    queue.enqueue("next".into(), vec![]);
+    queue.steer(Some(1), session);
+    assert!(matches!(queue.next_work(session, true), Some(Work::Cancel { .. })));
+    let old = session.connection_generation;
+    session.phase = SessionPhase::Failed;
+    assert!(queue.next_work(session, false).is_none());
+    queue.cancel_completed(old, Err(BridgeError::ServiceUnavailable));
+    assert!(!queue.cancel_failed() && !queue.failed());
+    session.connection_generation += 1;
+    session.phase = SessionPhase::Ready;
+    session.turn_active = false;
+    assert!(matches!(queue.next_work(session, true), Some(Work::Send(_))));
+    queue.mark_failed();
+    session.connection_generation += 1;
+    assert!(queue.next_work(session, true).is_none());
+    assert!(queue.failed());
+    queue.retry();
+    assert!(matches!(queue.next_work(session, true), Some(Work::Send(_))));
+}
 
 /// Isolated streaming service for exercising the bridge without a provider.
 struct RecordingDiscuss {
@@ -44,6 +72,7 @@ struct RecordingDiscuss {
 #[derive(Clone, Copy)]
 enum SendMode {
     Accept,
+    LateAccept,
     Busy,
     AudioUnavailable,
     Timeout,
@@ -93,6 +122,10 @@ impl corv::DiscussStreamingService for RecordingDiscuss {
         let mode = *self.send_mode.lock().unwrap();
         match mode {
             SendMode::Accept => Ok(corv::SuccessOutput {}),
+            SendMode::LateAccept => {
+                tokio::time::sleep(Duration::from_secs(22)).await;
+                Ok(corv::SuccessOutput {})
+            }
             SendMode::Busy => Err(corv::DiscussError::Validation {
                 message: "user turn received while the prior turn is active".into(),
             }),
@@ -280,6 +313,22 @@ async fn finished(events: &mut broadcast::Receiver<(DiscussSessionId, super::Que
             return outcome;
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_text_acceptance_clears_the_claim_without_resending() {
+    let id = DiscussSessionId::new();
+    let (bridge, service, responder) = recording_bridge(id, SendMode::LateAccept);
+    let mut events = bridge.subscribe_queue();
+    bridge.enqueue_turn(id, "carry on".into(), vec![]);
+    deliver_next(&bridge, id).await;
+    assert!(matches!(
+        finished(&mut events).await,
+        super::QueueOutcome::Accepted { .. }
+    ));
+    assert!(bridge.read_turn_queue(id, |queue| queue.is_empty() && !queue.failed()));
+    assert_eq!(service.turns.lock().unwrap().len(), 1);
+    responder.abort();
 }
 
 #[tokio::test]

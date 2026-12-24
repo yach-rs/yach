@@ -1172,7 +1172,7 @@ impl Render for FullscreenView {
                 .into_any_element()
         });
         self.frame
-            .render(controls, content, footer, window, cx)
+            .render(controls, None, content, footer, window, cx)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if !event.keystroke.modifiers.control
                     && !event.keystroke.modifiers.alt

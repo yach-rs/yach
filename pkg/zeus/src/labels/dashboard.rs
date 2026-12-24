@@ -1,5 +1,6 @@
 use chrono::{Local, TimeZone as _};
 use hades::project::canvas::ProjectCanvasAvailability;
+use hades::project::{RoutineSourceAnnounceRefusal, RoutineSourceKind, RoutineTaskActivationState};
 
 pub(crate) const WORKSPACE_DASHBOARD: &str = "Dashboard";
 pub(crate) const ADD_PROJECT_PROMPT: &str = "Choose a project folder";
@@ -14,6 +15,53 @@ pub(crate) fn task_schedule(schedule: &str) -> String {
 
 pub(crate) fn task_event_selector(domain: &str, variant: &str) -> String {
     format!("{domain} - {variant}")
+}
+
+pub(crate) fn task_routine_source(kind: RoutineSourceKind, receiving_machine: &str, source_display: &str) -> String {
+    let kind = match kind {
+        RoutineSourceKind::Webhook => "Webhook",
+        RoutineSourceKind::TytoMessage => "Message",
+    };
+    format!("{kind} · {source_display} · {receiving_machine}")
+}
+
+pub(crate) fn task_activation_state(state: &RoutineTaskActivationState) -> Option<&'static str> {
+    match state {
+        RoutineTaskActivationState::AwaitingAcknowledgement {
+            refusal: Some(reason), ..
+        } => Some(match reason {
+            RoutineSourceAnnounceRefusal::StalePair => "Source refused: stale binding version",
+            RoutineSourceAnnounceRefusal::PairConflict => "Source refused: binding version conflict",
+            RoutineSourceAnnounceRefusal::NotOwner => "Source refused: not the owner",
+            RoutineSourceAnnounceRefusal::NotAuthorized => "Source refused: not authorized",
+            RoutineSourceAnnounceRefusal::WrongReceiver => "Source refused: wrong receiver",
+            RoutineSourceAnnounceRefusal::SourceUnavailable => "Source refused: source unavailable",
+            RoutineSourceAnnounceRefusal::InvalidConfiguration => "Source refused: invalid configuration",
+            RoutineSourceAnnounceRefusal::AlreadyBound => "Source refused: already bound",
+            RoutineSourceAnnounceRefusal::NotBound => "Source refused: not bound",
+        }),
+        RoutineTaskActivationState::AwaitingAcknowledgement { refusal: None, .. } => Some("Awaiting acknowledgement"),
+        RoutineTaskActivationState::Activating { .. } => Some("Activating"),
+        RoutineTaskActivationState::Active => None,
+    }
+}
+
+#[cfg(test)]
+mod activation_tests {
+    use super::*;
+    use hades::project::AnnounceRoutineSourceAction;
+
+    #[test]
+    fn refusal_is_distinct_from_waiting() {
+        let state = RoutineTaskActivationState::AwaitingAcknowledgement {
+            action: AnnounceRoutineSourceAction::Create,
+            refusal: Some(RoutineSourceAnnounceRefusal::SourceUnavailable),
+        };
+        assert_eq!(
+            task_activation_state(&state),
+            Some("Source refused: source unavailable")
+        );
+    }
 }
 
 pub(crate) fn task_last_result(result: &str) -> String {

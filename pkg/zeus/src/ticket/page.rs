@@ -11,7 +11,7 @@ use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip};
 use tokio::sync::watch;
 
 use super::context_wall::{ContextEvent, ContextWall};
-use super::files_diff::OpenTask;
+use super::files_diff::OpenTasks;
 use super::tasks::TaskGraph;
 
 use crate::application::shell::services::{attribution_loader, file_loader, reader_settings, stored_room_links};
@@ -56,6 +56,7 @@ mod view;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum Tab {
+    About,
     Flows,
     Files,
     Context,
@@ -84,7 +85,7 @@ pub(crate) struct TicketPage {
     certification: machine_row::CertificationFacts,
     selected: Option<CanvasSelection>,
     tab: Tab,
-    tab_focus: [FocusHandle; 3],
+    tab_focus: [FocusHandle; 4],
     shown: bool,
     session_host: Rc<LiveSessionBuilder>,
     generation: u64,
@@ -92,8 +93,7 @@ pub(crate) struct TicketPage {
     canvas: Entity<CanvasView>,
     context_wall: Entity<ContextWall>,
     files: Option<Entity<super::FilesView>>,
-    _files_observer: Option<Subscription>,
-    open_task_flyover: Option<OpenTask>,
+    open_task_flyover: Option<OpenTasks>,
     /// The selected stage's reviews, made again when another stage is selected.
     reviews: Option<(u32, Entity<ReviewsRail>, Subscription)>,
     /// The full page's file viewer; the flyover hands documents to its host instead.
@@ -137,7 +137,7 @@ pub(crate) struct TicketPage {
 impl EventEmitter<TicketPageEvent> for TicketPage {}
 
 impl TicketPage {
-    pub(crate) fn on_open_task_flyover(&mut self, callback: OpenTask) {
+    pub(crate) fn on_open_task_flyover(&mut self, callback: OpenTasks) {
         self.open_task_flyover = Some(callback);
     }
 
@@ -203,6 +203,7 @@ impl TicketPage {
             CanvasEvent::ExecuteCommand(id, context) => cx.emit(TicketPageEvent::ExecuteCommand(id, context.clone())),
             CanvasEvent::AskSonya => {
                 let tab = match page.tab {
+                    Tab::About => "About",
                     Tab::Flows => "Flows",
                     Tab::Files => "Files",
                     Tab::Context => "Context",
@@ -241,6 +242,7 @@ impl TicketPage {
                 cx.focus_handle().tab_stop(true),
                 cx.focus_handle().tab_stop(true),
                 cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
             ],
             shown: false,
             session_host: host,
@@ -249,7 +251,6 @@ impl TicketPage {
             canvas,
             context_wall,
             files: None,
-            _files_observer: None,
             reviews: None,
             viewer: ViewerHost::default(),
             reading,
@@ -939,9 +940,11 @@ impl TicketPage {
         if self.surface == CanvasSurface::Flyover {
             return;
         }
-        if let Some(tab) =
-            crate::components::frame::cycled(&[Tab::Flows, Tab::Files, Tab::Context], Some(&self.tab), step)
-        {
+        if let Some(tab) = crate::components::frame::cycled(
+            &[Tab::About, Tab::Flows, Tab::Files, Tab::Context],
+            Some(&self.tab),
+            step,
+        ) {
             self.open_tab(tab, cx);
             cx.notify();
         }
@@ -959,24 +962,15 @@ impl TicketPage {
                     Some(self.bridge.clone()),
                     cx,
                 );
-                files.open_task = callback;
+                files.open_tasks = callback;
                 files
             }));
-            if let Some(files) = &self.files {
-                self._files_observer = Some(cx.observe(files, |_, _, cx| cx.notify()));
-            }
         }
         if let Some(files) = &self.files {
             files.update(cx, |files, cx| files.set_shown(self.shown && tab == Tab::Files, cx));
         }
         self.reconcile_session_visibility(cx);
         self.sync_canvas(cx);
-    }
-
-    fn files_submission(&self) -> Option<Entity<super::FilesView>> {
-        (self.tab == Tab::Files)
-            .then(|| self.files.clone())
-            .flatten()
     }
 
     pub(crate) fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {

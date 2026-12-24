@@ -589,7 +589,6 @@ impl Composer {
     pub(super) fn inspector_view(&self) -> Option<(Entity<InspectorView>, String)> {
         self.inspector
             .as_ref()
-            .filter(|inspector| !inspector.disposing)
             .map(|inspector| (inspector.view.clone(), inspector.capture_id.clone()))
     }
 

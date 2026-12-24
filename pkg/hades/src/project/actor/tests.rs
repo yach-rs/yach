@@ -195,6 +195,7 @@ impl EvidenceFixture {
                 flow_id: self.flow.to_string(),
                 execution_id: self.execution.to_string(),
             }],
+            Vec::new(),
         )
         .await
     }
@@ -351,6 +352,7 @@ async fn file_evidence_finds_indexed_landing_without_ticket_stage_row() {
         "project",
         "ticket",
         vec![],
+        Vec::new(),
     )
     .await;
     assert!(evidence.changes.iter().any(|change| change.path == "landed"
@@ -817,6 +819,7 @@ async fn file_evidence_continues_after_missing_tree_but_not_after_path_bound() {
             "project",
             "ticket",
             attempts,
+            Vec::new(),
         )
         .await;
         assert_eq!(evidence.changes.iter().any(|change| change.path == "later"), !limited);
@@ -871,6 +874,7 @@ async fn file_evidence_refuses_mismatched_current_stage_bindings() {
             "project",
             "ticket",
             vec![attempt],
+            Vec::new(),
         )
         .await;
         assert!(evidence.changes.is_empty() && evidence.edges.is_empty());
@@ -888,6 +892,7 @@ async fn file_evidence_refuses_mismatched_current_stage_bindings() {
             project,
             ticket,
             vec![good.clone()],
+            Vec::new(),
         )
         .await;
         assert!(evidence.changes.is_empty() && evidence.edges.is_empty());
@@ -918,7 +923,8 @@ async fn file_evidence_bounds_candidates_and_keeps_prior_notes() {
         })
         .collect();
 
-    let evidence = read_ticket_file_evidence(&project, directory.path(), "project", "ticket", attempts).await;
+    let evidence =
+        read_ticket_file_evidence(&project, directory.path(), "project", "ticket", attempts, Vec::new()).await;
 
     assert!(evidence.changes.is_empty());
     assert!(evidence.edges.is_empty());
@@ -952,7 +958,15 @@ async fn file_evidence_rejects_unsupported_project_root() {
     use crate::project::workspace::read_ticket_file_evidence;
 
     let directory = tempfile::tempdir().unwrap();
-    let evidence = read_ticket_file_evidence(directory.path(), directory.path(), "project", "ticket", vec![]).await;
+    let evidence = read_ticket_file_evidence(
+        directory.path(),
+        directory.path(),
+        "project",
+        "ticket",
+        vec![],
+        Vec::new(),
+    )
+    .await;
 
     assert!(evidence.changes.is_empty());
     assert!(evidence.edges.is_empty());
@@ -2049,6 +2063,9 @@ fn remote_project_allowlist_preserves_previous_operations() {
     );
     assert!(!actual.contains(&"queueSessionMessage"));
     for operation in [
+        "announceProjectRoutineSource",
+        "fireProjectRoutineSource",
+        "discoverProjectRoutineSources",
         "admitRemoteBuild",
         "confirmRemoteBuildAdmission",
         "beginRemoteBuildStaging",
@@ -5953,6 +5970,194 @@ async fn publication_context_checks_owner_project_binding_and_mount() {
     ));
 }
 
+type RoutineTestFuture<'a, T, E> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, E>> + Send + 'a>>;
+
+macro_rules! unavailable_routine_method {
+    ($method:ident, $input:ty, $output:ty, $error:expr, $error_type:ty) => {
+        fn $method<'a, 'b>(&'a self, _: $input) -> RoutineTestFuture<'b, $output, $error_type>
+        where
+            'a: 'b,
+            Self: 'b,
+        {
+            Box::pin(async { Err($error) })
+        }
+    };
+}
+
+struct UnavailableRoutineHooks;
+impl tyto::HooksManagementService for UnavailableRoutineHooks {
+    unavailable_routine_method!(
+        list_sources,
+        tyto::HooksListSourcesInput,
+        tyto::HooksSourcesOutput,
+        tyto::HooksError::ServerStopped,
+        tyto::HooksError
+    );
+    unavailable_routine_method!(
+        create_source,
+        tyto::HooksCreateSourceInput,
+        tyto::HooksSourceOutput,
+        tyto::HooksError::ServerStopped,
+        tyto::HooksError
+    );
+    unavailable_routine_method!(
+        edit_source,
+        tyto::HooksEditSourceInput,
+        tyto::HooksSourceOutput,
+        tyto::HooksError::ServerStopped,
+        tyto::HooksError
+    );
+    unavailable_routine_method!(
+        enable_source,
+        tyto::HooksEnableSourceInput,
+        tyto::HooksSuccessOutput,
+        tyto::HooksError::ServerStopped,
+        tyto::HooksError
+    );
+    unavailable_routine_method!(
+        disable_source,
+        tyto::HooksDisableSourceInput,
+        tyto::HooksSuccessOutput,
+        tyto::HooksError::ServerStopped,
+        tyto::HooksError
+    );
+    unavailable_routine_method!(
+        delete_source,
+        tyto::HooksDeleteSourceInput,
+        tyto::HooksSuccessOutput,
+        tyto::HooksError::ServerStopped,
+        tyto::HooksError
+    );
+    unavailable_routine_method!(
+        read_endpoint,
+        tyto::HooksReadEndpointInput,
+        tyto::HooksEndpointOutput,
+        tyto::HooksError::ServerStopped,
+        tyto::HooksError
+    );
+    unavailable_routine_method!(
+        set_endpoint,
+        tyto::HooksSetEndpointInput,
+        tyto::HooksSuccessOutput,
+        tyto::HooksError::ServerStopped,
+        tyto::HooksError
+    );
+    unavailable_routine_method!(
+        clear_endpoint,
+        tyto::HooksClearEndpointInput,
+        tyto::HooksSuccessOutput,
+        tyto::HooksError::ServerStopped,
+        tyto::HooksError
+    );
+    unavailable_routine_method!(
+        discover_sources,
+        tyto::HooksDiscoverSourcesInput,
+        tyto::HooksDiscoveryOutput,
+        tyto::HooksError::ServerStopped,
+        tyto::HooksError
+    );
+    unavailable_routine_method!(
+        lookup_source,
+        tyto::HooksLookupSourceInput,
+        tyto::HooksLookupOutput,
+        tyto::HooksError::ServerStopped,
+        tyto::HooksError
+    );
+    unavailable_routine_method!(
+        take_receipts,
+        tyto::HooksTakeReceiptsInput,
+        tyto::HooksReceiptsOutput,
+        tyto::HooksError::ServerStopped,
+        tyto::HooksError
+    );
+}
+
+struct UnavailableRoutineMessaging;
+impl tyto::MessagingRoutineService for UnavailableRoutineMessaging {
+    unavailable_routine_method!(
+        add_routine_registration,
+        tyto::AddRoutineRegistrationInput,
+        tyto::RoutineRegistrationAddedOutput,
+        tyto::MessagingError::BusDispatch {
+            message: "unavailable".into()
+        },
+        tyto::MessagingError
+    );
+    unavailable_routine_method!(
+        update_routine_registration,
+        tyto::UpdateRoutineRegistrationInput,
+        tyto::RoutineRegistrationUpdatedOutput,
+        tyto::MessagingError::BusDispatch {
+            message: "unavailable".into()
+        },
+        tyto::MessagingError
+    );
+    unavailable_routine_method!(
+        remove_routine_registration,
+        tyto::RemoveRoutineRegistrationInput,
+        tyto::RoutineRegistrationRemovedOutput,
+        tyto::MessagingError::BusDispatch {
+            message: "unavailable".into()
+        },
+        tyto::MessagingError
+    );
+    unavailable_routine_method!(
+        refresh_routine_registrations,
+        tyto::RefreshRoutineRegistrationsInput,
+        tyto::RoutineRegistrationsRefreshedOutput,
+        tyto::MessagingError::BusDispatch {
+            message: "unavailable".into()
+        },
+        tyto::MessagingError
+    );
+    unavailable_routine_method!(
+        take_routine_receipts,
+        tyto::TakeRoutineReceiptsInput,
+        tyto::RoutineReceiptsTakenOutput,
+        tyto::MessagingError::BusDispatch {
+            message: "unavailable".into()
+        },
+        tyto::MessagingError
+    );
+}
+
+struct UnavailableRoutineFlow;
+#[async_trait::async_trait]
+impl aves::flow::FlowTriggerSourceService for UnavailableRoutineFlow {
+    async fn list_source_triggers(
+        &self,
+        _: aves::flow::ListSourceTriggersInput,
+    ) -> Result<aves::flow::SourceTriggersListedOutput, aves::flow::FlowError> {
+        Err(aves::flow::FlowError::TriggerNotFound)
+    }
+    async fn fire_source_trigger(
+        &self,
+        _: aves::flow::FireSourceTriggerInput,
+    ) -> Result<aves::flow::StartedOutput, aves::flow::FlowError> {
+        Err(aves::flow::FlowError::TriggerNotFound)
+    }
+}
+
+fn routine_source_services(
+    config_dir: &std::path::Path,
+    context: BusRpcContext,
+) -> crate::project::routine_source_announce::RoutineSourceServices {
+    crate::project::routine_source_announce::RoutineSourceServices {
+        config_dir: config_dir.to_path_buf(),
+        context,
+        peer: None,
+        hooks: ServiceReader::from_published_test_service(
+            Arc::new(UnavailableRoutineHooks) as Arc<dyn tyto::HooksManagementService>
+        ),
+        messaging: ServiceReader::from_published_test_service(
+            Arc::new(UnavailableRoutineMessaging) as Arc<dyn tyto::MessagingRoutineService>
+        ),
+        flow_triggers: ServiceReader::from_published_test_service(
+            Arc::new(UnavailableRoutineFlow) as Arc<dyn aves::flow::FlowTriggerSourceService>
+        ),
+    }
+}
+
 fn adoption_definition(flow_id: FlowId) -> FlowDefinition {
     FlowDefinition {
         flow_id,
@@ -5974,6 +6179,7 @@ fn adoption_definition(flow_id: FlowId) -> FlowDefinition {
 
 #[test]
 fn routine_request_selector_round_trips_and_defaults_for_legacy_payloads() {
+    use crate::project::routine_sources::RoutineSourceSelector;
     use crate::utils::broadcast_selector::BroadcastSelector;
 
     let task_id = FlowId(Uuid::from_u128(1));
@@ -5986,6 +6192,7 @@ fn routine_request_selector_round_trips_and_defaults_for_legacy_payloads() {
         name: "routine".into(),
         schedule: String::new(),
         event_selector: Some(selector.clone()),
+        source: None,
         definition: adoption_definition(task_id),
     };
     let mut wire = serde_json::to_value(request).unwrap();
@@ -6006,6 +6213,145 @@ fn routine_request_selector_round_trips_and_defaults_for_legacy_payloads() {
             ..
         }
     ));
+
+    let source = RoutineSourceSelector::Webhook {
+        receiving_machine: "machine".into(),
+        source_id: Uuid::from_u128(2).to_string(),
+    };
+    assert_eq!(
+        RoutineSourceSelector::from_config(&source.to_config()),
+        Some(source.clone())
+    );
+    let request = ProjectRequestPayload::AttachProjectTask {
+        project_id: "project-1".into(),
+        name: "routine".into(),
+        schedule: String::new(),
+        event_selector: None,
+        source: Some(source.clone()),
+        definition: adoption_definition(task_id),
+    };
+    let mut wire = serde_json::to_value(request).unwrap();
+    let decoded: ProjectRequestPayload = serde_json::from_value(wire.clone()).unwrap();
+    assert!(matches!(decoded, ProjectRequestPayload::AttachProjectTask { source: Some(value), .. } if value == source));
+    let mut legacy = wire.clone();
+    legacy["AttachProjectTask"]
+        .as_object_mut()
+        .unwrap()
+        .remove("source");
+    let decoded: ProjectRequestPayload = serde_json::from_value(legacy).unwrap();
+    assert!(matches!(
+        decoded,
+        ProjectRequestPayload::AttachProjectTask { source: None, .. }
+    ));
+    wire["AttachProjectTask"]["source"]["kind"] = json!("unknown");
+    assert!(serde_json::from_value::<ProjectRequestPayload>(wire).is_err());
+
+    let source = RoutineSourceSelector::TytoMessage {
+        receiving_machine: "machine".into(),
+        connection_id: Uuid::from_u128(3).to_string(),
+        allowed_senders: vec!["sender".into()],
+        channels: Some(vec!["channel".into()]),
+    };
+    let request = ProjectRequestPayload::AdoptProjectTask {
+        controller: MachineIssuerId::from(iroh::SecretKey::from_bytes(&[1; 32]).public()),
+        project_id: "project-1".into(),
+        task_id,
+        definition: adoption_definition(task_id),
+        schedule: String::new(),
+        event_selector: None,
+        source: Some(source.clone()),
+        next_fire_at: None,
+        last_fired_at: None,
+        fence_generation: 1,
+    };
+    let mut wire = serde_json::to_value(request).unwrap();
+    let decoded: ProjectRequestPayload = serde_json::from_value(wire.clone()).unwrap();
+    assert!(matches!(decoded, ProjectRequestPayload::AdoptProjectTask { source: Some(value), .. } if value == source));
+    wire["AdoptProjectTask"]
+        .as_object_mut()
+        .unwrap()
+        .remove("source");
+    let decoded: ProjectRequestPayload = serde_json::from_value(wire).unwrap();
+    assert!(matches!(
+        decoded,
+        ProjectRequestPayload::AdoptProjectTask { source: None, .. }
+    ));
+
+    let apply = ProjectRequestPayload::ApplyTaskRevision {
+        project_id: "project-1".into(),
+        task_flow_id: task_id,
+        expected_revision: 1,
+        definition: adoption_definition(task_id),
+        schedule: String::new(),
+        event_selector: None,
+        source: Some(source.clone()),
+    };
+    let restore = ProjectRequestPayload::RestoreTaskRevision {
+        project_id: "project-1".into(),
+        task_flow_id: task_id,
+        revision: 1,
+        schedule: String::new(),
+        event_selector: None,
+        source: Some(source.clone()),
+    };
+    assert!(matches!(&apply, ProjectRequestPayload::ApplyTaskRevision { source: Some(value), .. } if value == &source));
+    assert!(
+        matches!(&restore, ProjectRequestPayload::RestoreTaskRevision { source: Some(value), .. } if value == &source)
+    );
+    assert!(serde_json::to_value(apply).is_err());
+    assert!(serde_json::to_value(restore).is_err());
+}
+
+#[tokio::test]
+async fn routine_source_migration_preserves_legacy_and_broadcast_rows() {
+    let temp = TempDir::new().unwrap();
+    crate::utils::migrations::apply_migrations_before_routine_sources(temp.path())
+        .await
+        .unwrap();
+    let db = open_local_db(temp.path()).await.unwrap();
+    let connection = connect_database(&db).await.unwrap();
+    connection
+        .execute(
+            "INSERT INTO projects (id, name, created_at) VALUES ('p', 'project', 0)",
+            (),
+        )
+        .await
+        .unwrap();
+    let schedule = "0 9 * * 1";
+    let selector = r#"{ "domain": "Ticket", "variant": "TicketChanged" }"#;
+    connection
+        .execute(
+            "INSERT INTO project_tasks (flow_id, project_id, name, schedule, trigger_id, event_selector) VALUES ('cron', 'p', 'cron', ?1, 'cron-trigger', NULL)",
+            (schedule,),
+        )
+        .await
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO project_tasks (flow_id, project_id, name, schedule, trigger_id, event_selector) VALUES ('event', 'p', 'event', '', 'event-trigger', ?1)",
+            (selector,),
+        )
+        .await
+        .unwrap();
+    apply_all_migrations(temp.path()).await.unwrap();
+    let mut rows = connection
+        .query(
+            "SELECT schedule, event_selector, source_binding, source_activation FROM project_tasks ORDER BY rowid",
+            (),
+        )
+        .await
+        .unwrap();
+    let cron = rows.next().await.unwrap().unwrap();
+    assert_eq!(cron.get::<String>(0).unwrap(), schedule);
+    assert_eq!(cron.get::<Option<String>>(1).unwrap(), None);
+    assert_eq!(cron.get::<Option<String>>(2).unwrap(), None);
+    assert_eq!(cron.get::<Option<String>>(3).unwrap(), None);
+    let event = rows.next().await.unwrap().unwrap();
+    assert_eq!(event.get::<String>(0).unwrap(), "");
+    assert_eq!(event.get::<Option<String>>(1).unwrap().as_deref(), Some(selector));
+    assert_eq!(event.get::<Option<String>>(2).unwrap(), None);
+    assert_eq!(event.get::<Option<String>>(3).unwrap(), None);
+    assert!(rows.next().await.unwrap().is_none());
 }
 
 #[test]
@@ -6022,6 +6368,7 @@ fn task_adoption_rejects_a_different_authenticated_controller() {
         definition: adoption_definition(task_id),
         schedule: "* * * * *".into(),
         event_selector: None,
+        source: None,
         next_fire_at: None,
         last_fired_at: None,
         fence_generation: 1,
@@ -6034,6 +6381,36 @@ fn task_adoption_rejects_a_different_authenticated_controller() {
 
 #[tokio::test]
 async fn task_trigger_selection_rejects_invalid_attach_and_adoption() {
+    use crate::project::routine_sources::RoutineSourceSelector;
+    use crate::project::routines::source_trigger;
+
+    let machine = MachineIssuerId::from(iroh::SecretKey::from_bytes(&[1; 32]).public()).to_string();
+    let connection_id = Uuid::from_u128(1).to_string();
+    let invalid = [
+        RoutineSourceSelector::TytoMessage {
+            receiving_machine: machine.clone(),
+            connection_id: connection_id.clone(),
+            allowed_senders: vec![],
+            channels: None,
+        },
+        RoutineSourceSelector::TytoMessage {
+            receiving_machine: machine.clone(),
+            connection_id,
+            allowed_senders: vec!["sender".into()],
+            channels: Some(vec![]),
+        },
+        RoutineSourceSelector::Webhook {
+            receiving_machine: String::new(),
+            source_id: Uuid::from_u128(2).to_string(),
+        },
+        RoutineSourceSelector::Webhook {
+            receiving_machine: machine,
+            source_id: String::new(),
+        },
+    ];
+    for source in &invalid {
+        assert!(matches!(source_trigger(source), Err(ProjectError::InvalidTaskTrigger)));
+    }
     let temp = TempDir::new().unwrap();
     apply_all_migrations(temp.path()).await.unwrap();
     let db = open_local_db(temp.path()).await.unwrap();
@@ -6048,7 +6425,64 @@ async fn task_trigger_selection_rejects_invalid_attach_and_adoption() {
     let actor = pairing_actor(&temp);
     let (sender, _bus) = MockBus::new(4);
     let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
+    let services = routine_source_services(temp.path(), context);
     let root = HandedOverProjectRoot::new(temp.path()).unwrap();
+    let valid = RoutineSourceSelector::Webhook {
+        receiving_machine: MachineIssuerId::from(iroh::SecretKey::from_bytes(&[1; 32]).public()).to_string(),
+        source_id: Uuid::from_u128(2).to_string(),
+    };
+    let mut source_cases: Vec<_> = invalid
+        .into_iter()
+        .map(|source| ("", None, source))
+        .collect();
+    source_cases.push(("* * * * *", None, valid.clone()));
+    source_cases.push((
+        "",
+        Some(BroadcastSelector {
+            domain: "Ticket".into(),
+            variant: "TicketChanged".into(),
+        }),
+        valid,
+    ));
+    for (schedule, selector, source) in source_cases {
+        let task_id = FlowId(Uuid::new_v4());
+        let planned = actor
+            .plan_project_task(
+                "project-1".into(),
+                "task".into(),
+                schedule.into(),
+                selector.clone(),
+                Some(source.clone()),
+                adoption_definition(task_id),
+            )
+            .await;
+        assert!(matches!(planned, Err(ProjectError::InvalidTaskTrigger)));
+        let adopted = adopt_project_task(
+            &services,
+            "project-1",
+            Adoption {
+                task_id,
+                definition: adoption_definition(task_id),
+                schedule: schedule.into(),
+                event_selector: selector,
+                source: Some(source),
+                next_fire_at: None,
+                last_fired_at: None,
+                fence_generation: 1,
+                root: root.clone(),
+            },
+        )
+        .await;
+        assert!(matches!(adopted, Err(ProjectError::InvalidTaskTrigger)));
+        let mut rows = connection
+            .query(
+                "SELECT flow_id FROM project_tasks WHERE flow_id = ?1",
+                (task_id.to_string(),),
+            )
+            .await
+            .unwrap();
+        assert!(rows.next().await.unwrap().is_none());
+    }
     let cases = [
         (
             "",
@@ -6077,6 +6511,7 @@ async fn task_trigger_selection_rejects_invalid_attach_and_adoption() {
                 "task".into(),
                 schedule.into(),
                 selector.clone(),
+                None,
                 adoption_definition(task_id),
             )
             .await;
@@ -6086,14 +6521,14 @@ async fn task_trigger_selection_rejects_invalid_attach_and_adoption() {
             assert!(matches!(planned, Err(ProjectError::InvalidTaskTrigger)));
         }
         let adopted = adopt_project_task(
-            temp.path(),
-            &context,
+            &services,
             "project-1",
             Adoption {
                 task_id,
                 definition: adoption_definition(task_id),
                 schedule: schedule.into(),
                 event_selector: selector,
+                source: None,
                 next_fire_at: None,
                 last_fired_at: None,
                 fence_generation: 1,
@@ -6138,16 +6573,17 @@ async fn task_adoption_rejects_stale_and_replays_completed_generation() {
         (task_id.to_string(), Uuid::new_v4().to_string())).await.unwrap();
     let (sender, _bus) = MockBus::new(4);
     let context = BusRpcContext::authenticated(sender, Jwt::from_opaque("test-jwt".to_owned()));
+    let services = routine_source_services(temp.path(), context);
     let root = HandedOverProjectRoot::new(temp.path()).unwrap();
     let stale = super::super::routines::adopt_project_task(
-        temp.path(),
-        &context,
+        &services,
         "project-1",
         super::super::routines::Adoption {
             task_id,
             definition: adoption_definition(task_id),
             schedule: "* * * * *".into(),
             event_selector: None,
+            source: None,
             next_fire_at: None,
             last_fired_at: None,
             fence_generation: 2,
@@ -6157,14 +6593,14 @@ async fn task_adoption_rejects_stale_and_replays_completed_generation() {
     .await;
     assert!(matches!(stale, Err(ProjectError::StaleTaskGeneration)));
     let replay = super::super::routines::adopt_project_task(
-        temp.path(),
-        &context,
+        &services,
         "project-1",
         super::super::routines::Adoption {
             task_id,
             definition: adoption_definition(task_id),
             schedule: "* * * * *".into(),
             event_selector: None,
+            source: None,
             next_fire_at: None,
             last_fired_at: None,
             fence_generation: 3,
@@ -6172,7 +6608,7 @@ async fn task_adoption_rejects_stale_and_replays_completed_generation() {
         },
     )
     .await;
-    assert!(matches!(replay, Ok(ProjectResponse::TaskAdopted)));
+    assert!(matches!(replay, Ok(ProjectResponse::TaskAdopted { prepared: None })));
 }
 
 #[cfg(unix)]

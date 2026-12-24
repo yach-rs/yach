@@ -27,3 +27,4 @@ uuid = { workspace = true }
 [dev-dependencies]
 aves = { workspace = true, features = ["test-support"] }
 hades = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util"] }

@@ -67,17 +67,13 @@ impl Render for ReceivedPage {
             true,
             cx,
         ));
-        let actions = div()
-            .flex()
-            .items_center()
-            .children(FilesView::submission_action(&self.files, cx));
         let toolbar = frame::toolbar_with_nav(
             cx,
             navigation,
             None,
             Some(div().child(self.artifact.title.clone()).into_any_element()),
             Some(tabs.into_any_element()),
-            Some(actions.into_any_element()),
+            None,
         );
         div()
             .size_full()

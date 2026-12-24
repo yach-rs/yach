@@ -18,6 +18,9 @@ use super::doc_inspector::ProjectVaultSelection;
 use super::domain::ProjectDomain;
 use super::received_reviews::{ReceivedReviewNote, ReceivedReviewSeen};
 use super::remote_build::{AdmissionRecord, RemoteReportNotice};
+use super::routine_sources::{
+    AnnounceRoutineSourceAction, RoutineSourceKind, RoutineSourcePair, RoutineSourcePulse, RoutineSourceSelector,
+};
 use super::scripts::{CanvasTab, ProjectCanvasScripts, ScriptSurface};
 use super::sonya_session::{EnsureMode, SonyaScope};
 use super::transfer::PublishedRepositoryPack;
@@ -527,6 +530,9 @@ pub enum ProjectRequestPayload {
     #[privileged(reason = "Project's startup work begins only when the runtime starts the domain")]
     #[serde(skip)]
     StartRuntime,
+    #[privileged(reason = "Project's runtime stops its source workers")]
+    #[serde(skip)]
+    StopRuntime,
     #[operation(name = "applyMachineUnbinding", kind = "mutation", response = MachineUnbindingAppliedOutput, response_variant = "MachineUnbindingApplied")]
     ApplyMachineUnbinding { unbinding: SignedBody<MachineUnbound> },
     #[operation(name = "applyRotatedCertificates", kind = "mutation", response = RotatedCertificatesAppliedOutput, response_variant = "RotatedCertificatesApplied")]
@@ -974,6 +980,8 @@ pub enum ProjectRequestPayload {
         schedule: String,
         #[serde(default, rename = "eventSelector")]
         event_selector: Option<BroadcastSelector>,
+        #[serde(default, rename = "source", skip_serializing_if = "Option::is_none")]
+        source: Option<RoutineSourceSelector>,
         definition: FlowDefinition,
     },
     #[privileged(reason = "Only an approved Workshop link may revise a project task")]
@@ -986,6 +994,8 @@ pub enum ProjectRequestPayload {
         schedule: String,
         #[serde(default, rename = "eventSelector")]
         event_selector: Option<BroadcastSelector>,
+        #[serde(default, rename = "source", skip_serializing_if = "Option::is_none")]
+        source: Option<RoutineSourceSelector>,
     },
     #[privileged(reason = "Only an approved Workshop link may restore a project task")]
     #[serde(skip)]
@@ -996,6 +1006,8 @@ pub enum ProjectRequestPayload {
         schedule: String,
         #[serde(default, rename = "eventSelector")]
         event_selector: Option<BroadcastSelector>,
+        #[serde(default, rename = "source", skip_serializing_if = "Option::is_none")]
+        source: Option<RoutineSourceSelector>,
     },
     #[operation(name = "adoptProjectRoutine", kind = "mutation", response = TaskAdoptedOutput, response_variant = "TaskAdopted")]
     AdoptProjectTask {
@@ -1006,9 +1018,38 @@ pub enum ProjectRequestPayload {
         schedule: String,
         #[serde(default, rename = "eventSelector")]
         event_selector: Option<BroadcastSelector>,
+        #[serde(default, rename = "source", skip_serializing_if = "Option::is_none")]
+        source: Option<RoutineSourceSelector>,
         next_fire_at: Option<FlowTimestamp>,
         last_fired_at: Option<FlowTimestamp>,
         fence_generation: u64,
+    },
+    /// Announce a source binding to its receiving machine.
+    #[operation(name = "announceProjectRoutineSource", kind = "mutation", response = RoutineSourceAnnouncedOutput, response_variant = "RoutineSourceAnnounced")]
+    AnnounceProjectRoutineSource {
+        requester: MachineIssuerId,
+        routine_id: FlowId,
+        source: RoutineSourceSelector,
+        pair: RoutineSourcePair,
+        action: AnnounceRoutineSourceAction,
+    },
+    /// Admit one event against its pinned routine source binding.
+    #[operation(name = "fireProjectRoutineSource", kind = "mutation", response = RoutineSourceFiredOutput, response_variant = "RoutineSourceFired")]
+    FireProjectRoutineSource {
+        requester: MachineIssuerId,
+        routine_id: FlowId,
+        source_id: String,
+        event_id: String,
+        pair: RoutineSourcePair,
+        pulse: RoutineSourcePulse,
+    },
+    /// Discover source identities on the selected receiving machine.
+    #[operation(name = "discoverProjectRoutineSources", kind = "query", response = RoutineSourcesDiscoveredOutput, response_variant = "RoutineSourcesDiscovered")]
+    DiscoverProjectRoutineSources {
+        requester: MachineIssuerId,
+        kind: RoutineSourceKind,
+        #[serde(default)]
+        target: Option<MachineIssuerId>,
     },
     #[operation(name = "listProjectRoutines", kind = "query", response = ProjectTasksListedOutput, response_variant = "ProjectTasksListed")]
     ListProjectTasks { project_id: String },
@@ -1246,6 +1287,7 @@ pub enum ProjectRequestPayload {
         project_id: String,
         ticket_id: String,
         attempts: Vec<FileEvidenceAttempt>,
+        declared_paths: Vec<String>,
     },
     #[privileged(reason = "Publishing verifies its execution workspace and local repository")]
     #[serde(skip)]
@@ -1345,7 +1387,8 @@ pub use super::message_responses::{
     RemoteBuildStagingBegunOutput, RemoteBuildStagingCompletedOutput, RemoteBuildStartedOutput,
     RepositoryPackPublishedOutput, ResearcherProjectEnsuredOutput, ResearcherSessionsListedOutput,
     ReviewBasisReadOutput, ReviewFileDiffReadOutput, RotatedCertificatesAppliedOutput, RotationDeliveriesListedOutput,
-    RuntimeStartedOutput, SessionMessageResultOutput, ShareGrantSetOutput, SharedChangeEnvelopeReadOutput,
+    RoutineSourceAnnouncedOutput, RoutineSourceFiredOutput, RoutineSourcesDiscoveredOutput, RuntimeStartedOutput,
+    RuntimeStoppedOutput, SessionMessageResultOutput, ShareGrantSetOutput, SharedChangeEnvelopeReadOutput,
     SharedChangeOpenedOutput, SharedChangesListedOutput, SharedRecipientEnvelopeReadOutput, SharedStoriesListedOutput,
     SharedStoryOpenedOutput, SharingAcceptanceSubmittedOutput, SharingAcceptancesListedOutput,
     SharingChainPolicySetOutput, SharingDecisionDeliveredOutput, SharingIdentityReadOutput,

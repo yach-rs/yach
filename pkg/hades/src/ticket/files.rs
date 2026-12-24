@@ -10,7 +10,9 @@ use crate::project::{
     FileEvidenceAttempt, LandingOutcome, ProjectFileNoteReason, ProjectFileState, ProjectSudoService,
     ReadTicketFileEvidenceInput, TicketFileEvidence,
 };
-use crate::tasks::{ReadTicketFileDeclarationsInput, TaskFileDeclaration, TaskSudoService, declared_file_paths};
+use crate::tasks::{
+    ReadTicketFileDeclarationsInput, TaskFileDeclaration, TaskProgress, TaskSudoService, declared_file_paths,
+};
 
 use super::settle::landing_outcome;
 use super::types::{ArchivedTicketDetail, EntryStatus, StageLandingState, Ticket, TicketError, TicketId};
@@ -119,6 +121,11 @@ pub(super) async fn read_ticket_files(
                     project_id: ticket.project_id.0.clone(),
                     ticket_id: ticket_id.0,
                     attempts,
+                    declared_paths: input
+                        .declarations
+                        .iter()
+                        .flat_map(|d| d.paths.iter().cloned())
+                        .collect(),
                 })
                 .await
             {
@@ -202,6 +209,13 @@ fn archived_declarations(archive: &ArchivedTicketDetail, input: &mut FoldInput) 
             created_at_ms: task.created_at,
             updated_at_ms: task.updated_at,
             paths,
+            progress: match task.progress.to_ascii_lowercase().as_str() {
+                "claimed" => TaskProgress::Claimed,
+                "submitted" => TaskProgress::Submitted,
+                "approved" => TaskProgress::Approved,
+                "completed" => TaskProgress::Completed,
+                _ => TaskProgress::Pending,
+            },
         });
     }
     if used
@@ -304,10 +318,12 @@ pub enum TicketFileState {
 /// A file and the tasks associated with its states.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub struct TicketFileEntry {
+    #[serde(default)]
+    pub attribute_groups: Vec<String>,
     pub path: String,
     /// Distinct union of declaring tasks and both capture-edge sets.
     pub tasks: Vec<String>,
-    /// Applicable declarations only.
+    /// Declaring tasks not yet started.
     pub planned_tasks: Vec<String>,
     pub in_progress_tasks: Vec<String>,
     pub completed_tasks: Vec<String>,
@@ -358,7 +374,11 @@ pub(super) struct FoldInput {
 #[derive(Default)]
 struct FileFold {
     tasks: BTreeSet<String>,
+    /// Declaring tasks by progress: pending, claimed or submitted, and approved or completed.
     planned: BTreeSet<String>,
+    started: BTreeSet<String>,
+    finished: BTreeSet<String>,
+    /// Capturing tasks and observed states from evidence.
     in_progress_tasks: BTreeSet<String>,
     completed_tasks: BTreeSet<String>,
     in_progress: bool,
@@ -378,15 +398,31 @@ impl FileFold {
 
     fn finish(self, path: String, chronology: &[(String, String)]) -> TicketFileEntry {
         let earlier_state = earlier_state(&self.attempts, chronology);
+        let named = !(self.planned.is_empty() && self.started.is_empty() && self.finished.is_empty());
+        let (planned, in_progress, completed) = if named {
+            (
+                !self.planned.is_empty(),
+                !self.started.is_empty(),
+                !self.finished.is_empty(),
+            )
+        } else {
+            (false, self.in_progress, self.completed)
+        };
+        let (in_progress_tasks, completed_tasks) = if named {
+            (self.started, self.finished)
+        } else {
+            (self.in_progress_tasks, self.completed_tasks)
+        };
         TicketFileEntry {
+            attribute_groups: Vec::new(),
             path,
             tasks: self.tasks.into_iter().collect(),
-            planned: !self.planned.is_empty(),
+            planned,
             planned_tasks: self.planned.into_iter().collect(),
-            in_progress_tasks: self.in_progress_tasks.into_iter().collect(),
-            completed_tasks: self.completed_tasks.into_iter().collect(),
-            in_progress: self.in_progress,
-            completed: self.completed,
+            in_progress_tasks: in_progress_tasks.into_iter().collect(),
+            completed_tasks: completed_tasks.into_iter().collect(),
+            in_progress,
+            completed,
             earlier_state,
             is_new: self.is_new,
         }
@@ -455,20 +491,22 @@ fn note_kind(reason: ProjectFileNoteReason) -> TicketFileNoteKind {
 }
 
 /// Fold declarations and attributed or unattributed evidence without accessing storage.
+///
+/// A path named by tasks holds every state its tasks are in across the whole ticket; evidence sets the state
+/// only of paths no task names.
 pub(super) fn fold_ticket_files(input: FoldInput) -> TicketFilesAggregate {
     let mut files: BTreeMap<String, FileFold> = BTreeMap::new();
     for declaration in input.declarations {
         for path in declaration.paths {
-            let replaced = input.evidence.edges.iter().any(|edge| {
-                edge.path == path
-                    && edge.task_id != declaration.task_id
-                    && edge.at_ms.is_some_and(|at| at > declaration.updated_at_ms)
-            });
             let file = files.entry(path).or_default();
+            let tasks = match declaration.progress {
+                TaskProgress::Pending => &mut file.planned,
+                TaskProgress::Claimed | TaskProgress::Submitted => &mut file.started,
+                TaskProgress::Approved | TaskProgress::Completed => &mut file.finished,
+                TaskProgress::Cancelled => continue,
+            };
+            tasks.insert(declaration.task_id.clone());
             file.tasks.insert(declaration.task_id.clone());
-            if !replaced {
-                file.planned.insert(declaration.task_id.clone());
-            }
         }
     }
     for change in input.evidence.changes {
@@ -512,7 +550,17 @@ pub(super) fn fold_ticket_files(input: FoldInput) -> TicketFilesAggregate {
     TicketFilesAggregate {
         files: files
             .into_iter()
-            .map(|(path, file)| file.finish(path, &input.proven_before))
+            .map(|(path, file)| {
+                let groups = input
+                    .evidence
+                    .attribute_groups
+                    .get(&path)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut entry = file.finish(path, &input.proven_before);
+                entry.attribute_groups = groups;
+                entry
+            })
             .collect(),
         notes,
     }
@@ -543,40 +591,60 @@ mod tests {
         serde_json::from_value(json!({"changes": changes, "edges": edges, "notes": notes})).unwrap()
     }
 
-    #[test]
-    fn declarations_require_a_strictly_later_other_capture() {
-        let mut value = input();
-        value.declarations.push(TaskFileDeclaration {
-            task_id: "plan".into(),
-            stage_number: 1,
-            created_at_ms: 1,
-            updated_at_ms: 10,
-            paths: vec!["a".into(), "A".into()],
-        });
-        value.evidence = evidence(
-            vec![],
-            vec![
-                edge("plan", "a", Some(20)),
-                edge("other", "a", Some(10)),
-                edge("other", "A", None),
-            ],
-            vec![],
-        );
-        let result = fold_ticket_files(value);
-        assert_eq!(result.files.len(), 2);
-        assert!(result.files.iter().all(|file| file.planned));
-        let mut value = input();
-        value.declarations.push(TaskFileDeclaration {
-            task_id: "plan".into(),
-            stage_number: 1,
+    fn declaration(task: &str, stage_number: u32, progress: TaskProgress) -> TaskFileDeclaration {
+        TaskFileDeclaration {
+            task_id: task.into(),
+            stage_number,
             created_at_ms: 1,
             updated_at_ms: 10,
             paths: vec!["a".into()],
-        });
+            progress,
+        }
+    }
+
+    fn states(tasks: &[TaskProgress]) -> (bool, bool, bool) {
+        let mut value = input();
+        for (index, progress) in tasks.iter().enumerate() {
+            value
+                .declarations
+                .push(declaration(&index.to_string(), index as u32 + 1, *progress));
+        }
+        // Evidence never moves a file its tasks name.
+        let change = json!({"path": "a", "state": "Completed", "stage_number": 1,
+            "execution_id": "run", "current_attempt": false, "added": false});
+        value.evidence = evidence(vec![change], vec![], vec![]);
+        let file = &fold_ticket_files(value).files[0];
+        (file.planned, file.in_progress, file.completed)
+    }
+
+    #[test]
+    fn a_named_file_holds_every_state_its_tasks_are_in() {
+        use TaskProgress::{Approved, Claimed, Completed, Pending, Submitted};
+        assert_eq!(states(&[Pending, Pending]), (true, false, false));
+        for started in [Claimed, Submitted] {
+            assert_eq!(states(&[Pending, started]), (true, true, false));
+        }
+        for finished in [Approved, Completed] {
+            assert_eq!(states(&[Pending, finished]), (true, false, true));
+            assert_eq!(states(&[finished, finished]), (false, false, true));
+        }
+        assert_eq!(states(&[Pending, Claimed, Approved]), (true, true, true));
+    }
+
+    #[test]
+    fn task_lists_follow_progress_and_include_capturing_tasks() {
+        let mut value = input();
+        value
+            .declarations
+            .push(declaration("done", 1, TaskProgress::Completed));
+        value
+            .declarations
+            .push(declaration("next", 2, TaskProgress::Pending));
         value.evidence = evidence(vec![], vec![edge("other", "a", Some(11))], vec![]);
         let file = &fold_ticket_files(value).files[0];
-        assert!(!file.planned);
-        assert_eq!(file.tasks, ["other", "plan"]);
+        assert_eq!(file.planned_tasks, ["next"]);
+        assert_eq!(file.completed_tasks, ["done"]);
+        assert_eq!(file.tasks, ["done", "next", "other"]);
     }
 
     #[test]

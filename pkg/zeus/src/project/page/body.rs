@@ -13,7 +13,12 @@ use crate::application::shell::services::DomainServices;
 use crate::components::frame::cycled;
 use crate::components::layout;
 use crate::components::{Input, InputEvent, InputState, WindowExt as _};
-use hades::project::{AttachProjectTaskInput, dispatch_attach_project_routine};
+use aves::auth::MachineIssuerId;
+use hades::project::{
+    AttachProjectTaskInput, DiscoverProjectRoutineSourcesInput, DiscoveredRoutineSource, ListBuildTargetsInput,
+    RoutineSourceDiscovery, RoutineSourceKind, RoutineSourceSelector, dispatch_attach_project_routine,
+    dispatch_discover_project_routine_sources, dispatch_list_build_targets,
+};
 use hades::ticket::TicketId;
 use hades::utils::{broadcast_catalog::broadcast_catalog, broadcast_selector::BroadcastSelector};
 use hermes::{FLOWS_KEY, Scope};
@@ -56,6 +61,14 @@ struct NewRoutine {
     selected: Option<FlowId>,
     schedule: Entity<InputState>,
     broadcast: bool,
+    external: Option<RoutineSourceKind>,
+    machines: Option<Result<(MachineIssuerId, Vec<String>), ()>>,
+    receiver: Option<String>,
+    sources: Option<Result<Vec<DiscoveredRoutineSource>, ()>>,
+    source: Option<String>,
+    generation: u64,
+    senders: Entity<InputState>,
+    channels: Entity<InputState>,
     domain: Option<String>,
     variant: Option<String>,
     domain_picker: BroadcastPicker,
@@ -69,6 +82,33 @@ impl EventEmitter<RoutineCreated> for NewRoutine {}
 impl NewRoutine {
     fn new(project_id: String, domains: DomainServices, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let schedule = cx.new(|cx| InputState::new(window, cx));
+        let senders = cx.new(|cx| InputState::new(window, cx).placeholder(labels::NEW_ROUTINE_SENDERS));
+        let channels = cx.new(|cx| InputState::new(window, cx).placeholder(labels::NEW_ROUTINE_CHANNELS));
+        for input in [&senders, &channels] {
+            cx.subscribe(input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
+        let machine_domains = domains.clone();
+        let machine_task = domains.runtime.spawn(async move {
+            let status = crate::components::machine_row::stored_machine_status(&machine_domains).await?;
+            let local = status.transport_identity;
+            let targets = dispatch_list_build_targets(&machine_domains.requests, ListBuildTargetsInput {})
+                .await
+                .map_err(|_| ())?;
+            Ok::<_, ()>((local, targets.machines.into_iter().map(|m| m.machine_id).collect()))
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = machine_task.await.unwrap_or(Err(()));
+            let _ = weak.update(cx, |view, cx| {
+                view.machines = Some(result);
+                cx.notify();
+            });
+        })
+        .detach();
         cx.subscribe(&schedule, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -152,12 +192,132 @@ impl NewRoutine {
             selected: None,
             schedule,
             broadcast: false,
+            external: None,
+            machines: None,
+            receiver: None,
+            sources: None,
+            source: None,
+            generation: 0,
+            senders,
+            channels,
             domain: None,
             variant: None,
             domain_picker,
             variant_picker,
             busy: false,
             failed: false,
+        }
+    }
+
+    fn choose_kind(&mut self, kind: Option<RoutineSourceKind>, broadcast: bool, cx: &mut Context<Self>) {
+        self.generation = self.generation.wrapping_add(1);
+        self.external = kind;
+        self.broadcast = broadcast;
+        self.receiver = None;
+        self.source = None;
+        self.sources = None;
+        cx.notify();
+    }
+
+    fn discover(&mut self, receiver: String, cx: &mut Context<Self>) {
+        self.generation = self.generation.wrapping_add(1);
+        self.receiver = Some(receiver.clone());
+        self.source = None;
+        self.sources = None;
+        let Some(kind) = self.external else {
+            return;
+        };
+        let Some(Ok((local, _))) = &self.machines else {
+            return;
+        };
+        let Ok(target) = receiver.parse::<MachineIssuerId>() else {
+            self.sources = Some(Err(()));
+            return;
+        };
+        let requester = local.clone();
+        let target = if target == requester { None } else { Some(target) };
+        let generation = self.generation;
+        let requests = self.domains.requests.clone();
+        let task = self.domains.runtime.spawn(async move {
+            dispatch_discover_project_routine_sources(
+                &requests,
+                DiscoverProjectRoutineSourcesInput {
+                    requester,
+                    kind,
+                    target,
+                },
+            )
+            .await
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |view, cx| {
+                if view.generation != generation
+                    || view.external != Some(kind)
+                    || !view
+                        .receiver
+                        .as_ref()
+                        .is_some_and(|id| id.eq_ignore_ascii_case(&receiver))
+                {
+                    return;
+                }
+                if matches!(&result, Ok(Ok(output)) if !output.machine.eq_ignore_ascii_case(&receiver)) {
+                    return;
+                }
+                view.sources = Some(match result {
+                    Ok(Ok(output)) => match output.discovery {
+                        RoutineSourceDiscovery::Available { sources } => Ok(sources),
+                        RoutineSourceDiscovery::Unavailable => Err(()),
+                    },
+                    _ => Err(()),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn external_selector(&self, cx: &Context<Self>) -> Option<RoutineSourceSelector> {
+        let receiving_machine = self.receiver.clone()?;
+        let id = self.source.clone()?;
+        match self.external? {
+            RoutineSourceKind::Webhook => Some(RoutineSourceSelector::Webhook {
+                receiving_machine,
+                source_id: id,
+            }),
+            RoutineSourceKind::TytoMessage => {
+                let senders = self.senders.read(cx).value();
+                let senders: Vec<_> = senders
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                if senders.is_empty() {
+                    return None;
+                }
+                let channels = self.channels.read(cx).value();
+                let channels = if channels.trim().is_empty() {
+                    None
+                } else {
+                    let values: Vec<_> = channels
+                        .split(',')
+                        .map(str::trim)
+                        .map(str::to_owned)
+                        .collect();
+                    if values.iter().any(String::is_empty) {
+                        return None;
+                    }
+                    Some(values)
+                };
+                Some(RoutineSourceSelector::TytoMessage {
+                    receiving_machine,
+                    connection_id: id,
+                    allowed_senders: senders,
+                    channels,
+                })
+            }
         }
     }
 
@@ -209,7 +369,17 @@ impl NewRoutine {
         else {
             return;
         };
-        let (schedule, event_selector) = if self.broadcast {
+        let source = if self.external.is_some() {
+            let Some(source) = self.external_selector(cx) else {
+                return;
+            };
+            Some(source)
+        } else {
+            None
+        };
+        let (schedule, event_selector) = if source.is_some() {
+            (String::new(), None)
+        } else if self.broadcast {
             let (Some(domain), Some(variant)) = (&self.domain, &self.variant) else {
                 return;
             };
@@ -234,6 +404,7 @@ impl NewRoutine {
             name: definition.name.clone(),
             schedule,
             event_selector,
+            source,
             definition,
         };
         let requests = self.domains.requests.clone();
@@ -264,6 +435,107 @@ impl NewRoutine {
         })
         .detach();
         cx.notify();
+    }
+
+    fn external_choices(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut form = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(labels::NEW_ROUTINE_RECEIVER);
+        match &self.machines {
+            None => form = form.child(labels::NEW_ROUTINE_SOURCES_LOADING),
+            Some(Err(())) => form = form.child(labels::NEW_ROUTINE_SOURCES_UNAVAILABLE),
+            Some(Ok((local, machines))) => {
+                let local_id = local.to_string();
+                let mut choices = vec![(local_id.clone(), labels::NEW_ROUTINE_THIS_MACHINE.to_owned())];
+                choices.extend(
+                    machines
+                        .iter()
+                        .filter(|id| !id.eq_ignore_ascii_case(&local_id))
+                        .map(|id| (id.clone(), self.domains.machine_name(id))),
+                );
+                for (index, (id, name)) in choices.into_iter().enumerate() {
+                    let selected = self
+                        .receiver
+                        .as_ref()
+                        .is_some_and(|current| current.eq_ignore_ascii_case(&id));
+                    form = form.child(
+                        Button::new(("routine-receiver", index))
+                            .label(name.clone())
+                            .accessibility_label(name)
+                            .outline()
+                            .selected(selected)
+                            .disabled(self.busy)
+                            .on_click(cx.listener(move |view, _, _, cx| view.discover(id.clone(), cx))),
+                    );
+                }
+            }
+        }
+        if self.receiver.is_some() {
+            form = form.child(labels::NEW_ROUTINE_SOURCE);
+            match &self.sources {
+                None => form = form.child(labels::NEW_ROUTINE_SOURCES_LOADING),
+                Some(Err(())) => form = form.child(labels::NEW_ROUTINE_SOURCES_UNAVAILABLE),
+                Some(Ok(sources)) if sources.is_empty() => form = form.child(labels::NEW_ROUTINE_SOURCES_EMPTY),
+                Some(Ok(sources)) => {
+                    for (index, source) in sources.iter().enumerate() {
+                        let (id, name, available) = match source {
+                            DiscoveredRoutineSource::Webhook {
+                                id,
+                                display_name,
+                                available,
+                                ..
+                            } if self.external == Some(RoutineSourceKind::Webhook) => (id, display_name, *available),
+                            DiscoveredRoutineSource::Connection {
+                                id,
+                                display_name,
+                                available,
+                                ..
+                            } if self.external == Some(RoutineSourceKind::TytoMessage) => {
+                                (id, display_name, *available)
+                            }
+                            _ => continue,
+                        };
+                        let id = id.clone();
+                        let name = labels::routine_source_name(name, &id);
+                        let title = if available {
+                            name
+                        } else {
+                            labels::routine_source_unavailable(&name)
+                        };
+                        form = form.child(
+                            Button::new(("routine-source", index))
+                                .label(title.clone())
+                                .accessibility_label(title)
+                                .outline()
+                                .selected(self.source.as_ref() == Some(&id))
+                                .disabled(self.busy || !available)
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.source = Some(id.clone());
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                }
+            }
+            if self.external == Some(RoutineSourceKind::TytoMessage) {
+                form = form
+                    .child(labels::NEW_ROUTINE_SENDERS)
+                    .child(
+                        Input::new(&self.senders)
+                            .aria_label(labels::NEW_ROUTINE_SENDERS)
+                            .disabled(self.busy),
+                    )
+                    .child(labels::NEW_ROUTINE_CHANNELS)
+                    .child(
+                        Input::new(&self.channels)
+                            .aria_label(labels::NEW_ROUTINE_CHANNELS)
+                            .disabled(self.busy),
+                    );
+            }
+        }
+        form.into_any_element()
     }
 
     fn flow_choices(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -298,7 +570,9 @@ impl NewRoutine {
 
 impl Render for NewRoutine {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let trigger_incomplete = if self.broadcast {
+        let trigger_incomplete = if self.external.is_some() {
+            self.external_selector(cx).is_none()
+        } else if self.broadcast {
             self.domain.is_none() || self.variant.is_none()
         } else {
             self.schedule.read(cx).value().trim().is_empty()
@@ -319,26 +593,46 @@ impl Render for NewRoutine {
                         Button::new("routine-schedule")
                             .label(labels::NEW_ROUTINE_SCHEDULE_CHOICE)
                             .outline()
-                            .selected(!self.broadcast)
+                            .selected(!self.broadcast && self.external.is_none())
                             .disabled(self.busy)
                             .on_click(cx.listener(|view, _, _, cx| {
-                                view.broadcast = false;
-                                cx.notify();
+                                view.choose_kind(None, false, cx);
                             })),
                     )
                     .child(
                         Button::new("routine-broadcast")
                             .label(labels::NEW_ROUTINE_BROADCAST)
                             .outline()
-                            .selected(self.broadcast)
+                            .selected(self.broadcast && self.external.is_none())
                             .disabled(self.busy)
                             .on_click(cx.listener(|view, _, _, cx| {
-                                view.broadcast = true;
-                                cx.notify();
+                                view.choose_kind(None, true, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("routine-webhook")
+                            .label(labels::NEW_ROUTINE_WEBHOOK)
+                            .accessibility_label(labels::NEW_ROUTINE_WEBHOOK)
+                            .outline()
+                            .selected(self.external == Some(RoutineSourceKind::Webhook))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.choose_kind(Some(RoutineSourceKind::Webhook), false, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("routine-message")
+                            .label(labels::NEW_ROUTINE_MESSAGE)
+                            .accessibility_label(labels::NEW_ROUTINE_MESSAGE)
+                            .outline()
+                            .selected(self.external == Some(RoutineSourceKind::TytoMessage))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.choose_kind(Some(RoutineSourceKind::TytoMessage), false, cx)
                             })),
                     ),
             )
-            .when(!self.broadcast, |form| {
+            .when(!self.broadcast && self.external.is_none(), |form| {
                 form.child(labels::NEW_ROUTINE_SCHEDULE)
                     .child(Input::new(&self.schedule).disabled(self.busy))
             })
@@ -356,6 +650,7 @@ impl Render for NewRoutine {
                             .disabled(self.busy || self.domain.is_none()),
                     )
             })
+            .when(self.external.is_some(), |form| form.child(self.external_choices(cx)))
             .when(self.failed, |form| form.child(labels::NEW_ROUTINE_FAILED))
             .child(
                 Button::new("routine-create")

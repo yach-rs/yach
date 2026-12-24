@@ -29,14 +29,12 @@ pub(super) struct InspectorSurface {
     pub(super) capture_id: String,
     pub(super) view: Entity<InspectorView>,
     pub(super) _events: Subscription,
-    pub(super) disposing: bool,
-    pub(super) disposal_generation: u64,
 }
 
 pub(super) fn retry_inspector_disposal(bridge: DiscussBridge, runtime: Handle, viewer: DiscussSessionId) {
     runtime.spawn(async move {
         if bridge.dispose_inspector(viewer).await.is_err() && bridge.dispose_inspector(viewer).await.is_err() {
-            tracing::error!(%viewer, "Inspector disposal retry failed after its composer was released");
+            tracing::error!(%viewer, "Inspector disposal retry failed");
         }
     });
 }
@@ -104,7 +102,7 @@ impl Composer {
                 );
                 this.inspector_opening = false;
                 match result {
-                    Ok(binding) if stale => this.dispose_late_binding(binding, subagent, cx),
+                    Ok(binding) if stale => this.release_viewer(binding.viewer_session_id, cx),
                     Ok(binding) => this.install_inspector(binding, subagent, cx),
                     Err(_) if stale => this.finish_pending_action(cx),
                     Err(_) => {
@@ -149,8 +147,6 @@ impl Composer {
             capture_id,
             view,
             _events: events,
-            disposing: false,
-            disposal_generation: 0,
         });
         self.inspector_error = false;
         self.finish_pending_action(cx);
@@ -180,111 +176,49 @@ impl Composer {
         .detach();
     }
 
-    pub(super) fn dispose_late_binding(
-        &mut self,
-        binding: InspectorBinding,
-        subagent: DiscussSubagentRecord,
-        cx: &mut Context<Self>,
-    ) {
-        let viewer_session_id = binding.viewer_session_id;
-        let bridge = self.bridge.clone();
-        let runtime = self.runtime.clone();
-        let cleanup_bridge = bridge.clone();
-        let cleanup_runtime = runtime.clone();
-        let (tx, rx) = oneshot::channel();
-        runtime.spawn(async move {
-            let _ = tx.send(bridge.dispose_inspector(viewer_session_id).await);
-        });
-        cx.spawn(async move |weak, app| {
-            let result = rx.await.unwrap_or(Err(BridgeError::ServiceUnavailable));
-            let mut completion = Some((binding, subagent, result));
-            let update = weak.update(app, |this, cx| {
-                let Some((binding, subagent, result)) = completion.take() else { return; };
-                match result {
-                    Ok(()) => {
-                        this.inspector_opening = false;
-                        this.finish_pending_action(cx);
-                    }
-                    Err(_) => {
-                        this.inspector_opening = false;
-                        this.inspector_error = true;
-                        this.install_inspector(binding, subagent, cx);
-                        if let Some(inspector) = &this.inspector {
-                            inspector.view.update(cx, |view, cx| view.disposal_failed(cx));
-                        }
-                    }
-                }
-            });
-            if update.is_err()
-                && let Some((binding, _, Err(_))) = completion.take()
-            {
-                tracing::warn!(viewer_session_id = %binding.viewer_session_id, "Inspector disposal failed after its composer was released");
-                retry_inspector_disposal(cleanup_bridge, cleanup_runtime, binding.viewer_session_id);
-            }
-        }).detach();
-    }
-
     pub(super) fn dispose_inspector(&mut self, viewer_session_id: DiscussSessionId, cx: &mut Context<Self>) {
-        let Some(inspector) = &mut self.inspector else {
-            return;
-        };
-        if inspector.viewer_session_id != viewer_session_id || inspector.disposing {
+        if self
+            .inspector
+            .as_ref()
+            .map(|inspector| inspector.viewer_session_id)
+            != Some(viewer_session_id)
+        {
             return;
         }
-        inspector.disposing = true;
-        inspector.disposal_generation = inspector.disposal_generation.wrapping_add(1);
-        let generation = inspector.disposal_generation;
-        inspector
-            .view
-            .update(cx, |view, cx| view.disposal_started(cx));
+        self.inspector = None;
+        self.inspector_error = false;
+        self.release_viewer(viewer_session_id, cx);
+    }
+
+    /// Serialize viewer replacement without keeping a dismissed panel alive.
+    fn release_viewer(&mut self, viewer_session_id: DiscussSessionId, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.pending_inspector.is_none() && !self.retire_after_disposal {
+            retry_inspector_disposal(self.bridge.clone(), self.runtime.clone(), viewer_session_id);
+            return;
+        }
+        self.inspector_opening = true;
         let bridge = self.bridge.clone();
         let runtime = self.runtime.clone();
-        let retry_bridge = bridge.clone();
-        let retry_runtime = runtime.clone();
         let (tx, rx) = oneshot::channel();
-        runtime.spawn(async move {
-            let _ = tx.send(bridge.dispose_inspector(viewer_session_id).await);
+        self.runtime.spawn(async move {
+            if let Err(error) = bridge.dispose_inspector(viewer_session_id).await {
+                tracing::warn!(%viewer_session_id, ?error, "Retrying inspector disposal");
+                retry_inspector_disposal(bridge, runtime, viewer_session_id);
+            }
+            let _ = tx.send(());
         });
         cx.spawn(async move |weak, app| {
-            let result = rx.await.unwrap_or(Err(BridgeError::ServiceUnavailable));
-            let mut completion = Some(result);
-            let update = weak.update(app, |this, cx| {
-                let Some(result) = completion.take() else {
-                    return;
-                };
-                let matching = this.inspector.as_ref().is_some_and(|inspector| {
-                    inspector.viewer_session_id == viewer_session_id && inspector.disposal_generation == generation
-                });
-                if !matching {
-                    return;
-                }
-                match result {
-                    Ok(()) => {
-                        this.inspector = None;
-                        this.inspector_error = false;
-                        if this.pending_inspector.is_some() {
-                            this.start_pending_inspector(cx);
-                        } else {
-                            this.finish_pending_action(cx);
-                        }
-                    }
-                    Err(_) => {
-                        this.inspector_error = true;
-                        if let Some(inspector) = &mut this.inspector {
-                            inspector.disposing = false;
-                            inspector
-                                .view
-                                .update(cx, |view, cx| view.disposal_failed(cx));
-                        }
-                    }
+            let _ = rx.await;
+            let _ = weak.update(app, |this, cx| {
+                this.inspector_opening = false;
+                if this.pending_inspector.is_some() {
+                    this.start_pending_inspector(cx);
+                } else {
+                    this.finish_pending_action(cx);
                 }
                 cx.notify();
             });
-            if update.is_err()
-                && let Some(Err(_)) = completion.take()
-            {
-                retry_inspector_disposal(retry_bridge, retry_runtime, viewer_session_id);
-            }
         })
         .detach();
     }
@@ -321,7 +255,6 @@ pub(in crate::chat) struct InspectorView {
     column_width: Option<Pixels>,
     pending_decisions: usize,
     snapshot_unavailable: bool,
-    close_failed: bool,
     _bridge_watch: Task<()>,
     _ticket_watch: Option<Subscription>,
     _user_watch: Option<Subscription>,
@@ -358,7 +291,6 @@ impl InspectorView {
             column_width: None,
             pending_decisions: 0,
             snapshot_unavailable: false,
-            close_failed: false,
             _bridge_watch: bridge_watch,
             _ticket_watch: ticket_watch,
             _user_watch: user_watch,
@@ -374,18 +306,6 @@ impl InspectorView {
     /// Applies provider-reported child state delivered by the parent utility observer.
     pub(super) fn update_subagent(&mut self, subagent: DiscussSubagentRecord, cx: &mut Context<Self>) {
         self.subagent = subagent;
-        cx.notify();
-    }
-
-    /// Shows that closing failed; the panel's close control retries it.
-    pub(super) fn disposal_failed(&mut self, cx: &mut Context<Self>) {
-        self.close_failed = true;
-        cx.notify();
-    }
-
-    /// Clears an earlier close failure while disposal is retried.
-    pub(super) fn disposal_started(&mut self, cx: &mut Context<Self>) {
-        self.close_failed = false;
         cx.notify();
     }
 
@@ -487,9 +407,6 @@ impl Render for InspectorView {
         }
         if self.pending_decisions > 0 {
             view = view.child(labels::pending_decisions(self.pending_decisions));
-        }
-        if self.close_failed {
-            view = view.child(labels::SESSION_ACTION_FAILED);
         }
         // A tool's details take the panel's whole width in place of the child transcript; their X returns to it.
         if let Some(identity) = self

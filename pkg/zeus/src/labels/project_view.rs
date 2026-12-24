@@ -169,6 +169,23 @@ pub(crate) const NEW_ROUTINE_SCHEDULE: &str = "Schedule (cron)";
 pub(crate) const NEW_ROUTINE_TRIGGER: &str = "Trigger";
 pub(crate) const NEW_ROUTINE_SCHEDULE_CHOICE: &str = "Schedule";
 pub(crate) const NEW_ROUTINE_BROADCAST: &str = "Bus broadcast";
+pub(crate) const NEW_ROUTINE_WEBHOOK: &str = "Webhook";
+pub(crate) const NEW_ROUTINE_MESSAGE: &str = "Tyto message";
+pub(crate) const NEW_ROUTINE_RECEIVER: &str = "Receiving machine";
+pub(crate) const NEW_ROUTINE_THIS_MACHINE: &str = "This machine";
+pub(crate) const NEW_ROUTINE_SOURCE: &str = "Source or connection";
+pub(crate) const NEW_ROUTINE_SOURCES_LOADING: &str = "Loading sources…";
+pub(crate) const NEW_ROUTINE_SOURCES_UNAVAILABLE: &str = "Sources unavailable.";
+pub(crate) const NEW_ROUTINE_SOURCES_EMPTY: &str = "No sources available.";
+pub(crate) const NEW_ROUTINE_SOURCE_UNAVAILABLE: &str = "Unavailable";
+pub(crate) const NEW_ROUTINE_SENDERS: &str = "Allowed senders (comma separated)";
+pub(crate) const NEW_ROUTINE_CHANNELS: &str = "Channels (comma separated; leave blank for all)";
+pub(crate) fn routine_source_unavailable(name: &str) -> String {
+    format!("{name} · {NEW_ROUTINE_SOURCE_UNAVAILABLE}")
+}
+pub(crate) fn routine_source_name(name: &str, id: &str) -> String {
+    format!("{name} · {id}")
+}
 pub(crate) const NEW_ROUTINE_DOMAIN: &str = "Domain";
 pub(crate) const NEW_ROUTINE_VARIANT: &str = "Variant";
 pub(crate) const NEW_ROUTINE_CREATE: &str = "Create routine";

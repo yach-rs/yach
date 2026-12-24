@@ -10,6 +10,7 @@ use gix::diff::tree::{self, Visit, visit};
 use gix::object::tree::EntryKind;
 
 use super::WorkspaceError;
+use super::git_link::phase_branch_tip;
 use super::git_reads::supported_evidence_root;
 use super::record::LandingCapture;
 use super::task_capture::{CaptureRow, decode_capture_description, read_close, read_head};
@@ -49,6 +50,7 @@ pub(in crate::project) async fn read_ticket_file_evidence(
     project_id: &str,
     ticket_id: &str,
     attempts: Vec<FileEvidenceAttempt>,
+    declared_paths: Vec<String>,
 ) -> TicketFileEvidence {
     let root = project_root.to_path_buf();
     let directory = config_dir.to_path_buf();
@@ -79,6 +81,45 @@ pub(in crate::project) async fn read_ticket_file_evidence(
             ticket: &ticket,
         };
         runtime.block_on(read_evidence(&context, attempts, &mut budget, &mut output));
+        if let Ok(index) = repo.index_or_empty()
+            && let Ok(mut stack) =
+                repo.attributes_only(&index, gix::worktree::stack::state::attributes::Source::IdMapping)
+        {
+            let paths: std::collections::BTreeSet<_> = declared_paths
+                .into_iter()
+                .chain(output.changes.iter().map(|c| c.path.clone()))
+                .chain(output.edges.iter().map(|e| e.path.clone()))
+                .collect();
+            let mut matches = stack.attribute_matches();
+            for path in paths {
+                if let Ok(entry) = stack.at_path(&path, None)
+                    && entry.matching_attributes(&mut matches)
+                {
+                    let mut groups = Vec::new();
+                    for attr in matches.iter() {
+                        let a = attr.assignment;
+                        let enabled = match a.state {
+                            gix::attrs::StateRef::Set => true,
+                            gix::attrs::StateRef::Value(v) => v.as_bstr() == "true",
+                            _ => false,
+                        };
+                        if !enabled {
+                            continue;
+                        }
+                        let group = match a.name.as_str() {
+                            "linguist-generated" => "Generated",
+                            "linguist-documentation" => "Documentation",
+                            "linguist-vendored" => "Vendored",
+                            _ => continue,
+                        };
+                        groups.push(group.to_owned());
+                    }
+                    if !groups.is_empty() {
+                        output.attribute_groups.insert(path, groups);
+                    }
+                }
+            }
+        }
         output
     })
     .await
@@ -241,7 +282,7 @@ async fn bind_identity(
     attempt: &FileEvidenceAttempt,
     current: bool,
     output: &mut TicketFileEvidence,
-) -> Option<(ProjectLandingState, Option<String>, Option<String>)> {
+) -> Option<(ProjectLandingState, Option<(String, Option<String>)>, Option<String>)> {
     let ReadContext {
         root,
         directory,
@@ -362,7 +403,7 @@ async fn bind_identity(
     }
     Some((
         landing,
-        local_root.map(|root| root.commit_id),
+        local_root.map(|root| (root.commit_id, root.phase_branch)),
         record.map(|record| record.root.commit_id.clone()),
     ))
 }
@@ -375,7 +416,11 @@ pub(super) async fn bind_attempt(
     current: bool,
     output: &mut TicketFileEvidence,
 ) -> Option<BoundAttempt> {
-    let (landing, local_base, recorded_base) = bind_identity(context, connection, attempt, current, output).await?;
+    let (landing, local_root, recorded_base) = bind_identity(context, connection, attempt, current, output).await?;
+    let (local_base, phase_branch) = local_root.unzip();
+    let phase_tip = phase_branch
+        .flatten()
+        .and_then(|branch| phase_branch_tip(context.repo, &branch));
     let ticket = context.ticket;
     let stage = Some(attempt.stage_number);
     let (state, tip) = match landing {
@@ -394,14 +439,15 @@ pub(super) async fn bind_attempt(
                     .transpose()
             }
             .await;
-            match checkpoint {
-                Ok(Some(tip)) => (ProjectFileState::InProgress, tip),
-                Ok(None) if local_base.is_some() => return None,
-                Ok(None) => {
+            match (checkpoint, phase_tip) {
+                (Ok(Some(tip)), _) => (ProjectFileState::InProgress, tip),
+                (Ok(None), Some(tip)) => (ProjectFileState::InProgress, tip.to_string()),
+                (Ok(None), None) if local_base.is_some() => return None,
+                (Ok(None), None) => {
                     note(output, ProjectFileNoteReason::NoLocalRecord, stage);
                     return None;
                 }
-                Err(_) => {
+                (Err(_), _) => {
                     note(output, ProjectFileNoteReason::RecordUnreadable, stage);
                     return None;
                 }
@@ -438,13 +484,21 @@ pub(super) async fn bind_attempt(
         note(output, ProjectFileNoteReason::BaseUnresolved, stage);
         return None;
     };
-    let (Ok(base_id), Ok(tip_id)) = (
+    let (Ok(base_id), Ok(mut tip_id)) = (
         gix::ObjectId::from_hex(base.as_bytes()),
         gix::ObjectId::from_hex(tip.as_bytes()),
     ) else {
         note(output, ProjectFileNoteReason::BaseUnresolved, stage);
         return None;
     };
+    // Checkpoints only follow node transitions; a Git-first stage's own commits move its phase branch in between.
+    if state == ProjectFileState::InProgress
+        && let Some(branch) = phase_tip
+        && branch != base_id
+        && (tip_id == base_id || commit_seconds(context.repo, branch) > commit_seconds(context.repo, tip_id))
+    {
+        tip_id = branch;
+    }
     let head = associated.as_ref().and_then(|a| a.2.clone());
     Some(BoundAttempt {
         base: base_id,
@@ -452,6 +506,10 @@ pub(super) async fn bind_attempt(
         state,
         head,
     })
+}
+
+fn commit_seconds(repo: &gix::Repository, id: gix::ObjectId) -> Option<i64> {
+    Some(repo.find_commit(id).ok()?.time().ok()?.seconds)
 }
 
 async fn read_capture_chain(

@@ -759,6 +759,13 @@ pub(crate) struct Sidebar(Div);
 /// A detail pane built through [`detail`] or [`detail_fill`], so every frame ends in the standard footer bar.
 pub(crate) struct Detail(AnyElement);
 
+impl Detail {
+    /// A full-height detail pane that already owns its header and scrolling.
+    pub(crate) fn self_contained(pane: impl IntoElement) -> Self {
+        Self(pane.into_any_element())
+    }
+}
+
 /// The required bottom bar of every library detail pane: a rule, an error on the left when there is one, then only Cancel, Save and — when the item can be assigned to projects — **Projects · N** as the one filled action.
 /// Cancel and Save are required: a pane with nothing to edit passes them disabled.
 pub(crate) struct DetailFooter {

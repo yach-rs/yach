@@ -5,6 +5,11 @@ use std::path::{Path, PathBuf};
 
 use cap_fs_ext::DirExt as _;
 use cap_std::{ambient_authority, fs::Dir};
+#[cfg(target_os = "linux")]
+use rustix::{
+    fs::{Mode, OFlags, ResolveFlags, openat2},
+    io::Errno,
+};
 
 use crate::labels::builds as labels;
 use crate::project::ProjectError;
@@ -310,7 +315,7 @@ fn read_first(file: &mut std::fs::File) -> io::Result<(std::fs::Metadata, Vec<u8
 
 #[cfg(target_os = "linux")]
 fn is_link_error(error: &io::Error) -> bool {
-    error.raw_os_error() == Some(libc::ELOOP)
+    error.raw_os_error() == Some(Errno::LOOP.raw_os_error())
 }
 #[cfg(not(target_os = "linux"))]
 fn is_link_error(_: &io::Error) -> bool {
@@ -318,7 +323,7 @@ fn is_link_error(_: &io::Error) -> bool {
 }
 #[cfg(target_os = "linux")]
 fn is_mount_error(error: &io::Error) -> bool {
-    error.raw_os_error() == Some(libc::EXDEV)
+    error.raw_os_error() == Some(Errno::XDEV.raw_os_error())
 }
 #[cfg(not(target_os = "linux"))]
 fn is_mount_error(_: &io::Error) -> bool {
@@ -327,32 +332,14 @@ fn is_mount_error(_: &io::Error) -> bool {
 
 #[cfg(target_os = "linux")]
 fn confined_open(dir: &Dir, name: &OsStr) -> io::Result<std::fs::File> {
-    use std::ffi::CString;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use std::os::unix::ffi::OsStrExt;
-
-    let name = CString::new(name.as_bytes()).map_err(|_| io::ErrorKind::InvalidInput)?;
-    // SAFETY: open_how is a plain C struct for which all-zero bytes are valid.
-    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
-    how.flags = (libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK) as u64;
-    how.mode = 0;
-    how.resolve = libc::RESOLVE_NO_XDEV | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_BENEATH;
-    // SAFETY: the directory descriptor and pointers remain valid throughout the syscall.
-    let fd = unsafe {
-        libc::syscall(
-            libc::SYS_openat2,
-            dir.as_raw_fd(),
-            name.as_ptr(),
-            &how,
-            std::mem::size_of::<libc::open_how>(),
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: a successful openat2 returns a new owned descriptor.
-    let fd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
-    Ok(std::fs::File::from(fd))
+    let fd = openat2(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+        ResolveFlags::NO_XDEV | ResolveFlags::NO_SYMLINKS | ResolveFlags::BENEATH,
+    )?;
+    Ok(fd.into())
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -540,7 +527,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn mount_seam(dir: &Dir, name: &OsStr) -> io::Result<std::fs::File> {
         if name == "mounted" || name == "mounted-file" {
-            return Err(io::Error::from_raw_os_error(libc::EXDEV));
+            return Err(Errno::XDEV.into());
         }
         if name == "vanished" {
             return Err(io::Error::from(io::ErrorKind::NotFound));
@@ -762,11 +749,11 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn special_files_are_omitted() {
-        use std::os::unix::ffi::OsStrExt;
+        use rustix::fs::mkfifoat;
+
         let root = tempfile::tempdir().unwrap();
-        let path = std::ffi::CString::new(root.path().join("pipe").as_os_str().as_bytes()).unwrap();
-        // SAFETY: path is a valid NUL-terminated temporary fixture path.
-        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let dir = std::fs::File::open(root.path()).unwrap();
+        mkfifoat(&dir, "pipe", Mode::RUSR | Mode::WUSR).unwrap();
         let mut capture = Capture::open(root.path()).unwrap();
         while capture.next_chunk(CHUNK_LIMIT).unwrap().is_some() {}
         assert!(

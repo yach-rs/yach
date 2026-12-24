@@ -72,6 +72,7 @@ impl TaskRuntime for BusTasks<'_, '_> {
                 name: payload.name.clone(),
                 schedule: payload.schedule.clone(),
                 event_selector: None,
+                source: None,
                 definition: payload.definition.clone(),
             },
         )
@@ -105,6 +106,7 @@ impl TaskRuntime for BusTasks<'_, '_> {
                 definition,
                 schedule: payload.schedule.clone(),
                 event_selector: None,
+                source: None,
             })
             .await
             .map_err(task_error)?;
@@ -120,6 +122,7 @@ impl TaskRuntime for BusTasks<'_, '_> {
                 revision: target.flow_revision,
                 schedule: schedule.to_owned(),
                 event_selector: None,
+                source: None,
             })
             .await
             .map_err(task_error)?;

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hades::ticket::{TicketFileEntry, TicketFileState, TicketFilesAggregate};
+use hades::ticket::{TicketFileEntry, TicketFilesAggregate};
 
 use crate::components::caret_tree::{TreeRow, TreeRowKind, tree_order};
 
@@ -13,26 +13,15 @@ pub(super) enum TintState {
     Completed,
 }
 
-impl From<TicketFileState> for TintState {
-    fn from(state: TicketFileState) -> Self {
-        match state {
-            TicketFileState::InProgress => Self::InProgress,
-            TicketFileState::Planned => Self::Planned,
-            TicketFileState::Completed => Self::Completed,
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub(super) struct FileNode {
     pub(super) name: String,
     pub(super) path: String,
     pub(super) entry: TicketFileEntry,
-    pub(super) tint: TintState,
-    pub(super) step: u8,
+    /// Tasks per state; a file no task names weighs one under each state its evidence shows.
+    pub(super) weights: [(TintState, u32); 3],
     pub(super) task_count: u32,
     pub(super) is_new: bool,
-    pub(super) earlier_state: Option<TintState>,
 }
 
 #[derive(Clone, Debug)]
@@ -43,7 +32,6 @@ pub(super) struct FolderNode {
     pub(super) tasks: u32,
     pub(super) states: Vec<TintState>,
     pub(super) weights: [(TintState, u32); 3],
-    pub(super) dominant: TintState,
     pub(super) folders: Vec<FolderNode>,
     pub(super) file_nodes: Vec<FileNode>,
 }
@@ -55,228 +43,10 @@ pub(super) struct FilesTree {
     pub(super) omitted: bool,
 }
 
-#[derive(Clone, Debug)]
-pub(super) struct MapFrame {
-    pub(super) name: Option<String>,
-    pub(super) path: String,
-    pub(super) collapsed: bool,
-    pub(super) files: u32,
-    pub(super) tasks: u32,
-    pub(super) states: Vec<TintState>,
-    pub(super) rows: Vec<Vec<MapItem>>,
-}
-
-#[derive(Clone, Debug)]
-pub(super) enum MapItem {
-    Segment {
-        path: String,
-        name: String,
-        left: f32,
-        width: f32,
-        collapsed: bool,
-        files: u32,
-        tasks: u32,
-        states: Vec<TintState>,
-        weights: [(TintState, u32); 3],
-    },
-    Cell {
-        path: String,
-        name: String,
-        left: f32,
-        width: f32,
-        node: FileNode,
-        band: Option<TintState>,
-    },
-    Blank {
-        left: f32,
-        width: f32,
-    },
-}
-
-fn file_weight(file: &FileNode) -> u64 {
-    u64::from(file.task_count.max(1))
-}
-
-fn folder_weight(folder: &FolderNode) -> u64 {
-    folder.file_nodes.iter().map(file_weight).sum::<u64>() + folder.folders.iter().map(folder_weight).sum::<u64>()
-}
-
-fn push_map_item(rows: &mut Vec<Vec<MapItem>>, row: u16, item: MapItem) {
-    if rows.len() <= usize::from(row) {
-        rows.resize_with(usize::from(row) + 1, Vec::new);
-    }
-    rows[usize::from(row)].push(item);
-}
-
-fn map_children(
-    folders: &[FolderNode],
-    files: &[FileNode],
-    collapsed: &BTreeSet<String>,
-    left: f32,
-    width: f32,
-    row: u16,
-    rows: &mut Vec<Vec<MapItem>>,
-) {
-    let total = folders.iter().map(folder_weight).sum::<u64>() + files.iter().map(file_weight).sum::<u64>();
-    if total == 0 {
-        return;
-    }
-    let mut offset = 0_u64;
-    for folder in folders {
-        let weight = folder_weight(folder);
-        let start = left + width * (offset as f32 / total as f32);
-        offset += weight;
-        let end = left + width * (offset as f32 / total as f32);
-        let segment_width = end - start;
-        let is_collapsed = collapsed.contains(&folder.path);
-        push_map_item(
-            rows,
-            row,
-            MapItem::Segment {
-                path: folder.path.clone(),
-                name: folder.name.clone(),
-                left: start,
-                width: segment_width,
-                collapsed: is_collapsed,
-                files: folder.files,
-                tasks: folder.tasks,
-                states: folder.states.clone(),
-                weights: folder.weights,
-            },
-        );
-        if is_collapsed {
-            push_map_item(
-                rows,
-                row + 1,
-                MapItem::Blank {
-                    left: start,
-                    width: segment_width,
-                },
-            );
-        } else {
-            map_folder_contents(folder, collapsed, start, segment_width, row + 1, rows);
-        }
-    }
-    for file in files {
-        let start = left + width * (offset as f32 / total as f32);
-        offset += file_weight(file);
-        let end = left + width * (offset as f32 / total as f32);
-        push_map_item(
-            rows,
-            row + 1,
-            MapItem::Cell {
-                path: file.path.clone(),
-                name: file.name.clone(),
-                left: start,
-                width: end - start,
-                node: file.clone(),
-                band: file.earlier_state,
-            },
-        );
-    }
-}
-
-// Direct files occupy their own share at this row; nested segments start on the next row.
-fn map_folder_contents(
-    folder: &FolderNode,
-    collapsed: &BTreeSet<String>,
-    left: f32,
-    width: f32,
-    row: u16,
-    rows: &mut Vec<Vec<MapItem>>,
-) {
-    let total = folder_weight(folder);
-    if total == 0 {
-        return;
-    }
-    let mut offset = 0_u64;
-    for child in &folder.folders {
-        offset += folder_weight(child);
-    }
-    for file in &folder.file_nodes {
-        let start = left + width * (offset as f32 / total as f32);
-        offset += file_weight(file);
-        let end = left + width * (offset as f32 / total as f32);
-        push_map_item(
-            rows,
-            row,
-            MapItem::Cell {
-                path: file.path.clone(),
-                name: file.name.clone(),
-                left: start,
-                width: end - start,
-                node: file.clone(),
-                band: file.earlier_state,
-            },
-        );
-    }
-    if !folder.folders.is_empty() {
-        map_children(
-            &folder.folders,
-            &[],
-            collapsed,
-            left,
-            width * (folder.folders.iter().map(folder_weight).sum::<u64>() as f32 / total as f32),
-            row + 1,
-            rows,
-        );
-    }
-}
-
-pub(super) fn layout_map(tree: &FilesTree, collapsed: &BTreeSet<String>) -> Vec<MapFrame> {
-    let mut frames = Vec::new();
-    for folder in &tree.folders {
-        let is_collapsed = collapsed.contains(&folder.path);
-        let mut rows = Vec::new();
-        if !is_collapsed {
-            map_children(&folder.folders, &folder.file_nodes, collapsed, 0.0, 1.0, 0, &mut rows);
-        }
-        frames.push(MapFrame {
-            name: Some(folder.name.clone()),
-            path: folder.path.clone(),
-            collapsed: is_collapsed,
-            files: folder.files,
-            tasks: folder.tasks,
-            states: folder.states.clone(),
-            rows,
-        });
-    }
-    if !tree.root_files.is_empty() {
-        let pending = PendingFolder {
-            files: tree
-                .root_files
-                .iter()
-                .map(|file| file.entry.clone())
-                .collect(),
-            ..Default::default()
-        };
-        let root = make_folder(String::new(), String::new(), pending);
-        let mut rows = Vec::new();
-        map_children(&[], &tree.root_files, collapsed, 0.0, 1.0, 0, &mut rows);
-        frames.push(MapFrame {
-            name: None,
-            path: String::new(),
-            collapsed: false,
-            files: root.files,
-            tasks: root.tasks,
-            states: root.states,
-            rows,
-        });
-    }
-    frames
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum RowRef {
     Folder(String),
     File(String),
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum MapKey {
-    Frame(String),
-    Segment(String),
-    Cell(String),
 }
 
 #[derive(Clone)]
@@ -311,7 +81,6 @@ pub(super) fn visible_nodes(tree: &FilesTree, collapsed: &BTreeSet<String>) -> V
                     tasks: folder.tasks,
                     states: folder.states.clone(),
                     weights: folder.weights,
-                    dominant: folder.dominant,
                     folders: Vec::new(),
                     file_nodes: Vec::new(),
                 },
@@ -357,9 +126,35 @@ fn entry_states(entry: &TicketFileEntry) -> impl Iterator<Item = TintState> {
     .filter_map(|(state, present)| present.then_some(state))
 }
 
+/// How many of a file's tasks sit in each state it holds.
+fn file_weights(entry: &TicketFileEntry) -> [(TintState, u32); 3] {
+    let distinct = |tasks: &[String]| tasks.iter().collect::<BTreeSet<_>>().len() as u32;
+    STATES.map(|state| {
+        let (present, tasks) = match state {
+            TintState::InProgress => (entry.in_progress, &entry.in_progress_tasks),
+            TintState::Planned => (entry.planned, &entry.planned_tasks),
+            TintState::Completed => (entry.completed, &entry.completed_tasks),
+        };
+        (state, if present { distinct(tasks).max(1) } else { 0 })
+    })
+}
+
+/// The per-state task weights of the files summed, in the same unit a file's own bar uses.
+pub(super) fn state_weights<'a>(files: impl Iterator<Item = &'a FileNode> + Clone) -> [(TintState, u32); 3] {
+    STATES.map(|state| {
+        let sum = files
+            .clone()
+            .flat_map(|file| file.weights)
+            .filter(|(weighed, _)| *weighed == state)
+            .map(|(_, weight)| weight)
+            .sum();
+        (state, sum)
+    })
+}
+
 fn file_node(entry: TicketFileEntry) -> FileNode {
     let task_count = entry.tasks.iter().collect::<BTreeSet<_>>().len() as u32;
-    let tint = entry_states(&entry).next().unwrap_or(TintState::Planned);
+    let weights = file_weights(&entry);
     FileNode {
         name: entry
             .path
@@ -368,11 +163,9 @@ fn file_node(entry: TicketFileEntry) -> FileNode {
             .unwrap_or(&entry.path)
             .to_owned(),
         path: entry.path.clone(),
-        tint,
-        step: opacity_step(task_count),
+        weights,
         task_count,
         is_new: entry.is_new,
-        earlier_state: entry.earlier_state.map(Into::into),
         entry,
     }
 }
@@ -455,27 +248,7 @@ fn make_folder(mut name: String, mut path: String, mut pending: PendingFolder) -
                 .any(|file| entry_states(&file.entry).any(|s| s == *state))
         })
         .collect();
-    let mut weights = STATES.map(|state| {
-        let ids: BTreeSet<_> = all
-            .iter()
-            .flat_map(|file| match state {
-                TintState::InProgress => &file.entry.in_progress_tasks,
-                TintState::Planned => &file.entry.planned_tasks,
-                TintState::Completed => &file.entry.completed_tasks,
-            })
-            .collect();
-        (state, ids.len() as u32)
-    });
-    if weights.iter().all(|(_, weight)| *weight == 0) {
-        for (state, weight) in &mut weights {
-            *weight = u32::from(states.contains(state));
-        }
-    }
-    let dominant = weights
-        .iter()
-        .max_by_key(|(state, weight)| (*weight, std::cmp::Reverse(*state)))
-        .map(|(state, _)| *state)
-        .unwrap_or(TintState::Planned);
+    let weights = state_weights(all.iter().copied());
     FolderNode {
         name,
         path,
@@ -483,7 +256,6 @@ fn make_folder(mut name: String, mut path: String, mut pending: PendingFolder) -
         tasks: tasks.len() as u32,
         states,
         weights,
-        dominant,
         folders,
         file_nodes,
     }
@@ -554,10 +326,11 @@ mod tests {
 
     use hades::ticket::{TicketFileEntry, TicketFileState, TicketFilesAggregate};
 
-    use super::{MapItem, RowRef, TintState, build_tree, layout_map, opacity_step, parent_row, visible_rows};
+    use super::{RowRef, TintState, build_tree, opacity_step, parent_row, visible_rows};
 
     fn entry(path: &str) -> TicketFileEntry {
         TicketFileEntry {
+            attribute_groups: Vec::new(),
             path: path.into(),
             tasks: vec![],
             planned_tasks: vec![],
@@ -585,15 +358,6 @@ mod tests {
         assert!(result.folders.is_empty());
         assert_eq!(result.root_files.len(), 1);
         assert_eq!(result.root_files[0].path, "kept");
-    }
-
-    #[test]
-    fn map_keys_distinguish_a_file_and_folder_with_the_same_path() {
-        assert_ne!(super::MapKey::Frame("same".into()), super::MapKey::Cell("same".into()));
-        assert_ne!(
-            super::MapKey::Segment("same".into()),
-            super::MapKey::Cell("same".into())
-        );
     }
 
     #[test]
@@ -657,7 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn folder_rollups_deduplicate_tasks_per_state_and_prefer_priority_on_ties() {
+    fn folder_rollups_deduplicate_tasks_and_weigh_states_by_file_tasks() {
         let mut a = entry("d/a");
         a.tasks = vec!["one".into(), "two".into()];
         a.planned_tasks = vec!["one".into()];
@@ -679,27 +443,39 @@ mod tests {
             folder.weights,
             [
                 (TintState::InProgress, 1),
-                (TintState::Planned, 1),
+                (TintState::Planned, 2),
                 (TintState::Completed, 1)
             ]
         );
-        assert_eq!(folder.dominant, TintState::InProgress);
     }
 
     #[test]
-    fn zero_weights_are_shared_only_by_present_states() {
+    fn a_file_weighs_its_tasks_under_every_state_it_holds() {
         let mut a = entry("d/a");
+        a.planned_tasks = vec!["one".into()];
         a.completed = true;
-        let tree = tree(vec![a]);
+        a.completed_tasks = vec!["two".into(), "three".into()];
+        let mut unnamed = entry("d/b");
+        unnamed.planned = false;
+        unnamed.in_progress = true;
+        let tree = tree(vec![a, unnamed]);
+        let folder = &tree.folders[0];
         assert_eq!(
-            tree.folders[0].weights,
+            folder.file_nodes[0].weights,
             [
                 (TintState::InProgress, 0),
                 (TintState::Planned, 1),
-                (TintState::Completed, 1)
+                (TintState::Completed, 2)
             ]
         );
-        assert_eq!(tree.folders[0].dominant, TintState::Planned);
+        assert_eq!(
+            folder.weights,
+            [
+                (TintState::InProgress, 1),
+                (TintState::Planned, 1),
+                (TintState::Completed, 2)
+            ]
+        );
     }
 
     #[test]
@@ -718,89 +494,30 @@ mod tests {
         c.completed = true;
         let tree = tree(vec![a, b, c]);
         assert_eq!(
-            tree.root_files.iter().map(|f| f.tint).collect::<Vec<_>>(),
-            [TintState::InProgress, TintState::Planned, TintState::Completed]
+            tree.root_files
+                .iter()
+                .map(|f| f.weights)
+                .collect::<Vec<_>>(),
+            [
+                [
+                    (TintState::InProgress, 1),
+                    (TintState::Planned, 1),
+                    (TintState::Completed, 1)
+                ],
+                [
+                    (TintState::InProgress, 0),
+                    (TintState::Planned, 1),
+                    (TintState::Completed, 1)
+                ],
+                [
+                    (TintState::InProgress, 0),
+                    (TintState::Planned, 0),
+                    (TintState::Completed, 1)
+                ],
+            ]
         );
         let file = &tree.root_files[0];
-        assert_eq!(
-            (file.task_count, file.step, file.is_new, file.earlier_state),
-            (1, 1, true, Some(TintState::Completed))
-        );
+        assert_eq!((file.task_count, file.is_new), (1, true));
         assert_eq!(file.entry.earlier_state, Some(TicketFileState::Completed));
-    }
-
-    #[test]
-    fn map_partitions_nested_extents_and_preserves_minimum_file_weight() {
-        let mut heavy = entry("top/a/deep/heavy");
-        heavy.tasks = vec!["1".into(), "2".into(), "3".into()];
-        let tree = tree(vec![
-            heavy,
-            entry("top/a/direct"),
-            entry("top/b/file"),
-            entry("top/root"),
-        ]);
-        let frames = layout_map(&tree, &BTreeSet::new());
-        let rows = &frames[0].rows;
-        let segment = |path: &str| {
-            rows.iter()
-                .flatten()
-                .find_map(|item| match item {
-                    MapItem::Segment {
-                        path: p, left, width, ..
-                    } if p == path => Some((*left, *width)),
-                    _ => None,
-                })
-                .unwrap()
-        };
-        let (a_left, a_width) = segment("top/a");
-        let (deep_left, deep_width) = segment("top/a/deep");
-        let (b_left, b_width) = segment("top/b");
-        assert!((a_width - 4.0 / 6.0).abs() < 0.00001);
-        assert!((b_width - 1.0 / 6.0).abs() < 0.00001);
-        assert!(deep_left >= a_left && deep_left + deep_width <= a_left + a_width + 0.00001);
-        assert!(a_left + a_width <= b_left + 0.00001);
-        for item in rows.iter().flatten() {
-            if let MapItem::Cell { width, .. } = item {
-                assert!(*width >= 1.0 / 6.0 - 0.00001);
-            }
-        }
-    }
-
-    #[test]
-    fn map_collapse_keeps_segment_space_and_root_has_no_header_name() {
-        let tree = tree(vec![entry("top/a/file"), entry("top/b/file"), entry("root")]);
-        let frames = layout_map(&tree, &BTreeSet::from(["top/a".to_owned()]));
-        assert!(
-            matches!(&frames[0].rows[0][0], MapItem::Segment { collapsed: true, width, .. } if (*width - 0.5).abs() < 0.00001)
-        );
-        assert!(matches!(&frames[0].rows[1][0], MapItem::Blank { width, .. } if (*width - 0.5).abs() < 0.00001));
-        assert!(
-            !frames[0]
-                .rows
-                .iter()
-                .flatten()
-                .any(|item| matches!(item, MapItem::Cell { path, .. } if path == "top/a/file"))
-        );
-        assert!(frames[1].name.is_none());
-        assert!(!frames[1].collapsed);
-        let frames = layout_map(&tree, &BTreeSet::from(["top".to_owned()]));
-        assert!(frames[0].collapsed && frames[0].rows.is_empty());
-    }
-
-    #[test]
-    fn map_band_uses_only_proven_earlier_state() {
-        let mut proven = entry("a");
-        proven.in_progress = true;
-        proven.completed = true;
-        proven.earlier_state = Some(TicketFileState::Completed);
-        let mut unknown = entry("b");
-        unknown.in_progress = true;
-        unknown.completed = true;
-        let frames = layout_map(&tree(vec![proven, unknown]), &BTreeSet::new());
-        let cells = &frames[0].rows[1];
-        assert!(
-            matches!(&cells[0], MapItem::Cell { node, band: Some(TintState::Completed), .. } if node.tint == TintState::InProgress)
-        );
-        assert!(matches!(&cells[1], MapItem::Cell { band: None, .. }));
     }
 }

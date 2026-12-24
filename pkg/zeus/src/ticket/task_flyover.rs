@@ -1,7 +1,9 @@
 //! A linked task over the Files review, independent of the underlying ticket page.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Context, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
@@ -25,12 +27,12 @@ pub(crate) enum TaskFlyoverEvent {
     DismissRequested,
 }
 
+/// One or more of a ticket's tasks, each named with its stage number.
 pub(crate) struct TaskFlyover {
     ticket_id: TicketId,
-    stage_number: u32,
-    task_id: TaskId,
+    tasks: Vec<(u32, TaskId)>,
     domains: DomainServices,
-    stage: Option<StageTasks>,
+    stages: BTreeMap<u32, StageTasks>,
     workbooks: TaskWorkbookChoices,
     generation: u64,
     docked: bool,
@@ -43,18 +45,16 @@ impl EventEmitter<TaskFlyoverEvent> for TaskFlyover {}
 impl TaskFlyover {
     pub(crate) fn new(
         ticket_id: TicketId,
-        stage_number: u32,
-        task_id: TaskId,
+        tasks: Vec<(u32, TaskId)>,
         domains: DomainServices,
         cx: &mut Context<Self>,
     ) -> Self {
         let watch = ProjectStore::watch_ticket(&ticket_id, cx, |this, cx| this.refresh(cx));
         let mut view = Self {
             ticket_id,
-            stage_number,
-            task_id,
+            tasks,
             domains,
-            stage: None,
+            stages: BTreeMap::new(),
             workbooks: TaskWorkbookChoices::default(),
             generation: 0,
             docked: false,
@@ -65,8 +65,8 @@ impl TaskFlyover {
         view
     }
 
-    pub(crate) fn identity(&self) -> (&TicketId, u32, TaskId) {
-        (&self.ticket_id, self.stage_number, self.task_id)
+    pub(crate) fn identity(&self) -> (&TicketId, &[(u32, TaskId)]) {
+        (&self.ticket_id, &self.tasks)
     }
 
     pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -78,24 +78,25 @@ impl TaskFlyover {
         let generation = self.generation;
         let store = self.domains.store.clone();
         let ticket = self.ticket_id.clone();
-        let stage = self.stage_number;
+        let numbers: BTreeSet<u32> = self.tasks.iter().map(|(stage, _)| *stage).collect();
         let job = self.domains.runtime.spawn(async move {
-            let tasks = shared::stage_tasks(&ticket, stage)
-                .ask(&store)
-                .await
-                .ok()
-                .map(|result| result.tasks.clone());
+            let mut stages = BTreeMap::new();
+            for stage in numbers {
+                if let Ok(result) = shared::stage_tasks(&ticket, stage).ask(&store).await {
+                    stages.insert(stage, result.tasks.clone());
+                }
+            }
             let choices = match store.ticket_detail(&ticket).await {
                 Ok(detail) => TaskWorkbookChoices::load(&store, detail.view.ticket.project_id.0.clone(), ticket).await,
                 Err(_) => TaskWorkbookChoices::default(),
             };
-            (tasks, choices)
+            (stages, choices)
         });
         cx.spawn(async move |weak, cx| {
-            let Ok((stage, workbooks)) = job.await else { return };
+            let Ok((stages, workbooks)) = job.await else { return };
             let _ = weak.update(cx, |this, cx| {
                 if this.generation == generation {
-                    this.stage = stage;
+                    this.stages = stages;
                     this.workbooks = workbooks;
                     cx.notify();
                 }
@@ -118,13 +119,21 @@ impl Render for TaskFlyover {
                 }
             });
         });
-        let detail = self.stage.as_ref().and_then(|stage| {
-            stage
-                .tasks
-                .iter()
-                .find(|task| task.id == self.task_id)
-                .map(|task| tasks::detail(stage, task, &self.workbooks, on_payload, cx))
-        });
+        let mut details = Vec::new();
+        for (index, (stage_number, task_id)) in self.tasks.iter().enumerate() {
+            let Some(stage) = self.stages.get(stage_number) else {
+                continue;
+            };
+            let Some(task) = stage.tasks.iter().find(|task| task.id == *task_id) else {
+                continue;
+            };
+            details.push(
+                div()
+                    .id(("task-flyover-task", index))
+                    .when(index > 0, |detail| detail.border_t_1().border_color(cx.theme().border))
+                    .child(tasks::detail(stage, task, &self.workbooks, on_payload.clone(), cx)),
+            );
+        }
         let close = Button::new("task-flyover-close")
             .icon(IconName::Close)
             .tooltip(labels::TASK_FLYOVER_CLOSE)
@@ -154,7 +163,7 @@ impl Render for TaskFlyover {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scrollbar()
-                    .children(detail),
+                    .children(details),
             );
         if self.docked {
             div().size_full().child(panel).into_any_element()

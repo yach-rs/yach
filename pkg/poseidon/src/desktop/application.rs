@@ -12,7 +12,7 @@ use aves::bus::BusRpcContext;
 use aves::utils::buffers::DEFAULT_BUFFER_SIZE;
 
 use hades::app::{ProfileRoots, YachBackend, YachHarnessPlug, YachStartOptions};
-use hades::utils::credentials::{CredentialOwner, CredentialSupplyState};
+use hades::utils::credentials::{CredentialOwner, CredentialSupplyState, HookSupplyState};
 use hades::utils::pair::recover_pending_adoption;
 use hermes::{BuildLinkBridge, PeerProof, PipeBridge, PipeHostServices};
 use zeus::UserInterfaceInputs;
@@ -91,6 +91,18 @@ impl Services {
                     Some(app.messaging_runtime_service()),
                 )
                 .await;
+            match owner
+                .supply_hooks_startup(Some(app.hooks_management_service()), Some(app.hooks_secret_service()))
+                .await
+            {
+                HookSupplyState::Supplied { .. } => {}
+                HookSupplyState::Unavailable => tracing::warn!("Webhook credential restoration unavailable"),
+                HookSupplyState::Partial { failures, .. } => {
+                    for failure in failures {
+                        tracing::warn!(source_id = %failure.source_id, kind = ?failure.kind, "Unable to restore webhook credential");
+                    }
+                }
+            }
             credential_owner = Some(owner);
             credential_supply = Some(supplied);
             config_watches = Some(load_config(&app, enabled, registered).await?);

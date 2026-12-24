@@ -82,4 +82,4 @@ tray-icon = { workspace = true }
 zbus = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-libc = { workspace = true }
+rustix = { workspace = true, features = ["fs", "process"] }

@@ -16,7 +16,7 @@ use hades::enclave::{
     RootStatus,
 };
 use hades::project::delegation::DelegationPhase;
-use hades::ticket::TicketDetail;
+use hades::ticket::{TicketDetail, TicketStageDetail};
 use hermes::GlobalUnit;
 
 /// Public certification facts for machine placement.
@@ -173,14 +173,31 @@ pub(crate) fn stage_placement(
     }) else {
         return rail_empty(labels::STAGES_UNAVAILABLE, cx);
     };
+    let (runs_on, meta) = placement_lines(status, facts, stage, labels::runs_on_here, labels::runs_on);
+    div().child(
+        RailRow::new(("stage-placement", stage_number as usize), runs_on)
+            .mark(MarkState::Unavailable)
+            .meta(meta)
+            .render(cx),
+    )
+}
+
+/// Resolve the same placement and certification for compact records and rail rows.
+pub(crate) fn placement_lines(
+    status: Option<&MachineStatus>,
+    facts: &CertificationFacts,
+    stage: &TicketStageDetail,
+    here: impl FnOnce(&str) -> String,
+    remote: impl FnOnce(&str) -> String,
+) -> (String, String) {
     let local = status.map(|status| &status.inventory.local);
     let local_id = local
         .and_then(|local| local.machine_key.parse::<MachineIssuerId>().ok())
         .map(|id| id.to_string());
     let (runs_on, key) = match (&stage.placement_machine, local) {
-        (None, Some(local)) => (labels::runs_on_here(&local.name), Some(local.machine_key.clone())),
+        (None, Some(local)) => (here(&local.name), Some(local.machine_key.clone())),
         (Some(target), Some(local)) if local_id.as_deref() == Some(target.to_string().as_str()) => {
-            (labels::runs_on_here(&local.name), Some(local.machine_key.clone()))
+            (here(&local.name), Some(local.machine_key.clone()))
         }
         (None, None) => (labels::RUNS_ON_LOCAL_DEFAULT.to_owned(), None),
         (Some(target), _) => {
@@ -195,7 +212,7 @@ pub(crate) fn stage_placement(
                     })
                     .cloned()
             });
-            (labels::runs_on(&target.to_string()), key)
+            (remote(&target.to_string()), key)
         }
     };
     let certification = key.map_or(labels::CERTIFICATION_UNAVAILABLE, |key| certification_line(facts, &key));
@@ -207,10 +224,5 @@ pub(crate) fn stage_placement(
         )
         .collect::<Vec<_>>()
         .join(crate::labels::reviews::META_SEPARATOR);
-    div().child(
-        RailRow::new(("stage-placement", stage_number as usize), runs_on)
-            .mark(MarkState::Unavailable)
-            .meta(meta)
-            .render(cx),
-    )
+    (runs_on, meta)
 }

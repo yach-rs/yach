@@ -752,10 +752,10 @@ impl YachUserInterface {
             let overlays = self.overlays.downgrade();
             let ticket_id = ticket.id.clone();
             page.update(cx, |page, _| {
-                page.on_open_task_flyover(std::rc::Rc::new(move |stage, task, window, cx| {
+                page.on_open_task_flyover(std::rc::Rc::new(move |tasks, window, cx| {
                     let ticket = ticket_id.clone();
                     let _ = overlays.update(cx, |host, cx| {
-                        host.open_task_flyover(ticket, stage, task, window, cx);
+                        host.open_task_flyover(ticket, tasks, window, cx);
                         cx.notify();
                     });
                 }));

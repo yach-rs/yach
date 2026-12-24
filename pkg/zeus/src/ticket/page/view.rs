@@ -2,6 +2,13 @@
 //! actions, then Tasks, Reviews, on the sidebar the ticket's Workbook, and Where it runs. Context, on the page only,
 //! is the workbook's list and the open document.
 
+use crate::application::theme::mono_text;
+use crate::components::marks::{MarkState, entry_mark_state};
+use crate::labels::{canvas as canvas_labels, project_view as project_labels};
+use gpui::{ClipboardItem, relative};
+use gpui_kit::component::{Icon, IconName};
+use hades::ticket::{EntryStatus, StageLandingState, TicketEntry, TicketStageDetail};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{
@@ -258,14 +265,15 @@ impl TicketPage {
             .flex_col()
             .gap_2()
             .child(self.section(ui_labels::TAGS, cx));
+        let page = self.on_page();
+        let mut rows = div().flex().items_center().flex_wrap().gap_2();
         if tags.is_empty() {
-            section = section.child(
+            rows = rows.child(
                 div()
                     .text_color(cx.theme().muted_foreground)
                     .child(ui_labels::TAGS_EMPTY),
             );
         }
-        let mut rows = div().flex().flex_wrap().gap_2();
         for (index, tag) in tags.iter().enumerate() {
             let value = tag.clone();
             let mut row = div()
@@ -278,29 +286,36 @@ impl TicketPage {
                 .px_2()
                 .child(tag.clone());
             if !detail.archived {
+                let remove = Button::new(("ticket-tag-remove", index)).ghost().small();
+                let remove = if page {
+                    remove
+                        .icon(IconName::Close)
+                        .tooltip(ui_labels::TAG_REMOVE)
+                        .accessibility_label(ui_labels::TAG_REMOVE)
+                } else {
+                    remove.label(ui_labels::TAG_REMOVE)
+                };
                 row = row.child(
-                    Button::new(("ticket-tag-remove", index))
-                        .ghost()
-                        .small()
-                        .label(ui_labels::TAG_REMOVE)
+                    remove
                         .disabled(self.tag_pending)
                         .on_click(cx.listener(move |page, _, _, cx| page.change_tag(value.clone(), false, cx))),
                 );
             }
             rows = rows.child(row);
         }
-        section = section.child(rows);
         if !detail.archived {
             if let Some((input, _)) = &self.tag_input {
                 let input = input.clone();
-                section = section.child(
+                rows = rows.child(
                     div()
                         .flex()
                         .items_center()
                         .gap_2()
                         .child(
                             div()
-                                .w(px(240.0))
+                                .min_w_0()
+                                .max_w(px(240.0))
+                                .w_full()
                                 .child(super::Input::new(&input).aria_label(ui_labels::TAG_ADD)),
                         )
                         .child(
@@ -315,8 +330,18 @@ impl TicketPage {
                                 })),
                         ),
                 );
+            } else if page {
+                rows = rows.child(
+                    Button::new("ticket-tag-open")
+                        .ghost()
+                        .small()
+                        .label(ui_labels::TAG_INLINE)
+                        .disabled(self.tag_pending)
+                        .on_click(cx.listener(|page, _, window, cx| page.open_tag_input(window, cx))),
+                );
             } else {
-                section = section.child(
+                section = section.child(rows);
+                rows = div().child(
                     Button::new("ticket-tag-open")
                         .outline()
                         .small()
@@ -326,7 +351,7 @@ impl TicketPage {
                 );
             }
         }
-        section.when(self.tag_error, |section| {
+        section.child(rows).when(self.tag_error, |section| {
             section.child(
                 div()
                     .text_color(cx.theme().danger)
@@ -352,6 +377,12 @@ impl TicketPage {
             .child(self.title_heading(window, cx));
         let mut tabs = frame::tab_group(cx);
         for (index, (tab, id, label, icon)) in [
+            (
+                Tab::About,
+                "ticket-tab-about",
+                project_labels::ABOUT,
+                frame::TabIcon::Now,
+            ),
             (
                 Tab::Flows,
                 "ticket-tab-changes",
@@ -411,10 +442,6 @@ impl TicketPage {
             .items_center()
             .gap_2()
             .when(self.interactive(), |actions| actions.child(self.continuation.clone()))
-            .children(
-                self.files_submission()
-                    .and_then(|files| super::super::files_view::FilesView::submission_action(&files, cx)),
-            )
             .child(share);
         let toolbar = frame::toolbar(
             cx,
@@ -826,97 +853,22 @@ impl TicketPage {
                 div().child(self.canvas.clone())
             }
         });
-        let decisions = self.gate_decisions(detail, cx);
-        let tags = self.tags_section(detail, cx);
-        let merge_back = stage.and_then(|number| {
+        let decisions = (!page).then(|| self.gate_decisions(detail, cx)).flatten();
+        let tags = (!page).then(|| self.tags_section(detail, cx));
+        let merge_back = stage.filter(|_| !page).and_then(|number| {
             let facts = detail
                 .stages
                 .as_ref()?
                 .iter()
                 .find(|facts| facts.stage_number == number)?;
-            if facts.merge_back_state.is_none() && !facts.merge_back_fenced {
-                return None;
-            }
-            let mut section = div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(self.section(labels::MERGE_BACK, cx));
-            if let Some(state) = facts.merge_back_state {
-                let text = match state {
-                    MergeBackState::Pending => labels::MB_PENDING,
-                    MergeBackState::Running => labels::MB_RUNNING,
-                    MergeBackState::FailedPreserved => labels::MB_FAILED,
-                    MergeBackState::Verified => labels::MB_VERIFIED,
-                    MergeBackState::Returned => labels::MB_RETURNED,
-                };
-                section = section.child(text);
-            }
-            if facts.merge_back_fenced {
-                section = section.child(labels::MERGE_BACK_FENCED);
-            }
-            if let Some(attempt) = facts.merge_back_attempt_id {
-                section = section.child(labels::merge_back_attempt(&attempt.to_string()));
-            }
-            if let Some(destination) = &facts.merge_back_destination {
-                section = section.child(labels::merge_back_destination(destination));
-            }
-            if let Some(commit) = &facts.merge_back_returned_commit {
-                section = section.child(labels::merge_back_returned(commit));
-            }
-            if let Some(reason) = &facts.merge_back_refusal_reason {
-                section = section.child(div().text_color(cx.theme().danger).child(reason.clone()));
-            }
-            Some(section)
+            self.merge_record(facts, cx)
         });
         let tasks = self.render_tasks(cx);
         let reviews = stage.map(|stage| self.reviews_section(stage, cx));
         let workbook = (!page).then(|| self.context_wall.clone());
-        let placement = stage.map(|stage| {
-            let takeoff = detail
-                .view
-                .placements
-                .iter()
-                .find(|placement| placement.stage_number == stage)
-                .and_then(|placement| placement.takeoff.as_ref());
-            let choose_takeoff = page
-                && self.interactive()
-                && !detail.archived
-                && ticket.current_stage == stage
-                && shown.is_some_and(|entry| {
-                    entry.status == hades::ticket::EntryStatus::Upcoming && !entry.definition.user_workspace()
-                });
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(self.section(crate::labels::project_view::STAGE_PLACEMENT, cx))
-                .child(machine_row::stage_placement(
-                    self.machine.as_ref(),
-                    &self.certification,
-                    detail,
-                    stage,
-                    cx,
-                ))
-                .children(takeoff.map(|takeoff| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .children(takeoff.branch.as_deref().map(labels::mb_source))
-                        .children(takeoff.commit.as_deref().map(labels::mb_commit))
-                }))
-                .when(choose_takeoff, |view| {
-                    view.child(
-                        Button::new("takeoff-choose")
-                            .outline()
-                            .small()
-                            .label(labels::MB_TAKEOFF)
-                            .on_click(cx.listener(move |page, _, window, cx| {
-                                page.choose_branch(stage, BranchPurpose::Takeoff, window, cx)
-                            })),
-                    )
-                })
-        });
+        let placement = stage
+            .filter(|_| !page)
+            .map(|stage| self.sidebar_placement(detail, stage, cx));
         div()
             .id("ticket-canvas-scroll")
             .flex_1()
@@ -929,7 +881,7 @@ impl TicketPage {
             .gap(px(if page { 28.0 } else { 12.0 }))
             .child(self.measure(cx))
             .children(heading)
-            .child(tags)
+            .children(tags)
             .children(setup_error.map(|error| div().text_color(cx.theme().danger).child(error)))
             .children(decisions)
             .children(merge_back)
@@ -939,6 +891,324 @@ impl TicketPage {
             .children(canvas)
             .children(workbook)
             .children(placement)
+    }
+
+    fn merge_record(&self, facts: &TicketStageDetail, cx: &mut Context<Self>) -> Option<Div> {
+        if facts.merge_back_state.is_none() && !facts.merge_back_fenced {
+            return None;
+        }
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .when(!self.on_page(), |row| row.child(self.section(labels::MERGE_BACK, cx)));
+        if self.on_page() {
+            section = section.children(facts.merge_back_destination.clone().map(mono_text));
+        }
+        if let Some(state) = facts.merge_back_state {
+            let text = match state {
+                MergeBackState::Pending => labels::MB_PENDING,
+                MergeBackState::Running => labels::MB_RUNNING,
+                MergeBackState::FailedPreserved => labels::MB_FAILED,
+                MergeBackState::Verified => labels::MB_VERIFIED,
+                MergeBackState::Returned => labels::MB_RETURNED,
+            };
+            section = section.child(
+                div()
+                    .when(state == MergeBackState::Verified, |line| {
+                        line.text_color(cx.theme().colors.success)
+                    })
+                    .child(text),
+            );
+        }
+        if facts.merge_back_fenced {
+            section = section.child(labels::MERGE_BACK_FENCED);
+        }
+        if let Some(attempt) = facts.merge_back_attempt_id {
+            section = section.child(labels::merge_back_attempt(&attempt.to_string()));
+        }
+        if !self.on_page()
+            && let Some(destination) = &facts.merge_back_destination
+        {
+            section = section.child(labels::merge_back_destination(destination));
+        }
+        if let Some(commit) = &facts.merge_back_returned_commit {
+            section = section.child(labels::merge_back_returned(commit));
+        }
+        if let Some(reason) = &facts.merge_back_refusal_reason {
+            section = section.child(div().text_color(cx.theme().danger).child(reason.clone()));
+        }
+        Some(if self.on_page() {
+            fact(ui_labels::MERGED_BACK, section, cx)
+        } else {
+            section
+        })
+    }
+
+    fn sidebar_placement(&self, detail: &TicketDetail, stage: u32, cx: &mut Context<Self>) -> Div {
+        let takeoff = detail
+            .view
+            .placements
+            .iter()
+            .find(|placement| placement.stage_number == stage)
+            .and_then(|placement| placement.takeoff.as_ref());
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(self.section(crate::labels::project_view::STAGE_PLACEMENT, cx))
+            .child(machine_row::stage_placement(
+                self.machine.as_ref(),
+                &self.certification,
+                detail,
+                stage,
+                cx,
+            ))
+            .children(takeoff.map(|takeoff| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(takeoff.branch.as_deref().map(labels::mb_source))
+                    .children(takeoff.commit.as_deref().map(labels::mb_commit))
+            }))
+    }
+}
+
+fn fact(label: &'static str, value: impl IntoElement, cx: &Context<TicketPage>) -> Div {
+    div()
+        .flex()
+        .gap_2()
+        .min_w_0()
+        .child(
+            div()
+                .w(px(128.))
+                .flex_shrink_0()
+                .text_color(cx.theme().muted_foreground)
+                .child(label),
+        )
+        .child(div().flex_1().min_w_0().child(value))
+}
+
+fn commit_row(id: &str, record: Option<bool>, cx: &Context<TicketPage>) -> Div {
+    let copy = id.to_owned();
+    let line = div()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap_2()
+        .child(mono_text(id.chars().take(8).collect::<String>()))
+        .children(record.map(|available| {
+            div()
+                .text_color(cx.theme().muted_foreground)
+                .child(if available {
+                    canvas_labels::RECORD_AVAILABLE
+                } else {
+                    canvas_labels::RECORD_UNAVAILABLE
+                })
+        }))
+        .child(
+            Button::new(SharedString::from(id.to_owned()))
+                .ghost()
+                .small()
+                .icon(IconName::Copy)
+                .tooltip(ui_labels::COPY_COMMIT)
+                .accessibility_label(ui_labels::COPY_COMMIT)
+                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+        );
+    fact(ui_labels::COMMIT, line, cx)
+}
+
+impl TicketPage {
+    /// Ticket-wide facts stay independent of the flow selected on Work.
+    fn about(&self, detail: &TicketDetail, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let narrow = self.width < 850.;
+        let ticket = &detail.view.ticket;
+        let left = div()
+            .flex()
+            .flex_col()
+            .gap(px(28.))
+            .min_w_0()
+            .when(!narrow, |column| column.w(relative(0.38)).flex_shrink_0())
+            .children(
+                ticket
+                    .work_instruction
+                    .as_ref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|text| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(self.section(ui_labels::INSTRUCTION, cx))
+                            .child(text.clone())
+                    }),
+            )
+            .child(self.tags_section(detail, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(self.section(ui_labels::DETAILS, cx))
+                    .child(fact(ui_labels::PROJECT_PAGE, detail.view.project_name.clone(), cx)),
+            );
+        let mut record = div()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .when(!narrow, |column| column.flex_1())
+            .child(self.section(ui_labels::RECORD, cx));
+        let mut attributed = HashSet::new();
+        for (index, entry) in ticket.entries.iter().enumerate() {
+            let number = entry.stage_number;
+            let stage = detail
+                .stages
+                .iter()
+                .flatten()
+                .find(|s| s.stage_number == number);
+            let gate = detail.view.gates.get(index).and_then(Option::as_ref);
+            let state = entry_mark_state(&entry.status, gate);
+            let mut block = div()
+                .id(("ticket-record", index))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .py_3()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(self.record_heading(entry, state, cx))
+                .child(self.placement_record(detail, entry, stage, cx));
+            let landed = entry
+                .landed_commit()
+                .or_else(|| match stage?.landing.as_ref()? {
+                    StageLandingState::Landed { work_commit, .. } => work_commit.as_deref(),
+                    _ => None,
+                });
+            if let Some(id) = landed
+                && let Some(commit) = detail.commits.iter().find(|c| c.id == id)
+            {
+                attributed.insert(id);
+                block = block.child(commit_row(id, commit.has_record, cx));
+            }
+            if let Some(stage) = stage {
+                block = block.children(self.merge_record(stage, cx));
+            }
+            if let Some(gate) = gate
+                && let Some(review) = review::render(gate, number, command_context(detail), cx)
+            {
+                block = block.child(fact(ui_labels::CHANGES_GATE, review, cx));
+            }
+            record = record.child(block);
+        }
+        // Reduced records can retain commits without the stage that produced them.
+        for commit in &detail.commits {
+            if !attributed.contains(commit.id.as_str()) {
+                record = record.child(commit_row(&commit.id, commit.has_record, cx));
+            }
+        }
+        div()
+            .id("ticket-about-scroll")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(self.measure(cx))
+            .child(
+                div()
+                    .flex()
+                    .when(narrow, |body| body.flex_col())
+                    .gap(px(28.))
+                    .child(left)
+                    .child(record),
+            )
+    }
+
+    fn record_heading(&self, entry: &TicketEntry, state: MarkState, cx: &Context<Self>) -> Div {
+        let mark = match state {
+            MarkState::Landed => div()
+                .text_color(state.color(cx))
+                .child(Icon::new(IconName::CircleCheck)),
+            MarkState::Failed => div()
+                .text_color(state.color(cx))
+                .child(Icon::new(IconName::Close)),
+            _ => state.mark(cx).size(px(8.)).rounded_full(),
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(mark)
+            .child(mono_text(entry.definition.step_name(entry.stage_number)))
+    }
+
+    fn placement_record(
+        &self,
+        detail: &TicketDetail,
+        entry: &TicketEntry,
+        stage: Option<&TicketStageDetail>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let number = entry.stage_number;
+        let mut rows = div().flex().flex_col().gap_1();
+        if let Some(stage) = stage {
+            let (machine, meta) = machine_row::placement_lines(
+                self.machine.as_ref(),
+                &self.certification,
+                stage,
+                ui_labels::local_machine,
+                |key| self.domains.machine_name(key),
+            );
+            let line = div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(machine)
+                .child(div().text_color(cx.theme().muted_foreground).child(meta));
+            rows = rows.child(fact(ui_labels::RUNS_ON, line, cx));
+        }
+        if entry.definition.user_workspace() {
+            return rows.child(fact(ui_labels::WORKSPACE, ui_labels::YOUR_FOLDER, cx));
+        }
+        if let Some(source) = detail
+            .view
+            .placements
+            .iter()
+            .find(|p| p.stage_number == number)
+            .and_then(|p| p.takeoff.as_ref())
+        {
+            if let Some(branch) = &source.branch {
+                rows = rows.child(fact(ui_labels::TOOK_OFF, mono_text(branch.clone()), cx));
+            }
+            if let Some(id) = &source.commit {
+                rows = rows.child(fact(ui_labels::SOURCE_COMMIT, mono_text(id.clone()), cx));
+            }
+        }
+        if self.interactive()
+            && !detail.archived
+            && detail.view.ticket.current_stage == number
+            && entry.status == EntryStatus::Upcoming
+            && matches!(entry.definition, SequenceDefinition::Stage { .. })
+        {
+            rows = rows.child(
+                div().flex().child(
+                    Button::new("takeoff-choose")
+                        .outline()
+                        .small()
+                        .label(labels::MB_TAKEOFF)
+                        .on_click(cx.listener(move |page, _, window, cx| {
+                            page.choose_branch(number, BranchPurpose::Takeoff, window, cx)
+                        })),
+                ),
+            );
+            if let Some((_, error)) = self
+                .setup_retry_error
+                .as_ref()
+                .filter(|(stage, _)| *stage == number)
+            {
+                rows = rows.child(div().text_color(cx.theme().danger).child(error.clone()));
+            }
+        }
+        rows
     }
 }
 
@@ -968,7 +1238,12 @@ impl Render for TicketPage {
         } else {
             root.child(self.sidebar_line(&detail, cx))
         };
-        root = root.children(self.share_panel.clone());
+        root = root
+            .children(self.share_panel.clone())
+            .child(self.stage_map(&detail, window, cx));
+        if page && self.tab == Tab::About {
+            return root.child(self.about(&detail, cx)).into_any_element();
+        }
         if page && self.tab == Tab::Files {
             return root
                 .child(
@@ -990,9 +1265,7 @@ impl Render for TicketPage {
                 .child(self.context_wall.clone());
             return ViewerHost::overlay(self, root.child(body), window, cx).into_any_element();
         }
-        let root = root
-            .child(self.stage_map(&detail, window, cx))
-            .child(self.work_stack(&detail, cx));
+        let root = root.child(self.work_stack(&detail, cx));
         if page {
             ViewerHost::overlay(self, root, window, cx).into_any_element()
         } else {

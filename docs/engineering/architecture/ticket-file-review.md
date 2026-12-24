@@ -25,7 +25,7 @@ Ticket File Review joins the landed review basis with the user's draft notes, ac
 
 **Landed basis.** Accepted landings are ordered by stored landed_at then execution ID. Missing time leaves a landed basis without a head. Each section carries absence or blob ID plus entry kind on each side. Composition checks adjacent entries in the unit's own changed-landings list, not untouched intervening landings. Failed seams fall back to per-landing sections. A rename into a previously deleted destination can leave duplicate units; the first path match hides the later one.
 
-**Live basis.** When a verified in-progress attempt is bound and its state is `InProgress`, the basis is `Live { base_commit, checkpoint_commit, checkpoint_at_ms }` with no paths. The feedback pane shows the checkpoint diff without landed review cues.
+**Live basis.** When a verified in-progress attempt is bound and its state is `InProgress`, the basis is `Live { base_commit, checkpoint_commit, checkpoint_at_ms }` with no paths. For a Git-first attempt, `checkpoint_commit` is the phase branch's commit when that is newer than the checkpoint (see [ticket files](ticket-files.md)). The feedback pane shows the checkpoint diff without landed review cues.
 
 **Unavailable.** `ReviewBasisUnavailable` variants: `NoAcceptedLanding`, `UnreadableLandingRecord`, `UnresolvedBase`, `MissingObject`, `UnresolvedChronology`, `UnboundAttempt`, `TimeBound`, `AttemptBound`, `UnsupportedRoot`. The basis is returned as-is; the UI shows no review controls.
 
@@ -82,6 +82,8 @@ The operation is a query, not a write; it does not acquire `REVIEW_WRITES`. The 
 | `Live` | Basis is `Live`, not planning | Draft persists across basis changes until user clears it |
 | `Landed` | Basis is `Landed`, not planning | Draft includes batch with section and evidence; persists until cleared |
 
+**All files.** When Feedback was opened on a selection (a Tree file click, an Overview bucket file), its file list holds only those files and shows **All files** beside the Remaining / Accepted filter. It clears the selection and lists every file, keeping the open file.
+
 **Draft discard.** `discard_planning_draft` is called on every `update_scope`; it discards the draft only when `!planning` AND the target is `Planning`. Other drafts persist until the user explicitly clears the input or a successful send completes. Planning drafts auto-discard when leaving planning state.
 
 **Note sending.** Live steering queues text to the running stage's eligible session; it does not recheck checkpoint freshness or save a review note. Landed notes retain the captured anchor and go through backend validation.
@@ -94,7 +96,7 @@ The operation is a query, not a write; it does not acquire `REVIEW_WRITES`. The 
 
 ## Overview mode
 
-`render_overview` in `files_overview.rs` shows two group lists — by-kind (Rust, SQL, Markdown, Other) and by-folder — sharing one tree, selection, and landed review basis. Each group row has **Accept all** (opens inline optional note and confirmation) and **Feedback** buttons when landed; Space selects files, Enter expands the group. A notes section appears below on a landed basis.
+`render_overview` in `files_overview.rs` shows a summary line (files per state, totals, and landed review progress) over one list of buckets. A bucket is one file kind (Rust, SQL, Markdown, another language, Other), titled with the kind alone in title case; attribute groups follow. The list shares one tree, selection, and landed review basis with the other views. Each group row has **Accept all** (opens inline optional note and confirmation) when landed; Space selects files, Enter expands the group. A notes section appears below on a landed basis.
 
 ## Received review
 
@@ -127,7 +129,7 @@ Review records do not change gates, landing, or publication and trigger no autom
 | Held question | `hermes/store/queries.rs` | `ticket_file_review` keyed by ticket + `"file-review"` |
 | View | `zeus/ticket/files_view.rs` | Four modes, Follow live, submission action |
 | Feedback | `zeus/ticket/files_feedback.rs` | Draft note input, accept/submit |
-| Overview | `zeus/ticket/files_overview.rs` | By-kind and by-folder groups |
+| Overview | `zeus/ticket/files_overview.rs` | Summary line, one bucket per file kind in an area, plus attribute groups |
 | Review rules | `zeus/ticket/files_review.rs` | Backend contract, basis projection, selection, received adapter |
 | Received page | `zeus/ticket/received_page.rs` | Received review presentation |
 

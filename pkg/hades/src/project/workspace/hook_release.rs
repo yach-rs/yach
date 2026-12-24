@@ -1,12 +1,13 @@
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use aves::flow::{FlowAppHookContext, FlowExecutionId, FlowId};
 use aves::machine::messages::{UnpinContentInput, dispatch_unpin_content};
 use aves::utils::database::connect_database;
 use jj_lib::object_id::ObjectId as _;
+use uuid::Uuid;
 
-use super::git_link::remove_worktree;
+use super::git_link::{remove_worktree, worktree_is_registered};
 use super::hook::YachWorkspaceHook;
 use super::{
     DELETE_CHECKPOINT_SQL, JobRecordStore, RootAssemblyRecord, RootStore, WorkspaceError, WorkspaceIntent,
@@ -18,6 +19,10 @@ use crate::utils::database::open_local_db;
 const RESULT_ACKNOWLEDGED_SQL: &str = include_str!("../delegation/queries/result_acknowledged.sql");
 const RESULT_CLEANUP_DONE_SQL: &str = include_str!("../delegation/queries/result_cleanup_done.sql");
 const LANDED_UNRELEASED_SQL: &str = include_str!("queries/landed_unreleased.sql");
+const RESERVE_CLEANUP: &str = include_str!("queries/reserve_cleanup.sql");
+const RESERVED_CLEANUP: &str = include_str!("queries/reserved_cleanup.sql");
+const PENDING_CLEANUP: &str = include_str!("queries/pending_cleanup.sql");
+const FINISH_CLEANUP: &str = include_str!("queries/finish_cleanup.sql");
 
 /// The identity and recorded mount point of an execution to release.
 struct ReleaseTarget {
@@ -29,11 +34,12 @@ struct ReleaseTarget {
 /// Executions whose landing is done while their root record still exists.
 async fn landed_unreleased(
     config_dir: &Path,
+    only: Option<FlowExecutionId>,
 ) -> Result<Vec<(FlowId, FlowExecutionId, std::path::PathBuf)>, WorkspaceError> {
     let database = open_local_db(config_dir).await?;
     let connection = connect_database(&database).await?;
     let mut rows = connection
-        .query(LANDED_UNRELEASED_SQL, ())
+        .query(LANDED_UNRELEASED_SQL, (only.map(|id| id.to_string()),))
         .await
         .map_err(|error| WorkspaceError::RootRecord(Box::new(error)))?;
     let mut found = Vec::new();
@@ -113,10 +119,9 @@ impl YachWorkspaceHook {
             .await
     }
 
-    /// Releases every finished execution whose landing completed but whose workspace is still recorded.
-    /// Runs at startup and hourly so release never waits on Flow's history pruning; failures are retried later.
-    pub(crate) async fn release_landed_executions(&self) {
-        let executions = match landed_unreleased(self.config_dir()).await {
+    /// Release one landing immediately; recover outstanding releases at startup and hourly.
+    pub(super) async fn release_landed_executions(&self, only: Option<FlowExecutionId>) {
+        let executions = match landed_unreleased(self.config_dir(), only).await {
             Ok(executions) => executions,
             Err(error) => {
                 tracing::warn!(%error, "landed workspace release deferred");
@@ -138,6 +143,7 @@ impl YachWorkspaceHook {
         execution_id: FlowExecutionId,
         execution_root: &Path,
     ) -> Result<(), WorkspaceError> {
+        let _release = self.release_lock.lock().await;
         let context = ReleaseTarget {
             flow_id,
             execution_id,
@@ -237,7 +243,7 @@ impl YachWorkspaceHook {
             }
         }
         if let Some(root) = &root {
-            cleanup_execution_workspace(root).await?;
+            self.detach_workspace(root).await?;
         }
         let db = open_local_db(self.config_dir()).await?;
         connect_database(&db)
@@ -245,12 +251,6 @@ impl YachWorkspaceHook {
             .execute(DELETE_CHECKPOINT_SQL, (context.execution_id.to_string(),))
             .await
             .map_err(|error| WorkspaceError::RootRecord(Box::new(error)))?;
-        let git_first = root
-            .as_ref()
-            .is_some_and(|root| root.phase_branch.is_some());
-        if !git_first {
-            roots.release_execution(context.execution_id).await?;
-        }
         let archive = self
             .config_dir()
             .join("work")
@@ -260,11 +260,123 @@ impl YachWorkspaceHook {
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(source) => return Err(WorkspaceError::WorkspaceIo { path: archive, source }),
         }
-        if git_first {
-            roots.release_execution(context.execution_id).await?;
+        roots.release_execution(context.execution_id).await?;
+        if root.is_some() {
+            self.cleanup_ready.notify_one();
         }
         Ok(())
     }
+
+    /// Persist the destination before rename. Until release removes the root, only this path may resume it.
+    async fn detach_workspace(&self, root: &RootAssemblyRecord) -> Result<(), WorkspaceError> {
+        validate_release_root(&root.mount_point, root).await?;
+        let db = open_local_db(self.config_dir()).await?;
+        let conn = connect_database(&db).await?;
+        let execution = root.execution_id.to_string();
+        let record = serde_json::to_string(root).map_err(cleanup_error)?;
+        let candidate = Uuid::new_v4();
+        if cleanup_path(root, candidate)?
+            .try_exists()
+            .map_err(cleanup_error)?
+        {
+            return Err(WorkspaceError::JobRecordPathInvalid);
+        }
+        conn.execute(
+            RESERVE_CLEANUP,
+            (execution.as_str(), candidate.to_string(), record.as_str()),
+        )
+        .await
+        .map_err(cleanup_error)?;
+        let mut rows = conn
+            .query(RESERVED_CLEANUP, (execution, record))
+            .await
+            .map_err(cleanup_error)?;
+        let row = rows
+            .next()
+            .await
+            .map_err(cleanup_error)?
+            .ok_or(WorkspaceError::JobRecordExecutionMismatch)?;
+        let id: String = row.get(0).map_err(cleanup_error)?;
+        drop(rows);
+        let destination = cleanup_path(root, Uuid::parse_str(&id).map_err(cleanup_error)?)?;
+        let source = root.project_root.clone();
+        let mount = root.mount_point.clone();
+        tokio::task::spawn_blocking(move || {
+            if mount.try_exists().map_err(cleanup_error)? {
+                if destination.try_exists().map_err(cleanup_error)? {
+                    return Err(WorkspaceError::JobRecordPathInvalid);
+                }
+                std::fs::rename(&mount, destination).map_err(cleanup_error)?;
+            }
+            // With the checkout moved, gix removes only the worktree administration.
+            remove_worktree(&source, &mount)?;
+            if worktree_is_registered(&source, &mount)? {
+                return Err(WorkspaceError::LandingIncomplete);
+            }
+            Ok(())
+        })
+        .await
+        .map_err(WorkspaceError::JobRecordWorker)?
+    }
+
+    /// No open query or release lock spans recursive filesystem deletion.
+    pub(super) async fn drain_cleanup(&self) -> Result<(), WorkspaceError> {
+        let db = open_local_db(self.config_dir()).await?;
+        let conn = connect_database(&db).await?;
+        let mut rows = conn
+            .query(PENDING_CLEANUP, ())
+            .await
+            .map_err(cleanup_error)?;
+        let mut pending = Vec::new();
+        while let Some(row) = rows.next().await.map_err(cleanup_error)? {
+            pending.push((
+                row.get::<String>(0).map_err(cleanup_error)?,
+                row.get::<String>(1).map_err(cleanup_error)?,
+                row.get::<String>(2).map_err(cleanup_error)?,
+            ));
+        }
+        drop(rows);
+        for (execution, id, record) in pending {
+            let result = async {
+                let root: RootAssemblyRecord = serde_json::from_str(&record).map_err(cleanup_error)?;
+                if root.execution_id.to_string() != execution {
+                    return Err(WorkspaceError::JobRecordExecutionMismatch);
+                }
+                let path = cleanup_path(&root, Uuid::parse_str(&id).map_err(cleanup_error)?)?;
+                remove_execution_root(&path).await?;
+                conn.execute(FINISH_CLEANUP, (execution.as_str(), id))
+                    .await
+                    .map_err(cleanup_error)?;
+                Ok(())
+            }
+            .await;
+            if let Err(error) = result {
+                tracing::warn!(%execution, %error, "workspace cleanup deferred");
+            }
+        }
+        Ok(())
+    }
+}
+
+fn cleanup_error(error: impl std::error::Error + Send + Sync + 'static) -> WorkspaceError {
+    WorkspaceError::RootRecord(Box::new(error))
+}
+
+fn cleanup_path(root: &RootAssemblyRecord, id: Uuid) -> Result<PathBuf, WorkspaceError> {
+    let parent = root
+        .managed_parent
+        .as_deref()
+        .ok_or(WorkspaceError::JobRecordPathInvalid)?;
+    if id == root.execution_id.0 || root.mount_point != parent.join(root.execution_id.to_string()) {
+        return Err(WorkspaceError::JobRecordPathInvalid);
+    }
+    YachWorkspaceHook::managed_root(
+        parent,
+        FlowExecutionId(id),
+        &parent.join(id.to_string()),
+        Some(&root.project_root),
+        false,
+    )
 }
 
 /// Refuse release while the recorded execution branch no longer names the landed commit.

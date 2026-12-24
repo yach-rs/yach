@@ -43,7 +43,8 @@ pub(crate) fn show<T>(
 /// The Work body's blocks. On a ticket page the page draws the stage's own heading and state above the canvas,
 /// and the stage line marks every stage's state, so the body leaves its heading and its status lines out.
 fn work_blocks(detail: &TicketDetail, builtins: &CanvasBuiltins, ticket_page: bool) -> Vec<CanvasBlock> {
-    let mut blocks = changes_blocks(detail, builtins);
+    let show_commits = !ticket_page || builtins.ticket.surface == CanvasSurface::Flyover;
+    let mut blocks = changes_blocks(detail, builtins, show_commits);
     if ticket_page {
         if matches!(blocks.first(), Some(CanvasBlock::SectionHeading { .. })) {
             blocks.remove(0);
@@ -75,7 +76,7 @@ pub(crate) fn editable_stage_heading(
 
 /// The native Changes body: the selected stage's flow, gate, actor and landing, then the ticket's commits.
 /// Stage details may be unavailable at a reduced record level; the live sequence outline still shows.
-fn changes_blocks(detail: &TicketDetail, builtins: &CanvasBuiltins) -> Vec<CanvasBlock> {
+fn changes_blocks(detail: &TicketDetail, builtins: &CanvasBuiltins, show_commits: bool) -> Vec<CanvasBlock> {
     let ticket = &builtins.ticket;
     let selected = ticket
         .selected
@@ -117,7 +118,7 @@ fn changes_blocks(detail: &TicketDetail, builtins: &CanvasBuiltins) -> Vec<Canva
             .collect()
     };
     let commits = ticket.commits.as_deref().unwrap_or_default();
-    if !commits.is_empty() {
+    if show_commits && !commits.is_empty() {
         blocks.push(CanvasBlock::SectionHeading {
             text: labels::CHANGES_COMMITS.to_owned(),
         });

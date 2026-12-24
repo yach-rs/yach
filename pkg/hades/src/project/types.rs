@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use super::canvas::{CanvasErrorReason, ProjectCanvasReadiness};
 use super::delegation::{DelegationError, client::DelegationClientError, launch::ReceiverPreparationError};
+use super::routine_sources::{RoutineSourceSummary, RoutineTaskActivationState};
 use crate::coordination::{
     Acceptance, Invitation, MachineBound, MemberIdentityProof, MemberRecord, MembershipDecision, SharingBootstrap,
     SharingDecision, SharingNoticeKey,
@@ -266,6 +267,8 @@ pub struct ProjectFileNote {
 /// Project-owned evidence for a ticket's files.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 pub struct TicketFileEvidence {
+    #[serde(default)]
+    pub attribute_groups: std::collections::BTreeMap<String, Vec<String>>,
     pub changes: Vec<ProjectFileChange>,
     pub edges: Vec<ProjectTaskEdge>,
     pub notes: Vec<ProjectFileNote>,
@@ -630,6 +633,10 @@ pub struct ProjectTaskView {
     pub schedule: String,
     #[serde(default)]
     pub event_selector: Option<BroadcastSelector>,
+    #[serde(default)]
+    pub source: Option<RoutineSourceSummary>,
+    #[serde(default)]
+    pub activation_state: Option<RoutineTaskActivationState>,
     pub next_fire_at: Option<FlowTimestamp>,
     /// Whether Aves currently reports an active or aborting execution for this task's flow.
     pub is_active: bool,
@@ -1137,6 +1144,9 @@ pub enum ProjectError {
     /// A task cannot be revised during a handoff or adoption.
     #[error("The task is moving to another machine.")]
     TaskHandoffInProgress,
+    /// A source routine must have an active binding before it can move.
+    #[error("The task source binding is not active.")]
+    TaskSourceNotActive,
     /// The task has advanced beyond the requested revision.
     #[error("The task revision is stale.")]
     StaleTaskRevision,
@@ -1201,6 +1211,9 @@ pub enum ProjectError {
     /// The controller or authorization policy refused the remote build.
     #[error("{}", crate::labels::project::REMOTE_BUILD_REFUSED)]
     RemoteBuildRefused,
+    /// Routine source discovery was refused by the authorization or routing policy.
+    #[error("{}", crate::labels::project::ROUTINE_SOURCE_DISCOVERY_REFUSED)]
+    RoutineSourceDiscoveryRefused,
     /// A remote build request or its durable data is invalid.
     #[error("{}", crate::labels::project::REMOTE_BUILD_INVALID)]
     RemoteBuildInvalid,
@@ -1335,6 +1348,7 @@ impl ProjectError {
             Self::TaskDataInvalid => "task_data_invalid",
             Self::TaskNotOwnerLocal => "task_not_owner_local",
             Self::TaskHandoffInProgress => "task_handoff_in_progress",
+            Self::TaskSourceNotActive => "task_source_not_active",
             Self::StaleTaskRevision => "stale_task_revision",
             Self::StaleTaskGeneration => "stale_task_generation",
             Self::TaskActive => "task_active",
@@ -1354,6 +1368,7 @@ impl ProjectError {
             Self::TicketProjectMismatch => "ticket_project_mismatch",
             Self::Knowledge(_) => "knowledge_unavailable",
             Self::RemoteBuildRefused => "remote_build_refused",
+            Self::RoutineSourceDiscoveryRefused => "routine_source_discovery_refused",
             Self::RemoteBuildInvalid => "remote_build_invalid",
             Self::RemoteBuildJournal(_) => "remote_build_journal",
             Self::CanvasRefused { .. } => "canvas_refused",

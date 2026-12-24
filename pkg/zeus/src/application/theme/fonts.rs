@@ -188,6 +188,16 @@ pub(crate) fn mono_text(text: impl Into<SharedString>) -> impl IntoElement {
     MonoText { text: text.into() }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The appearance owner applies Kit's monospace role"
+)]
+pub(crate) fn highlighted_line(text: String, spans: Vec<(Range<usize>, HighlightStyle)>, cx: &App) -> impl IntoElement {
+    div()
+        .font_family(cx.theme().mono_font_family.clone())
+        .child(StyledText::new(text).with_highlights(spans))
+}
+
 /// Renders ANSI-styled output as inert monospace text in its own colours, mapped through the terminal palette.
 #[expect(
     clippy::disallowed_methods,

@@ -1,5 +1,10 @@
 //! Stateless presentation of an evidenced file diff and its review notes.
 
+use crate::application::theme::highlighted_line;
+use gpui::HighlightStyle;
+use gpui_kit::base::input::HighlightStyleResolver;
+use gpui_kit::component::highlighter::SyntaxHighlighter;
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -31,13 +36,72 @@ pub(super) struct DisplayNote<'a> {
 
 pub(super) type OpenTask = Rc<dyn Fn(u32, TaskId, &mut Window, &mut App)>;
 
+/// Opens several tasks together, each with its stage number.
+pub(super) type OpenTasks = Rc<dyn Fn(Vec<(u32, TaskId)>, &mut Window, &mut App)>;
+
+/// Called with the side and number of a clicked diff line.
+pub(super) type LineClick = Rc<dyn Fn(FileReviewSide, u32, &mut Window, &mut App)>;
+
 /// Presentation state for a single rendered diff.
 pub(super) struct DiffDisplay<'a> {
+    pub syntax: &'a [LineStyles],
     pub notes: &'a [DisplayNote<'a>],
     pub open_task: Option<OpenTask>,
+    pub on_line: Option<LineClick>,
     pub focused_line: Option<(usize, FileReviewSide, u32)>,
+    /// The scroll handle when this diff scrolls by itself rather than with its column.
     pub scroll: Option<&'a ScrollHandle>,
+    /// Whether a scrolling diff fills its column instead of stopping at a fixed height.
+    pub fill: bool,
     pub id: usize,
+}
+
+pub(super) type LineStyles = Vec<(Range<usize>, HighlightStyle)>;
+
+/// Parse old and new hunk text separately so removed syntax cannot colour added lines.
+pub(super) fn syntax(
+    outcome: &ReviewDiffOutcome,
+    language: &str,
+    theme: &dyn HighlightStyleResolver,
+) -> Vec<LineStyles> {
+    let ReviewDiffOutcome::Diff(diff) = outcome else {
+        return Vec::new();
+    };
+    let mut result = Vec::new();
+    for hunk in diff.sections.iter().flat_map(|s| &s.hunks) {
+        let mut rows = vec![Vec::new(); hunk.lines.len()];
+        for old in [false, true] {
+            let mut source = String::new();
+            let mut ranges = Vec::new();
+            for (i, line) in hunk.lines.iter().enumerate() {
+                if (old && line.old_line.is_none()) || (!old && line.new_line.is_none()) {
+                    continue;
+                }
+                let start = source.len();
+                source.push_str(line.text.trim_end_matches(['\r', '\n']));
+                if !old || line.new_line.is_none() {
+                    ranges.push((i, start..source.len()));
+                }
+                source.push('\n');
+            }
+            if ranges.is_empty() {
+                continue;
+            }
+            let mut parser = SyntaxHighlighter::new(language);
+            parser.update(None, &source.as_str().into(), None);
+            let styles = parser.styles(&(0..source.len()), theme);
+            for (i, r) in ranges {
+                let first = styles.partition_point(|(s, _)| s.end <= r.start);
+                for (s, style) in styles[first..].iter().take_while(|(s, _)| s.start < r.end) {
+                    if !r.is_empty() {
+                        rows[i].push((s.start.saturating_sub(r.start)..s.end.min(r.end) - r.start, *style));
+                    }
+                }
+            }
+        }
+        result.extend(rows);
+    }
+    result
 }
 
 /// Render a single file; section names map each commit pair to its landing identity.
@@ -49,10 +113,13 @@ pub(super) fn render_diff(
     cx: &App,
 ) -> gpui::Stateful<Div> {
     let DiffDisplay {
+        syntax,
         notes,
         open_task,
+        on_line,
         focused_line,
         scroll,
+        fill,
         id,
     } = display;
     let mut output = div()
@@ -60,11 +127,18 @@ pub(super) fn render_diff(
         .w_full()
         .flex()
         .flex_col()
-        .when_some(scroll, |output, handle| {
-            output
+        .map(|output| match scroll {
+            Some(handle) if fill => output
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(handle),
+            Some(handle) => output
+                .flex_shrink_0()
                 .max_h(px(600.0))
                 .overflow_y_scroll()
-                .track_scroll(handle)
+                .track_scroll(handle),
+            None => output.flex_shrink_0(),
         });
     let diff = match outcome {
         ReviewDiffOutcome::Diff(diff) => diff,
@@ -92,13 +166,13 @@ pub(super) fn render_diff(
     if sectioned {
         output = output.child(hint(labels::PER_LANDING, cx));
     }
+    let mut syntax = syntax.iter();
+    let mut line_number = 0_usize;
     for (section_index, section) in diff.sections.iter().enumerate() {
         let name = section_names.get(section_index).and_then(Option::as_deref);
         if let Some(name) = name {
             output = output.child(hint(labels::landing_section(name), cx));
         }
-        output = output.child(mono_text(["--- ", &section.old_path].concat()));
-        output = output.child(mono_text(["+++ ", &section.new_path].concat()));
         for (hunk_index, hunk) in section.hunks.iter().enumerate() {
             output = output.child(hunk_header(
                 hunk,
@@ -116,7 +190,20 @@ pub(super) fn render_diff(
                             FileReviewSide::New => line.new_line == Some(number),
                         }
                 });
-                output = output.child(diff_line(line, focused, cx));
+                let line_id = ElementId::Name(
+                    ["diff-line-", &id.to_string(), "-", &line_number.to_string()]
+                        .concat()
+                        .into(),
+                );
+                line_number += 1;
+                output = output.child(diff_line(
+                    line,
+                    focused,
+                    syntax.next().cloned().unwrap_or_default(),
+                    line_id,
+                    on_line.clone(),
+                    cx,
+                ));
                 for note in notes
                     .iter()
                     .filter(|note| note.inline && line_matches(note.note, name, line))
@@ -160,7 +247,7 @@ pub(super) fn focused_row(
     row += usize::from(section_names.iter().any(Option::is_some));
     for (index, section) in diff.sections.iter().enumerate() {
         let name = section_names.get(index).and_then(Option::as_deref);
-        row += usize::from(name.is_some()) + 2;
+        row += usize::from(name.is_some());
         for hunk in &section.hunks {
             row += 1;
             for line in &hunk.lines {
@@ -182,6 +269,7 @@ pub(super) fn focused_row(
     None
 }
 
+/// The row opening a hunk: its task links when it has any, otherwise a rule between hunks.
 fn hunk_header(
     hunk: &ReviewHunk,
     section: usize,
@@ -190,26 +278,7 @@ fn hunk_header(
     open_task: Option<OpenTask>,
     cx: &App,
 ) -> Div {
-    let title = [
-        "@@ -",
-        &hunk.old_start.to_string(),
-        ",",
-        &hunk.old_len.to_string(),
-        " +",
-        &hunk.new_start.to_string(),
-        ",",
-        &hunk.new_len.to_string(),
-        " @@",
-    ]
-    .concat();
-    let mut header = div()
-        .w_full()
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .gap_2()
-        .bg(cx.theme().muted)
-        .child(mono_text(title));
+    let mut header = div().w_full().flex().items_center().flex_wrap().gap_2();
     let mut seen = Vec::new();
     for task in &hunk.tasks {
         let Ok(id) = task.task_id.parse() else { continue };
@@ -254,18 +323,40 @@ fn hunk_header(
                 .child(title),
         );
     }
-    header
+    if !seen.is_empty() {
+        header.px_2().bg(cx.theme().muted)
+    } else if index > 0 {
+        div().w_full().h(px(1.0)).my_1().bg(cx.theme().border)
+    } else {
+        div()
+    }
 }
 
-fn diff_line(line: &ReviewDiffLine, focused: bool, cx: &App) -> Div {
-    let mut row = div().w_full().flex().items_start();
+fn diff_line(
+    line: &ReviewDiffLine,
+    focused: bool,
+    styles: LineStyles,
+    id: ElementId,
+    on_line: Option<LineClick>,
+    cx: &App,
+) -> gpui::Stateful<Div> {
+    let mut row = div().id(id).w_full().flex().items_start();
     row = match line.kind {
         ReviewDiffLineKind::Added => row.bg(cx.theme().colors.success.opacity(0.15)),
         ReviewDiffLineKind::Removed => row.bg(cx.theme().danger.opacity(0.15)),
         ReviewDiffLineKind::Context => row,
     };
     if focused {
-        row = row.bg(cx.theme().list_active);
+        row = row.relative().bg(cx.theme().primary.opacity(0.25));
+    }
+    let target = line
+        .new_line
+        .map(|number| (FileReviewSide::New, number))
+        .or(line.old_line.map(|number| (FileReviewSide::Old, number)));
+    if let (Some(click), Some((side, number))) = (on_line, target) {
+        row = row
+            .cursor_pointer()
+            .on_click(move |_, window, cx| click(side, number, window, cx));
     }
     let number = |value: Option<u32>| {
         div()
@@ -282,8 +373,29 @@ fn diff_line(line: &ReviewDiffLine, focused: bool, cx: &App) -> Div {
     };
     row.child(number(line.old_line))
         .child(number(line.new_line))
-        .child(div().px_2().child(mono_text(sign)))
-        .child(mono_text(line.text.clone()))
+        .child(
+            div()
+                .w(px(24.0))
+                .flex_shrink_0()
+                .text_center()
+                .child(mono_text(sign)),
+        )
+        .child(highlighted_line(
+            line.text.trim_end_matches(['\r', '\n']).to_owned(),
+            styles,
+            cx,
+        ))
+        .when(focused, |row| {
+            row.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .h_full()
+                    .w(px(3.0))
+                    .bg(cx.theme().primary),
+            )
+        })
 }
 
 fn line_matches(note: &FileReviewNote, name: Option<&str>, line: &ReviewDiffLine) -> bool {

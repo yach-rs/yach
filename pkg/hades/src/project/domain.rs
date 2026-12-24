@@ -127,7 +127,10 @@ use super::messages::{
 };
 use super::messages::{ProjectPrivilegedSetProjectArchived, SetProjectArchivedInput};
 use super::messages::{ProjectPrivilegedSetProjectVaultRoot, ProjectVaultRootSetOutput, SetProjectVaultRootInput};
-use super::messages::{ProjectPrivilegedStartRuntime, RuntimeStartedOutput, StartRuntimeInput};
+use super::messages::{
+    ProjectPrivilegedStartRuntime, ProjectPrivilegedStopRuntime, RuntimeStartedOutput, RuntimeStoppedOutput,
+    StartRuntimeInput, StopRuntimeInput,
+};
 use super::types::ProjectError;
 
 /// Marker for Yach's project and handed-over repository domain.
@@ -169,6 +172,7 @@ aves::domain! {
         ListMachineRemovals => MachineRemovalsListed,
         ListRotationDeliveries => RotationDeliveriesListed,
         StartRuntime => RuntimeStarted,
+        StopRuntime => RuntimeStopped,
         HandOffProjectTask => ProjectTaskHandedOff,
         LaunchDelegatedStage => DelegationUpdated,
         LaunchDelegatedTrial => DelegationUpdated,
@@ -273,6 +277,9 @@ pub(super) fn authorize_project_request(
     }
     if let ProjectRequestPayload::FetchRepositoryPack { requester, .. }
     | ProjectRequestPayload::AuthorizeBuildRun { requester, .. }
+    | ProjectRequestPayload::AnnounceProjectRoutineSource { requester, .. }
+    | ProjectRequestPayload::FireProjectRoutineSource { requester, .. }
+    | ProjectRequestPayload::DiscoverProjectRoutineSources { requester, .. }
     | ProjectRequestPayload::ListDelegatedExecutionRecords { requester, .. }
     | ProjectRequestPayload::OpenDelegatedExecutionRecord { requester, .. } = payload
         && requester != &projection.issuer
@@ -353,7 +360,7 @@ where
         DomainCallbacks {
             new: construct,
             start: |context| Box::pin(start(context)),
-            stop: |_| Box::pin(async {}),
+            stop: |context| Box::pin(stop(context)),
         }
     }
 }
@@ -363,6 +370,14 @@ async fn start(context: BusRpcContext) {
     let _ = dispatch_lifecycle_request::<ProjectDomain, _, _, _>(context, |reply_to| ProjectRequest {
         reply_to,
         payload: ProjectRequestPayload::StartRuntime,
+    })
+    .await;
+}
+
+async fn stop(context: BusRpcContext) {
+    let _ = dispatch_lifecycle_request::<ProjectDomain, _, _, _>(context, |reply_to| ProjectRequest {
+        reply_to,
+        payload: ProjectRequestPayload::StopRuntime,
     })
     .await;
 }

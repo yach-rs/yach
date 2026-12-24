@@ -107,7 +107,7 @@ impl VoiceDictation for WindowsDictation {
         let permission = self.permission.clone();
         thread::spawn(move || {
             let state = match SpeechRecognizer::new().and_then(|recognizer| {
-                let result = recognizer.CompileConstraintsAsync()?.get();
+                let result = recognizer.CompileConstraintsAsync()?.join();
                 let _ = recognizer.Close();
                 result
             }) {
@@ -244,7 +244,7 @@ fn dictation_worker(
 ) {
     let setup = (|| -> windows::core::Result<(SpeechRecognizer, SpeechContinuousRecognitionSession)> {
         let recognizer = SpeechRecognizer::new()?;
-        let compilation = recognizer.CompileConstraintsAsync()?.get()?;
+        let compilation = recognizer.CompileConstraintsAsync()?.join()?;
         if compilation.Status()? != SpeechRecognitionResultStatus::Success {
             if let Ok(mut state) = hold.lock() {
                 state.failure = Some(VoiceRefusal::Unavailable);
@@ -318,7 +318,7 @@ fn dictation_worker(
         {
             return Ok((recognizer, session));
         }
-        session.StartAsync()?.get()?;
+        session.StartAsync()?.join()?;
         Ok((recognizer, session))
     })();
     if let Err(error) = &setup {
@@ -344,7 +344,12 @@ fn dictation_worker(
                         state.limit.is_some() || state.cancelled
                     })
                     .unwrap_or(true);
-                if !limited && session.StopAsync().and_then(|action| action.get()).is_err() {
+                if !limited
+                    && session
+                        .StopAsync()
+                        .and_then(|action| action.join())
+                        .is_err()
+                {
                     if let Ok(mut state) = hold.lock() {
                         state.failure = Some(VoiceRefusal::Failed);
                     }
@@ -553,13 +558,13 @@ fn synthesize(synthesizer: &SpeechSynthesizer, text: &str) -> Option<Wave> {
     let stream = synthesizer
         .SynthesizeTextToStreamAsync(&HSTRING::from(text))
         .ok()?
-        .get()
+        .join()
         .ok()?;
     let size = u32::try_from(stream.Size().ok()?).ok()?;
     let input = stream.GetInputStreamAt(0).ok()?;
     let reader = DataReader::CreateDataReader(&input).ok()?;
     let mut bytes = vec![0; size as usize];
-    let loaded = reader.LoadAsync(size).ok()?.get().ok()?;
+    let loaded = reader.LoadAsync(size).ok()?.join().ok()?;
     let result = if loaded == size && reader.ReadBytes(&mut bytes).is_ok() {
         Wave::decode(&bytes)
     } else {

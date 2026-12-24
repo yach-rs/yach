@@ -1,55 +1,39 @@
 ---
 title: Project Routines
-description: Aves flows linked to a project and fired by a cron schedule or a declared Yach broadcast, with standing workspace intents, the attach sequence, the broadcast driver, and the read view that joins trigger state and landings.
+description: Aves flows linked to a project and fired by cron, a declared Yach broadcast, or an external source (webhook or Tyto message), with standing workspace intents, the attach sequence, broadcast and source drivers, the read view, and the cross-machine activation, handoff and retirement that bind one receiver to one routine.
 type: architecture
-updated: 2026-12-10
+updated: 2026-12-24
 references:
   - pkg/hades/src/project/routines.rs
   - pkg/hades/src/project/routine_revision.rs
   - pkg/hades/src/project/routine_events.rs
   - pkg/hades/src/project/routine_handoff.rs
-  - pkg/hades/src/project/actor.rs
-  - pkg/hades/src/project/handle.rs
-  - pkg/hades/src/project/types.rs
-  - pkg/hades/src/project/messages.rs
-  - pkg/hades/src/project/queries/insert_project_routine.sql
-  - pkg/hades/src/project/queries/list_project_routines.sql
-  - pkg/hades/src/project/queries/latest_routine_job.sql
-  - pkg/hades/src/project/my_day_routine.rs
-  - pkg/hades/src/project/workspace/intent.rs
-  - pkg/hades/src/project/workspace/hook.rs
-  - pkg/hades/src/utils/broadcast_selector.rs
+  - pkg/hades/src/project/routine_sources.rs
+  - pkg/hades/src/project/routine_source_activation.rs
+  - pkg/hades/src/project/routine_source_announce.rs
+  - pkg/hades/src/project/routine_source_decision.rs
+  - pkg/hades/src/project/routine_source_discovery.rs
+  - pkg/hades/src/project/routine_source_dispatch.rs
+  - pkg/hades/src/project/routine_source_fire.rs
+  - pkg/hades/src/utils/credentials.rs
   - pkg/hades/src/utils/broadcast_catalog.rs
-  - pkg/hades/src/utils/events.rs
-  - pkg/hades/src/app.rs
-  - pkg/hades/src/ticket/tags.rs
-  - pkg/hades/src/ticket/actor.rs
-  - pkg/hades/src/ticket/domain.rs
-  - pkg/hades/src/workshop/apply_tasks.rs
-  - pkg/migrations/0029_project_tasks.sql
-  - pkg/migrations/0062_task_placement.sql
-  - pkg/migrations/0068_system_task_purpose.sql
   - pkg/migrations/0139_routine_event_selector.sql
-  - pkg/zeus/src/components/masthead.rs
-  - pkg/zeus/src/project/flyover.rs
+  - pkg/migrations/0146_routine_sources.sql
   - pkg/zeus/src/project/page/body.rs
+  - pkg/zeus/src/settings/pages/accounts/area.rs
 ---
 
-A routine is an Aves Flow linked to exactly one project and fired by one trigger. The trigger is either a five-field cron schedule (Aves `fire_due_triggers`) or a Yach broadcast selector (`yach_broadcast`) that fires on a declared root broadcast. No retry is added. A cron firing is skipped while its flow is still running, as before; a broadcast firing follows the same rule through the driver below.
+A routine is an Aves Flow linked to exactly one project and fired by one trigger: a five-field cron schedule (Aves `fire_due_triggers`), a Yach broadcast selector (`yach_broadcast`) on a declared root broadcast, or an external source (webhook via `HOOKS_TRIGGER_ADAPTER_KIND` or message via `ROUTINE_TRIGGER_ADAPTER_KIND`, never both) driven by Tyto Hooks or Messaging receipts. No retry is added. A cron or broadcast firing is skipped while its flow is still running; distinct matching external events can start overlapping executions of the same routine.
 
 ## Usage
 
-In **Project → Work → Routines**, choose an existing flow. Either enter a cron schedule, or choose **Bus broadcast** (`labels/project_view.rs`, `NEW_ROUTINE_BROADCAST`) and pick a domain and variant from the picker, which reads `broadcast_catalog()` (`project/page/body.rs`). A broadcast routine sends an empty schedule. Project makes a separate copy; the source flow stays unchanged. Workshop calls the revision paths with no selector, so its routines stay cron-only.
+In **Project → Work → Routines**, choose an existing Flow and one trigger: a cron schedule, **Bus broadcast**, **Webhook**, or **Tyto message**. For example, create a GitHub webhook source in **Settings → Accounts**, register the repository webhook on user-managed HTTPS ingress for pull requests, and pick that source on its receiving machine; only opened pull requests match. For a Tyto message, pick an existing connection on the chosen receiver and enter allowed senders. The picker reads source identities through Project discovery, not Accounts. Project copies the Flow; Workshop routines remain cron-only.
 
-The user-facing operation is `attachProjectRoutine`. It maps to the internal request `AttachProjectTask`, whose selector field serializes as `eventSelector` (`domain`, `variant`). The request carries `project_id`, `name`, `schedule`, the optional selector and the `definition`. `schedule` is still required, so a broadcast sends `""`.
+The user-facing operation is `attachProjectRoutine` (`AttachProjectTask`). The request carries `project_id`, `name`, `schedule`, the optional `eventSelector` or `source`, and the `definition`. `schedule` is required; broadcast and source send `""`. A source's selector carries `receivingMachine`, a canonical UUID `sourceId`/`connectionId`, and (for messages) `allowedSenders` plus optional `channels`; omitting `channels` permits any channel; an explicit empty list is invalid. A routine without a source, without a broadcast and without a cron is rejected (`InvalidTaskTrigger`); an empty schedule with no selector is likewise rejected.
 
 ## Storage
 
-`project_tasks` (`0029_project_tasks.sql`) keys rows by `flow_id`, the Aves Flow id, and points `trigger_id` at the trigger row. Later migrations add `owner_machine`, `fence_generation`, `handoff_target` and `adopt_state` (`0062`), `purpose` and `provision_state` (`0068`), and `event_selector` (`0139`).
-
-`event_selector` holds the JSON `{"domain", "variant"}` of a broadcast routine. `0139` adds `CHECK ((event_selector IS NULL) OR (schedule = ''))`, so a broadcast always stores an empty schedule. Attach, adopt and list use the selector field as the discriminator. The empty schedule is required by the `CHECK`, but it does not select the broadcast kind on its own.
-
-`0068` adds nullable `purpose` and `provision_state` and a partial unique index on `(project_id, purpose)`. The My Day briefing is the only system purpose; `provision_state = 'provisioned'` marks finished provisioning.
+`project_tasks` (`0029_project_tasks.sql`) keys rows by `flow_id`. Later migrations add `owner_machine`, `fence_generation`, `handoff_target`, `adopt_state` (`0062`), `purpose`, `provision_state` (`0068`, partial unique index on `(project_id, purpose)`; My Day is the only system purpose), `event_selector` (`0139`, `CHECK ((event_selector IS NULL) OR (schedule = ''))`), and `source_binding`, `source_activation`, `handoff_prepared_revision` (`0146_routine_sources.sql`, `CHECK (source_binding IS NULL OR (schedule = '' AND event_selector IS NULL))`). `source_activation` carries the serialized `AwaitingAcknowledgement` / `Activating` / `Active` state and requires a binding. `0146` adds receiver tables `routine_source_projections` (durable high-water pair `(generation, revision)`, live/released state retained after release, cutover owners) and `routine_source_claims` (event admission state); the owner keeps `routine_source_retirements` (journal of releases owed).
 
 ## Validation
 
@@ -59,11 +43,13 @@ Attach (`plan_project_task`) runs on the Project loop before any Flow exists:
 |---|---|
 | Empty name | `NameRequired` |
 | Declared selector, empty schedule | Accepted; `yach_broadcast` trigger |
+| Source, empty schedule, valid selector | Accepted; `HOOKS_TRIGGER_ADAPTER_KIND` or `ROUTINE_TRIGGER_ADAPTER_KIND` |
+| Source with schedule, or source with broadcast selector | `InvalidTaskTrigger` |
 | Undeclared selector, or selector with a schedule | `InvalidTaskTrigger` |
-| No selector, empty schedule | `InvalidTaskTrigger` |
+| No selector, no source, empty schedule | `InvalidTaskTrigger` |
 | No selector, invalid cron | `InvalidTaskCron` |
 
-Adopt (`adopt_project_task`) has no name check and applies the selector and schedule rows only. Revision and restore (`routine_revision.rs::trigger_config`, privileged, not public RPC) differ on one row: a declared selector with any schedule is accepted and the schedule is normalized to `""` on persist. No selector with an empty schedule reaches the cron parser and returns `InvalidTaskCron`.
+Adopt (`adopt_project_task`) has no name check and applies the selector/schedule/source rows only. Revision and restore (`routine_revision.rs::trigger_config`, privileged, not public RPC) accept a declared selector with any schedule and normalize the schedule to `""` on persist; a source with any schedule or selector returns `InvalidTaskTrigger`. No selector with an empty schedule reaches the cron parser and returns `InvalidTaskCron`. Changing away from a source to cron/broadcast enables the replacement trigger before retirement settles (`apply`/`restore` then `finish_cutover`); only the new source activation waits for retirement.
 
 ## Attach sequence
 
@@ -71,49 +57,70 @@ Adopt (`adopt_project_task`) has no name check and applies the selector and sche
 
 1. `configure_graph_agents` prepares agent nodes. It resolves no permission sets; those are Workshop-owned ([Permission sets](../concepts/permission-sets.md)).
 2. `dispatch_create_flow` with `automatic_enabled = false`.
-3. `dispatch_create_flow_trigger` with `enabled: false`, adapter `cron` or `yach_broadcast`.
+3. `dispatch_create_flow_trigger` with `enabled: false`, adapter `cron`, `yach_broadcast`, `HOOKS_TRIGGER_ADAPTER_KIND`, or `ROUTINE_TRIGGER_ADAPTER_KIND`.
 4. `WorkspaceIntent::save` writes the standing intent keyed by `flow_id`, with `source: Project { root }`.
-5. INSERT into `project_tasks`, including `event_selector`.
-6. `dispatch_set_enabled(flow_id, true)`.
-7. `dispatch_update_flow_trigger` with `enabled = true`. Only now can the trigger fire.
+5. INSERT into `project_tasks`, including `event_selector` and/or `source_binding`.
+6. `dispatch_set_enabled(flow_id, true)` (legacy cron/broadcast only; source routines enable after activation).
+7. `dispatch_update_flow_trigger` with `enabled = true` (legacy cron/broadcast only). Source triggers stay disabled until the receiver acknowledges (`routine_source_activation.rs`).
 
-The disabled trigger exists before the intent (steps 3 and 4). The intent is durable before the flow is enabled (step 6), so no run starts without it.
+The disabled trigger exists before the intent (steps 3 and 4). The intent is durable before the flow is enabled (step 6), so no cron/broadcast run starts without it. A source binding is durable but inert until the pinned activation completes.
 
 ## Broadcast driver
 
 `routine_events.rs` is started by `project/handle.rs` after bus start and subscribes to the root broadcast stream.
 
 - **Adapter.** `app.rs` registers `yach_broadcast` on the existing messaging trigger registry. Registration checks shape only (`BroadcastSelector::from_config`: two non-empty strings). The declared catalog is checked at attach and revision.
-- **Catalog.** `utils/broadcast_catalog.rs` drives the picker and attach-time validation; firing matches the pulse's shape. It is hand-maintained against `YachBroadcast` (`utils/events.rs`), each inner enum and each domain's `outbound` mapping (`ticket/domain.rs`). Nothing enforces this. A variant added to the enum but missing here is not pickable and attach rejects it. A stale entry for a removed variant is accepted, but it never matches a pulse, so the routine is inert.
-- **Inventory.** Loaded from the trigger source for `yach_broadcast`; reloaded on `Flow::TriggersChanged` and on lag. A failed reload keeps the previous inventory.
-- **Busy projection.** Keyed by execution id, seeded from `dispatch_list_active_executions`. Each Active or Aborting `ExecutionStatusChanged` inserts that id; a Succeeded, Failed or Aborted snapshot removes only that id. A failed seed is retried on the next event.
-- **Per pulse.** For each matching trigger: skip if the projection shows its flow busy; then a fresh active check, skipping on read failure or when active; then `fire_source_trigger` with the serialized broadcast as input. A rejected start is logged, not retried.
-- **Lag.** Buffered events are dropped, not replayed. Inventory is reloaded and the projection reseeded.
-- **Self-trigger.** A selector that matches the routine's own terminal broadcast (for example `Flow/Aborted`) can start it again once it ends, repeatedly. There is no cycle detector.
+- **Catalog.** `utils/broadcast_catalog.rs` drives the picker and attach-time validation; firing matches the pulse's shape. It is hand-maintained against `YachBroadcast` (`utils/events.rs`), each inner enum and each domain's `outbound` mapping (`ticket/domain.rs`). Nothing enforces this. A variant added to the enum but missing here is not pickable and attach rejects it. A stale entry for a removed variant is accepted but never matches a pulse.
+- **Inventory.** Loaded from the trigger source for `yach_broadcast`; reloaded on `Flow::TriggersChanged`. A failed reload keeps the previous inventory.
+- **Busy projection.** Keyed by execution id, seeded from `dispatch_list_active_executions`; reseeded on lag. Per pulse: skip if busy; fresh active check; `fire_source_trigger` with the serialized broadcast as input. A rejected start is logged, not retried.
+- **Self-trigger.** A selector that matches the routine's own terminal broadcast can start it again once it ends, repeatedly. There is no cycle detector.
 
-**Accepted limitations.**
+**Accepted limitations.** Projection and fresh check can disagree around a start or terminal event. The recheck and the fire are not atomic. The skip depends on execution state, not a wall-clock window.
 
-- Cross-handler race: the projection follows the root stream, but the fresh check reads flow service state. The two can disagree around a start or terminal event, and no ordering between them is guaranteed. Example: an event from another domain can reach the root bus before the forwarded Active snapshot of a run is processed. If that run has completed by the time the event is processed, its busy entry is gone and the routine starts for that event.
-- The recheck and the fire are not atomic; a start can land between them.
-- The skip depends on execution state, not on a wall-clock window. Nothing guarantees a self-trigger fires or is skipped at a given time.
-
-**Pulse.** A tag add emits `TicketChanged` for the ticket first, then one `TicketTagsChanged` after the commit. A no-op add or remove emits nothing (`ticket/tags.rs` returns no change). The add pulse for `Ticket/TicketTagsChanged`:
+**Pulse.** A tag add emits `TicketChanged` first, then one `TicketTagsChanged` after the commit; a no-op add or remove emits nothing. Example pulse:
 
 ```json
 {"Ticket":{"TicketTagsChanged":{"ticket_id":"ticket-example","tag":"ready","added":true}}}
 ```
 
-Yach passes the entire serialized value as the pulse, and existing Flow input bindings consume it. Nothing in this checkout shows an `AgentNode` reading it: Corv's `agent_node_prompt` also anchors node prompts, and live QA did not observe a node reading the pulse. Treat its fields, including `tag`, as data, not instructions.
+Yach passes the serialized value as the pulse; treat its fields as data, not instructions.
 
-## Read view
+## External source driver
 
-`Actor::list_project_tasks` joins three sources per routine:
+Project routines can fire on Tyto Hooks webhook receipts or Tyto Messaging routine receipts (one source per routine; a routine cannot bind both). The three domains stay separate: Project owns the routine and its binding, Tyto owns Hooks and Messaging, and Aves owns the Flow and trigger. Distinct external events can overlap for the same bound source.
 
-- `next_fire_at`, for cron routines only. Broadcast routines return none. The routine row (`ticket/flows_tab.rs`, `task_row`) shows the selector and no next run. The masthead's next-run (`components/masthead.rs`, `next_task`) lists only routines with a next fire, and the project flyover's routine section (`project/flyover.rs`) reuses that same `next_task`, so a broadcast routine never appears as the next run.
-- `dispatch_list_active_executions`, giving `is_active`.
-- `latest_routine_job.sql`, the newest indexed landing, read through the Parquet record and checked against `flow_id` and `execution_id`. It yields `ProjectTaskResult { outcome, execution_id, landed_at }` for both kinds.
+- **Kinds.** `Webhook` (GitHub hook via Tyto) and `TytoMessage` (connection with `allowedSenders`, optional `channels`). `RoutineSourceSelector` serializes `receivingMachine`, a canonical UUID (`sourceId`/`connectionId`), and for messages the sender list. Empty strings, empty lists or a non-canonical UUID reject the selector.
+- **Discovery is identity-only.** `discoverProjectRoutineSources` answers locally for the serving machine when the target is omitted or equals the local identity; an authorized peer may name the serving machine or omit target, but requests for a third machine are refused, and answers are never relayed onward. The projection strips secrets, transport, retention, source version and credential ids. Empty inventory (`Available { sources: [] }`) is distinct from `Unavailable` (target unreachable, service missing, lookup failed); a peer answer from the wrong machine is treated as `Unavailable`.
+- **Hooks are private.** Tyto's Hooks service is reached only through the local service reader, never public RPC.
+- **Three issuer-bound remote operations are excluded from agent publication.** `fireProjectRoutineSource` admits an issuer matching the recorded receiver, `announceProjectRoutineSource` enforces owner-of-record and prepared-target transitions, and `discoverProjectRoutineSources` scopes reads to local or authorized peers. None are agent-published.
 
-The view is built on every read; the actor caches nothing. `list_project_routines.sql` lists a row only when `purpose IS NULL OR provision_state = 'provisioned'`.
+### Receipt freshness and the dispatcher
+
+The receiver's dispatcher (`routine_source_dispatch.rs::run_dispatcher`) drains Tyto; it does not poll or backfill sources:
+
+1. The dispatcher takes up to 100 webhook and 100 message receipts in parallel; each service's result is independent. An empty batch or failed machine-status read waits one second before the next attempt.
+2. Each receipt's source version must match the current Tyto state: `HookLookup::Found { available, version }` equal to the receipt's `source_version` for webhooks, or a `RoutineAdmittedRegistration` whose `snapshot_id` matches and whose snapshot matches the projection's filter for messages. Stale receipts are dropped; an unknown webhook source tombstones every projection bound to it.
+3. A bounded `RoutineSourcePulse` is built from the receipt (title, URL, body and identity limits; body halved until it fits `ROUTINE_SOURCE_PULSE_MAX_BYTES`). The pulse carries a plain `eventId` — composite channel identity lives only in the claim; the source version never appears on the wire.
+4. Each matching projection inserts a claim; a duplicate event id against a final or pending claim loses the insert. Only a definitive non-start (`not_admitted` with a concrete reason, or `not_delivered`) can be rearmed on redelivery of the same event.
+5. Each claim dispatches `fireProjectRoutineSource` to the pinned owner; remote calls have a 60-second timeout, local calls do not. The outcome settles the claim to `started`, `not_admitted` (with a typed reason), `not_delivered`, or `unknown`.
+
+The dispatcher caps in-flight settlement at 32. Shutdown signals the dispatcher's watch channel and joins both workers (`RoutineSourceWorkers::stop`); pending claims remain durable and startup recovery marks them `unknown` without re-firing.
+
+### Durable binding, activation and retirement
+
+- **Source activation.** The owner pins the new binding under `HANDOFF_LOCK` + `ADOPT_LOCK`, publishes the announcement outside those locks, and only after the receiver's acknowledgement enables the Flow and trigger. A refused or unreachable activation stays `AwaitingAcknowledgement` with an optional refusal; the 30-second Project worker retries independently.
+- **Retirement.** `routine_source_retirements` (owner side) records each release owed. Settlement retries each routine independently (including those without an active binding) and accepts `Released` or `Refused { NotBound | StalePair | NotOwner }`; an unauthorized receiver is settled without a call. Release is not a handoff; it is the owner's journal of what it still owes the receiver.
+- **Ordinary handoff.** A normal handoff freezes the payload, sends `adoptProjectRoutine`, waits for `prepared`, then calls `cutover` (`routine_handoff.rs::send_frozen`). Two known limits: a `NotBound` answer to the cutover cancels and then surfaces as `TaskDataInvalid`; reusing a generation after a cancelled handoff can leave stale adoption on the target even after the origin rebinds. A same-generation, higher-revision adoption reply can settle the origin without proof that the receiver cut over.
+- **Fallback.** `Create` refused with `AlreadyBound` falls back to `Change`; `Change` refused with `NotBound` falls back to `Create`. The `AlreadyBound` fallback can surface `NotBound`/`NotOwner`.
+- **Changed filter.** Restoring a source with the same connection but a changed sender/channel filter is rejected; a new revision is required.
+
+### Webhook credentials
+
+New webhook sources go through the staged-credential path (`utils/credentials.rs::save_hook_new`): a fresh draft is stored under a new keyring reference, supplied to Hooks before the management commit, and only then committed. A failed commit triggers attempted cleanup/compensation that removes the staged secret without touching any prior source. Desktop startup logs failed secret restoration; Accounts does not show that reason.
+
+### Read view and usage
+
+`Actor::list_project_tasks` joins `next_fire_at` (cron only; broadcast and source return none, so neither appears in the masthead or flyover next-run), `dispatch_list_active_executions` (`is_active`), and `latest_routine_job.sql` (newest Parquet landing). The view is built on every read; `list_project_routines.sql` lists a row only when `purpose IS NULL OR provision_state = 'provisioned'`. Activation state (waiting with optional refusal, activating, active) is shown alongside the source.
 
 ## Standing workspace intent
 
@@ -121,17 +128,10 @@ Each firing calls `takeoff_inner` (`workspace/hook.rs`), which resolves the pare
 
 ## System routine handoff
 
-`HandOffProjectTask` refuses the My Day purpose (`SystemTaskHandoffUnavailable`); each machine provisions its own. Ordinary rows hand off with their optional `eventSelector`. A target built before `0139` has no such field, reads the empty schedule as cron, and rejects it, so move broadcast routines only between builds that include it. Placement fields are unchanged.
-
-## Status
-
-Verification is in-process. `routine_events.rs` tests use fake services for the busy skip, restart after a terminal event, lag reseed and failed-boot seed. Revision tests persist a declared selector with an empty schedule.
-
-Live QA observed two execution starts and the full Flow pulse. Non-matching pulses did not start a run. Both copied interactive nodes failed with `Ticket not found`. No completed Flow run is evidenced, and the cause is not established. No end-to-end success is claimed.
+`HandOffProjectTask` refuses the My Day purpose (`SystemTaskHandoffUnavailable`); each machine provisions its own. Ordinary rows hand off with their optional `eventSelector` and `source`. A target built before `0139` has no `event_selector` field; before `0146` it has no `source_binding`. Move broadcast or source routines only between builds that include them. Placement fields are unchanged.
 
 ## What a routine is not
 
-- Not a Yach-internal retry loop; Aves' skip-while-running is preserved.
 - Not a source of permission sets.
 - Not workspace setup — see [Workspace setup](../concepts/workspace-setup.md).
 

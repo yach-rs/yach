@@ -368,6 +368,21 @@ export component MobileApp inherits Window {
         retry => { root.retry(); }
         get-started => { root.enter-workspace(); }
     }
+    if stack.entered && stack.current-view == MobileView.dashboard: Rectangle {
+        y: 0px;
+        width: root.width;
+        height: root.safe-area-insets.top + MobileTheme.dashboard-header-height + 12px;
+        background: MobileTheme.dashboard-header;
+
+        Rectangle {
+            y: parent.height - self.height;
+            width: parent.width;
+            height: 12px;
+            border-top-left-radius: 12px;
+            border-top-right-radius: 12px;
+            background: MobileTheme.canvas;
+        }
+    }
     stack := ViewStack {
         x: root.safe-area-insets.left;
         y: root.safe-area-insets.top;

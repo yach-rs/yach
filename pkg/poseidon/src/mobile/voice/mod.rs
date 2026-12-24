@@ -37,9 +37,11 @@ pub(crate) enum LimitHit {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VoiceError {
+    #[cfg(target_os = "ios")]
     Cancelled,
     Unavailable,
     PermissionDenied,
+    #[cfg(target_os = "ios")]
     PermissionUndetermined,
     Failed,
 }

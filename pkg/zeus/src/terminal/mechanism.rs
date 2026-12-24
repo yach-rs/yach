@@ -120,7 +120,7 @@ impl TerminalMechanism {
 
     /// Copies the visible grid into styled runs without presentation-specific colors.
     pub(super) fn snapshot(&self) -> ScreenSnapshot {
-        let grid = self.grid.lock();
+        let mut grid = self.grid.lock();
         let columns = grid.columns();
         let rows = grid.screen_lines();
         let offset = grid.display_offset() as i32;
@@ -156,6 +156,9 @@ impl TerminalMechanism {
             }
             lines.push(runs);
         }
+        // Like desktop paint, acknowledge this frame so the next PTY write wakes the feed.
+        grid.reset_damage();
+        grid.damage_event_in_flight = false;
         let cursor = grid.cursor();
         ScreenSnapshot {
             columns,

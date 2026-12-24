@@ -106,10 +106,15 @@ pub(crate) fn bind(app: &MobileApp, interaction: Interaction) {
     let grid_sender = sender.clone();
     let grid_size = size.clone();
     bridge.on_grid_changed(move |columns, rows| {
-        if grid_size.replace((columns, rows)) == (columns, rows) {
+        let columns = columns.min(i32::from(MAX_TERMINAL_COLUMNS));
+        let rows = rows.min(i32::from(MAX_TERMINAL_ROWS));
+        if grid_size.replace((columns, rows)) == (columns, rows) || columns <= 0 || rows <= 0 {
             return;
         }
-        if let Some(app) = weak.upgrade() {
+        if let Some(app) = weak.upgrade()
+            && (app.get_current_chat_tab() == 3
+                || app.global::<TerminalBridge>().get_model().status != crate::LoadStatus::Idle)
+        {
             let _ = grid_sender.try_send(Action::Grid(app.get_current_project_id().to_string(), columns, rows));
         }
     });
@@ -143,10 +148,12 @@ pub(crate) fn bind(app: &MobileApp, interaction: Interaction) {
     let focused_size = size.clone();
     let focused_app = app.as_weak();
     bridge.on_focused(move || {
-        if let Some(app) = focused_app.upgrade()
+        let (columns, rows) = focused_size.get();
+        if columns > 0
+            && rows > 0
+            && let Some(app) = focused_app.upgrade()
             && app.global::<TerminalBridge>().get_model().status == crate::LoadStatus::Idle
         {
-            let (columns, rows) = focused_size.get();
             let _ = focused_sender.try_send(Action::Grid(app.get_current_project_id().to_string(), columns, rows));
         }
     });
@@ -469,7 +476,9 @@ impl TerminalState {
                 self.status = match refusal {
                     TerminalRefusal::Capacity => HostStatus::Unavailable(HostReason::Capacity),
                     TerminalRefusal::NotSupported => HostStatus::Unavailable(HostReason::Unsupported),
-                    TerminalRefusal::GridOutOfBounds { .. } | TerminalRefusal::SnapshotTooLarge => {
+                    TerminalRefusal::GridOutOfBounds { .. } => HostStatus::Unavailable(HostReason::TooLarge),
+                    TerminalRefusal::SnapshotTooLarge => {
+                        self.oversize = true;
                         HostStatus::Unavailable(HostReason::TooLarge)
                     }
                     TerminalRefusal::NotOwned => HostStatus::ErrorWithRetry(HostReason::NotAuthorized),

@@ -7,11 +7,9 @@ import { MobileLabels } from "../labels.slint";
 import { ChatMarkdownBlock, StateMark } from "../components/types.slint";
 import { StateDot } from "../components/status.slint";
 import {
-    MobileButton,
     MobileIconButton,
     MobileIcons,
 } from "../components/buttons.slint";
-import { ButtonStyle } from "../components/types.slint";
 import { SectionHeading, YachLinkRow } from "../components/rows.slint";
 import { MarkdownTable } from "../components/markdown-table.slint";
 import { SourceSpan } from "file.slint";
@@ -303,6 +301,12 @@ export component TranscriptRow inherits Rectangle {
                 enabled: root.subagent-preference != ChatDisplayPreference.always-show && !(root.turn.active && root.subagent-preference == ChatDisplayPreference.default);
                 clicked => { root.toggle-subagents(root.turn.id); }
             }
+            if root.speech-available && root.turn.kind == ChatTurnKind.agent && !root.turn.active && root.turn.speakable: MessageAction {
+                selected: root.speaking-row == root.turn.id && root.speech-failure-row != root.turn.id;
+                label: self.selected ? MobileLabels.chat-stop-speaking : MobileLabels.chat-read-aloud;
+                icon: self.selected ? MobileIcons.stop : MobileIcons.speaker;
+                clicked => { root.read-aloud(root.turn.id); }
+            }
             if root.turn.kind == ChatTurnKind.agent: MessageAction {
                 label: MobileLabels.chat-copy;
                 icon: MobileIcons.copy;
@@ -311,11 +315,6 @@ export component TranscriptRow inherits Rectangle {
             }
         }
 
-        if root.speech-available && root.turn.kind == ChatTurnKind.agent && !root.turn.active && root.turn.speakable: MobileButton {
-            label: root.speaking-row == root.turn.id && root.speech-failure-row != root.turn.id ? MobileLabels.chat-stop-speaking : MobileLabels.chat-read-aloud;
-            style: ButtonStyle.quiet;
-            clicked => { root.read-aloud(root.turn.id); }
-        }
         if root.speech-failure-row == root.turn.id && root.speech-failure != "": UText {
             text: root.speech-failure == "refused" ? MobileLabels.chat-speech-refused : MobileLabels.chat-speech-failed;
             color: MobileTheme.failed;

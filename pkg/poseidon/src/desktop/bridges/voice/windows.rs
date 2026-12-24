@@ -611,14 +611,14 @@ where
     let output_channels = usize::from(config.channels);
     let input_channels = usize::from(wave.channels);
     let input_frames = wave.samples.len() / input_channels;
-    let output_rate = u64::from(config.sample_rate.0);
+    let output_rate = u64::from(config.sample_rate);
     let input_rate = u64::from(wave.sample_rate);
     let mut output_frame = 0u64;
     let mut notified = false;
     let errors = finished.clone();
     device
         .build_output_stream(
-            config,
+            *config,
             move |output: &mut [T], _| {
                 for frame in output.chunks_mut(output_channels) {
                     let source = (output_frame.saturating_mul(input_rate) / output_rate) as usize;

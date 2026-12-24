@@ -23,6 +23,7 @@ import {
     EmptyLine,
     ErrorLine,
     LoadingLine,
+    LoadingRule,
     OutcomeUnknownLine,
     ReasonLine,
 } from "../components/status.slint";
@@ -124,6 +125,7 @@ export component ChatView inherits Rectangle {
     in property <bool> embedded;
     changed embedded => { if root.embedded { slide.menu-open = false; } }
     in property <ChatVoice> voice;
+    private property <bool> voice-choice: root.voice.available && root.voice.direct-offered && root.voice.dictation-offered;
     callback voice-press();
     callback voice-release();
     callback voice-toggle();
@@ -415,8 +417,8 @@ export component ChatView inherits Rectangle {
             if root.overview-chat-empty && !root.embedded: VerticalLayout {
                 x: root.pane-x(0);
                 y: 0px;
-                width: parent.width;
-                height: parent.height;
+                width: root.pane-width;
+                height: root.pane-height;
                 visible: self.x > -self.width && self.x < self.width;
                 alignment: start;
 
@@ -432,13 +434,10 @@ export component ChatView inherits Rectangle {
                 x: root.pane-x(0);
                 y: 0px;
                 visible: self.x > -self.width && self.x < self.width;
-                width: parent.width;
-                height: parent.height;
+                width: root.pane-width;
+                height: root.pane-height;
                 vertical-stretch: 1;
                 spacing: 8px;
-                if root.model.transcript-status == LoadStatus.loading: LoadingLine {
-                    message: MobileLabels.chat-loading;
-                }
                 if root.model.transcript-status == LoadStatus.populated && root.model.turns.length <= 1: EmptyLine {
                     message: MobileLabels.chat-empty;
                 }
@@ -563,8 +562,8 @@ export component ChatView inherits Rectangle {
                     if root.model.action-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
                     if root.model.action-status == LoadStatus.loading: LoadingLine { }
                     if root.model.decisions.length > 0: ScrollView {
-                    // Leave room for the draft when the keyboard and attachment strip are both up.
-                     height: min(decision-cards.preferred-height, root.pane-height * 0.54);
+                        // Leave room for the draft when the keyboard and attachment strip are both up.
+                        height: min(decision-cards.preferred-height, root.pane-height * 0.54);
                         vertical-stretch: 0;
                         horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
                         content-width: self.visible-width;
@@ -692,58 +691,17 @@ export component ChatView inherits Rectangle {
                         }
                     }
                     if root.model.transcript-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
-                    if root.voice.available: VerticalLayout {
-                        spacing: 3px;
-
-                        HorizontalLayout {
-                            spacing: 4px;
-                            if root.voice.direct-offered && root.voice.dictation-offered: MobileButton {
-                                label: MobileLabels.chat-voice-direct;
-                                style: root.voice.mode != "dictation" ? ButtonStyle.filled : ButtonStyle.quiet;
-                                enabled: root.voice.state == "" || root.voice.state == "idle";
-                                clicked => { root.voice-mode("direct"); }
-                            }
-                            if root.voice.direct-offered && root.voice.dictation-offered: MobileButton {
-                                label: MobileLabels.chat-voice-dictation;
-                                style: root.voice.mode == "dictation" ? ButtonStyle.filled : ButtonStyle.quiet;
-                                enabled: root.voice.state == "" || root.voice.state == "idle";
-                                clicked => { root.voice-mode("dictation"); }
-                            }
-                            if !root.voice.direct-offered || !root.voice.dictation-offered: UText {
-                                text: root.voice.mode == "dictation" ? MobileLabels.chat-voice-dictation : MobileLabels.chat-voice-direct;
-                                color: MobileTheme.foreground;
-                            }
-                        }
-
+                    if root.voice.available && root.voice.state != "" && root.voice.state != "idle": HorizontalLayout {
                         UText {
-                            text: MobileLabels.chat-voice-destination + root.voice.destination;
-                            color: MobileTheme.muted;
-                            wrap: word-wrap;
+                            text: (root.voice.state == "requesting" ? MobileLabels.chat-voice-requesting : root.voice.state == "recording" ? MobileLabels.chat-voice-recording : MobileLabels.chat-voice-finishing) + " " + root.voice.elapsed;
+                            color: MobileTheme.foreground;
+                            horizontal-stretch: 1;
                         }
 
-                        UText {
-                            text: root.voice.mode == "dictation" ? MobileLabels.chat-voice-insert-hint : MobileLabels.chat-voice-send-hint;
-                            color: MobileTheme.muted;
-                            wrap: word-wrap;
-                        }
-
-                        if root.voice.mode == "dictation": UText {
-                            text: MobileLabels.chat-voice-vendor;
-                            color: MobileTheme.muted;
-                            wrap: word-wrap;
-                        }
-                        if root.voice.state != "" && root.voice.state != "idle": HorizontalLayout {
-                            UText {
-                                text: (root.voice.state == "requesting" ? MobileLabels.chat-voice-requesting : root.voice.state == "recording" ? MobileLabels.chat-voice-recording : MobileLabels.chat-voice-finishing) + " " + root.voice.elapsed;
-                                color: MobileTheme.foreground;
-                                horizontal-stretch: 1;
-                            }
-
-                            MobileButton {
-                                label: MobileLabels.common-cancel;
-                                style: ButtonStyle.quiet;
-                                clicked => { root.voice-cancel(); }
-                            }
+                        MobileButton {
+                            label: MobileLabels.common-cancel;
+                            style: ButtonStyle.quiet;
+                            clicked => { root.voice-cancel(); }
                         }
                     }
                     if root.voice.error != "": UText {
@@ -899,7 +857,7 @@ export component ChatView inherits Rectangle {
                         if !root.model.reconnect-visible: ComposerIconButton {
                             label: MobileLabels.chat-agent-settings;
                             icon: MobileIcons.agent;
-                            enabled: root.model.agent-enabled || root.model.effort-enabled || root.model.model-enabled || root.model.mode-enabled;
+                            enabled: root.voice-choice || root.model.agent-enabled || root.model.effort-enabled || root.model.model-enabled || root.model.mode-enabled;
                             clicked => { root.open-picker(ChatPickerKind.none); }
                         }
                         if root.model.reconnect-visible || root.model.submission-waiting: UText {
@@ -923,13 +881,10 @@ export component ChatView inherits Rectangle {
                             enabled: root.model.attach-enabled;
                             clicked => { root.attach(); }
                         }
-                        if root.voice.available: UInteractiveBase {
-                            width: MobileTheme.touch-target;
-                            height: MobileTheme.touch-target;
-                            border-width: self.has-tab-focus ? 1px : 0px;
-                            border-color: MobileTheme.blue;
-                            accessible-role: button;
-                            accessible-label: MobileLabels.chat-microphone;
+                        if root.voice.available: ComposerIconButton {
+                            label: MobileLabels.chat-microphone;
+                            icon: MobileIcons.microphone;
+                            selected: root.voice.state == "recording";
                             accessible-action-default => { root.voice-toggle(); }
                             pointer-event(event) => {
                                 if event.kind == down { root.voice-press(); }
@@ -941,16 +896,6 @@ export component ChatView inherits Rectangle {
                                 if event.text == Key.Space || event.text == Key.Return { root.voice-toggle(); accept }
                                 else if event.text == Key.Escape { root.voice-cancel(); accept }
                                 else { reject }
-                            }
-
-                            UText {
-                                text: MobileLabels.chat-microphone;
-                                color: MobileTheme.foreground;
-                                font-size: 12px;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                                width: parent.width;
-                                height: parent.height;
                             }
                         }
 
@@ -983,6 +928,12 @@ export component ChatView inherits Rectangle {
                         }
                     }
                 }
+            }
+            if (root.embedded || (root.current-tab == 0 && !root.overview-chat-empty)) && root.model.transcript-status == LoadStatus.loading: LoadingRule {
+                x: root.pane-x(0);
+                y: 0px;
+                width: root.pane-width;
+                accessible-label: MobileLabels.chat-loading;
             }
         }
     }
@@ -1029,6 +980,23 @@ export component ChatView inherits Rectangle {
                 if root.picker == ChatPickerKind.none && root.model.effort-enabled: MobileButton {
                     label: root.model.effort == "" ? MobileLabels.chat-effort : MobileLabels.chat-effort + " · " + root.model.effort;
                     clicked => { root.select-picker(ChatPickerKind.effort); }
+                }
+                if root.picker == ChatPickerKind.none && root.voice-choice: HorizontalLayout {
+                    spacing: 4px;
+
+                    MobileButton {
+                        label: MobileLabels.chat-voice-direct;
+                        style: root.voice.mode != "dictation" ? ButtonStyle.filled : ButtonStyle.quiet;
+                        enabled: root.voice.state == "" || root.voice.state == "idle";
+                        clicked => { root.voice-mode("direct"); }
+                    }
+
+                    MobileButton {
+                        label: MobileLabels.chat-voice-dictation;
+                        style: root.voice.mode == "dictation" ? ButtonStyle.filled : ButtonStyle.quiet;
+                        enabled: root.voice.state == "" || root.voice.state == "idle";
+                        clicked => { root.voice-mode("dictation"); }
+                    }
                 }
                 if root.picker != ChatPickerKind.none && !root.slash-open: Rectangle {
                     height: 36px;

@@ -2,6 +2,21 @@ pub(crate) const DASHBOARD: &str = "Dashboard";
 pub(crate) const PROJECT_PAGE: &str = "Project";
 pub(crate) const RENAME_TICKET: &str = "Rename ticket";
 pub(crate) const TAGS: &str = "Tags";
+pub(crate) const TAG_INLINE: &str = "+ Add tag";
+pub(crate) const INSTRUCTION: &str = "Instruction";
+pub(crate) const DETAILS: &str = "Details";
+pub(crate) const RECORD: &str = "Record";
+pub(crate) const WORKSPACE: &str = "Workspace";
+pub(crate) const YOUR_FOLDER: &str = "Your folder";
+pub(crate) const RUNS_ON: &str = "Runs on";
+pub(crate) fn local_machine(name: &str) -> String {
+    format!("{name} (this machine)")
+}
+pub(crate) const TOOK_OFF: &str = "Took off";
+pub(crate) const SOURCE_COMMIT: &str = "Source commit";
+pub(crate) const COMMIT: &str = "Commit";
+pub(crate) const COPY_COMMIT: &str = "Copy commit ID";
+pub(crate) const MERGED_BACK: &str = "Merged back";
 pub(crate) const TAGS_EMPTY: &str = "No tags yet.";
 pub(crate) const TAG_ADD: &str = "Add tag";
 pub(crate) const TAG_REMOVE: &str = "Remove tag";

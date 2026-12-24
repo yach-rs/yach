@@ -295,13 +295,7 @@ impl OverlayManager {
         self.coordinator.open(Overlay::TicketFlyover, window, cx);
     }
 
-    pub(crate) fn open_task_flyover(
-        &mut self,
-        ticket: TicketId,
-        tasks: Vec<(u32, TaskId)>,
-        window: &Window,
-        cx: &App,
-    ) {
+    pub(crate) fn open_task_flyover(&mut self, ticket: TicketId, tasks: Vec<(u32, TaskId)>, window: &Window, cx: &App) {
         self.selected_task = Some((ticket, tasks));
         self.coordinator.open(Overlay::TaskFlyover, window, cx);
     }

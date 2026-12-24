@@ -301,7 +301,7 @@ fn open_stream(device: &cpal::Device, token: VoiceToken, state: &Arc<Mutex<State
     let format = supported.sample_format();
     let config: cpal::StreamConfig = supported.into();
     let channels = usize::from(config.channels);
-    let rate = config.sample_rate.0;
+    let rate = config.sample_rate;
     if channels == 0 || rate == 0 {
         return None;
     }
@@ -311,7 +311,7 @@ fn open_stream(device: &cpal::Device, token: VoiceToken, state: &Arc<Mutex<State
             let error_state = Arc::clone(state);
             device
                 .build_input_stream(
-                    &config,
+                    config,
                     move |data: &[$ty], _| {
                         samples(&data_state, token, data.iter().copied().map($convert), channels, rate);
                     },

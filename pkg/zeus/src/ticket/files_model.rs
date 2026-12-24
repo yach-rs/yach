@@ -494,11 +494,26 @@ mod tests {
         c.completed = true;
         let tree = tree(vec![a, b, c]);
         assert_eq!(
-            tree.root_files.iter().map(|f| f.weights).collect::<Vec<_>>(),
+            tree.root_files
+                .iter()
+                .map(|f| f.weights)
+                .collect::<Vec<_>>(),
             [
-                [(TintState::InProgress, 1), (TintState::Planned, 1), (TintState::Completed, 1)],
-                [(TintState::InProgress, 0), (TintState::Planned, 1), (TintState::Completed, 1)],
-                [(TintState::InProgress, 0), (TintState::Planned, 0), (TintState::Completed, 1)],
+                [
+                    (TintState::InProgress, 1),
+                    (TintState::Planned, 1),
+                    (TintState::Completed, 1)
+                ],
+                [
+                    (TintState::InProgress, 0),
+                    (TintState::Planned, 1),
+                    (TintState::Completed, 1)
+                ],
+                [
+                    (TintState::InProgress, 0),
+                    (TintState::Planned, 0),
+                    (TintState::Completed, 1)
+                ],
             ]
         );
         let file = &tree.root_files[0];

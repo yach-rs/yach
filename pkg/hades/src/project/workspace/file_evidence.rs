@@ -81,20 +81,42 @@ pub(in crate::project) async fn read_ticket_file_evidence(
             ticket: &ticket,
         };
         runtime.block_on(read_evidence(&context, attempts, &mut budget, &mut output));
-        if let Ok(index) = repo.index_or_empty() && let Ok(mut stack) = repo.attributes_only(&index, gix::worktree::stack::state::attributes::Source::IdMapping) {
-            let paths: std::collections::BTreeSet<_> = declared_paths.into_iter().chain(output.changes.iter().map(|c| c.path.clone())).chain(output.edges.iter().map(|e| e.path.clone())).collect();
+        if let Ok(index) = repo.index_or_empty()
+            && let Ok(mut stack) =
+                repo.attributes_only(&index, gix::worktree::stack::state::attributes::Source::IdMapping)
+        {
+            let paths: std::collections::BTreeSet<_> = declared_paths
+                .into_iter()
+                .chain(output.changes.iter().map(|c| c.path.clone()))
+                .chain(output.edges.iter().map(|e| e.path.clone()))
+                .collect();
             let mut matches = stack.attribute_matches();
             for path in paths {
-                if let Ok(entry) = stack.at_path(&path, None) && entry.matching_attributes(&mut matches) {
+                if let Ok(entry) = stack.at_path(&path, None)
+                    && entry.matching_attributes(&mut matches)
+                {
                     let mut groups = Vec::new();
                     for attr in matches.iter() {
                         let a = attr.assignment;
-                        let enabled = match a.state { gix::attrs::StateRef::Set => true, gix::attrs::StateRef::Value(v) => v.as_bstr() == "true", _ => false };
-                        if !enabled { continue; }
-                        let group = match a.name.as_str() { "linguist-generated" => "Generated", "linguist-documentation" => "Documentation", "linguist-vendored" => "Vendored", _ => continue };
+                        let enabled = match a.state {
+                            gix::attrs::StateRef::Set => true,
+                            gix::attrs::StateRef::Value(v) => v.as_bstr() == "true",
+                            _ => false,
+                        };
+                        if !enabled {
+                            continue;
+                        }
+                        let group = match a.name.as_str() {
+                            "linguist-generated" => "Generated",
+                            "linguist-documentation" => "Documentation",
+                            "linguist-vendored" => "Vendored",
+                            _ => continue,
+                        };
                         groups.push(group.to_owned());
                     }
-                    if !groups.is_empty() { output.attribute_groups.insert(path, groups); }
+                    if !groups.is_empty() {
+                        output.attribute_groups.insert(path, groups);
+                    }
                 }
             }
         }
@@ -396,7 +418,9 @@ pub(super) async fn bind_attempt(
 ) -> Option<BoundAttempt> {
     let (landing, local_root, recorded_base) = bind_identity(context, connection, attempt, current, output).await?;
     let (local_base, phase_branch) = local_root.unzip();
-    let phase_tip = phase_branch.flatten().and_then(|branch| phase_branch_tip(context.repo, &branch));
+    let phase_tip = phase_branch
+        .flatten()
+        .and_then(|branch| phase_branch_tip(context.repo, &branch));
     let ticket = context.ticket;
     let stage = Some(attempt.stage_number);
     let (state, tip) = match landing {

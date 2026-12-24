@@ -498,7 +498,11 @@ impl YachWorkspaceHook {
                 .map_err(|error| WorkspaceError::RootRecord(Box::new(error)))?;
         }
         super::landing::advance(self.config_dir(), execution_id, decision, true).await?;
-        if let LandingCapture::Captured { ticket_id: Some(ticket), .. } = &record.capture {
+        if let LandingCapture::Captured {
+            ticket_id: Some(ticket),
+            ..
+        } = &record.capture
+        {
             self.notify_ticket_evidence(ticket).await;
         }
         if intent.controller.is_none() && decision == LandingOutcome::Accepted {

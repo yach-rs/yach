@@ -82,6 +82,10 @@ impl Source {
         write_new(&root, &label, &png).await
     }
 
+    async fn load_image(self) -> Option<Arc<Image>> {
+        Some(Arc::new(Image::from_bytes(ImageFormat::Png, self.png().await?)))
+    }
+
     fn image(self) -> Img {
         img(ImageSource::Custom(Arc::new(move |window, cx| {
             match window.use_asset::<GalleryAsset>(&self, cx) {
@@ -265,14 +269,8 @@ impl Render for GalleryFullscreen {
                     .on_click(cx.listener(|view, _, _, cx| view.download(cx))),
             )
             .into_any_element();
-        self.frame.render(
-            Some(title),
-            Some(actions),
-            body.into_any_element(),
-            None,
-            window,
-            cx,
-        )
+        self.frame
+            .render(Some(title), Some(actions), body.into_any_element(), None, window, cx)
     }
 }
 
@@ -283,7 +281,7 @@ impl Asset for GalleryAsset {
     type Output = Option<Arc<Image>>;
 
     fn load(source: Source, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
-        async move { Some(Arc::new(Image::from_bytes(ImageFormat::Png, source.png().await?))) }
+        source.load_image()
     }
 }
 

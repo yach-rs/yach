@@ -82,9 +82,15 @@ impl TaskActor {
             // Planning is read-only: a revision without completion capture can still declare paths.
             let previous_field = row.get::<Option<String>>(9)?;
             let (paths, omitted) = schema
-                .and_then(|s| s.capture_field.or_else(|| previous_field.filter(|name| {
-                    s.fields.iter().any(|field| field.name == *name && field.kind == TaskFieldKind::FileList)
-                })))
+                .and_then(|s| {
+                    s.capture_field.or_else(|| {
+                        previous_field.filter(|name| {
+                            s.fields
+                                .iter()
+                                .any(|field| field.name == *name && field.kind == TaskFieldKind::FileList)
+                        })
+                    })
+                })
                 .map_or_else(|| (Vec::new(), 0), |field| declared_file_paths(&payload, &field));
             omitted_paths = omitted_paths.saturating_add(omitted);
             declarations.push(TaskFileDeclaration {

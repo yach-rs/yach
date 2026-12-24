@@ -225,7 +225,7 @@ impl WorkbookRail {
                             self.domains.runtime.clone(),
                             self.domains.store.clone(),
                         )
-                            .list(&self.ticket, &bundle.gallery, cx),
+                        .list(&self.ticket, &bundle.gallery, cx),
                     );
                 }
                 continue;

@@ -3,8 +3,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, Canvas, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, PathBuilder, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
+    AnyElement, App, AvailableSpace, Bounds, Canvas, Div, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, PathBuilder, Stateful, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, button::ButtonVariants as _,
@@ -302,7 +302,16 @@ fn graph(
             .left_0()
             .size_full(),
         )
-        .child(visible_cards(stage.clone(), placement.clone(), selected, unmet.clone(), on_select.clone()).size_full());
+        .child(
+            visible_cards(
+                stage.clone(),
+                placement.clone(),
+                selected,
+                unmet.clone(),
+                on_select.clone(),
+            )
+            .size_full(),
+        );
     let isolated: Vec<_> = stage
         .tasks
         .iter()

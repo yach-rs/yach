@@ -297,11 +297,7 @@ pub(super) fn render_file(
     row: &FileRow<'_>,
     cx: &App,
 ) -> gpui::Stateful<Div> {
-    let FileRow {
-        cues,
-        actions,
-        links,
-    } = *row;
+    let FileRow { cues, actions, links } = *row;
     let states = states(file);
     let detail = labels::files_cell_detail(&file.path, &state_words(&states), file.task_count);
     base_row(["file-", &file.path].concat(), depth, selected, detail, cx)
@@ -406,12 +402,11 @@ pub(super) fn render_folder(
             cx,
         ))
         .children(review.cues.map(|cues| {
-            review_cell()
-                .child(review_labels::accepted(folder_accepted(
-                    &cues.review,
-                    &cues.files,
-                    &folder.path,
-                )))
+            review_cell().child(review_labels::accepted(folder_accepted(
+                &cues.review,
+                &cues.files,
+                &folder.path,
+            )))
         }))
         .child(map_bar(&folder.weights, cx))
 }

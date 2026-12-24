@@ -1,11 +1,11 @@
 //! Stateless presentation of an evidenced file diff and its review notes.
 
-use std::rc::Rc;
-use std::ops::Range;
-use gpui::HighlightStyle;
-use gpui_kit::component::highlighter::SyntaxHighlighter;
-use gpui_kit::base::input::HighlightStyleResolver;
 use crate::application::theme::highlighted_line;
+use gpui::HighlightStyle;
+use gpui_kit::base::input::HighlightStyleResolver;
+use gpui_kit::component::highlighter::SyntaxHighlighter;
+use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -59,8 +59,14 @@ pub(super) struct DiffDisplay<'a> {
 pub(super) type LineStyles = Vec<(Range<usize>, HighlightStyle)>;
 
 /// Parse old and new hunk text separately so removed syntax cannot colour added lines.
-pub(super) fn syntax(outcome: &ReviewDiffOutcome, language: &str, theme: &dyn HighlightStyleResolver) -> Vec<LineStyles> {
-    let ReviewDiffOutcome::Diff(diff) = outcome else { return Vec::new() };
+pub(super) fn syntax(
+    outcome: &ReviewDiffOutcome,
+    language: &str,
+    theme: &dyn HighlightStyleResolver,
+) -> Vec<LineStyles> {
+    let ReviewDiffOutcome::Diff(diff) = outcome else {
+        return Vec::new();
+    };
     let mut result = Vec::new();
     for hunk in diff.sections.iter().flat_map(|s| &s.hunks) {
         let mut rows = vec![Vec::new(); hunk.lines.len()];
@@ -68,20 +74,28 @@ pub(super) fn syntax(outcome: &ReviewDiffOutcome, language: &str, theme: &dyn Hi
             let mut source = String::new();
             let mut ranges = Vec::new();
             for (i, line) in hunk.lines.iter().enumerate() {
-                if (old && line.old_line.is_none()) || (!old && line.new_line.is_none()) { continue; }
+                if (old && line.old_line.is_none()) || (!old && line.new_line.is_none()) {
+                    continue;
+                }
                 let start = source.len();
-                source.push_str(line.text.trim_end_matches(['\r','\n']));
-                if !old || line.new_line.is_none() { ranges.push((i, start..source.len())); }
+                source.push_str(line.text.trim_end_matches(['\r', '\n']));
+                if !old || line.new_line.is_none() {
+                    ranges.push((i, start..source.len()));
+                }
                 source.push('\n');
             }
-            if ranges.is_empty() { continue; }
+            if ranges.is_empty() {
+                continue;
+            }
             let mut parser = SyntaxHighlighter::new(language);
             parser.update(None, &source.as_str().into(), None);
             let styles = parser.styles(&(0..source.len()), theme);
             for (i, r) in ranges {
                 let first = styles.partition_point(|(s, _)| s.end <= r.start);
                 for (s, style) in styles[first..].iter().take_while(|(s, _)| s.start < r.end) {
-                    if !r.is_empty() { rows[i].push((s.start.saturating_sub(r.start)..s.end.min(r.end)-r.start, *style)); }
+                    if !r.is_empty() {
+                        rows[i].push((s.start.saturating_sub(r.start)..s.end.min(r.end) - r.start, *style));
+                    }
                 }
             }
         }
@@ -359,8 +373,18 @@ fn diff_line(
     };
     row.child(number(line.old_line))
         .child(number(line.new_line))
-        .child(div().w(px(24.0)).flex_shrink_0().text_center().child(mono_text(sign)))
-        .child(highlighted_line(line.text.trim_end_matches(['\r', '\n']).to_owned(), styles, cx))
+        .child(
+            div()
+                .w(px(24.0))
+                .flex_shrink_0()
+                .text_center()
+                .child(mono_text(sign)),
+        )
+        .child(highlighted_line(
+            line.text.trim_end_matches(['\r', '\n']).to_owned(),
+            styles,
+            cx,
+        ))
         .when(focused, |row| {
             row.child(
                 div()

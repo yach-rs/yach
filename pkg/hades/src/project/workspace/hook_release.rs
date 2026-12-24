@@ -275,12 +275,18 @@ impl YachWorkspaceHook {
         let execution = root.execution_id.to_string();
         let record = serde_json::to_string(root).map_err(cleanup_error)?;
         let candidate = Uuid::new_v4();
-        if cleanup_path(root, candidate)?.try_exists().map_err(cleanup_error)? {
+        if cleanup_path(root, candidate)?
+            .try_exists()
+            .map_err(cleanup_error)?
+        {
             return Err(WorkspaceError::JobRecordPathInvalid);
         }
-        conn.execute(RESERVE_CLEANUP, (execution.as_str(), candidate.to_string(), record.as_str()))
-            .await
-            .map_err(cleanup_error)?;
+        conn.execute(
+            RESERVE_CLEANUP,
+            (execution.as_str(), candidate.to_string(), record.as_str()),
+        )
+        .await
+        .map_err(cleanup_error)?;
         let mut rows = conn
             .query(RESERVED_CLEANUP, (execution, record))
             .await
@@ -317,7 +323,10 @@ impl YachWorkspaceHook {
     pub(super) async fn drain_cleanup(&self) -> Result<(), WorkspaceError> {
         let db = open_local_db(self.config_dir()).await?;
         let conn = connect_database(&db).await?;
-        let mut rows = conn.query(PENDING_CLEANUP, ()).await.map_err(cleanup_error)?;
+        let mut rows = conn
+            .query(PENDING_CLEANUP, ())
+            .await
+            .map_err(cleanup_error)?;
         let mut pending = Vec::new();
         while let Some(row) = rows.next().await.map_err(cleanup_error)? {
             pending.push((

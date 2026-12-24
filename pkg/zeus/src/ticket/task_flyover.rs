@@ -121,7 +121,9 @@ impl Render for TaskFlyover {
         });
         let mut details = Vec::new();
         for (index, (stage_number, task_id)) in self.tasks.iter().enumerate() {
-            let Some(stage) = self.stages.get(stage_number) else { continue };
+            let Some(stage) = self.stages.get(stage_number) else {
+                continue;
+            };
             let Some(task) = stage.tasks.iter().find(|task| task.id == *task_id) else {
                 continue;
             };

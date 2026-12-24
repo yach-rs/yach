@@ -344,7 +344,12 @@ fn dictation_worker(
                         state.limit.is_some() || state.cancelled
                     })
                     .unwrap_or(true);
-                if !limited && session.StopAsync().and_then(|action| action.join()).is_err() {
+                if !limited
+                    && session
+                        .StopAsync()
+                        .and_then(|action| action.join())
+                        .is_err()
+                {
                     if let Ok(mut state) = hold.lock() {
                         state.failure = Some(VoiceRefusal::Failed);
                     }

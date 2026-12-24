@@ -13,6 +13,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     button::ButtonVariants as _,
     input::{Input, InputEvent, InputState},
+    tooltip::Tooltip,
 };
 use hades::project::ReviewDiffOutcome;
 use hades::tasks::TaskId;
@@ -23,7 +24,9 @@ use hades::ticket::{
 use hades::utils::session_enqueue::{EnqueueOutcome, EnqueueRefusal, SessionEnqueue};
 use hermes::{DiscussBridge, rank_mention_matches};
 
-use super::files_diff::{DiffDisplay, DisplayNote, LineClick, NamedTask, OpenTask, focused_row, note_line, render_diff};
+use super::files_diff::{
+    DiffDisplay, DisplayNote, LineClick, NamedTask, OpenTask, focused_row, note_line, render_diff,
+};
 use super::files_review::{
     FilesBackend, FilesBasis, FilesStaleEvidence, FilesWriteOutcome, accepted, basis, notes_for_file, scoped_paths,
 };
@@ -779,25 +782,50 @@ impl FeedbackPane {
         if paths.is_empty() && !search.read(cx).value().trim().is_empty() {
             rows = rows.child(library::list_note(labels::NO_MATCHING_FILES, cx));
         }
-        for path in paths {
-            let selected = self.focused.as_ref() == Some(&path);
+        let mut previous_folder = None;
+        for path in &paths {
+            let (folder, name) = path.rsplit_once('/').unwrap_or((".", path.as_str()));
+            if previous_folder != Some(folder) {
+                let leaf = folder.rfind('/').map_or(0, |index| index + 1);
+                rows = rows.child(
+                    path_label(folder, leaf)
+                        .flex_shrink_0()
+                        .px_3()
+                        .pt_3()
+                        .pb_1()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground),
+                );
+                previous_folder = Some(folder);
+            }
+            let selected = self.focused.as_ref() == Some(path);
             let cues = self
                 .review
                 .as_ref()
                 .filter(|review| {
                     basis(review, self.running) == FilesBasis::Landed
-                        && review.paths.iter().any(|item| item.path == path)
+                        && review.paths.iter().any(|item| item.path == *path)
                 })
-                .map(|review| (accepted(review, &path), notes_for_file(review, &path).len()));
-            let label = path.clone();
+                .map(|review| (accepted(review, path), notes_for_file(review, path).len()));
+            let suffix = name
+                .find('.')
+                .filter(|index| *index > 0)
+                .unwrap_or(name.len());
+            let label = path_label(name, suffix).flex_1();
+            let tip = path.clone();
+            let path = path.clone();
             let key_path = path.clone();
             rows = rows.child(
                 div()
                     .id(gpui::ElementId::Name(path.clone().into()))
                     .flex_shrink_0()
                     .cursor_pointer()
-                    .px_3()
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .pl_5()
+                    .pr_3()
                     .py_1()
+                    .text_sm()
+                    .gap_2()
                     .when(selected, |row| row.bg(cx.theme().list_active))
                     .focusable()
                     .tab_stop(true)
@@ -820,7 +848,7 @@ impl FeedbackPane {
                     }))
                     .flex()
                     .items_center()
-                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .child(label)
                     .children(cues.map(|(accepted, notes)| {
                         div()
                             .flex_shrink_0()
@@ -924,7 +952,12 @@ impl FeedbackPane {
             match basis(review, self.running) {
                 FilesBasis::Unavailable => content = content.child(labels::NO_EVIDENCE),
                 FilesBasis::Live => {
-                    let mut status = div().flex().items_center().gap_2().text_sm().child(labels::FOLLOW_LIVE);
+                    let mut status = div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_sm()
+                        .child(labels::FOLLOW_LIVE);
                     if let Some(time) = review.live.as_ref().and_then(|live| live.checkpoint_at_ms) {
                         status = status.child(crate::labels::chat::session_relative_time(time));
                     }
@@ -938,7 +971,12 @@ impl FeedbackPane {
 
     /// File-level links do not depend on a diff or on attribution to a particular hunk.
     fn file_tasks(&self, path: &str) -> Option<gpui::Div> {
-        let file = self.files.as_ref()?.files.iter().find(|file| file.path == path)?;
+        let file = self
+            .files
+            .as_ref()?
+            .files
+            .iter()
+            .find(|file| file.path == path)?;
         if file.tasks.is_empty() {
             return None;
         }
@@ -948,7 +986,9 @@ impl FeedbackPane {
                 .review
                 .as_ref()
                 .and_then(|review| review.task_titles.iter().find(|item| &item.task_id == task));
-            let name = title.map_or(task.as_str(), |item| item.title.as_str()).to_owned();
+            let name = title
+                .map_or(task.as_str(), |item| item.title.as_str())
+                .to_owned();
             if let (Some(open), Some(title), Ok(id)) = (&self.open_task, title, task.parse().map(TaskId)) {
                 let open = open.clone();
                 let stage = title.stage_number;
@@ -1229,6 +1269,22 @@ impl FeedbackPane {
         }
         content
     }
+}
+
+/// Truncate the prefix first so the nearest folder or a suffix like `.test.tsx` stays visible.
+fn path_label(text: &str, split: usize) -> gpui::Div {
+    let (prefix, suffix) = text.split_at(split);
+    div()
+        .flex()
+        .min_w_0()
+        .child(div().min_w_0().truncate().child(prefix.to_owned()))
+        .child(
+            div()
+                .flex_shrink_0()
+                .max_w_full()
+                .truncate()
+                .child(suffix.to_owned()),
+        )
 }
 
 impl Render for FeedbackPane {

@@ -16,9 +16,7 @@ use gpui_kit::component::{
     popover::Popover,
     tooltip::Tooltip,
 };
-use hades::project::{
-    ReceivedReviewRegistration, ReceivedReviewRegistrationOutcome, ReceivedReviewRegistrationState,
-};
+use hades::project::{ReceivedReviewRegistration, ReceivedReviewRegistrationOutcome, ReceivedReviewRegistrationState};
 use hades::ticket::{EntryStatus, FileReviewVerdict, TicketId};
 use hermes::DiscussBridge;
 
@@ -293,7 +291,9 @@ impl FilesView {
     /// Opens one task through the same flyover that shows a row's tasks.
     fn single_task(&self) -> Option<OpenTask> {
         let open = self.open_tasks.clone()?;
-        Some(Rc::new(move |stage, task, window, cx| open(vec![(stage, task)], window, cx)))
+        Some(Rc::new(move |stage, task, window, cx| {
+            open(vec![(stage, task)], window, cx)
+        }))
     }
 
     fn save(&mut self) {
@@ -403,24 +403,23 @@ impl FilesView {
             })
     }
 
-    /// The page bar owns the trigger; the retained Files view owns the draft and write.
-    pub(super) fn submission_action(owner: &Entity<Self>, cx: &App) -> Option<AnyElement> {
-        let view = owner.read(cx);
-        let Load::Ready(snapshot, _) = &view.load else {
+    /// Keep file review submission with the Files controls, outside the ticket bar.
+    fn submission_action(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let Load::Ready(snapshot, _) = &self.load else {
             return None;
         };
-        if !controls(basis(&snapshot.review, view.running())).verdict {
+        if !controls(basis(&snapshot.review, self.running())).verdict {
             return None;
         }
         let review = snapshot.review.clone();
-        let open = view.submit_open;
-        let input = view.submit_input.clone();
-        let verdict = view.submit_verdict;
-        let pending = view.submit_pending || view.reading;
-        let error = view.submit_error.clone();
-        let stale = view.submit_stale.clone();
-        let changed = owner.clone();
-        let content_owner = owner.clone();
+        let open = self.submit_open;
+        let input = self.submit_input.clone();
+        let verdict = self.submit_verdict;
+        let pending = self.submit_pending || self.reading;
+        let error = self.submit_error.clone();
+        let stale = self.submit_stale.clone();
+        let changed = cx.entity();
+        let content_owner = cx.entity();
         Some(
             Popover::new("files-submit-popover")
                 .anchor(Anchor::TopRight)
@@ -779,12 +778,8 @@ impl FilesView {
             false,
             move |index, _, cx| {
                 let _ = weak.update(cx, |view, cx| {
-                    if let Some(mode) = [
-                        FilesViewMode::Overview,
-                        FilesViewMode::Tree,
-                        FilesViewMode::Feedback,
-                    ]
-                    .get(*index)
+                    if let Some(mode) =
+                        [FilesViewMode::Overview, FilesViewMode::Tree, FilesViewMode::Feedback].get(*index)
                     {
                         view.select_mode(*mode, cx);
                     }
@@ -822,7 +817,13 @@ impl FilesView {
             .when(focused, |element| element.border_1().border_color(cx.theme().primary))
             .child(focus_stops)
             .child(group);
-        let header = layout::section_header_with(labels::FILES_HEADING, Some(toggle), cx);
+        let controls = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(toggle)
+            .children(self.submission_action(cx));
+        let header = layout::section_header_with(labels::FILES_HEADING, Some(controls), cx);
         let mut legend = div()
             .flex()
             .flex_wrap()
@@ -864,14 +865,10 @@ impl FilesView {
             .into_any_element(),
             Load::Ready(snapshot, tree) => {
                 let files = &snapshot.files;
-                let mut body = div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .when(
-                        matches!(self.state.mode, FilesViewMode::Tree | FilesViewMode::Feedback),
-                        |body| body.flex_1().min_h_0(),
-                    );
+                let mut body = div().flex().flex_col().gap_2().when(
+                    matches!(self.state.mode, FilesViewMode::Tree | FilesViewMode::Feedback),
+                    |body| body.flex_1().min_h_0(),
+                );
                 body = self.render_submissions(snapshot, body, cx);
                 if tree.omitted {
                     body = body.child(
@@ -887,14 +884,12 @@ impl FilesView {
                     let on_toggle = move |path, cx: &mut App| {
                         let _ = weak.update(cx, |view, cx| view.toggle(path, cx));
                     };
-                    let cues = (basis(&snapshot.review, self.running()) == FilesBasis::Landed)
-                        .then(|| ReviewCues {
-                            review: snapshot.review.clone(),
-                            files: snapshot.files.clone(),
-                        });
+                    let cues = (basis(&snapshot.review, self.running()) == FilesBasis::Landed).then(|| ReviewCues {
+                        review: snapshot.review.clone(),
+                        files: snapshot.files.clone(),
+                    });
                     let paths = self.acceptance_paths();
-                    let actions = (controls(basis(&snapshot.review, self.running()))
-                        .acceptance
+                    let actions = (controls(basis(&snapshot.review, self.running())).acceptance
                         && !paths.is_empty()
                         && paths.iter().all(|path| {
                             snapshot
@@ -1102,8 +1097,7 @@ impl Render for FilesView {
                         let Load::Ready(snapshot, tree) = &view.load else {
                             return;
                         };
-                        let landed =
-                            basis(&snapshot.review, view.running()) == FilesBasis::Landed;
+                        let landed = basis(&snapshot.review, view.running()) == FilesBasis::Landed;
                         let changed_paths: BTreeSet<_> = snapshot
                             .review
                             .paths

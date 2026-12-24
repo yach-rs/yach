@@ -121,7 +121,11 @@ pub(super) async fn read_ticket_files(
                     project_id: ticket.project_id.0.clone(),
                     ticket_id: ticket_id.0,
                     attempts,
-                    declared_paths: input.declarations.iter().flat_map(|d| d.paths.iter().cloned()).collect(),
+                    declared_paths: input
+                        .declarations
+                        .iter()
+                        .flat_map(|d| d.paths.iter().cloned())
+                        .collect(),
                 })
                 .await
             {
@@ -396,7 +400,11 @@ impl FileFold {
         let earlier_state = earlier_state(&self.attempts, chronology);
         let named = !(self.planned.is_empty() && self.started.is_empty() && self.finished.is_empty());
         let (planned, in_progress, completed) = if named {
-            (!self.planned.is_empty(), !self.started.is_empty(), !self.finished.is_empty())
+            (
+                !self.planned.is_empty(),
+                !self.started.is_empty(),
+                !self.finished.is_empty(),
+            )
         } else {
             (false, self.in_progress, self.completed)
         };
@@ -543,7 +551,12 @@ pub(super) fn fold_ticket_files(input: FoldInput) -> TicketFilesAggregate {
         files: files
             .into_iter()
             .map(|(path, file)| {
-                let groups = input.evidence.attribute_groups.get(&path).cloned().unwrap_or_default();
+                let groups = input
+                    .evidence
+                    .attribute_groups
+                    .get(&path)
+                    .cloned()
+                    .unwrap_or_default();
                 let mut entry = file.finish(path, &input.proven_before);
                 entry.attribute_groups = groups;
                 entry

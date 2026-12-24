@@ -2980,7 +2980,13 @@ async fn landed_record_survives_release_and_repeated_release() {
         )
         .await
         .unwrap();
-    let id = rows.next().await.unwrap().unwrap().get::<String>(0).unwrap();
+    let id = rows
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get::<String>(0)
+        .unwrap();
     drop(rows);
     let pending = context.execution_root.with_file_name(id);
     assert!(pending.join("unfinished-cleanup").exists());
@@ -2988,7 +2994,10 @@ async fn landed_record_survives_release_and_repeated_release() {
     let restarted = YachWorkspaceHook::new(temp.path().to_path_buf(), settings());
     restarted.drain_cleanup().await.unwrap();
     assert!(!pending.exists());
-    let mut rows = connection.query("SELECT 1 FROM workspace_cleanup", ()).await.unwrap();
+    let mut rows = connection
+        .query("SELECT 1 FROM workspace_cleanup", ())
+        .await
+        .unwrap();
     assert!(rows.next().await.unwrap().is_none());
     drop(rows);
     let state = store

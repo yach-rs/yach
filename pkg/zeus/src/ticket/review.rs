@@ -42,10 +42,9 @@ pub(crate) fn reviews_rail(
     let decide_domains = domains.clone();
     let decide_ticket = ticket.clone();
     let finalize_ticket = ticket.clone();
-    let gallery = domains
-        .documents
-        .clone()
-        .map(|service| crate::components::workbook_gallery::GalleryReader::new(service, domains.runtime.clone(), domains.store.clone()));
+    let gallery = domains.documents.clone().map(|service| {
+        crate::components::workbook_gallery::GalleryReader::new(service, domains.runtime.clone(), domains.store.clone())
+    });
     let callbacks = ReviewCallbacks {
         refresh: Rc::new(move |selected| {
             let store = refresh_domains.store.clone();
@@ -185,7 +184,7 @@ pub(crate) fn render(
             VoteDecision::Yes => (MarkState::Landed, labels::YES),
             VoteDecision::No => (MarkState::Failed, labels::NO),
         };
-        let when = crate::labels::reviews::decided_at(vote.recorded_at);
+        let when = crate::labels::reviews::decided_at(vote.recorded_at.saturating_mul(1_000));
         section = section.child(
             RailRow::new(("gate-vote", index), identity(&vote.identity))
                 .mark(mark)

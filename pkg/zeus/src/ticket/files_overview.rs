@@ -12,9 +12,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable 
 use hades::ticket::{FileReviewAnchor, TicketFileReviewAggregate};
 
 use super::files_model::{FileNode, FilesTree, FolderNode, TintState, state_weights};
-use super::files_review::{
-    FileKind, FileProgress, FilesBasis, basis, file_kind, file_progress, note_path,
-};
+use super::files_review::{FileKind, FileProgress, FilesBasis, basis, file_kind, file_progress, note_path};
 use super::files_tree_map::{FileRow, TaskLinks, TaskScope, map_bar, render_file, task_count_cell};
 use super::files_view::{FOLDER, state_label, state_mark};
 use crate::application::theme::mono_text;
@@ -84,7 +82,11 @@ fn summary(groups: &[Group<'_>], review: &TicketFileReviewAggregate, landed: boo
     for (state, _) in weights {
         let count = files
             .iter()
-            .filter(|file| file.weights.iter().any(|(held, weight)| *held == state && *weight > 0))
+            .filter(|file| {
+                file.weights
+                    .iter()
+                    .any(|(held, weight)| *held == state && *weight > 0)
+            })
             .count() as u32;
         if count > 0 {
             row = row.child(
@@ -311,26 +313,26 @@ fn group_section(groups: &[Group<'_>], input: &OverviewInput<'_>, landed: bool, 
                         },
                         cx,
                     )
-                        .focusable()
-                        .tab_stop(true)
-                        .cursor_pointer()
-                        .on_click(move |_, _, cx| click(BTreeSet::from([path.clone()]), None, cx))
-                        .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                            if event.keystroke.modifiers.modified() {
-                                return;
+                    .focusable()
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| click(BTreeSet::from([path.clone()]), None, cx))
+                    .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.modifiers.modified() {
+                            return;
+                        }
+                        match event.keystroke.key.as_str() {
+                            "enter" => {
+                                key_open(BTreeSet::from([key_path.clone()]), None, cx);
+                                cx.stop_propagation();
                             }
-                            match event.keystroke.key.as_str() {
-                                "enter" => {
-                                    key_open(BTreeSet::from([key_path.clone()]), None, cx);
-                                    cx.stop_propagation();
-                                }
-                                "space" if selectable => {
-                                    key_select(BTreeSet::from([key_path.clone()]), cx);
-                                    cx.stop_propagation();
-                                }
-                                _ => {}
+                            "space" if selectable => {
+                                key_select(BTreeSet::from([key_path.clone()]), cx);
+                                cx.stop_propagation();
                             }
-                        }),
+                            _ => {}
+                        }
+                    }),
                 );
             }
         }

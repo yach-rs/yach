@@ -194,7 +194,9 @@ impl EvidenceFixture {
                 stage_number: 1,
                 flow_id: self.flow.to_string(),
                 execution_id: self.execution.to_string(),
-            }], Vec::new())
+            }],
+            Vec::new(),
+        )
         .await
     }
 }
@@ -349,7 +351,9 @@ async fn file_evidence_finds_indexed_landing_without_ticket_stage_row() {
         fixture.directory.path(),
         "project",
         "ticket",
-        vec![], Vec::new())
+        vec![],
+        Vec::new(),
+    )
     .await;
     assert!(evidence.changes.iter().any(|change| change.path == "landed"
         && change.added
@@ -814,7 +818,9 @@ async fn file_evidence_continues_after_missing_tree_but_not_after_path_bound() {
             fixture.directory.path(),
             "project",
             "ticket",
-            attempts, Vec::new())
+            attempts,
+            Vec::new(),
+        )
         .await;
         assert_eq!(evidence.changes.iter().any(|change| change.path == "later"), !limited);
         let reason = if limited {
@@ -867,7 +873,9 @@ async fn file_evidence_refuses_mismatched_current_stage_bindings() {
             fixture.directory.path(),
             "project",
             "ticket",
-            vec![attempt], Vec::new())
+            vec![attempt],
+            Vec::new(),
+        )
         .await;
         assert!(evidence.changes.is_empty() && evidence.edges.is_empty());
         assert!(
@@ -883,7 +891,9 @@ async fn file_evidence_refuses_mismatched_current_stage_bindings() {
             fixture.directory.path(),
             project,
             ticket,
-            vec![good.clone()], Vec::new())
+            vec![good.clone()],
+            Vec::new(),
+        )
         .await;
         assert!(evidence.changes.is_empty() && evidence.edges.is_empty());
         assert!(
@@ -913,7 +923,8 @@ async fn file_evidence_bounds_candidates_and_keeps_prior_notes() {
         })
         .collect();
 
-    let evidence = read_ticket_file_evidence(&project, directory.path(), "project", "ticket", attempts, Vec::new()).await;
+    let evidence =
+        read_ticket_file_evidence(&project, directory.path(), "project", "ticket", attempts, Vec::new()).await;
 
     assert!(evidence.changes.is_empty());
     assert!(evidence.edges.is_empty());
@@ -947,7 +958,15 @@ async fn file_evidence_rejects_unsupported_project_root() {
     use crate::project::workspace::read_ticket_file_evidence;
 
     let directory = tempfile::tempdir().unwrap();
-    let evidence = read_ticket_file_evidence(directory.path(), directory.path(), "project", "ticket", vec![], Vec::new()).await;
+    let evidence = read_ticket_file_evidence(
+        directory.path(),
+        directory.path(),
+        "project",
+        "ticket",
+        vec![],
+        Vec::new(),
+    )
+    .await;
 
     assert!(evidence.changes.is_empty());
     assert!(evidence.edges.is_empty());

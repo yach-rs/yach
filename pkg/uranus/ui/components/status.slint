@@ -3,6 +3,20 @@ import { MobileLabels } from "../labels.slint";
 import { ButtonStyle, ChatMark, Reason, StateMark } from "types.slint";
 import { MobileButton } from "buttons.slint";
 
+export component LoadingRule inherits Rectangle {
+    height: 2px;
+    clip: true;
+    background: MobileTheme.edge;
+    accessible-role: progress-indicator;
+
+    Rectangle {
+        width: parent.width / 3;
+        height: parent.height;
+        x: (parent.width + self.width) * (mod(animation-tick(), 1200ms) / 1200ms) - self.width;
+        background: MobileTheme.active;
+    }
+}
+
 export component ReasonLine inherits Text {
     in property <Reason> reason;
     text: root.reason == Reason.add-host-unavailable ? MobileLabels.reason-add-host

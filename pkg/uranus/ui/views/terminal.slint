@@ -46,6 +46,7 @@ export component TerminalPane inherits Rectangle {
     private property <length> cell-height: max(1px, measure.preferred-height);
     private property <int> columns: floor(root.width / root.cell-width);
     private property <int> rows: floor(root.height / root.cell-height);
+    init => { TerminalBridge.grid-changed(root.columns, root.rows); }
     changed columns => { TerminalBridge.grid-changed(root.columns, root.rows); }
     changed rows => { TerminalBridge.grid-changed(root.columns, root.rows); }
     pure function ink(index: int, fallback: color) -> color {
@@ -148,7 +149,11 @@ export component TerminalPane inherits Rectangle {
             text: MobileLabels.terminal-starting;
             color: MobileTheme.muted;
         }
-        if root.model.status == LoadStatus.unavailable || root.model.status == LoadStatus.error-with-retry: ReasonLine {
+        if root.model.status == LoadStatus.unavailable && root.model.reason == Reason.too-large && !root.model.oversize: Text {
+            text: MobileLabels.terminal-grid-invalid;
+            color: MobileTheme.failed;
+        }
+        if (root.model.status == LoadStatus.unavailable || root.model.status == LoadStatus.error-with-retry) && root.model.reason != Reason.too-large: ReasonLine {
             reason: root.model.reason;
         }
         if root.model.status == LoadStatus.error-with-retry: MobileButton {

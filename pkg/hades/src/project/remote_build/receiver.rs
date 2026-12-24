@@ -23,6 +23,7 @@ use super::capture::{
 struct Entry {
     path: String,
     kind: u8,
+    #[cfg(unix)]
     executable: bool,
     target: String,
     status: u8,
@@ -118,6 +119,7 @@ fn parse(reader: &mut File) -> Result<Vec<Entry>, ProjectError> {
         entries.push(Entry {
             path,
             kind,
+            #[cfg(unix)]
             executable: executable == 1,
             target,
             status,
@@ -170,12 +172,14 @@ pub(super) fn create_run_root(data_root: &Path, run_id: Uuid) -> Result<PathBuf,
     let base = Dir::open_ambient_dir(data_root, ambient_authority())?;
     let runs = confined_dir(&base, Path::new("remote-builds"))?;
     let name = run_id.to_string();
-    let mut options = DirBuilder::new();
+    let options = DirBuilder::new();
     #[cfg(unix)]
-    {
+    let options = {
         use cap_std::fs::DirBuilderExt;
+        let mut options = options;
         options.mode(0o700);
-    }
+        options
+    };
     runs.create_dir_with(&name, &options)?;
     let run = runs.open_dir_nofollow(&name)?;
     private_permissions(&run)?;
@@ -319,25 +323,19 @@ fn materialize_sync(staged: &Path, root: &Path) -> Result<Vec<BuildOmission>, Pr
         }
     }
     let kept = kept_links(&index);
-    for (path, target) in &index.links {
+    for path in index.links.keys() {
         if !kept.contains(path) {
             omissions.push(omission(path, labels::OMISSION_UNSAFE_LINK));
             continue;
         }
-        let parent = match parent_dir(&dir, path) {
-            Ok(parent) => parent,
-            Err(_) => {
-                omissions.push(omission(path, labels::OMISSION_LINK_CREATION_FAILED));
+        #[cfg(unix)]
+        if let Ok(parent) = parent_dir(&dir, path) {
+            let name = Path::new(path).file_name().ok_or_else(invalid)?;
+            if parent.symlink_contents(&index.links[path], name).is_ok() {
                 continue;
             }
-        };
-        #[cfg(unix)]
-        let result = parent.symlink_contents(target, Path::new(path).file_name().ok_or_else(invalid)?);
-        #[cfg(not(unix))]
-        let result: io::Result<()> = Err(io::ErrorKind::Unsupported.into());
-        if result.is_err() {
-            omissions.push(omission(path, labels::OMISSION_LINK_CREATION_FAILED));
         }
+        omissions.push(omission(path, labels::OMISSION_LINK_CREATION_FAILED));
     }
     Ok(omissions)
 }

@@ -3,7 +3,6 @@ import {
     UCard,
     UIcon,
     UInteractiveBase,
-    USpinner,
     UText,
 } from "../../vendor/sleek-ui/widgets.slint";
 import { MobileTheme } from "../theme.slint";
@@ -24,7 +23,7 @@ import {
     ChatState,
     EmptyLine,
     ErrorLine,
-    LoadingLine,
+    LoadingRule,
     OutcomeUnknownLine,
 } from "../components/status.slint";
 import { StageStrip } from "../components/stages.slint";
@@ -148,14 +147,13 @@ export component DashboardView inherits Rectangle {
     callback retry-group(string);
     callback row-visibility-changed(string, string, bool);
 
-    background: MobileTheme.canvas;
+    background: transparent;
 
     VerticalLayout {
         spacing: 0px;
 
         Rectangle {
-            height: 88px;
-            background: MobileTheme.canvas;
+            height: MobileTheme.dashboard-header-height;
 
             HorizontalLayout {
                 padding-left: 24px;
@@ -181,11 +179,17 @@ export component DashboardView inherits Rectangle {
                     }
                 }
 
-                MobileIconButton {
-                    label: MobileLabels.workshop-title;
-                    icon: MobileIcons.wrench;
-                    quiet: true;
-                    clicked => { root.open-workshop(); }
+                VerticalLayout {
+                    width: MobileTheme.touch-target;
+                    alignment: center;
+
+                    MobileIconButton {
+                        label: MobileLabels.workshop-title;
+                        icon: MobileIcons.wrench;
+                        icon-size: 32px;
+                        quiet: true;
+                        clicked => { root.open-workshop(); }
+                    }
                 }
 
                 VerticalLayout {
@@ -213,32 +217,8 @@ export component DashboardView inherits Rectangle {
                     }
                 }
             }
-
-            RowDivider {
-                y: parent.height - self.thickness;
-                width: parent.width;
-            }
         }
 
-        if root.refreshing: HorizontalLayout {
-            padding: 8px;
-            spacing: 8px;
-            alignment: center;
-
-            Rectangle {
-                width: 16px;
-
-                USpinner {
-                    size: 16px;
-                    y: (parent.height - self.height) / 2;
-                    colorize: MobileTheme.active;
-                }
-            }
-
-            LoadingLine {
-                message: MobileLabels.dashboard-refreshing;
-            }
-        }
         SwipeGestureHandler {
             vertical-stretch: 1;
             handle-swipe-down: root.can-refresh && !root.refreshing && viewport.content-y >= 0px;
@@ -259,9 +239,6 @@ export component DashboardView inherits Rectangle {
                     alignment: start;
                     padding: 24px;
                     spacing: 24px;
-                    if root.status == LoadStatus.loading || root.status == LoadStatus.idle: LoadingLine {
-                        message: MobileLabels.dashboard-loading;
-                    }
                     if root.status == LoadStatus.error-with-retry || root.status == LoadStatus.unavailable: ErrorLine {
                         message: MobileLabels.dashboard-error;
                         retry => { root.retry(); }
@@ -326,8 +303,8 @@ export component DashboardView inherits Rectangle {
                                 }
                             }
 
-                            if group.status == LoadStatus.loading || group.status == LoadStatus.idle: LoadingLine {
-                                message: MobileLabels.dashboard-loading;
+                            if !root.refreshing && (group.status == LoadStatus.loading || group.status == LoadStatus.idle): LoadingRule {
+                                accessible-label: MobileLabels.dashboard-loading;
                             }
                             if group.status == LoadStatus.error-with-retry || group.status == LoadStatus.unavailable: ErrorLine {
                                 message: MobileLabels.dashboard-error;
@@ -351,5 +328,12 @@ export component DashboardView inherits Rectangle {
                 }
             }
         }
+    }
+
+    if root.refreshing || root.status == LoadStatus.loading || root.status == LoadStatus.idle: LoadingRule {
+        x: 0px;
+        y: MobileTheme.dashboard-header-height;
+        width: root.width;
+        accessible-label: root.refreshing ? MobileLabels.dashboard-refreshing : MobileLabels.dashboard-loading;
     }
 }

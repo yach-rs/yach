@@ -243,9 +243,11 @@ fn voice_limit(limit: voice::LimitHit) -> uranus::LimitHit {
 
 fn voice_refusal(error: voice::VoiceError) -> uranus::VoiceRefusal {
     match error {
+        #[cfg(target_os = "ios")]
         voice::VoiceError::Cancelled => uranus::VoiceRefusal::Cancelled,
         voice::VoiceError::Unavailable => uranus::VoiceRefusal::Unavailable,
         voice::VoiceError::PermissionDenied => uranus::VoiceRefusal::PermissionDenied,
+        #[cfg(target_os = "ios")]
         voice::VoiceError::PermissionUndetermined => uranus::VoiceRefusal::PermissionUndetermined,
         voice::VoiceError::Failed => uranus::VoiceRefusal::Failed,
     }

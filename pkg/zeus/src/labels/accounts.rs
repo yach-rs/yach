@@ -2,6 +2,52 @@
 
 pub const EMAIL: &str = "Email";
 pub const CHAT: &str = "Chat";
+pub const WEBHOOKS: &str = "Webhooks";
+pub const WEBHOOK_LOADING: &str = "Loading webhook sources…";
+pub const WEBHOOK_LOAD_FAILED: &str = "Webhook sources could not be loaded.";
+pub const WEBHOOK_EMPTY: &str = "No webhook sources yet.";
+pub const WEBHOOK_GITHUB: &str = "GitHub";
+pub const WEBHOOK_AVAILABLE: &str = "Available";
+pub const WEBHOOK_UNAVAILABLE: &str = "Unavailable";
+pub const WEBHOOK_ENDPOINT: &str = "Listener endpoint";
+pub const WEBHOOK_NOT_RUNNING: &str = "Listener not running";
+pub const WEBHOOK_CALLBACK: &str = "Callback path";
+pub const WEBHOOK_CONFIGURED_UNAVAILABLE: &str = "Listener unavailable";
+pub const WEBHOOK_ADD: &str = "Add webhook source";
+pub const WEBHOOK_EDIT: &str = "Edit";
+pub const WEBHOOK_NAME: &str = "Display name";
+pub const WEBHOOK_PROVIDER: &str = "Provider";
+pub const WEBHOOK_REPOSITORY: &str = "Repository identity";
+pub const WEBHOOK_EVENT: &str = "Event filter";
+pub const WEBHOOK_PULL_REQUEST: &str = "Pull request opened";
+pub const WEBHOOK_SECRET: &str = "Webhook secret";
+pub const WEBHOOK_SECRET_UNCHANGED: &str = "Leave empty to keep the current secret.";
+pub const WEBHOOK_ENABLED: &str = "Enabled";
+pub const WEBHOOK_ENABLE: &str = "Enable";
+pub const WEBHOOK_DISABLE: &str = "Disable";
+pub const WEBHOOK_DELETE: &str = "Delete";
+pub const WEBHOOK_DELETE_TITLE: &str = "Delete webhook source?";
+pub const WEBHOOK_DELETE_DESCRIPTION: &str = "This removes the source and its stored secret.";
+pub const WEBHOOK_CANCEL: &str = "Cancel";
+pub const WEBHOOK_SAVE: &str = "Save";
+pub const WEBHOOK_CLEAR: &str = "Clear endpoint";
+pub const WEBHOOK_EDIT_ENDPOINT: &str = "Edit endpoint";
+pub const WEBHOOK_INVALID: &str = "Enter a display name, repository identity, and a secret for a new source.";
+pub const WEBHOOK_OPERATION_FAILED: &str = "The webhook operation could not be completed.";
+pub const WEBHOOK_ENDPOINT_FAILED: &str = "The listener endpoint could not be saved or bound.";
+pub const WEBHOOK_JSON: &str = "Set the provider's webhook content type to application/json.";
+pub const WEBHOOK_LISTENER_CONFIGURED: &str = "Listener configured";
+pub fn webhook_count(count: usize) -> String {
+    if count == 1 {
+        "1 webhook source".to_owned()
+    } else {
+        format!("{count} webhook sources")
+    }
+}
+pub fn webhook_group_accessibility(count: usize, open: bool) -> String {
+    let state = if open { EXPANDED } else { COLLAPSED };
+    format!("{WEBHOOKS}, {}. {state}", webhook_count(count))
+}
 pub const PROVIDER_EMAIL: &str = "Email";
 pub const PROVIDER_SLACK: &str = "Slack";
 pub const PROVIDER_TELEGRAM: &str = "Telegram";

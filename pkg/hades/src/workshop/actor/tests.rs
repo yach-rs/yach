@@ -2987,6 +2987,8 @@ mod finished_work {
                 name: "task".into(),
                 schedule: "* * * * *".into(),
                 event_selector: None,
+                source: None,
+                activation_state: None,
                 next_fire_at: None,
                 is_active: false,
                 last_result: None,

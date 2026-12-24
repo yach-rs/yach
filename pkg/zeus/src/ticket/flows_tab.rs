@@ -50,7 +50,7 @@ impl FlowsFilter {
 
 /// A routine row with its trigger, last result and next run as quiet facts.
 pub(crate) fn task_row(task: &ProjectTaskView, cx: &App) -> impl IntoElement + use<> {
-    let next_fire_at = if task.event_selector.is_none() {
+    let next_fire_at = if task.event_selector.is_none() && task.source.is_none() {
         task.next_fire_at.as_ref()
     } else {
         None
@@ -97,10 +97,18 @@ pub(crate) fn task_row(task: &ProjectTaskView, cx: &App) -> impl IntoElement + u
                 .gap(px(14.0))
                 .text_size(px(12.0))
                 .text_color(cx.theme().muted_foreground)
-                .child(match &task.event_selector {
-                    Some(selector) => task_labels::task_event_selector(&selector.domain, &selector.variant),
-                    None => task_labels::task_schedule(&task.schedule),
+                .child(match (&task.source, &task.event_selector) {
+                    (Some(source), _) => {
+                        task_labels::task_routine_source(source.kind, &source.receiving_machine, &source.source_display)
+                    }
+                    (None, Some(selector)) => task_labels::task_event_selector(&selector.domain, &selector.variant),
+                    (None, None) => task_labels::task_schedule(&task.schedule),
                 })
+                .children(
+                    task.activation_state
+                        .as_ref()
+                        .and_then(task_labels::task_activation_state),
+                )
                 .child(task_labels::task_last_result(outcome))
                 .child(task_labels::task_next_run(next)),
         )

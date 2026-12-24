@@ -24,11 +24,13 @@ use aves::utils::buffers::DEFAULT_BUFFER_SIZE;
 use aves::utils::database::connect_database;
 use corv::{DiscussIdentityService, DiscussStreamingService};
 use jj_lib::settings::UserSettings;
+use tyto::{HooksManagementService, MessagingRoutineService};
 
 use super::actor::{Actor, run_actor};
 use super::delegation::client::DelegationPeer;
 use super::domain::{ProjectDomain, ProjectGeneratedHandler, ProjectSudoService, ProjectSudoServiceImpl};
 use super::messages::{ProjectBroadcast, ProjectRequest, ProjectRequestPayload};
+use super::routine_source_announce::RoutineSourceServices;
 use super::session_messaging::SessionMessaging;
 use super::sonya_session::{SonyaScope, scope_for_session};
 use super::types::ProjectError;
@@ -52,6 +54,7 @@ async fn forward_project_requests(
     forwarded: mpsc::Sender<(ProjectRequest, AuthProjection)>,
     actor: mpsc::Sender<ProjectRequest>,
     started: watch::Sender<bool>,
+    mut source_workers: RoutineSourceWorkers,
     messaging: SessionMessaging,
     user: ServiceReader<dyn UserSudoService>,
 ) {
@@ -134,6 +137,10 @@ async fn forward_project_requests(
                 started.send_replace(true);
                 let _ = reply_to.send(Ok(super::messages::ProjectResponse::RuntimeStarted));
             }
+            ProjectRequestPayload::StopRuntime => {
+                source_workers.stop().await;
+                let _ = reply_to.send(Ok(super::messages::ProjectResponse::RuntimeStopped));
+            }
             ProjectRequestPayload::RespondToSharingInvitation {
                 notice_key,
                 expected_revision,
@@ -212,6 +219,95 @@ fn schedule_remote_build_recovery(
     });
 }
 
+/// Starts source intake and independently retries durable source work.
+struct RoutineSourceWorkers {
+    stop: watch::Sender<bool>,
+    dispatcher: Option<tokio::task::JoinHandle<()>>,
+    retry: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl RoutineSourceWorkers {
+    async fn stop(&mut self) {
+        self.stop.send_replace(true);
+        if let Some(dispatcher) = self.dispatcher.take() {
+            let _ = dispatcher.await;
+        }
+        if let Some(retry) = self.retry.take() {
+            let _ = retry.await;
+        }
+    }
+}
+
+fn schedule_routine_sources(started: watch::Receiver<bool>, services: RoutineSourceServices) -> RoutineSourceWorkers {
+    let (stop, mut dispatcher_stop) = watch::channel(false);
+    let mut retry_stop = stop.subscribe();
+    let dispatcher = services.clone();
+    let mut dispatcher_started = started.clone();
+    let dispatcher = tokio::spawn(async move {
+        let ready = tokio::select! {
+            biased;
+            _ = dispatcher_stop.wait_for(|stopped| *stopped) => false,
+            ready = async {
+                if dispatcher_started.wait_for(|started| *started).await.is_err() {
+                    return false;
+                }
+                if let Err(error) =
+                    super::routine_source_registrations::reconcile_routine_source_availability(&dispatcher).await
+                {
+                    tracing::warn!(%error, "routine source availability reconciliation deferred");
+                }
+                if let Err(error) =
+                    super::routine_source_registrations::rebuild_routine_source_registrations(&dispatcher).await
+                {
+                    tracing::warn!(%error, "routine source registration rebuild deferred");
+                }
+                true
+            } => ready,
+        };
+        if ready {
+            super::routine_source_dispatch::run_dispatcher(dispatcher, dispatcher_stop).await;
+        }
+    });
+    let mut started = started;
+    let retry = tokio::spawn(async move {
+        tokio::select! {
+            biased;
+            _ = retry_stop.wait_for(|stopped| *stopped) => {},
+            _ = async {
+                if started.wait_for(|started| *started).await.is_err() {
+                    return;
+                }
+                let mut retry = tokio::time::interval(std::time::Duration::from_secs(30));
+                retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    retry.tick().await;
+                    if let Err(error) = super::routine_source_activation::retry_routine_source_retirements(&services).await {
+                        tracing::warn!(%error, "routine source retirement deferred");
+                    }
+                    if let Err(error) = super::routine_source_dispatch::retry_pending_routine_source_work(&services).await {
+                        tracing::warn!(%error, "routine source work deferred");
+                    }
+                    if let Err(error) =
+                        super::routine_source_registrations::reconcile_routine_source_availability(&services).await
+                    {
+                        tracing::warn!(%error, "routine source availability reconciliation deferred");
+                    }
+                    if let Err(error) =
+                        super::routine_source_registrations::rebuild_routine_source_registrations(&services).await
+                    {
+                        tracing::warn!(%error, "routine source registration rebuild deferred");
+                    }
+                }
+            } => {},
+        }
+    });
+    RoutineSourceWorkers {
+        stop,
+        dispatcher: Some(dispatcher),
+        retry: Some(retry),
+    }
+}
+
 /// Captures optional peer inputs without assuming the Machine service is installed.
 pub(super) fn delegation_peer(facade: &mut ConstructionFacade<'_, EventBus<YachBroadcast>>) -> Option<DelegationPeer> {
     let pairing_owner = facade.input::<PairingOwner>().cloned();
@@ -256,6 +352,14 @@ where
     let machine_peer = facade.input::<MachinePeerServices>().cloned();
     let hook = facade.input::<Arc<YachWorkspaceHook>>().cloned();
     let context = facade.root_context().clone();
+    let routine_services = RoutineSourceServices {
+        config_dir: config_dir.clone(),
+        context: context.clone(),
+        peer: peer.clone(),
+        hooks: facade.reader::<dyn HooksManagementService>(),
+        messaging: facade.reader::<dyn MessagingRoutineService>(),
+        flow_triggers: facade.reader::<dyn FlowTriggerSourceService>(),
+    };
     let messaging = SessionMessaging {
         identity: facade.reader::<dyn DiscussIdentityService>(),
         context: context.clone(),
@@ -273,6 +377,7 @@ where
     }
     // Startup work sends on the bus, so it waits for `start`, when every domain is registered.
     let (started_tx, started) = watch::channel(false);
+    let source_workers = schedule_routine_sources(started.clone(), routine_services.clone());
     after_start(
         started.clone(),
         super::delegation::results::recover(config_dir.clone(), context.clone(), peer.clone()),
@@ -287,6 +392,7 @@ where
         let enclave = enclave.clone();
         let machine_signing = machine_signing.clone();
         let peer = peer.clone();
+        let routine_services = routine_services.clone();
         after_start(started.clone(), async move {
             // Peer dial timeouts must not hold the workspace landing or release queue.
             let mut retry = tokio::time::interval(std::time::Duration::from_secs(30));
@@ -303,9 +409,7 @@ where
                 {
                     tracing::warn!(%error, "certificate rotation delivery deferred");
                 }
-                if let Some(peer) = &peer
-                    && let Err(error) = super::routine_handoff::retry_pending(&config, &bus, peer).await
-                {
+                if let Err(error) = super::routine_handoff::retry_pending(&routine_services).await {
                     tracing::warn!(%error, "task handoff recovery deferred");
                 }
             }
@@ -335,6 +439,7 @@ where
         forwarded_requests,
         actor_tasks.clone(),
         started_tx,
+        source_workers,
         messaging,
         user,
     ));
@@ -399,13 +504,23 @@ where
     .with_machine_signing(machine_signing)
     .with_auth(auth)
     .with_delegation_peer(peer.clone())
+    .with_routine_sources(
+        routine_services.hooks.clone(),
+        routine_services.messaging.clone(),
+        routine_services.flow_triggers.clone(),
+    )
     .with_machine_peer(machine_peer)
     .with_workspace_hook(hook)
     .with_publishing_shared_records(facade.reader::<dyn PublishingSharedRecordsService>())
     .with_landing(landing_for_actor);
     let (_unused_sender, recovery_requests) = mpsc::channel(1);
-    let mut recovery =
-        Actor::new(roots, settings, recovery_requests, actor_broadcast_tx, tickets, context).with_delegation_peer(peer);
+    let mut recovery = Actor::new(roots, settings, recovery_requests, actor_broadcast_tx, tickets, context)
+        .with_delegation_peer(peer)
+        .with_routine_sources(
+            routine_services.hooks,
+            routine_services.messaging,
+            routine_services.flow_triggers,
+        );
     recovery.remote_owners = actor.remote_owners.clone();
     recovery.local_outcome_watchers = actor.local_outcome_watchers.clone();
     let report_owner = Actor::report_owner(&config_dir);

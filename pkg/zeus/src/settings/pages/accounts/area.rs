@@ -6,8 +6,8 @@ use gpui::{AnyView, App, Context, Entity, IntoElement, Render, ScrollAnchor, Sub
 use gpui_kit::component::{ActiveTheme, button::ButtonVariants as _};
 use tokio::{runtime::Handle, sync::oneshot};
 use tyto::{
-    ConnectionRecord, ConnectionTransport, ConnectionsOutput, ListConnectionsInput, ListenerType,
-    MessagingRuntimeService, dispatch_list_connections,
+    ConnectionRecord, ConnectionTransport, ConnectionsOutput, HooksManagementService, HooksSecretService,
+    ListConnectionsInput, ListenerType, MessagingRuntimeService, dispatch_list_connections,
 };
 
 use hades::{
@@ -23,6 +23,8 @@ pub(in crate::settings::pages) const AREA: Area = Area::Accounts;
 pub(in crate::settings::pages) struct AccountsServices {
     pub(in crate::settings::pages) owner: Arc<CredentialOwner>,
     pub(in crate::settings::pages) service: Arc<dyn MessagingRuntimeService>,
+    pub(in crate::settings::pages) hooks_management: Arc<dyn HooksManagementService>,
+    pub(in crate::settings::pages) hooks_secrets: Arc<dyn HooksSecretService>,
 }
 
 enum LoadState {
@@ -45,6 +47,7 @@ pub(in crate::settings::pages) struct AccountsArea {
     load_generation: u64,
     email_form: Option<Entity<super::email::EmailSetup>>,
     chat_form: Option<Entity<super::chat::ChatConnectionForm>>,
+    webhook: Entity<super::webhook::WebhookGroup>,
     details: Option<Entity<super::details::ConnectionDetails>>,
     expanded_connection: Option<uuid::Uuid>,
     _form_subscriptions: Vec<Subscription>,
@@ -60,6 +63,13 @@ impl AccountsArea {
         group_anchors: [ScrollAnchor; 2],
         cx: &mut Context<Self>,
     ) -> Self {
+        let webhook = super::webhook::view(
+            cx,
+            runtime.clone(),
+            Arc::clone(&services.owner),
+            Arc::clone(&services.hooks_management),
+            Arc::clone(&services.hooks_secrets),
+        );
         let mut area = Self {
             load: LoadState::Loading,
             connections: Vec::new(),
@@ -73,6 +83,7 @@ impl AccountsArea {
             load_generation: 0,
             email_form: None,
             chat_form: None,
+            webhook,
             details: None,
             expanded_connection: None,
             _form_subscriptions: Vec::new(),
@@ -442,6 +453,7 @@ impl Render for AccountsArea {
             .w_full()
             .text_color(cx.theme().foreground)
             .child(connections)
+            .child(self.webhook.clone())
             .into_any_element()
     }
 }

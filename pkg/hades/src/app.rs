@@ -32,8 +32,9 @@ use kea::{KnowledgeDomain, knowledge_operation_descriptors_with_root_error};
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, watch};
 use tyto::{
-    MessagingDomain, MessagingRuntimeService, messaging_operation_descriptors_with_root_error,
-    messaging_trigger_registry,
+    HooksDomain, HooksManagementService, HooksSecretService, MessagingDomain, MessagingRoutineService,
+    MessagingRuntimeService, messaging_operation_descriptors_with_root_error, messaging_trigger_registry,
+    register_hooks_triggers,
 };
 
 use crate::coordination::{CoordinationRegistry, YachCoordinationDomain, yach_coordination_factory};
@@ -244,7 +245,16 @@ static SUBSCRIPTION_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcCo
 static PROJECT_OPERATIONS: LazyLock<Vec<RequestOperationDescriptor<BusRpcContext, YachError>>> = LazyLock::new(|| {
     project_operation_descriptors_with_root_error::<YachError>()
         .into_iter()
-        .filter(|operation| !matches!(operation.operation, "captureDelegatedTask" | "readLogo"))
+        .filter(|operation| {
+            !matches!(
+                operation.operation,
+                "captureDelegatedTask"
+                    | "readLogo"
+                    | "announceProjectRoutineSource"
+                    | "fireProjectRoutineSource"
+                    | "discoverProjectRoutineSources"
+            )
+        })
         .collect()
 });
 pub(crate) const REMOTE_PROJECT_NAMES: &[&str] = &[
@@ -322,6 +332,9 @@ pub(crate) const REMOTE_PROJECT_NAMES: &[&str] = &[
     "attachProjectRoutine",
     "adoptProjectRoutine",
     "listProjectRoutines",
+    "announceProjectRoutineSource",
+    "fireProjectRoutineSource",
+    "discoverProjectRoutineSources",
     "listProjectTicketOrder",
     "listDelegatedExecutionRecords",
     "openDelegatedExecutionRecord",
@@ -422,6 +435,7 @@ fn domains() -> Vec<DomainDescriptor<EventBus<YachBroadcast>>> {
         DomainDescriptor::for_domain::<DebateDomain>("debate"),
         DomainDescriptor::for_domain::<KnowledgeDomain>("knowledge"),
         DomainDescriptor::for_domain::<MessagingDomain>("messaging"),
+        DomainDescriptor::for_domain::<HooksDomain>("hooks"),
         DomainDescriptor::for_domain::<SubscriptionDomain>("subscription"),
         // Yach's bus domains are constructed before Flow, which drains registrations.
         DomainDescriptor::for_domain::<YachCoordinationDomain>("yach_coordination"),
@@ -578,6 +592,7 @@ impl YachBackend {
             .collect();
 
         let mut trigger_registry = messaging_trigger_registry();
+        register_hooks_triggers(&mut trigger_registry).expect("hooks trigger configuration registers once");
         trigger_registry
             .register_configuration::<Value, _>(ROUTINE_EVENT_ADAPTER_KIND, |config| {
                 BroadcastSelector::from_config(config).map(|_| ()).ok_or(
@@ -799,6 +814,30 @@ impl YachBackend {
             .expect("Messaging credential service must be published during runtime construction.")
     }
 
+    /// Returns the privileged Hooks management service.
+    pub fn hooks_management_service(&self) -> Arc<dyn HooksManagementService> {
+        self.runtime
+            .service_reader::<dyn HooksManagementService>()
+            .get()
+            .expect("Hooks management service must be published during runtime construction.")
+    }
+
+    /// Returns the privileged Hooks secret service.
+    pub fn hooks_secret_service(&self) -> Arc<dyn HooksSecretService> {
+        self.runtime
+            .service_reader::<dyn HooksSecretService>()
+            .get()
+            .expect("Hooks secret service must be published during runtime construction.")
+    }
+
+    /// Returns the privileged Messaging routine service.
+    pub fn messaging_routine_service(&self) -> Arc<dyn MessagingRoutineService> {
+        self.runtime
+            .service_reader::<dyn MessagingRoutineService>()
+            .get()
+            .expect("Messaging routine service must be published during runtime construction.")
+    }
+
     /// Returns the published typed Discuss streaming service.
     pub fn discuss_streaming_service(&self) -> Arc<dyn DiscussStreamingService> {
         self.runtime
@@ -1000,6 +1039,53 @@ mod tests {
                 .into_iter()
                 .flatten()
                 .any(|operation| operation.operation == "captureDelegatedTask")
+        );
+    }
+
+    #[test]
+    fn routine_source_operations_are_remote_only_and_hooks_are_unpublished() {
+        let publications = agent_publications();
+        let project = publications
+            .iter()
+            .find(|domain| domain.route_slug == "project")
+            .unwrap();
+        let remote = remote_operations();
+        for name in [
+            "announceProjectRoutineSource",
+            "fireProjectRoutineSource",
+            "discoverProjectRoutineSources",
+        ] {
+            assert!(
+                !project
+                    .operations
+                    .iter()
+                    .any(|operation| operation.operation == name)
+            );
+            assert!(
+                remote
+                    .iter()
+                    .flat_map(|operations| operations.iter())
+                    .any(|operation| {
+                        operation.operation == name && operation.qualified_operation.starts_with("project.")
+                    })
+            );
+        }
+        assert!(
+            publications
+                .iter()
+                .all(|domain| domain.route_slug != "hooks")
+        );
+        assert!(
+            publications
+                .iter()
+                .flat_map(|domain| domain.operations.iter())
+                .all(|operation| !operation.qualified_operation.starts_with("hooks."))
+        );
+        assert!(
+            remote
+                .iter()
+                .flat_map(|operations| operations.iter())
+                .all(|operation| !operation.qualified_operation.starts_with("hooks."))
         );
     }
 

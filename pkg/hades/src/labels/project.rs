@@ -84,5 +84,6 @@ pub const INVALID_TASK_TRIGGER: &str = "Choose exactly one valid routine trigger
 pub(crate) const ARCHIVE_UNAVAILABLE: &str = "Only projects with no work in flight can be archived.";
 pub(crate) const PROJECT_ARCHIVED: &str = "This project is archived on this machine.";
 pub(crate) const REMOTE_BUILD_REFUSED: &str = "The remote build was refused.";
+pub(crate) const ROUTINE_SOURCE_DISCOVERY_REFUSED: &str = "Routine source discovery was refused.";
 pub(crate) const REMOTE_BUILD_INVALID: &str = "The remote build request or its recorded data is invalid.";
 pub(crate) const REMOTE_BUILD_JOURNAL: &str = "The remote build journal could not be accessed.";

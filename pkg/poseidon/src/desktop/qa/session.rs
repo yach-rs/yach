@@ -11,6 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::Error as AnyError;
+use futures_util::FutureExt;
 use gpui::{
     AnyWindowHandle, Bounds, HeadlessAppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, PlatformInput, Point, Size, point, px, size,
@@ -87,7 +88,11 @@ fn serve_requests(runtime: &YachApplication, paths: &SessionPaths, window_size: 
     cx.allow_parking();
     let bounds = Bounds::new(point(px(0.0), px(0.0)), window_size);
     let opening = cx.update(|cx| open_ui_window(runtime.ui_inputs(), bounds, cx))?;
-    let window = cx.foreground_executor().block_on(opening)?;
+    // Blocking on a task of this session never polls it; run the session's tasks instead.
+    cx.run_until_parked();
+    let window = opening
+        .now_or_never()
+        .ok_or_else(|| QaError::Session("the QA window did not open".to_owned()))??;
     cx.update_window(window, |_, window, _| window.activate_window())?;
     let mut session = Session { cx, window };
     session.settle(INPUT_SETTLE)?;

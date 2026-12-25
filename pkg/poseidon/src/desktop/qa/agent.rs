@@ -27,12 +27,13 @@ use uuid::Uuid;
 pub(super) const DONE_DIR_ENV: &str = "YACH_SHOWCASE_DONE_DIR";
 
 /// Every scripted conversation, embedded so the agent needs no repository path.
-const SCRIPTS: [&str; 5] = [
+const SCRIPTS: [&str; 6] = [
     include_str!("showcase/chores.json"),
     include_str!("showcase/builds.json"),
     include_str!("showcase/tasks.json"),
     include_str!("showcase/receipts.json"),
     include_str!("showcase/research.json"),
+    include_str!("showcase/full.json"),
 ];
 
 /// One scripted turn, chosen when a prompt contains `prompt`.

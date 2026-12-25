@@ -1,0 +1,98 @@
+[
+  {
+    "prompt": "Accept seconds in duration strings.",
+    "steps": [
+      {
+        "type": "plan",
+        "entries": [
+          ["Read the duration parser", "completed"],
+          ["Accept the s unit", "completed"],
+          ["Cover it with a test", "in_progress"]
+        ]
+      },
+      {
+        "type": "message",
+        "text": "The parser now accepts `s` alongside `m` and `h`. The change is ready for a review before you approve it."
+      }
+    ]
+  },
+  {
+    "prompt": "Review the change before I approve it.",
+    "steps": [
+      { "type": "thought", "text": "Record the review and its findings on the ticket so each one can be decided." },
+      {
+        "type": "tool",
+        "title": "Find the ticket",
+        "kind": "read",
+        "tool": "listTickets",
+        "arguments": {},
+        "bind": { "ticket": "/tickets[title=1046: Seconds in Durations]/id" }
+      },
+      {
+        "type": "tool",
+        "title": "Open a review",
+        "kind": "edit",
+        "tool": "createReview",
+        "arguments": { "ticketId": "{{ticket}}", "request": "Review the duration parser change for correctness and coverage." },
+        "bind": { "review": "/review/id" }
+      },
+      {
+        "type": "tool",
+        "title": "File the findings",
+        "kind": "edit",
+        "tool": "addFindings",
+        "arguments": {
+          "reviewId": "{{review}}",
+          "findings": [
+            {
+              "title": "Negative durations are accepted",
+              "expected": "`-5s` is rejected with a parse error.",
+              "actual": "`-5s` parses to a negative duration.",
+              "impact": "A negative timeout disables the retry loop.",
+              "risk": "High",
+              "evidence": "src/lib.rs: parse_duration has no sign check."
+            },
+            {
+              "title": "No test covers the new unit",
+              "expected": "A test parses `90s`.",
+              "actual": "Only minutes and hours are tested.",
+              "impact": "A regression in the seconds branch would go unnoticed.",
+              "risk": "Medium",
+              "evidence": "The duration tests list `m` and `h` cases only."
+            },
+            {
+              "title": "Unit is matched case-sensitively",
+              "expected": "`90S` is either accepted or rejected with a clear message.",
+              "actual": "`90S` fails with `unknown unit 'S'`.",
+              "impact": "Minor friction for hand-written configuration.",
+              "risk": "Low",
+              "evidence": "The unit match compares bytes directly."
+            },
+            {
+              "title": "Error message omits the input",
+              "expected": "The error names the string that failed to parse.",
+              "actual": "The error names only the unit.",
+              "impact": "Harder to find the offending setting.",
+              "risk": "Low",
+              "evidence": "parse_duration builds its error from the unit alone."
+            }
+          ]
+        }
+      },
+      {
+        "type": "message",
+        "text": "The review is on this ticket with four findings. Two of them should be fixed before this lands."
+      }
+    ]
+  },
+  {
+    "prompt": "Brief me on today.",
+    "steps": [
+      { "type": "thought", "text": "Look at what moved and what is waiting across the project." },
+      {
+        "type": "message",
+        "text": "Three tickets landed this week and seven are in flight. **1046: Seconds in Durations** has a review with open findings, and **Fix duration parsing** has a green build waiting for your approval. Nothing else needs you today."
+      }
+    ]
+  }
+]

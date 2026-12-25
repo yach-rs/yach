@@ -1,7 +1,7 @@
 //! The `showcase` profile: real tickets driven by the scripted Showcase agent, for marketing screenshots.
 
 use std::env::current_exe;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use agent_client_protocol::v1::schema::{EnvVariable, McpServer, McpServerStdio};
@@ -47,27 +47,44 @@ use super::agent::{DONE_DIR_ENV, marker};
 pub(super) const PROVIDER: &str = "showcase";
 const DISCUSS_SECTION: &str = "discuss";
 /// The built-in Team whose leader runs each showcase ticket session.
-const TEAM: &str = "chief-of-staff";
+pub(super) const TEAM: &str = "chief-of-staff";
 const BUILD_NAME: &str = "test";
 const TURN_TIMEOUT: Duration = Duration::from_secs(180);
 const TURN_POLL: Duration = Duration::from_millis(250);
 
 /// Which phase set a ticket runs, and how many of its stages are approved during seeding.
 #[derive(Clone, Copy)]
-enum Phases {
+pub(super) enum Phases {
     JustDoIt { approve: u32 },
     Formal { approve: u32 },
 }
 
 /// A ticket the profile creates, the prompt that drives its first turn, and how far it advances.
-struct ShowcaseTicket {
-    title: &'static str,
-    prompt: &'static str,
+pub(super) struct ShowcaseTicket {
+    pub(super) title: &'static str,
+    pub(super) prompt: &'static str,
     /// Sent once the first turn ends, when the stage is recorded and the agent may call phase tools.
-    follow_up: Option<&'static str>,
+    pub(super) follow_up: Option<&'static str>,
     /// Plans its work as dynamic tasks.
-    tasks: bool,
-    phases: Phases,
+    pub(super) tasks: bool,
+    pub(super) phases: Phases,
+}
+
+/// What seeding one ticket needs: the session's stores, the QA project and the formal phase set.
+pub(super) struct Seeding<'a> {
+    pub(super) data_dir: &'a Path,
+    pub(super) requests: &'a BusRpcContext,
+    pub(super) backend: &'a YachBackend,
+    pub(super) project: &'a ProjectId,
+    pub(super) schema_id: TaskSchemaId,
+    pub(super) formal: Vec<SequenceDefinition>,
+}
+
+impl Seeding<'_> {
+    /// Where the Showcase agent marks its finished turns.
+    pub(super) fn done(&self) -> PathBuf {
+        self.data_dir.join("showcase-done")
+    }
 }
 
 const fn ticket(title: &'static str, prompt: &'static str, phases: Phases) -> ShowcaseTicket {
@@ -155,14 +172,14 @@ const LOGO: &[u8] = include_bytes!("../../../../../docs/design/shipped/brand/yac
 const STAGE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Seeds the showcase after the `tasks` profile has created the project and its task schema.
-pub(super) async fn seed(
+pub(super) async fn seed<'a>(
     session: &str,
-    data_dir: &Path,
-    requests: &BusRpcContext,
-    backend: &YachBackend,
-    project: &ProjectId,
+    data_dir: &'a Path,
+    requests: &'a BusRpcContext,
+    backend: &'a YachBackend,
+    project: &'a ProjectId,
     schema_id: TaskSchemaId,
-) -> Result<(), YachError> {
+) -> Result<Seeding<'a>, YachError> {
     let done = data_dir.join("showcase-done");
     register_provider(session, &done, requests).await?;
     dispatch_set_just_do_it_provider(
@@ -199,8 +216,32 @@ pub(super) async fn seed(
     )
     .await?;
     grant_test_build(requests, backend, project).await?;
-    let formal = formal_entries(requests, project).await?;
+    let seeding = Seeding {
+        data_dir,
+        requests,
+        backend,
+        project,
+        schema_id,
+        formal: formal_entries(requests, project).await?,
+    };
     for ticket in &TICKETS {
+        run_ticket(&seeding, ticket).await?;
+    }
+    Ok(seeding)
+}
+
+/// Creates one ticket, plays its scripted turns and approves its stages; returns the ticket.
+pub(super) async fn run_ticket(seeding: &Seeding<'_>, ticket: &ShowcaseTicket) -> Result<TicketId, YachError> {
+    let Seeding {
+        data_dir,
+        requests,
+        backend,
+        project,
+        schema_id,
+        formal,
+    } = seeding;
+    let done = seeding.done();
+    {
         let (id, approvals) = match ticket.phases {
             Phases::JustDoIt { approve } => {
                 let id = dispatch_create_just_do_it(
@@ -239,7 +280,7 @@ pub(super) async fn seed(
             }
         };
         if ticket.tasks {
-            attach_dynamic_tasks(data_dir, project, &id, schema_id).await?;
+            attach_dynamic_tasks(data_dir, project, &id, *schema_id).await?;
         }
         dispatch_launch_current_stage(requests, LaunchCurrentStageInput { ticket_id: id.clone() }).await?;
         wait_for_turn(&done, ticket.prompt).await?;
@@ -251,8 +292,8 @@ pub(super) async fn seed(
             wait_for_stage(requests, &id, stage).await?;
             approve(requests, backend, id.clone()).await?;
         }
+        Ok(id)
     }
-    Ok(())
 }
 
 /// Saves the four-phase set with a ticket workbook, links it to the project and returns its ticket entries.
@@ -520,7 +561,7 @@ async fn attach_dynamic_tasks(
 }
 
 /// Waits until the Showcase agent marks the turn for `prompt` as finished.
-async fn wait_for_turn(done: &Path, prompt: &str) -> Result<(), YachError> {
+pub(super) async fn wait_for_turn(done: &Path, prompt: &str) -> Result<(), YachError> {
     let path = done.join(marker(prompt));
     let deadline = Instant::now() + TURN_TIMEOUT;
     while !path.exists() {

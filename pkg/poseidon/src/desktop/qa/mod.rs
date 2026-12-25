@@ -9,6 +9,7 @@
 
 mod agent;
 mod client;
+mod full;
 mod profiles;
 mod protocol;
 mod session;

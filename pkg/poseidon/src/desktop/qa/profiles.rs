@@ -60,6 +60,8 @@ pub(super) enum Profile {
     Tasks,
     /// Tasks, plus tickets the scripted Showcase agent works through, for the landing-page screenshots.
     Showcase,
+    /// Showcase, plus the developer's own harnesses and every remaining surface seeded, for full capture runs.
+    Full,
 }
 
 impl Profile {
@@ -74,7 +76,13 @@ impl Profile {
         match self {
             Self::Showcase => {
                 let (project, schema_id) = task_schema(data_dir, requests, &[]).await?;
-                super::showcase::seed(session, data_dir, requests, backend, &project, schema_id).await
+                super::showcase::seed(session, data_dir, requests, backend, &project, schema_id).await?;
+                Ok(())
+            }
+            Self::Full => {
+                let (project, schema_id) = task_schema(data_dir, requests, &[]).await?;
+                let seeding = super::showcase::seed(session, data_dir, requests, backend, &project, schema_id).await?;
+                super::full::seed(&seeding).await
             }
             Self::Onboarded => onboarded(data_dir, requests, &TICKETS).await,
             Self::DashboardStates => dashboard_states(data_dir, requests).await,

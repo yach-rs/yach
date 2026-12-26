@@ -44,26 +44,20 @@ pub(crate) struct Card<'a> {
 
 impl<'a> Card<'a> {
     /// The card `id` among the conversation's pending requests, when its form can be collected.
-    pub(crate) fn find(
-        session: DiscussSessionId,
-        pending: &'a [Arc<DiscussStreamEvent>],
-        id: &'a str,
-    ) -> Option<Self> {
+    pub(crate) fn find(session: DiscussSessionId, pending: &'a [Arc<DiscussStreamEvent>], id: &'a str) -> Option<Self> {
         let schema = pending
             .iter()
             .find(|event| request_id(event).as_deref() == Some(id))
             .and_then(|event| form(event))
             .filter(|schema| !schema.fields.is_empty() && schema.fields.len() <= MAX_FIELDS)?;
-        Some(Self {
-            session,
-            id,
-            schema,
-        })
+        Some(Self { session, id, schema })
     }
 
     fn step(&self) -> usize {
         ANSWERS.with(|answers| {
-            answers.borrow().get(&(self.session, self.id.to_owned()))
+            answers
+                .borrow()
+                .get(&(self.session, self.id.to_owned()))
                 .filter(|entry| entry.schema == *self.schema)
                 .map_or(0, |entry| entry.step)
         })
@@ -116,9 +110,10 @@ fn supported(schema: &DiscussRestrictedFormSchema) -> bool {
 pub(crate) fn retain_pending(session: DiscussSessionId, pending: &[Arc<DiscussStreamEvent>]) {
     ANSWERS.with(|answers| {
         answers.borrow_mut().retain(|(owner, id), entry| {
-            *owner != session || pending.iter().any(|event| {
-                request_id(event).as_ref() == Some(id) && form(event) == Some(&entry.schema)
-            })
+            *owner != session
+                || pending
+                    .iter()
+                    .any(|event| request_id(event).as_ref() == Some(id) && form(event) == Some(&entry.schema))
         });
     });
 }
@@ -134,11 +129,18 @@ fn with_answers<T>(
     let key = (session, id.to_owned());
     ANSWERS.with(|answers| {
         let mut answers = answers.borrow_mut();
-        if answers.get(&key).is_some_and(|entry| entry.schema != *schema) {
+        if answers
+            .get(&key)
+            .is_some_and(|entry| entry.schema != *schema)
+        {
             answers.remove(&key);
         }
-        if !answers.contains_key(&key) && answers.len() >= MAX_CARDS
-            && let Some(oldest) = answers.iter().min_by_key(|(_, entry)| entry.edited).map(|(key, _)| key.clone())
+        if !answers.contains_key(&key)
+            && answers.len() >= MAX_CARDS
+            && let Some(oldest) = answers
+                .iter()
+                .min_by_key(|(_, entry)| entry.edited)
+                .map(|(key, _)| key.clone())
         {
             answers.remove(&oldest);
         }
@@ -206,8 +208,15 @@ pub(crate) fn answer(card: &mut Card<'_>, kind: Kind, value: &str) -> Option<Ans
 pub(crate) fn toggle(card: &Card<'_>, option: &str, checked: bool) {
     let step = card.step();
     let questions = questions(card.schema);
-    if option.is_empty() && !checked && questions.get(step).is_some_and(|question| question.other.is_some()) {
-        with_answers(card.session, card.id, step, card.schema, |entry| Some(entry.selection.clear()));
+    if option.is_empty()
+        && !checked
+        && questions
+            .get(step)
+            .is_some_and(|question| question.other.is_some())
+    {
+        with_answers(card.session, card.id, step, card.schema, |entry| {
+            Some(entry.selection.clear())
+        });
         return;
     }
     let Some(Question { field, .. }) = questions.get(step) else {
@@ -240,7 +249,9 @@ pub(crate) fn back(card: &mut Card<'_>) {
             entry.selection.clear();
             entry.step = entry.step.saturating_sub(1);
             if let Some((_, Value::Array(values))) = &entry.answers[entry.step] {
-                entry.selection.extend(values.iter().filter_map(Value::as_str).map(str::to_owned));
+                entry
+                    .selection
+                    .extend(values.iter().filter_map(Value::as_str).map(str::to_owned));
             }
         }
     });
@@ -407,7 +418,14 @@ pub(crate) fn decision(
     connected: bool,
 ) -> Option<crate::ChatDecision> {
     let id = request_id(event)?;
-    let step = form(event).map_or(0, |schema| Card { session, id: &id, schema }.step());
+    let step = form(event).map_or(0, |schema| {
+        Card {
+            session,
+            id: &id,
+            schema,
+        }
+        .step()
+    });
     let mut view = crate::ChatDecision {
         id: id.clone().into(),
         step_index: i32::try_from(step).unwrap_or(i32::MAX),
@@ -545,10 +563,15 @@ mod tests {
                 {"name":"first", "type":"boolean", "options":[], "required":true},
                 {"name":"items", "type":"array", "options":[{"value":"one"},{"value":"two"}], "required":true}
             ], "required":["first", "items"]
-        })).unwrap();
+        }))
+        .unwrap();
         let id = Uuid::new_v4().to_string();
         let session = DiscussSessionId::new();
-        let card = |session| Card { session, id: &id, schema: &schema };
+        let card = |session| Card {
+            session,
+            id: &id,
+            schema: &schema,
+        };
         assert!(answer(&mut card(session), Kind::Boolean, "true").is_none());
         toggle(&card(session), "two", true);
         assert!(answer(&mut card(DiscussSessionId::new()), Kind::Boolean, "false").is_none());

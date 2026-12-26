@@ -54,7 +54,6 @@ component AnswerChoice inherits UInteractiveBase {
     in property <bool> chosen;
     in property <bool> multiple;
     height: max(MobileTheme.touch-target, option-content.preferred-height);
-    accessible-role: root.multiple ? AccessibleRole.checkbox : AccessibleRole.radio-button;
     accessible-checkable: root.multiple;
     accessible-checked: root.chosen;
     accessible-label: root.label;
@@ -154,28 +153,44 @@ export component RequestCard inherits DecisionCard {
             enabled: root.request.can-answer && option.enabled;
             clicked => { root.permission-answer(root.request.id, option.id); }
         }
-        if !root.request.permission: AnswerChoice {
+        if !root.request.permission && !root.multiple: AnswerChoice {
+            accessible-role: radio-button;
             label: option.label;
             detail: option.detail;
-            multiple: root.multiple;
-            chosen: !root.other-selected && (root.multiple ? option.checked : root.selected == option.id);
+            chosen: !root.other-selected && root.selected == option.id;
+            enabled: root.request.can-answer && option.enabled;
+            clicked => { root.selected = option.id; root.other-selected = false; }
+        }
+        if !root.request.permission && root.multiple: AnswerChoice {
+            accessible-role: checkbox;
+            label: option.label;
+            detail: option.detail;
+            multiple: true;
+            chosen: !root.other-selected && option.checked;
             enabled: root.request.can-answer && option.enabled;
             clicked => {
                 root.other-selected = false;
-                if root.multiple { root.question-toggle(root.request.id, option.id, !option.checked); }
-                else { root.selected = option.id; }
+                root.question-toggle(root.request.id, option.id, !option.checked);
             }
         }
     }
-    if root.request.has-other: AnswerChoice {
+    if root.request.has-other && !root.multiple: AnswerChoice {
+        accessible-role: radio-button;
         label: MobileLabels.chat-something-else;
-        multiple: root.multiple;
+        chosen: root.other-selected;
+        enabled: root.request.can-answer;
+        clicked => { root.selected = ""; root.other-selected = true; }
+    }
+    if root.request.has-other && root.multiple: AnswerChoice {
+        accessible-role: checkbox;
+        label: MobileLabels.chat-something-else;
+        multiple: true;
         chosen: root.other-selected;
         enabled: root.request.can-answer;
         clicked => {
             root.selected = "";
             root.other-selected = true;
-            if root.multiple { root.question-toggle(root.request.id, "", false); }
+            root.question-toggle(root.request.id, "", false);
         }
     }
     if !root.request.permission && (root.request.field-kind == ChatFieldKind.text || root.other-selected || root.request.field-kind == ChatFieldKind.number): UInput {

@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use aves::auth::MachineIssuerId;
 use aves::machine::messages::{
-    MachineStatusOutput, ReadMachineStatusInput, dispatch_read_machine_status, machine_operation_descriptors_with_root_error,
+    MachineStatusOutput, ReadMachineStatusInput, dispatch_read_machine_status,
+    machine_operation_descriptors_with_root_error,
 };
 use aves::machine::{MachinePeerService, call_remote_operation_with};
 use hades::app::YachBackend;

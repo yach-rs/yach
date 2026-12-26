@@ -33,7 +33,12 @@ pub(crate) struct MachineResult {
 impl MachineResult {
     pub(crate) fn name(&self, id: &str) -> Option<&str> {
         let answer = self.answer.as_ref().ok()?;
-        let name = if answer.status.transport_identity.to_string().eq_ignore_ascii_case(id) {
+        let name = if answer
+            .status
+            .transport_identity
+            .to_string()
+            .eq_ignore_ascii_case(id)
+        {
             &answer.status.inventory.local.name
         } else {
             answer.names.get(&id.to_ascii_lowercase())?

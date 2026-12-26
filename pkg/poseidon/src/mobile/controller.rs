@@ -523,9 +523,7 @@ fn start_proof(
                 return;
             }
             let connected = match (&client, &selection, proved_name) {
-                (Some(client), Some((selected, host)), Some(name)) => {
-                    client.confirm_proof(*selected, host, name).await
-                }
+                (Some(client), Some((selected, host)), Some(name)) => client.confirm_proof(*selected, host, name).await,
                 _ => false,
             };
             if !connected {

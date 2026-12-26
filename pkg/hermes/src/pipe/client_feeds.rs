@@ -986,7 +986,10 @@ impl PipeClient {
                 if !snapshot.accepts_feed(host, generation) {
                     return false;
                 }
-                snapshot.selected_host = Some(SelectedHost { id: host.clone(), display_name });
+                snapshot.selected_host = Some(SelectedHost {
+                    id: host.clone(),
+                    display_name,
+                });
                 snapshot.connection = ConnectionPhase::ConnectedProof;
                 true
             }) {

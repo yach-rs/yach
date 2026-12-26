@@ -338,7 +338,9 @@ impl ChatPages {
     ) {
         let (project, ticket, stage) = scope;
         let binding = client.and_then(PipeClient::proven_binding);
-        let machines = binding.as_ref().and_then(|host| crate::workshop_machines::held(store, host));
+        let machines = binding
+            .as_ref()
+            .and_then(|host| crate::workshop_machines::held(store, host));
         crate::chat_builds::show_targets(app, store, ticket, &self.build_targets, machines.as_deref());
         let starting = crate::chat_builds::mutation_pending(open);
         let run = if starting {

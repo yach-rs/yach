@@ -100,7 +100,9 @@ pub(crate) fn show_output_status(
     machines: Option<&MachineResult>,
 ) {
     let labels = app.global::<MobileLabels>();
-    app.set_page_build_executor(run.map_or_else(Default::default, |run| machine_label(machines, &run.machine_id).into()));
+    app.set_page_build_executor(
+        run.map_or_else(Default::default, |run| machine_label(machines, &run.machine_id).into()),
+    );
     app.set_page_build_phase(
         run.and_then(|run| run.remote_phase.as_ref())
             .map_or_else(Default::default, |phase| {

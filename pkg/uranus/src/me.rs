@@ -276,13 +276,17 @@ impl Me {
         view.avatar = avatar
             .and_then(|avatar| avatar_image(&avatar))
             .unwrap_or_default();
-        let selected_host = snapshot.selected_host.as_ref().map(|host| host.id.to_string());
+        let selected_host = snapshot
+            .selected_host
+            .as_ref()
+            .map(|host| host.id.to_string());
         if let (Some(host), Some(id)) = (&snapshot.selected_host, &selected_host) {
             if snapshot.connection == hermes::ConnectionPhase::ConnectedProof
                 && host.display_name != *id
                 && self.host_names.get(id) != Some(&host.display_name)
             {
-                self.host_names.insert(id.clone(), host.display_name.clone());
+                self.host_names
+                    .insert(id.clone(), host.display_name.clone());
             }
             view.selected_host = self.host_label(id).into();
         }
@@ -454,8 +458,10 @@ mod tests {
     #[test]
     fn selector_distinguishes_hosts_with_the_same_short_id() {
         let mut me = Me::default();
-        me.host_names.insert("0123456789aba".into(), "Office desktop".into());
-        me.host_names.insert("0123456789abb".into(), "Laptop".into());
+        me.host_names
+            .insert("0123456789aba".into(), "Office desktop".into());
+        me.host_names
+            .insert("0123456789abb".into(), "Laptop".into());
         assert_eq!(me.host_label("0123456789aba"), "Office desktop");
         assert_eq!(me.host_label("0123456789abb"), "Laptop");
         assert_eq!(me.host_label("0123456789abc"), "0123456789ab");

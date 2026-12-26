@@ -37,7 +37,13 @@ import {
 } from "../components/sheets.slint";
 
 export enum TicketActionKind {
-    open-project, rename, retry-setup, rerun, merged, move-to, message,
+    open-project,
+    rename,
+    retry-setup,
+    rerun,
+    merged,
+    move-to,
+    message,
     approve-setup,
     approve,
     vote-no,
@@ -392,7 +398,9 @@ export component TicketView inherits Rectangle {
                 }
             }
         }
-        if root.model.prompt-open: TouchArea { clicked => { root.choose(-1, "", ""); } }
+        if root.model.prompt-open: TouchArea {
+            clicked => { root.choose(-1, "", ""); }
+        }
         if root.model.prompt-open && root.confirming: ConfirmationDialog {
             x: 16px;
             y: (parent.height - self.height) / 2;
@@ -413,16 +421,20 @@ export component TicketView inherits Rectangle {
             private property <string> destination;
             private property <string> duration;
             title: self.messaging ? MobileLabels.ticket-message : root.model.prompt-kind == TicketActionKind.move-to ? MobileLabels.ticket-move : MobileLabels.ticket-rerun;
+
             ScrollView {
                 height: min(options.preferred-height, max(48px, root.height - 148px));
                 horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
                 content-width: self.visible-width;
                 content-height: options.preferred-height;
+
                 options := VerticalLayout {
                     width: parent.visible-width;
                     height: self.preferred-height;
                     spacing: 8px;
-                    if picker.messaging && root.model.prompt-choices.length == 0: EmptyLine { message: MobileLabels.ticket-no-connections; }
+                    if picker.messaging && root.model.prompt-choices.length == 0: EmptyLine {
+                        message: MobileLabels.ticket-no-connections;
+                    }
                     for name[index] in root.model.prompt-choices: MobileButton {
                         label: name;
                         style: index == picker.selected ? ButtonStyle.filled : ButtonStyle.outlined;
@@ -444,12 +456,15 @@ export component TicketView inherits Rectangle {
                     }
                 }
             }
+
             HorizontalLayout {
                 alignment: end;
+
                 MobileButton {
                     label: MobileLabels.common-cancel;
                     clicked => { root.choose(-1, "", ""); }
                 }
+
                 if picker.messaging && picker.selected >= 0: MobileButton {
                     label: MobileLabels.ticket-send;
                     enabled: picker.destination != "" && picker.duration.to-float() > 0;

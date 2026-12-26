@@ -18,7 +18,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, StyledText, VecModel}
 use uuid::Uuid;
 
 use crate::chat_pickers::Pickers;
-use crate::chat_questions::{decision, request_id};
+use crate::chat_questions::{decision, retain_pending};
 use crate::chat_speech::utterances_for_row;
 use crate::chat_transcript::{LiveTurns, Part, Role, Segment, Status, Turn, TurnId, saved_turn, segments};
 use crate::common::{
@@ -60,8 +60,6 @@ pub(crate) struct OpenChat {
     pub(crate) outcome: HostStatus,
     pub(crate) action_error: Option<String>,
     pub(crate) page_outcome: HostStatus,
-    /// The step each open question card is on.
-    pub(crate) steps: HashMap<String, usize>,
     pub(crate) shown_subagents: HashSet<String>,
     live: LiveTurns,
 }
@@ -97,7 +95,6 @@ impl OpenChat {
             outcome: HostStatus::Idle,
             action_error: None,
             page_outcome: HostStatus::Idle,
-            steps: HashMap::new(),
             shown_subagents: HashSet::new(),
             live: LiveTurns::default(),
         }
@@ -917,7 +914,7 @@ pub(crate) struct Chat {
     pub(crate) picker_search: String,
     pub(crate) picker_generation: u64,
     pub(crate) picker_files: hermes::ChatWorkspaceFiles,
-    decisions: Rc<VecModel<crate::ChatDecision>>,
+    decisions: Rows<String, crate::ChatDecision>,
     picker_items: Rc<VecModel<crate::ChatChoice>>,
     turns: Rows<TurnId, crate::ChatTurn>,
     markdown: MarkdownCache,
@@ -941,7 +938,7 @@ impl Chat {
         self.queue.set(Vec::new());
         self.attachments.set(Vec::new());
         self.picker_items.set_vec(Vec::new());
-        self.decisions.set_vec(Vec::new());
+        self.decisions.set(Vec::new());
         app.set_chat_model(crate::ChatViewModel::default());
     }
 
@@ -982,17 +979,16 @@ impl Chat {
                 bridge
                     .read_session(session, |held| {
                         open.live.follow(held);
+                        // The transcript can arrive before the signal snapshot carrying pending requests.
+                        if connected && live.queue.is_some() {
+                            retain_pending(session, &held.pending);
+                        }
                         (held.pending.clone(), !held.events.is_empty())
                     })
                     .ok()
                     .flatten()
             })
             .unwrap_or_default();
-        open.steps.retain(|id, _| {
-            pending
-                .iter()
-                .any(|event| request_id(event).as_deref() == Some(id))
-        });
         let page = store::session_page(session, None);
         let saved = store.and_then(|store| page.held(store));
         let pickers = Pickers::held(store, session);
@@ -1165,14 +1161,13 @@ impl Chat {
                 && !matches!(open.outcome, HostStatus::OutcomeUnknown);
             view.approve_reason = eligibility_reason(app, &approve, connected);
         }
-        let steps = &open.steps;
-        self.decisions.set_vec(
-            pending
-                .iter()
-                .filter_map(|event| decision(&self.decision_options, event, steps, connected))
-                .collect::<Vec<_>>(),
-        );
-        view.decisions = ModelRc::from(self.decisions.clone());
+        let decisions = pending
+            .iter()
+            .filter_map(|event| decision(&self.decision_options, event, session, connected))
+            .map(|request| (request.id.to_string(), request))
+            .collect::<Vec<_>>();
+        view.has_question = decisions.iter().any(|(_, request)| !request.permission);
+        view.decisions = self.decisions.set(decisions);
         // Saved and live turns cannot be matched, so the first live turn after saved ones is
         // marked: what was saved since the conversation connected may repeat below it.
         let mut saved_above = false;

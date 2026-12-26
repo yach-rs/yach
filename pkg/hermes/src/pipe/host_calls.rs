@@ -26,7 +26,7 @@ use hades::reviews::{
 use hades::ticket::{
     ApproveStageInput, ArchiveTicketInput, BuildChoice, BuildFailure, BuildRun, BuildRunState, CancelBuildRunInput,
     CancelTicketInput, FallbackBuildAsUserInput, GetRecordedSessionRootInput, ListBuildRunsInput, ReadBuildRunInput,
-    RunBuildAsUserInput, TicketId, TicketSudoService,
+    RerunMergeBackInput, ResolveMergeBackSessionInput, RunBuildAsUserInput, TicketId, TicketSudoService,
 };
 use hades::utils::config::load_provider_image_dirs;
 use hades::utils::response_template::{ResponseContext, expand};
@@ -572,6 +572,35 @@ impl PipeHost {
                 };
                 ticket.approve_stage(input).await?;
                 CallSuccess::Approved
+            }
+            Call::RerunMergeBack {
+                ticket_id,
+                stage_number,
+                destination,
+            } => {
+                ticket
+                    .rerun_merge_back(RerunMergeBackInput {
+                        ticket_id,
+                        stage_number,
+                        destination,
+                    })
+                    .await?;
+                CallSuccess::MergeBackAccepted
+            }
+            Call::ConfirmMergeBack {
+                ticket_id,
+                stage_number,
+                attempt_id,
+            } => {
+                ticket
+                    .resolve_merge_back_session(ResolveMergeBackSessionInput {
+                        ticket_id,
+                        stage_number,
+                        attempt_id,
+                        returned_commit: String::new(),
+                    })
+                    .await?;
+                CallSuccess::MergeBackAccepted
             }
             Call::CancelTicket { ticket_id } => CallSuccess::TicketCancelled {
                 ticket: ticket

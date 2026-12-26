@@ -160,6 +160,16 @@ pub enum Call {
         destination_override: Option<String>,
         prepared_message_edit: Option<String>,
     },
+    RerunMergeBack {
+        ticket_id: TicketId,
+        stage_number: u32,
+        destination: Option<String>,
+    },
+    ConfirmMergeBack {
+        ticket_id: TicketId,
+        stage_number: u32,
+        attempt_id: Uuid,
+    },
     CancelTicket {
         ticket_id: TicketId,
     },
@@ -330,6 +340,7 @@ pub enum CallSuccess {
         data: String,
     },
     Approved,
+    MergeBackAccepted,
     TicketCancelled {
         ticket: Ticket,
     },

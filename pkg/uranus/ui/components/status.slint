@@ -19,8 +19,7 @@ export component LoadingRule inherits Rectangle {
 
 export component ReasonLine inherits Text {
     in property <Reason> reason;
-    text: root.reason == Reason.add-host-unavailable ? MobileLabels.reason-add-host
-        : root.reason == Reason.os-notification-unavailable ? MobileLabels.reason-notifications
+    text: root.reason == Reason.os-notification-unavailable ? MobileLabels.reason-notifications
         : root.reason == Reason.workspace-file-link-unavailable ? MobileLabels.reason-workspace-link
         : root.reason == Reason.preferences-not-persisted ? MobileLabels.reason-preferences
         : root.reason == Reason.blame-unavailable ? MobileLabels.reason-blame

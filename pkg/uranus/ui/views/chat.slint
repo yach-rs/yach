@@ -89,6 +89,7 @@ export struct ChatViewModel {
     queue: [ChatQueueItem],
     queue-failed: bool,
     decisions: [ChatDecision],
+    has-question: bool,
     attachments: [ChatAttachment],
     sending: bool,
     agent: string,
@@ -307,40 +308,11 @@ export component ChatView inherits Rectangle {
             shortcut-label: root.pane-label(root.next-index());
             shortcut-icon: root.pane-icon(root.next-index());
             back => { root.back(); }
-            menu-rows: [
+            menu-rows: root.current-tab < 0 ? root.overview.menu : [
                 {
                     label: MobileLabels.chat-open-project,
                     icon: MobileIcons.folder,
                     enabled: root.menu-project != ""
-                },
-                {
-                    label: MobileLabels.ticket-rename,
-                    icon: MobileIcons.pencil,
-                    enabled: root.overview.rename-enabled,
-                    reason: root.overview.rename-reason,
-                    hidden: !(root.current-tab < 0)
-                },
-                {
-                    label: MobileLabels.ticket-cancel,
-                    icon: MobileIcons.stop,
-                    enabled: root.overview.cancel.enabled,
-                    reason: root.overview.cancel.reason,
-                    danger: true,
-                    hidden: !(root.current-tab < 0)
-                },
-                {
-                    label: MobileLabels.ticket-gate-vote-no,
-                    icon: MobileIcons.close,
-                    enabled: root.overview.vote-no.enabled,
-                    reason: root.overview.vote-no.reason,
-                    hidden: !(root.current-tab < 0)
-                },
-                {
-                    label: MobileLabels.ticket-override-agents,
-                    icon: MobileIcons.task,
-                    enabled: root.overview.override-gate.enabled,
-                    reason: root.overview.override-gate.reason,
-                    hidden: !(root.current-tab < 0)
                 },
                 {
                     label: MobileLabels.chat-rename,
@@ -378,25 +350,24 @@ export component ChatView inherits Rectangle {
                 {
                     label: MobileLabels.chat-approve,
                     icon: MobileIcons.task,
-                    enabled: root.current-tab < 0 ? root.overview.approve.enabled : root.model.approve-enabled,
-                    reason: root.current-tab < 0 ? root.overview.approve.reason : root.model.approve-reason
+                    enabled: root.model.approve-enabled,
+                    reason: root.model.approve-reason
                 },
             ];
             menu-row-clicked(i) => {
-                if i == 0 { root.open-project(root.menu-project); }
-                else if i == 1 { root.rename-ticket(); }
-                else if i == 2 { root.ticket-action(TicketActionKind.cancel); }
-                else if i == 3 { root.ticket-action(TicketActionKind.vote-no); }
-                else if i == 4 { root.ticket-action(TicketActionKind.override-gate); }
-                else if i == 5 { root.rename-open = true; }
-                else if i == 6 { root.reset(); }
-                else if i == 7 { root.task-sort-changed(false); }
-                else if i == 8 { root.task-sort-changed(true); }
-                else if i == 9 { root.review-request = ""; root.review-prompt-open = true; }
-                else if i == 10 {
-                    if root.current-tab < 0 { root.ticket-action(TicketActionKind.approve); }
-                    else { root.approve(); }
+                if root.current-tab < 0 {
+                    let kind = root.overview.actions[i];
+                    if kind == TicketActionKind.open-project { root.open-project(root.menu-project); }
+                    else if kind == TicketActionKind.rename { root.rename-ticket(); }
+                    else { root.ticket-action(kind); }
                 }
+                else if i == 0 { root.open-project(root.menu-project); }
+                else if i == 1 { root.rename-open = true; }
+                else if i == 2 { root.reset(); }
+                else if i == 3 { root.task-sort-changed(false); }
+                else if i == 4 { root.task-sort-changed(true); }
+                else if i == 5 { root.review-request = ""; root.review-prompt-open = true; }
+                else if i == 6 { root.approve(); }
             }
             tiles: root.has-overview ? [
                 { label: root.pane-label(-1), icon: root.pane-icon(-1) },
@@ -549,7 +520,11 @@ export component ChatView inherits Rectangle {
                     font-size: 12px;
                     horizontal-alignment: right;
                 }
-                if !root.model.read-only: VerticalLayout {
+                if !root.model.read-only && (root.model.decisions.length > 0
+                    || root.model.action-status == LoadStatus.error-with-retry
+                    || root.model.action-status == LoadStatus.unavailable
+                    || root.model.action-status == LoadStatus.outcome-unknown
+                    || root.model.action-status == LoadStatus.loading): VerticalLayout {
                     vertical-stretch: 0;
                     spacing: 8px;
                     if root.model.action-status == LoadStatus.error-with-retry: ErrorLine {
@@ -561,9 +536,16 @@ export component ChatView inherits Rectangle {
                     }
                     if root.model.action-status == LoadStatus.outcome-unknown: OutcomeUnknownLine { }
                     if root.model.action-status == LoadStatus.loading: LoadingLine { }
-                    if root.model.decisions.length > 0: ScrollView {
-                        // Leave room for the draft when the keyboard and attachment strip are both up.
-                        height: min(decision-cards.preferred-height, root.pane-height * 0.54);
+                    if root.model.decisions.length > 0: decision-scroll := ScrollView {
+                        min-height: 0px;
+                        preferred-height: min(decision-cards.preferred-height, root.pane-height * (root.model.has-question ? 0.85 : 0.54));
+                        property <length> answer-bottom;
+                        function reveal-answer() {
+                            if self.answer-bottom > 0px {
+                                self.content-y = min(0px, self.visible-height - self.answer-bottom);
+                            }
+                        }
+                        changed visible-height => { self.reveal-answer(); }
                         vertical-stretch: 0;
                         horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
                         content-width: self.visible-width;
@@ -576,6 +558,10 @@ export component ChatView inherits Rectangle {
                             spacing: 8px;
                             for request in root.model.decisions: RequestCard {
                                 request: request;
+                                editing(active) => {
+                                    decision-scroll.answer-bottom = active ? self.y + self.height : 0px;
+                                    decision-scroll.reveal-answer();
+                                }
                                 permission-answer(id, option) => { root.permission-answer(id, option); }
                                 question-answer(id, kind, value) => { root.question-answer(id, kind, value); }
                                 question-toggle(id, option, checked) => { root.question-toggle(id, option, checked); }
@@ -584,6 +570,10 @@ export component ChatView inherits Rectangle {
                             }
                         }
                     }
+                }
+                if !root.model.read-only && !root.model.has-question: VerticalLayout {
+                    vertical-stretch: 0;
+                    spacing: 8px;
                     if root.model.queue.length > 0: UText {
                         text: MobileLabels.chat-queued + " · " + root.model.queue.length;
                         color: MobileTheme.muted;

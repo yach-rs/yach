@@ -14,6 +14,7 @@ use crate::chat::OpenChat;
 use crate::common::HostStatus;
 use crate::shell::{Interaction, chat, host_store, open_ticket};
 use crate::store;
+use crate::workshop_machines::MachineResult;
 use crate::{MobileApp, MobileLabels};
 
 struct BuildPrompt {
@@ -24,11 +25,18 @@ struct BuildPrompt {
     target: Option<BuildChoice>,
 }
 
+fn machine_label<'a>(machines: Option<&'a MachineResult>, id: &'a str) -> &'a str {
+    machines
+        .and_then(|machines| machines.name(id))
+        .unwrap_or_else(|| id.get(..12).unwrap_or(id))
+}
+
 pub(crate) fn show_targets(
     app: &MobileApp,
     store: &Store,
     ticket: &hades::ticket::TicketId,
     model: &VecModel<crate::UOptionData>,
+    machines: Option<&MachineResult>,
 ) {
     let labels = app.global::<MobileLabels>();
     let Some(targets) = store::build_targets(ticket).held(store) else {
@@ -48,7 +56,11 @@ pub(crate) fn show_targets(
         },
     ];
     options.extend(targets.into_iter().map(|machine| crate::UOptionData {
-        text: machine.name.into(),
+        text: if machine.name.is_empty() || machine.name.eq_ignore_ascii_case(&machine.machine_id) {
+            machine_label(machines, &machine.machine_id).into()
+        } else {
+            machine.name.into()
+        },
         value: ["machine:", &machine.machine_id].concat().into(),
         enabled: true,
     }));
@@ -81,9 +93,14 @@ fn selected_target(app: &MobileApp, store: &Store, ticket: &hades::ticket::Ticke
 }
 
 /// Keep an empty log distinct from a missing or incomplete output stream.
-pub(crate) fn show_output_status(app: &MobileApp, run: Option<&BuildRun>, output: Option<&BuildOutput>) {
+pub(crate) fn show_output_status(
+    app: &MobileApp,
+    run: Option<&BuildRun>,
+    output: Option<&BuildOutput>,
+    machines: Option<&MachineResult>,
+) {
     let labels = app.global::<MobileLabels>();
-    app.set_page_build_executor(run.map_or_else(Default::default, |run| run.machine_id.as_str().into()));
+    app.set_page_build_executor(run.map_or_else(Default::default, |run| machine_label(machines, &run.machine_id).into()));
     app.set_page_build_phase(
         run.and_then(|run| run.remote_phase.as_ref())
             .map_or_else(Default::default, |phase| {

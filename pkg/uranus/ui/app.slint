@@ -5,6 +5,8 @@ import { YakMark } from "components/yak.slint";
 export { MobileTheme }
 import { MobileLabels } from "labels.slint";
 export { MobileLabels }
+export { MobileIcons } from "components/buttons.slint";
+export { SlideMenuRow } from "components/slide.slint";
 export { TerminalBridge } from "views/terminal.slint";
 export { TerminalKey, TerminalPaneModel, TerminalRowView, TerminalRunView } from "views/terminal.slint";
 export { ProjectTerminalModel } from "views/project-terminal.slint";
@@ -187,6 +189,7 @@ export component MobileApp inherits Window {
     callback new-ticket(string, string);
     callback ticket-selected-stage(int);
     callback ticket-action(TicketActionKind, int);
+    callback ticket-choice(int, string, string);
     callback ticket-rename(string);
     callback ticket-open-task(int, string);
     callback ticket-open-workbook(int, string);
@@ -277,6 +280,10 @@ export component MobileApp inherits Window {
     }
     public function navigate-ticket(project: string, ticket: string) {
         stack.push({ view: MobileView.chat, project-id: project, ticket-id: ticket, chat-tab: -1 });
+    }
+    public function show-ticket-reviews() {
+        stack.current.chat-tab = 4;
+        root.chat-tab-changed(4);
     }
     public function navigate-chat(project: string, ticket: string, chat: string) {
         if stack.current-view == MobileView.chat && ticket != "" && stack.current.ticket-id == ticket {
@@ -655,12 +662,12 @@ export component MobileApp inherits Window {
                     model: root.ticket-model;
                     selected-stage(stage) => { root.ticket-selected-stage(stage); }
                     action(kind, stage) => { root.ticket-action(kind, stage); }
+                    choose(index, destination, duration) => { root.ticket-choice(index, destination, duration); }
                     rename(value) => { root.ticket-rename(value); }
                     open-task(stage, id) => { root.ticket-open-task(stage, id); }
                     open-review(stage, id) => {
                         root.page-open-review(id);
-                        stack.current.chat-tab = 4;
-                        root.chat-tab-changed(4);
+                        root.show-ticket-reviews();
                     }
                     open-workbook(stage, id) => { root.ticket-open-workbook(stage, id); }
                     open-link(link) => { root.chat-open-link(link); }

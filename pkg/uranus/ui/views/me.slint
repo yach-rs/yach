@@ -408,10 +408,6 @@ export component MeView inherits Rectangle {
                         }
                     }
 
-                    ReasonLine {
-                        reason: Reason.add-host-unavailable;
-                    }
-
                     if root.model.hosts.length == 0: EmptyLine {
                         message: MobileLabels.me-no-machines;
                     }

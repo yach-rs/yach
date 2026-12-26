@@ -21742,6 +21742,7 @@ dependencies = [
  "aves",
  "aves-corv",
  "aves-kea",
+ "aves-tyto",
  "base64 0.23.1",
  "hades",
  "hermes",

@@ -414,7 +414,7 @@ fn proof_event(ui: &Weak<MobileApp>, event: ProofEvent, generation: Arc<AtomicU6
                 app.set_failure_message("".into());
                 set_screen(&app, Screen::WaitingForHost);
             }
-            ProofEvent::AdoptionRequired(_) | ProofEvent::Succeeded => {}
+            ProofEvent::AdoptionRequired(_) | ProofEvent::Succeeded(_) => {}
             ProofEvent::WaitingForPipe => {
                 app.set_progress_message(labels::WAITING_PIPE.into());
                 set_screen(&app, Screen::Proof);
@@ -482,7 +482,7 @@ fn start_proof(
         let mut delay = Duration::from_secs(2);
         loop {
             let mut unavailable = false;
-            let mut proved = false;
+            let mut proved_name = None;
             proof::prove(&backend, &data_dir, &pipe, |event| {
                 if generation.load(Ordering::SeqCst) != current {
                     return;
@@ -491,7 +491,7 @@ fn start_proof(
                     ProofEvent::AdoptionRequired(host) => {
                         let _ = tx.send(Action::ResumeAdoption(host, current));
                     }
-                    ProofEvent::Succeeded => proved = true,
+                    ProofEvent::Succeeded(name) => proved_name = Some(name),
                     event => {
                         unavailable = matches!(&event, ProofEvent::Failed(proof::ProofFailure::Unavailable));
                         if let Some((selected_generation, host)) = &selection {
@@ -503,7 +503,7 @@ fn start_proof(
                                     hermes::ConnectionPhase::TransportUnavailable
                                 }
                                 ProofEvent::Failed(_) => hermes::ConnectionPhase::Failed,
-                                ProofEvent::AdoptionRequired(_) | ProofEvent::Succeeded => unreachable!(),
+                                ProofEvent::AdoptionRequired(_) | ProofEvent::Succeeded(_) => unreachable!(),
                             };
                             if !state.set_connection(*selected_generation, host, phase) {
                                 return;
@@ -519,14 +519,15 @@ fn start_proof(
                 }
             })
             .await;
-            if generation.load(Ordering::SeqCst) != current || (!proved && !unavailable) {
+            if generation.load(Ordering::SeqCst) != current || (proved_name.is_none() && !unavailable) {
                 return;
             }
-            let connected = proved
-                && match (&client, &selection) {
-                    (Some(client), Some((selected, host))) => client.confirm_proof(*selected, host).await,
-                    _ => false,
-                };
+            let connected = match (&client, &selection, proved_name) {
+                (Some(client), Some((selected, host)), Some(name)) => {
+                    client.confirm_proof(*selected, host, name).await
+                }
+                _ => false,
+            };
             if !connected {
                 if let Some((selected, host)) = &selection {
                     state.set_connection(*selected, host, hermes::ConnectionPhase::TransportUnavailable);

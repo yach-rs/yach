@@ -1,6 +1,7 @@
 //! The Me screen: the host's user and Bills, the hosts this phone may select, and the
 //! phone's own display, reading and notification preferences.
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use hermes::{Snapshot, Store, UserUnit};
@@ -236,18 +237,22 @@ pub(crate) struct Me {
     pub(crate) preferences: Preferences,
     notifications_available: bool,
     hosts: Rc<VecModel<crate::UOptionData>>,
+    host_names: BTreeMap<String, String>,
     notification_sections: Rc<VecModel<crate::MeNotificationSection>>,
     notification_rows: [Rc<VecModel<crate::MeNotification>>; 3],
 }
 
 impl Me {
-    fn host_label(id: &str) -> &str {
-        id.get(..12).unwrap_or(id)
+    fn host_label<'a>(&'a self, id: &'a str) -> &'a str {
+        self.host_names
+            .get(id)
+            .map(String::as_str)
+            .unwrap_or_else(|| id.get(..12).unwrap_or(id))
     }
 
     /// `hosts` are the machines this phone may select; the user shown is the selected host's.
     pub(crate) fn model(
-        &self,
+        &mut self,
         app: &MobileApp,
         snapshot: &Snapshot,
         store: Option<&Store>,
@@ -271,18 +276,16 @@ impl Me {
         view.avatar = avatar
             .and_then(|avatar| avatar_image(&avatar))
             .unwrap_or_default();
-        view.selected_host = snapshot
-            .selected_host
-            .as_ref()
-            .map(|host| {
-                if host.display_name == host.id.to_string() {
-                    Self::host_label(&host.display_name).to_owned()
-                } else {
-                    host.display_name.clone()
-                }
-            })
-            .unwrap_or_default()
-            .into();
+        let selected_host = snapshot.selected_host.as_ref().map(|host| host.id.to_string());
+        if let (Some(host), Some(id)) = (&snapshot.selected_host, &selected_host) {
+            if snapshot.connection == hermes::ConnectionPhase::ConnectedProof
+                && host.display_name != *id
+                && self.host_names.get(id) != Some(&host.display_name)
+            {
+                self.host_names.insert(id.clone(), host.display_name.clone());
+            }
+            view.selected_host = self.host_label(id).into();
+        }
         view.host_state = match snapshot.connection {
             hermes::ConnectionPhase::ConnectedProof => crate::MeHostState::Connected,
             hermes::ConnectionPhase::Failed | hermes::ConnectionPhase::TransportUnavailable => {
@@ -291,10 +294,6 @@ impl Me {
             hermes::ConnectionPhase::WaitingForHost => crate::MeHostState::Disconnected,
             _ => crate::MeHostState::Checking,
         };
-        let selected_host = snapshot
-            .selected_host
-            .as_ref()
-            .map(|host| host.id.to_string());
         view.selected_host_index = selected_host
             .and_then(|selected| hosts.iter().position(|host| host == &selected))
             .and_then(|index| i32::try_from(index).ok())
@@ -304,7 +303,7 @@ impl Me {
                 .iter()
                 .map(|host| crate::UOptionData {
                     value: host.into(),
-                    text: Self::host_label(host).into(),
+                    text: self.host_label(host).into(),
                     enabled: true,
                 })
                 .collect::<Vec<_>>(),
@@ -449,8 +448,18 @@ impl Interaction {
 
 #[cfg(test)]
 mod tests {
-    use super::{MobilePreferences, Visibility};
+    use super::{Me, MobilePreferences, Visibility};
     use crate::MeTypography;
+
+    #[test]
+    fn selector_distinguishes_hosts_with_the_same_short_id() {
+        let mut me = Me::default();
+        me.host_names.insert("0123456789aba".into(), "Office desktop".into());
+        me.host_names.insert("0123456789abb".into(), "Laptop".into());
+        assert_eq!(me.host_label("0123456789aba"), "Office desktop");
+        assert_eq!(me.host_label("0123456789abb"), "Laptop");
+        assert_eq!(me.host_label("0123456789abc"), "0123456789ab");
+    }
 
     #[test]
     fn legacy_chat_settings_keep_visibility_and_fill_reading_defaults() {

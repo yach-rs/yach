@@ -26,8 +26,25 @@ fn operations() -> Operations {
     machine_operation_descriptors_with_root_error::<YachError>()
 }
 
-struct MachineResult {
+pub(crate) struct MachineResult {
     answer: Result<MachineAnswer, HostStatus>,
+}
+
+impl MachineResult {
+    pub(crate) fn name(&self, id: &str) -> Option<&str> {
+        let answer = self.answer.as_ref().ok()?;
+        let name = if answer.status.transport_identity.to_string().eq_ignore_ascii_case(id) {
+            &answer.status.inventory.local.name
+        } else {
+            answer.names.get(&id.to_ascii_lowercase())?
+        };
+        (!name.trim().is_empty()).then_some(name.as_str())
+    }
+}
+
+pub(crate) fn held(store: &Store, binding: &HostBinding) -> Option<Arc<MachineResult>> {
+    let (scope, id, detail) = key(binding);
+    store.held::<MachineResult>(scope, &id, &detail)
 }
 
 fn key(binding: &HostBinding) -> (Scope, String, String) {
@@ -88,8 +105,7 @@ impl WorkshopMachines {
                 self.rows.set(Vec::new()),
             );
         };
-        let (scope, id, detail) = key(binding);
-        let Some(result) = store.held::<MachineResult>(scope, &id, &detail) else {
+        let Some(result) = held(store, binding) else {
             return (HostStatus::Loading, self.rows.set(Vec::new()));
         };
         let answer = match &result.answer {
@@ -155,6 +171,11 @@ pub(crate) async fn refresh(client: &PipeClient, store: &Store, binding: &HostBi
     if access != HostStatus::Populated {
         return access;
     }
+    refresh_names(client, store, binding).await
+}
+
+/// Share the host's authorized machine names across Builds and Workshop.
+pub(crate) async fn refresh_names(client: &PipeClient, store: &Store, binding: &HostBinding) -> HostStatus {
     if client.proven_binding().as_ref() != Some(binding) {
         return HostStatus::Unavailable(HostReason::StaleGeneration);
     }

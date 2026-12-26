@@ -1,6 +1,5 @@
 import {
     UButton,
-    UCheckbox,
     UInput,
     UInteractiveBase,
     USwitch,
@@ -20,6 +19,7 @@ export struct ChatChoice {
     detail: string,
     kind: string,
     primary: bool,
+    checked: bool,
     enabled: bool,
     draft: string
 }
@@ -40,6 +40,7 @@ export struct ChatDecision {
     can-back: bool,
     can-next: bool,
     has-other: bool,
+    has-selection: bool,
     can-decline: bool,
 }
 
@@ -47,28 +48,87 @@ component QuestionIconButton inherits MobileIconButton {
     face-inset: 7px;
 }
 
+component AnswerChoice inherits UInteractiveBase {
+    in property <string> label;
+    in property <string> detail;
+    in property <bool> chosen;
+    in property <bool> multiple;
+    height: max(MobileTheme.touch-target, option-content.preferred-height);
+    accessible-role: root.multiple ? AccessibleRole.checkbox : AccessibleRole.radio-button;
+    accessible-checkable: root.multiple;
+    accessible-checked: root.chosen;
+    accessible-label: root.label;
+    accessible-description: root.detail;
+    accessible-item-selectable: true;
+    accessible-item-selected: self.chosen;
+    accessible-action-default => { if self.enabled { self.clicked(); } }
+    background: MobileTheme.canvas;
+    border-radius: 4px;
+    border-width: self.has-tab-focus ? 2px : 1px;
+    border-color: self.chosen || self.has-tab-focus ? MobileTheme.blue : MobileTheme.edge;
+
+    option-content := HorizontalLayout {
+        padding: 10px;
+        spacing: 8px;
+        cross-axis-alignment: start;
+
+        Rectangle {
+            width: 14px;
+            height: 14px;
+            border-radius: root.multiple ? 2px : 7px;
+            border-width: 1px;
+            border-color: root.chosen ? MobileTheme.blue : MobileTheme.muted;
+            if root.chosen: Rectangle {
+                x: 4px;
+                y: 4px;
+                width: 6px;
+                height: 6px;
+                border-radius: root.multiple ? 0px : 3px;
+                background: MobileTheme.blue;
+            }
+        }
+
+        VerticalLayout {
+            min-width: 0px;
+            horizontal-stretch: 1;
+            spacing: 3px;
+            UText {
+                text: root.label;
+                color: root.enabled ? MobileTheme.foreground : MobileTheme.muted;
+                wrap: word-wrap;
+            }
+            if root.detail != "": UText {
+                text: root.detail;
+                color: MobileTheme.muted;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
 export component RequestCard inherits DecisionCard {
     in property <ChatDecision> request;
     private property <string> selected;
     private property <string> other;
     private property <bool> other-selected: false;
-    private property <int> checked-count: 0;
-    private property <int> draft-epoch: 0;
+    private property <bool> multiple: root.request.field-kind == ChatFieldKind.multi-choice;
     private property <bool> boolean-value: false;
     private property <string> request-id: root.request.id;
     private property <int> step-index: root.request.step-index;
     changed request-id => { root.clear-draft(); }
     changed step-index => { root.clear-draft(); }
-    function clear-draft() { root.selected = ""; root.other = ""; root.other-selected = false; root.checked-count = 0; root.draft-epoch += 1; root.boolean-value = false; }
+    function clear-draft() { root.selected = ""; root.other = ""; root.other-selected = false; root.boolean-value = false; }
     private property <bool> number-valid: root.other.is-float() && (!root.request.has-minimum || root.other.to-float() >= root.request.minimum) && (!root.request.has-maximum || root.other.to-float() <= root.request.maximum) && (!root.request.integer || root.other.to-float() == root.other.to-float().round());
     callback permission-answer(string, string);
     callback question-answer(string, ChatFieldKind, string);
     callback question-toggle(string, string, bool);
     callback back(string);
     callback decline(string);
+    callback editing(bool);
     private property <bool> ready: root.request.can-answer && (root.other-selected ? root.other != ""
         : root.request.field-kind == ChatFieldKind.boolean ? true
-        : root.request.field-kind == ChatFieldKind.multi-choice ? root.checked-count > 0
+        : root.multiple ? root.request.has-selection
         : root.request.field-kind == ChatFieldKind.number ? root.number-valid
         : root.request.field-kind == ChatFieldKind.text ? root.other != "" : root.selected != "");
     function continue-question() {
@@ -87,14 +147,6 @@ export component RequestCard inherits DecisionCard {
     }
 
     for option in root.request.options: VerticalLayout {
-        if !root.request.permission && root.request.field-kind == ChatFieldKind.multi-choice: UCheckbox {
-            private property <int> epoch: root.draft-epoch;
-            changed epoch => { self.checked = false; }
-            min-height: MobileTheme.touch-target;
-            text: option.label;
-            enabled: root.request.can-answer && option.enabled;
-            clicked => { root.other-selected = false; self.checked = !self.checked; root.checked-count += self.checked ? 1 : -1; root.question-toggle(root.request.id, option.id, self.checked); }
-        }
         if root.request.permission: UButton {
             min-height: MobileTheme.touch-target;
             text: option.label;
@@ -102,69 +154,37 @@ export component RequestCard inherits DecisionCard {
             enabled: root.request.can-answer && option.enabled;
             clicked => { root.permission-answer(root.request.id, option.id); }
         }
-        if !root.request.permission && root.request.field-kind == ChatFieldKind.single-choice: choice := UInteractiveBase {
-            private property <bool> chosen: root.selected == option.id && !root.other-selected;
-            height: max(MobileTheme.touch-target, option-content.preferred-height);
+        if !root.request.permission: AnswerChoice {
+            label: option.label;
+            detail: option.detail;
+            multiple: root.multiple;
+            chosen: !root.other-selected && (root.multiple ? option.checked : root.selected == option.id);
             enabled: root.request.can-answer && option.enabled;
-            accessible-role: radio-button;
-            accessible-label: option.label;
-            accessible-description: option.detail;
-            accessible-item-selectable: true;
-            accessible-item-selected: self.chosen;
-            accessible-action-default => { if self.enabled { self.clicked(); } }
-            clicked => { root.selected = option.id; root.other-selected = false; }
-            background: MobileTheme.canvas;
-            border-radius: 4px;
-            border-width: self.has-tab-focus ? 2px : 1px;
-            border-color: self.chosen || self.has-tab-focus ? MobileTheme.blue : MobileTheme.edge;
-
-            option-content := HorizontalLayout {
-                padding: 10px;
-                spacing: 8px;
-                cross-axis-alignment: start;
-
-                Rectangle {
-                    width: 14px;
-                    height: 14px;
-                    border-radius: 7px;
-                    border-width: 1px;
-                    border-color: choice.chosen ? MobileTheme.blue : MobileTheme.muted;
-                    if choice.chosen: Rectangle {
-                        x: 4px;
-                        y: 4px;
-                        width: 6px;
-                        height: 6px;
-                        border-radius: 3px;
-                        background: MobileTheme.blue;
-                    }
-                }
-
-                VerticalLayout {
-                    min-width: 0px;
-                    horizontal-stretch: 1;
-                    spacing: 3px;
-
-                    UText {
-                        text: option.label;
-                        color: choice.enabled ? MobileTheme.foreground : MobileTheme.muted;
-                        wrap: word-wrap;
-                    }
-
-                    if option.detail != "": UText {
-                        text: option.detail;
-                        color: MobileTheme.muted;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                    }
-                }
+            clicked => {
+                root.other-selected = false;
+                if root.multiple { root.question-toggle(root.request.id, option.id, !option.checked); }
+                else { root.selected = option.id; }
             }
         }
     }
-    if !root.request.permission && (root.request.field-kind == ChatFieldKind.text || root.request.has-other || root.request.field-kind == ChatFieldKind.number): UInput {
+    if root.request.has-other: AnswerChoice {
+        label: MobileLabels.chat-something-else;
+        multiple: root.multiple;
+        chosen: root.other-selected;
+        enabled: root.request.can-answer;
+        clicked => {
+            root.selected = "";
+            root.other-selected = true;
+            if root.multiple { root.question-toggle(root.request.id, "", false); }
+        }
+    }
+    if !root.request.permission && (root.request.field-kind == ChatFieldKind.text || root.other-selected || root.request.field-kind == ChatFieldKind.number): UInput {
         min-height: MobileTheme.touch-target;
         text <=> root.other;
-        placeholder: root.request.has-other ? MobileLabels.chat-something-else : "";
-        edited => { root.other-selected = root.request.has-other && root.other != ""; }
+        enabled: root.request.can-answer;
+        accessible-label: root.request.has-other ? MobileLabels.chat-something-else : root.request.text;
+        init => { if root.other-selected { self.focus(); } }
+        changed has-focus => { root.editing(self.has-focus); }
     }
     if !root.request.permission && root.request.field-kind == ChatFieldKind.number && root.other != "" && !root.number-valid: UText {
         text: MobileLabels.chat-number-invalid + (root.request.has-minimum ? " ≥ " + root.request.minimum : "") + (root.request.has-maximum ? " ≤ " + root.request.maximum : "");
@@ -178,7 +198,6 @@ export component RequestCard inherits DecisionCard {
     }
     if !root.request.permission: HorizontalLayout {
         alignment: end;
-        spacing: 0px;
 
         QuestionIconButton {
             label: MobileLabels.chat-decline-answer;

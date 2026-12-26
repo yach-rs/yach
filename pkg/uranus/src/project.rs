@@ -672,7 +672,7 @@ fn launch_result(result: Result<(), BusError>, proven: bool) -> (HostStatus, Cre
     }
 }
 
-fn setup_approval(error: &BusError) -> bool {
+pub(crate) fn setup_approval(error: &BusError) -> bool {
     #[derive(serde::Deserialize)]
     struct RemoteDomainError {
         domain: String,

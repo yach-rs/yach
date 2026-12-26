@@ -5,11 +5,20 @@ use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use aves::auth::MachineIssuerId;
+use aves::flow::FlowExecutionId;
 use hades::documents::TicketBundleRetrievedOutput;
 use hades::gate::{DecisionKind, VoteDecision};
-use hades::ticket::{EntryStatus, SequenceDefinition, TicketDetail, TicketId, TicketState};
-use hermes::{Call, PipeClient, Scope, Store, TicketAction};
+use hades::project::canvas::ProjectCanvasContext;
+use hades::project::{GetProjectCanvasContextInput, project_operation_descriptors_with_root_error};
+use hades::ticket::{
+    EntryStatus, MergeBackState, RequestMessagingApprovalInput, SequenceDefinition, SetStagePlacementInput,
+    TicketDetail, TicketId, TicketState,
+};
+use hermes::{Call, CallSuccess, HostBinding, PipeClient, Scope, Store, TicketAction};
 use slint::{ComponentHandle, ModelRc, VecModel, Weak};
+use tyto::{ConnectionsOutput, ListConnectionsInput, ListenerType, messaging_operation_descriptors_with_root_error};
+use uuid::Uuid;
 
 use crate::chat::Detail;
 use crate::chat_pages::page_detail;
@@ -18,9 +27,174 @@ use crate::common::{
     stage_line, status_reason, wire,
 };
 use crate::shell::{
-    Interaction, PENDING_STAGE_CHAT, call_status, host_call, host_store, open_ticket, ticket_operations, with_ticket,
+    Interaction, PENDING_STAGE_CHAT, bus_status, call_status, host_call, host_store, open_ticket, ticket_operations,
+    with_ticket,
 };
-use crate::{MobileApp, TicketActionKind, store};
+use crate::{MobileApp, MobileIcons, SlideMenuRow, TicketActionKind, store};
+use TicketActionKind as Kind;
+
+enum Choice {
+    Branch(Option<String>),
+    Machine(Option<MachineIssuerId>),
+    Connection(String, &'static str),
+}
+
+struct Prompt {
+    host: HostBinding,
+    stage: u32,
+    kind: Kind,
+    attempt: Option<Uuid>,
+    execution: Option<FlowExecutionId>,
+    choices: Vec<(String, Choice)>,
+}
+
+#[derive(serde::Deserialize)]
+struct BranchContext {
+    context: ProjectCanvasContext,
+}
+
+impl Prompt {
+    async fn load(&mut self, client: &PipeClient, project_id: String) -> Result<(), HostStatus> {
+        let failed = HostStatus::ErrorWithRetry(HostReason::HostError);
+        let Some(host) = client.host().filter(|host| host.id() == &self.host.host) else {
+            return Err(failed);
+        };
+        match self.kind {
+            Kind::Rerun => {
+                let result = host
+                    .call::<_, BranchContext>(
+                        project_operation_descriptors_with_root_error(),
+                        "getProjectCanvasContext",
+                        GetProjectCanvasContextInput { project_id },
+                    )
+                    .await
+                    .map_err(|error| bus_status(Err(error)))?;
+                for branch in result.context.history.branches {
+                    self.choices
+                        .push((branch.name.clone(), Choice::Branch(Some(branch.name))));
+                }
+            }
+            Kind::MoveTo => {
+                let CallSuccess::NamedMachines { status, names } = client
+                    .request(Call::ReadNamedMachines {})
+                    .await
+                    .map_err(|error| call_status(Err(error)))?
+                else {
+                    return Err(failed);
+                };
+                let name = status.inventory.local.name;
+                let local = if name.is_empty() {
+                    status
+                        .transport_identity
+                        .to_string()
+                        .chars()
+                        .take(8)
+                        .collect()
+                } else {
+                    name
+                };
+                self.choices.push((local, Choice::Machine(None)));
+                for key in status.peers.admitted_remote_machines {
+                    if let Ok(id) = key.parse::<MachineIssuerId>() {
+                        let name = names
+                            .get(&key.to_ascii_lowercase())
+                            .filter(|name| !name.is_empty())
+                            .cloned()
+                            .unwrap_or_else(|| key.chars().take(8).collect());
+                        self.choices.push((name, Choice::Machine(Some(id))));
+                    }
+                }
+            }
+            Kind::Message => {
+                let result = host
+                    .call::<_, ConnectionsOutput>(
+                        messaging_operation_descriptors_with_root_error(),
+                        "listConnections",
+                        ListConnectionsInput {},
+                    )
+                    .await
+                    .map_err(|error| bus_status(Err(error)))?;
+                for row in result.connections {
+                    let provider = match row.provider {
+                        ListenerType::Slack => "Slack",
+                        ListenerType::Telegram => "Telegram",
+                        ListenerType::Email => continue,
+                    };
+                    self.choices.push((
+                        [provider, &row.display_name].join(" · "),
+                        Choice::Connection(row.id.0.to_string(), provider),
+                    ));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn submit(
+        self,
+        client: PipeClient,
+        ticket_id: TicketId,
+        index: usize,
+        destination: String,
+        duration: String,
+    ) -> HostStatus {
+        let failed = HostStatus::ErrorWithRetry(HostReason::HostError);
+        if client.proven_binding().as_ref() != Some(&self.host) {
+            return failed;
+        }
+        let stage_number = self.stage;
+        let call = match (self.kind, self.choices.into_iter().nth(index)) {
+            (Kind::Merged, _) => {
+                let Some(attempt_id) = self.attempt else { return failed };
+                Call::ConfirmMergeBack {
+                    ticket_id,
+                    stage_number,
+                    attempt_id,
+                }
+            }
+            (Kind::Rerun, Some((_, Choice::Branch(destination)))) => Call::RerunMergeBack {
+                ticket_id,
+                stage_number,
+                destination,
+            },
+            (Kind::Archive, _) => Call::ArchiveTicket { ticket_id },
+            (Kind::Cancel, _) => Call::CancelTicket { ticket_id },
+            (Kind::MoveTo, Some((_, Choice::Machine(machine)))) => {
+                let input = SetStagePlacementInput {
+                    ticket_id,
+                    stage_number,
+                    machine,
+                };
+                return host_call(&client, ticket_operations(), "setStagePlacement", input).await;
+            }
+            (Kind::Message, Some((_, Choice::Connection(connection_id, provider)))) => {
+                let Some(execution_id) = self.execution else {
+                    return failed;
+                };
+                let Some(duration_seconds) = duration.parse::<u64>().ok().filter(|n| *n > 0) else {
+                    return failed;
+                };
+                let destination = destination.trim().to_owned();
+                if destination.is_empty() {
+                    return failed;
+                }
+                let input = RequestMessagingApprovalInput {
+                    ticket_id: ticket_id.0,
+                    stage_number,
+                    execution_id,
+                    connection_id,
+                    provider: provider.to_owned(),
+                    destination,
+                    duration_seconds,
+                };
+                return host_call(&client, ticket_operations(), "requestMessagingApproval", input).await;
+            }
+            _ => return failed,
+        };
+        call_status(client.request(call).await.map(|_| ()))
+    }
+}
 
 /// The ticket the Ticket screen has open, and what the user has done there.
 pub(crate) struct OpenTicket {
@@ -39,6 +213,7 @@ pub(crate) struct OpenTicket {
     pub(crate) failed: bool,
     /// The setup approval sheet is open.
     pub(crate) setup: bool,
+    prompt: Option<Prompt>,
 }
 
 impl OpenTicket {
@@ -54,6 +229,7 @@ impl OpenTicket {
             review_finding: None,
             failed: false,
             setup: false,
+            prompt: None,
         }
     }
 
@@ -123,96 +299,102 @@ fn row(id: &str, title: &str, detail: &str) -> crate::TicketRow {
     }
 }
 
-/// Labels and enabled state for ranked actions; the first approval is the filled one.
-fn ranked_actions(app: &MobileApp, actions: &[TicketAction], connected: bool) -> Vec<crate::TicketAction> {
-    use crate::TicketActionKind as Kind;
-    let labels = app.global::<crate::MobileLabels>();
-    let mut filled = false;
-    actions
-        .iter()
-        .filter_map(|action| {
-            let (kind, label) = match action {
-                TicketAction::ApproveSetup => (Kind::ApproveSetup, labels.get_ticket_approve_setup()),
-                TicketAction::Approve => (Kind::Approve, labels.get_ticket_approve()),
-                TicketAction::GiveDirection => (Kind::GiveDirection, labels.get_ticket_give_direction()),
-                TicketAction::Start => (Kind::Start, labels.get_ticket_start()),
-                TicketAction::OpenChat(_) => (Kind::OpenChat, labels.get_ticket_open_chat()),
-                TicketAction::Reopen => (Kind::Reopen, labels.get_ticket_reopen()),
-                TicketAction::Archive => (Kind::Archive, labels.get_ticket_archive()),
-                TicketAction::Cancel => (Kind::Cancel, labels.get_ticket_cancel()),
-                // The ticket is already open, and it is what Inspect would show.
-                TicketAction::OpenTicket | TicketAction::Inspect => return None,
-            };
-            let primary = !filled && connected && matches!(kind, Kind::Approve | Kind::ApproveSetup);
-            filled |= primary;
-            Some(crate::TicketAction {
-                kind,
-                label,
-                enabled: connected,
-                reason: eligibility_reason(app, &Eligibility::Eligible, connected),
-                filled: primary,
-            })
-        })
-        .collect()
-}
-
-fn stage_actions(app: &MobileApp, detail: &TicketDetail, number: u32, connected: bool) -> Vec<crate::TicketAction> {
-    let mut actions = ranked_actions(app, &actions(detail, number), connected);
+fn stage_actions(detail: &TicketDetail, number: u32) -> Vec<Kind> {
     let ticket = &detail.view.ticket;
-    let Some(entry) = ticket
-        .entries
+    let mut menu = vec![Kind::OpenProject];
+    if detail.archived {
+        return menu;
+    }
+    menu.push(Kind::Rename);
+    if let Some(facts) = detail
+        .stages
         .iter()
-        .find(|entry| entry.stage_number == number)
-    else {
-        return actions;
-    };
-    if detail.archived
-        || ticket.state != TicketState::Active
-        || number != ticket.current_stage
-        || !matches!(entry.definition, SequenceDefinition::Stage { .. })
+        .flatten()
+        .find(|s| s.stage_number == number)
     {
-        return actions;
-    }
-    let labels = app.global::<crate::MobileLabels>();
-    if hermes::approvable(detail)
-        && !actions
-            .iter()
-            .any(|action| action.kind == TicketActionKind::Approve)
-    {
-        let at = actions
-            .iter()
-            .take_while(|action| action.kind == TicketActionKind::ApproveSetup)
-            .count();
-        actions.insert(
-            at,
-            crate::TicketAction {
-                kind: TicketActionKind::Approve,
-                label: labels.get_ticket_approve(),
-                enabled: connected,
-                reason: eligibility_reason(app, &Eligibility::Eligible, connected),
-                filled: connected && at == 0,
-            },
-        );
-    }
-    for (kind, label, offered) in [
-        (
-            TicketActionKind::VoteNo,
-            labels.get_ticket_gate_vote_no(),
-            entry.execution_id.is_some(),
-        ),
-        (TicketActionKind::OverrideGate, labels.get_ticket_gate_override(), true),
-    ] {
-        if offered {
-            actions.push(crate::TicketAction {
-                kind,
-                label,
-                enabled: connected,
-                reason: eligibility_reason(app, &Eligibility::Eligible, connected),
-                filled: false,
-            });
+        if number == ticket.current_stage && facts.merge_back_fenced && facts.merge_back_attempt_id.is_some() {
+            menu.push(Kind::Merged);
+        }
+        if facts.merge_back_state == Some(MergeBackState::FailedPreserved) {
+            menu.push(Kind::Rerun);
         }
     }
-    actions
+    let offered = actions(detail, ticket.current_stage);
+    for action in &offered {
+        match action {
+            TicketAction::ApproveSetup => menu.push(Kind::ApproveSetup),
+            TicketAction::Approve if number == ticket.current_stage => menu.push(Kind::Approve),
+            TicketAction::GiveDirection => menu.push(Kind::GiveDirection),
+            TicketAction::Start => menu.push(Kind::Start),
+            TicketAction::OpenChat(_) => menu.push(Kind::OpenChat),
+            TicketAction::Reopen => menu.push(Kind::Reopen),
+            _ => {}
+        }
+    }
+    if ticket.state == TicketState::Active
+        && number == ticket.current_stage
+        && let Some(entry) = ticket
+            .entries
+            .iter()
+            .find(|entry| entry.stage_number == number)
+    {
+        if entry.status == EntryStatus::LaunchFailed && entry.execution_id.is_none() {
+            menu.push(Kind::RetrySetup);
+        }
+        if matches!(entry.definition, SequenceDefinition::Stage { .. }) {
+            if hermes::approvable(detail) && !menu.contains(&Kind::Approve) {
+                menu.push(Kind::Approve);
+            }
+            if entry.execution_id.is_some() {
+                menu.extend([Kind::VoteNo, Kind::Message]);
+            }
+            menu.push(Kind::OverrideGate);
+            if entry.status == EntryStatus::Upcoming && !entry.definition.user_workspace() {
+                menu.push(Kind::MoveTo);
+            }
+        }
+    }
+    if offered.contains(&TicketAction::Archive) {
+        menu.push(Kind::Archive);
+    }
+    if offered.contains(&TicketAction::Cancel) {
+        menu.push(Kind::Cancel);
+    }
+    menu
+}
+
+fn menu_row(app: &MobileApp, kind: Kind, connected: bool) -> SlideMenuRow {
+    let labels = app.global::<crate::MobileLabels>();
+    let icons = app.global::<MobileIcons>();
+    let (label, icon) = match kind {
+        Kind::OpenProject => (labels.get_chat_open_project(), icons.get_folder()),
+        Kind::Rename => (labels.get_ticket_rename(), icons.get_pencil()),
+        Kind::ApproveSetup => (labels.get_ticket_approve_setup(), icons.get_task()),
+        Kind::RetrySetup => (labels.get_ticket_retry_setup(), icons.get_reconnect()),
+        Kind::Approve => (labels.get_ticket_approve(), icons.get_task()),
+        Kind::GiveDirection => (labels.get_ticket_give_direction(), icons.get_chat()),
+        Kind::Start => (labels.get_ticket_start(), icons.get_send()),
+        Kind::OpenChat => (labels.get_ticket_open_chat(), icons.get_chat()),
+        Kind::Reopen => (labels.get_ticket_reopen(), icons.get_reconnect()),
+        Kind::Archive => (labels.get_ticket_archive(), icons.get_folder()),
+        Kind::Cancel => (labels.get_ticket_cancel(), icons.get_stop()),
+        Kind::VoteNo => (labels.get_ticket_gate_vote_no(), icons.get_close()),
+        Kind::OverrideGate => (labels.get_ticket_override_agents(), icons.get_task()),
+        Kind::MoveTo => (labels.get_ticket_move(), icons.get_send()),
+        Kind::Message => (labels.get_ticket_message(), icons.get_chat()),
+        Kind::Merged => (labels.get_ticket_merged(), icons.get_task()),
+        Kind::Rerun => (labels.get_ticket_rerun(), icons.get_reconnect()),
+        _ => unreachable!(),
+    };
+    let enabled = connected || kind == Kind::OpenProject;
+    SlideMenuRow {
+        label,
+        icon,
+        enabled,
+        reason: eligibility_reason(app, &Eligibility::Eligible, enabled),
+        danger: matches!(kind, Kind::Archive | Kind::Cancel),
+        ..Default::default()
+    }
 }
 
 /// The Ticket screen's open ticket and retained row models.
@@ -224,6 +406,9 @@ pub(crate) struct Ticket {
     rows: Nested<crate::TicketRow>,
     detail: Nested<crate::ChatPageRow>,
     setup: Rc<VecModel<crate::MobileRow>>,
+    menu: Rc<VecModel<SlideMenuRow>>,
+    actions: Rc<VecModel<Kind>>,
+    choices: Rc<VecModel<slint::SharedString>>,
 }
 
 impl Ticket {
@@ -281,19 +466,28 @@ impl Ticket {
                 })
                 .collect::<Vec<_>>(),
         );
-        let menu = if selected == ticket.current_stage {
-            stage_actions(app, &detail, selected, connected)
-        } else {
-            ranked_actions(app, &hermes::ticket_actions(&detail.view), connected)
-        };
-        for entry in menu {
-            match entry.kind {
-                TicketActionKind::Approve => model.approve = entry,
-                TicketActionKind::Cancel => model.cancel = entry,
-                TicketActionKind::VoteNo => model.vote_no = entry,
-                TicketActionKind::OverrideGate => model.override_gate = entry,
-                _ => {}
-            }
+        let actions = stage_actions(&detail, selected);
+        let enabled = connected && open.outcome != HostStatus::Loading;
+        self.menu.set_vec(
+            actions
+                .iter()
+                .map(|kind| menu_row(app, *kind, enabled))
+                .collect::<Vec<_>>(),
+        );
+        self.actions.set_vec(actions);
+        model.menu = ModelRc::from(self.menu.clone());
+        model.actions = ModelRc::from(self.actions.clone());
+        if let Some(prompt) = &open.prompt {
+            model.prompt_open = true;
+            model.prompt_kind = prompt.kind;
+            self.choices.set_vec(
+                prompt
+                    .choices
+                    .iter()
+                    .map(|(name, _)| name.as_str().into())
+                    .collect::<Vec<_>>(),
+            );
+            model.prompt_choices = ModelRc::from(self.choices.clone());
         }
         model.status = crate::LoadStatus::Populated;
         if let Some(store) = store {
@@ -462,6 +656,10 @@ impl Ticket {
 impl Interaction {
     pub(crate) fn bind_ticket(&self, app: &MobileApp) {
         let (this, weak) = (self.clone(), app.as_weak());
+        app.on_ticket_choice(move |index, destination, duration| {
+            this.ticket_choice(&weak, index, destination.to_string(), duration.to_string());
+        });
+        let (this, weak) = (self.clone(), app.as_weak());
         app.on_ticket_action(move |kind, stage| {
             if let Ok(stage) = u32::try_from(stage) {
                 this.ticket_action(&weak, kind, stage);
@@ -474,6 +672,7 @@ impl Interaction {
             };
             with_ticket(&app, |open| {
                 open.stage = Some(stage);
+                open.prompt = None;
                 open.detail = None;
                 open.task_detail = None;
                 open.review_detail = None;
@@ -620,6 +819,115 @@ impl Interaction {
         });
     }
 
+    fn ticket_prompt(&self, weak: &Weak<MobileApp>, detail: &TicketDetail, stage: u32, kind: Kind) {
+        let (Some(app), Some(client)) = (weak.upgrade(), self.client()) else {
+            return;
+        };
+        let Some(host) = client.proven_binding() else { return };
+        let ticket = &detail.view.ticket;
+        let facts = detail
+            .stages
+            .iter()
+            .flatten()
+            .find(|s| s.stage_number == stage);
+        let mut prompt = Prompt {
+            host,
+            stage,
+            kind,
+            attempt: facts.and_then(|s| s.merge_back_attempt_id),
+            execution: ticket
+                .entries
+                .iter()
+                .find(|e| e.stage_number == stage)
+                .and_then(|e| e.execution_id),
+            choices: Vec::new(),
+        };
+        if kind == Kind::Rerun {
+            if !facts.is_some_and(|s| s.merge_back_destination_replaceable) {
+                self.ticket_act(weak, move |client, ticket_id| async move {
+                    call_status(
+                        client
+                            .request(Call::RerunMergeBack {
+                                ticket_id,
+                                stage_number: stage,
+                                destination: None,
+                            })
+                            .await
+                            .map(|_| ()),
+                    )
+                });
+                return;
+            }
+            prompt.choices.push((
+                app.global::<crate::MobileLabels>()
+                    .get_ticket_default_branch()
+                    .to_string(),
+                Choice::Branch(None),
+            ));
+        }
+        if matches!(kind, Kind::Merged | Kind::Archive | Kind::Cancel) {
+            with_ticket(&app, |open| open.prompt = Some(prompt));
+            return;
+        }
+        let id = ticket.id.clone();
+        let project = ticket.project_id.0.clone();
+        with_ticket(&app, |open| open.outcome = HostStatus::Loading);
+        let weak = app.as_weak();
+        self.runtime.spawn(async move {
+            let result = prompt.load(&client, project).await;
+            let _ = weak.upgrade_in_event_loop(move |app| {
+                let current = client.proven_binding().as_ref() == Some(&prompt.host)
+                    && host_store()
+                        .and_then(|store| held(&store, &id))
+                        .is_some_and(|detail| {
+                            open_ticket(|open| open.selected(&detail)) == Some(stage)
+                                && stage_actions(&detail, stage).contains(&kind)
+                        });
+                with_ticket(&app, |open| {
+                    if open.ticket == id {
+                        open.outcome = result.err().unwrap_or(HostStatus::Idle);
+                        if current && (open.outcome == HostStatus::Idle || kind == Kind::Rerun) {
+                            open.prompt = Some(prompt);
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    fn ticket_choice(&self, weak: &Weak<MobileApp>, index: i32, destination: String, duration: String) {
+        let Some(app) = weak.upgrade() else { return };
+        let Some((prompt, id)) = with_ticket(&app, |open| (open.prompt.take(), open.ticket.clone())) else {
+            return;
+        };
+        let (Some(prompt), Ok(index)) = (prompt, usize::try_from(index)) else {
+            return;
+        };
+        let Some(detail) = host_store().and_then(|store| held(&store, &id)) else {
+            return;
+        };
+        let stage = prompt.stage;
+        if open_ticket(|open| open.selected(&detail)) != Some(stage)
+            || !stage_actions(&detail, stage).contains(&prompt.kind)
+        {
+            return;
+        }
+        if matches!(prompt.kind, Kind::Merged | Kind::Rerun)
+            && detail
+                .stages
+                .iter()
+                .flatten()
+                .find(|s| s.stage_number == stage)
+                .and_then(|s| s.merge_back_attempt_id)
+                != prompt.attempt
+        {
+            return;
+        }
+        self.ticket_act(weak, |client, ticket_id| {
+            prompt.submit(client, ticket_id, index, destination, duration)
+        });
+    }
+
     /// Runs one action on the open ticket and shows how it went.
     fn ticket_act<Fut>(&self, app: &Weak<MobileApp>, action: impl FnOnce(PipeClient, TicketId) -> Fut)
     where
@@ -659,13 +967,20 @@ impl Interaction {
         let Some(detail) = detail.filter(|detail| open_ticket(|open| open.selected(detail)) == Some(stage)) else {
             return;
         };
-        // The menu offers the ticket's actions whichever stage is shown.
+        if !stage_actions(&detail, stage).contains(&kind)
+            || open_ticket(|open| open.outcome == HostStatus::Loading) == Some(true)
+        {
+            return;
+        }
         let offered = hermes::ticket_actions(&detail.view);
-        // Giving direction happens in the stage's conversation.
-        let converses = matches!(kind, TicketActionKind::OpenChat)
-            || (matches!(kind, TicketActionKind::GiveDirection) && offered.contains(&TicketAction::GiveDirection));
         match kind {
-            _ if converses => {
+            Kind::GiveDirection => {
+                if let Some(app) = app.upgrade() {
+                    app.invoke_ticket_selected_stage(detail.view.ticket.current_stage as i32);
+                    app.invoke_show_ticket_reviews();
+                }
+            }
+            Kind::OpenChat => {
                 let session = offered.iter().find_map(|action| match action {
                     TicketAction::OpenChat(session) => Some(*session),
                     _ => None,
@@ -721,25 +1036,8 @@ impl Interaction {
                     });
                 }
             }
-            TicketActionKind::Archive if offered.contains(&TicketAction::Archive) => {
-                self.ticket_act(app, |client, ticket_id| async move {
-                    call_status(
-                        client
-                            .request(Call::ArchiveTicket { ticket_id })
-                            .await
-                            .map(|_| ()),
-                    )
-                });
-            }
-            TicketActionKind::Cancel if offered.contains(&TicketAction::Cancel) => {
-                self.ticket_act(app, |client, ticket_id| async move {
-                    call_status(
-                        client
-                            .request(Call::CancelTicket { ticket_id })
-                            .await
-                            .map(|_| ()),
-                    )
-                });
+            Kind::Archive | Kind::Cancel | Kind::Rerun | Kind::Merged | Kind::MoveTo | Kind::Message => {
+                self.ticket_prompt(app, &detail, stage, kind);
             }
             TicketActionKind::ApproveSetup if offered.contains(&TicketAction::ApproveSetup) => {
                 if let Some(app) = app.upgrade() {
@@ -758,10 +1056,29 @@ impl Interaction {
                     }
                 });
             }
-            TicketActionKind::Start if offered.contains(&TicketAction::Start) => {
+            Kind::Start | Kind::RetrySetup => {
+                let this = self.clone();
+                let weak = app.clone();
                 self.ticket_act(app, |client, ticket_id| async move {
-                    let input = hades::ticket::LaunchCurrentStageInput { ticket_id };
-                    host_call(&client, ticket_operations(), "launchCurrentStage", input).await
+                    let Some(host) = client.host() else {
+                        return HostStatus::ErrorWithRetry(HostReason::TransportUnavailable);
+                    };
+                    let input = hades::ticket::LaunchCurrentStageInput {
+                        ticket_id: ticket_id.clone(),
+                    };
+                    let result = host
+                        .call::<_, hades::ticket::StageLaunchedOutput>(ticket_operations(), "launchCurrentStage", input)
+                        .await;
+                    if result.as_ref().is_err_and(crate::project::setup_approval) {
+                        let _ = weak.upgrade_in_event_loop(move |app| {
+                            if open_ticket(|open| open.ticket == ticket_id) == Some(true) {
+                                with_ticket(&app, |open| open.setup = true);
+                                this.refresh(&app);
+                            }
+                        });
+                        return HostStatus::Idle;
+                    }
+                    bus_status(result.map(|_| ()))
                 });
             }
             _ => {}

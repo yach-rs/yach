@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use aves::auth::MachineIssuerId;
 use aves::machine::messages::{
-    ReadMachineStatusInput, dispatch_read_machine_status, machine_operation_descriptors_with_root_error,
+    MachineStatusOutput, ReadMachineStatusInput, dispatch_read_machine_status, machine_operation_descriptors_with_root_error,
 };
 use aves::machine::{MachinePeerService, call_remote_operation_with};
 use hades::app::YachBackend;
@@ -28,7 +28,7 @@ pub(crate) enum ProofEvent {
     WaitingForHostConfirmation,
     WaitingForPipe,
     AdoptionRequired(MachineIssuerId),
-    Succeeded,
+    Succeeded(String),
     Failed(ProofFailure),
 }
 
@@ -50,7 +50,7 @@ pub(super) enum Admission {
 
 trait ProofServices {
     fn admission(&self, host: &MachineIssuerId) -> impl Future<Output = Admission> + Send;
-    fn bus(&self, host: &MachineIssuerId) -> impl Future<Output = bool> + Send;
+    fn bus(&self, host: &MachineIssuerId) -> impl Future<Output = Option<String>> + Send;
     fn ping_and_receipt(&self, host: &MachineIssuerId) -> impl Future<Output = Result<(), PipeError>> + Send;
 }
 
@@ -64,7 +64,7 @@ impl ProofServices for LiveProof<'_> {
         admission(self.backend, host).await
     }
 
-    async fn bus(&self, host: &MachineIssuerId) -> bool {
+    async fn bus(&self, host: &MachineIssuerId) -> Option<String> {
         check_bus(self.backend, host).await
     }
 
@@ -136,11 +136,11 @@ async fn prove_host(
             }
             Ok(Admission::Admitted) => {
                 emit(ProofEvent::CheckingBus);
-                if matches!(timeout(CHECK_BOUND, services.bus(&host)).await, Ok(true)) {
+                if let Ok(Some(name)) = timeout(CHECK_BOUND, services.bus(&host)).await {
                     emit(ProofEvent::WaitingForPipe);
                     match services.ping_and_receipt(&host).await {
                         Ok(()) => {
-                            emit(ProofEvent::Succeeded);
+                            emit(ProofEvent::Succeeded(name));
                             return;
                         }
                         Err(PipeError::InvalidFrame) => {
@@ -210,25 +210,18 @@ fn require_identity<T>(identity: Option<T>) -> Result<T, Admission> {
     identity.ok_or(Admission::NotBound)
 }
 
-async fn check_bus(backend: &YachBackend, host: &MachineIssuerId) -> bool {
-    let Some(machine) = backend.machine_peer_services() else {
-        return false;
-    };
-    let Some(owner) = backend.pairing_owner() else {
-        return false;
-    };
+async fn check_bus(backend: &YachBackend, host: &MachineIssuerId) -> Option<String> {
+    let machine = backend.machine_peer_services()?;
+    let owner = backend.pairing_owner()?;
     if !machine.connectivity.is_enabled() {
-        return false;
+        return None;
     }
     let operations = machine_operation_descriptors_with_root_error::<YachError>();
-    let Some(operation) = operations
+    let operation = operations
         .iter()
-        .find(|operation| operation.operation == "readMachineStatus")
-    else {
-        return false;
-    };
+        .find(|operation| operation.operation == "readMachineStatus")?;
     let (endpoint, _) = machine.transport().await;
-    call_remote_operation_with(
+    let response = call_remote_operation_with(
         &endpoint,
         &owner,
         &backend.auth_sudo_service(),
@@ -237,7 +230,15 @@ async fn check_bus(backend: &YachBackend, host: &MachineIssuerId) -> bool {
         serde_json::json!({}),
     )
     .await
-    .is_ok()
+    .ok()?;
+    // A missing display name must not turn a successful legacy proof into a failure.
+    let name = serde_json::from_value::<MachineStatusOutput>(response)
+        .ok()
+        .filter(|answer| &answer.status.transport_identity == host)
+        .map(|answer| answer.status.inventory.local.name)
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| host.to_string());
+    Some(name)
 }
 
 #[cfg(test)]
@@ -257,9 +258,9 @@ mod tests {
             self.calls.lock().unwrap().push("admission");
             self.admission
         }
-        async fn bus(&self, _: &MachineIssuerId) -> bool {
+        async fn bus(&self, _: &MachineIssuerId) -> Option<String> {
             self.calls.lock().unwrap().push("bus");
-            self.bus
+            self.bus.then(|| "Desktop".to_owned())
         }
         async fn ping_and_receipt(&self, _: &MachineIssuerId) -> Result<(), PipeError> {
             self.calls.lock().unwrap().push("ping");
@@ -341,7 +342,7 @@ mod tests {
     async fn receipt_follows_bus_and_matching_pong_only() {
         let services = mock(Admission::Admitted, true, true);
         let events = run(&services, Some(host())).await;
-        assert!(matches!(events.last(), Some(ProofEvent::Succeeded)));
+        assert!(matches!(events.last(), Some(ProofEvent::Succeeded(name)) if name == "Desktop"));
         assert_eq!(*services.calls.lock().unwrap(), ["admission", "bus", "ping", "receipt"]);
 
         let services = mock(Admission::Admitted, true, false);

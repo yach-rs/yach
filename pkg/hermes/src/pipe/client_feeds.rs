@@ -963,7 +963,7 @@ impl PipeClient {
 
     /// Accepts a successful proof for the still-selected host and follows it: its broadcasts,
     /// and again whatever was followed when the previous pipe dropped.
-    pub async fn confirm_proof(&self, generation: u64, host: &MachineIssuerId) -> bool {
+    pub async fn confirm_proof(&self, generation: u64, host: &MachineIssuerId, display_name: String) -> bool {
         self.reconcile();
         let Some(connection) = self.pipe.connection(host) else {
             return false;
@@ -982,10 +982,14 @@ impl PipeClient {
             {
                 return false;
             }
-            if !self
-                .state
-                .set_connection(generation, host, ConnectionPhase::ConnectedProof)
-            {
+            if !self.state.changed.send_if_modified(|snapshot| {
+                if !snapshot.accepts_feed(host, generation) {
+                    return false;
+                }
+                snapshot.selected_host = Some(SelectedHost { id: host.clone(), display_name });
+                snapshot.connection = ConnectionPhase::ConnectedProof;
+                true
+            }) {
                 return false;
             }
             self.keep_calls_of(generation, host);

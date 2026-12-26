@@ -2,6 +2,7 @@ import { ScrollView } from "std-widgets.slint";
 import { USpinner } from "../../vendor/sleek-ui/widgets/spinner.slint";
 import {
     UText,
+    UInput,
 } from "../../vendor/sleek-ui/widgets.slint";
 import { MobileTheme } from "../theme.slint";
 import { MobileLabels } from "../labels.slint";
@@ -15,6 +16,7 @@ import {
     StateMark,
 } from "../components/types.slint";
 import { MobileButton } from "../components/buttons.slint";
+import { SlideMenuRow } from "../components/slide.slint";
 import { StageStrip } from "../components/stages.slint";
 import {
     DetailFields,
@@ -35,6 +37,7 @@ import {
 } from "../components/sheets.slint";
 
 export enum TicketActionKind {
+    open-project, rename, retry-setup, rerun, merged, move-to, message,
     approve-setup,
     approve,
     vote-no,
@@ -49,14 +52,6 @@ export enum TicketActionKind {
     archive,
     cancel }
     export enum TicketSectionKind { tasks, reviews, workbook, builds }
-
-export struct TicketAction {
-        kind: TicketActionKind,
-        label: string,
-        enabled: bool,
-        reason: string,
-        filled: bool,
-    }
 
 export struct TicketRow {
         id: string,
@@ -95,10 +90,11 @@ export struct TicketViewModel {
         current-index: int,
         rename-enabled: bool,
         rename-reason: string,
-        approve: TicketAction,
-        cancel: TicketAction,
-        vote-no: TicketAction,
-        override-gate: TicketAction,
+        menu: [SlideMenuRow],
+        actions: [TicketActionKind],
+        prompt-open: bool,
+        prompt-kind: TicketActionKind,
+        prompt-choices: [string],
         mutation-status: LoadStatus,
         mutation-error: string,
         mutation-reason: Reason,
@@ -164,6 +160,7 @@ export component TicketView inherits Rectangle {
         out property <bool> graph-scrollable: stage-graph.visible && stage-graph.content-width > stage-graph.visible-width;
         callback selected-stage(int);
         callback action(TicketActionKind, int);
+        callback choose(int, string, string);
         callback rename(string);
         callback open-task(int, string);
         callback open-review(int, string);
@@ -177,22 +174,20 @@ export component TicketView inherits Rectangle {
         callback cancel-setup();
         public function show-rename() { root.rename-value = root.model.title; root.rename-open = true; }
         public function invoke-action(kind: TicketActionKind) {
-            if kind == TicketActionKind.cancel { root.confirm-open = true; }
-            else { root.action(kind, root.shown-stage-number); }
+            root.action(kind, root.shown-stage-number);
         }
         private property <int> selected-index: -1;
         private property <int> shown-index: root.selected-index < 0 ? root.model.current-index : root.selected-index;
         private property <int> shown-stage-number: root.shown-index >= 0 && root.shown-index < root.model.stages.length ? root.model.stages[root.shown-index].stage.number : 0;
         private property <bool> rename-open: false;
         private property <string> rename-value;
-        private property <bool> confirm-open: false;
+        private property <bool> confirming: root.model.prompt-kind == TicketActionKind.cancel || root.model.prompt-kind == TicketActionKind.archive || root.model.prompt-kind == TicketActionKind.merged;
         private property <string> previous-identity;
         changed model => {
             if root.previous-identity != root.model.identity {
                 root.previous-identity = root.model.identity;
                 root.selected-index = -1;
                 root.rename-open = false;
-                root.confirm-open = false;
             }
         }
         background: MobileTheme.canvas;
@@ -397,13 +392,70 @@ export component TicketView inherits Rectangle {
                 }
             }
         }
-        if root.confirm-open: ConfirmationDialog {
+        if root.model.prompt-open: TouchArea { clicked => { root.choose(-1, "", ""); } }
+        if root.model.prompt-open && root.confirming: ConfirmationDialog {
             x: 16px;
             y: (parent.height - self.height) / 2;
             width: parent.width - 32px;
-            message: MobileLabels.ticket-cancel-confirm;
-            confirm-label: MobileLabels.ticket-cancel;
-            confirmed => { root.confirm-open = false; root.action(TicketActionKind.cancel, root.shown-stage-number); }
-            cancelled => { root.confirm-open = false; }
+            message: root.model.prompt-kind == TicketActionKind.merged ? MobileLabels.ticket-merged-confirm
+                : root.model.prompt-kind == TicketActionKind.archive ? MobileLabels.ticket-archive-confirm : MobileLabels.ticket-cancel-confirm;
+            confirm-label: root.model.prompt-kind == TicketActionKind.merged ? MobileLabels.ticket-merged
+                : root.model.prompt-kind == TicketActionKind.archive ? MobileLabels.ticket-archive : MobileLabels.ticket-cancel;
+            confirmed => { root.choose(0, "", ""); }
+            cancelled => { root.choose(-1, "", ""); }
+        }
+        if root.model.prompt-open && !root.confirming: picker := Sheet {
+            x: 16px;
+            y: max(0px, (parent.height - self.height) / 2);
+            width: parent.width - 32px;
+            private property <bool> messaging: root.model.prompt-kind == TicketActionKind.message;
+            private property <int> selected: -1;
+            private property <string> destination;
+            private property <string> duration;
+            title: self.messaging ? MobileLabels.ticket-message : root.model.prompt-kind == TicketActionKind.move-to ? MobileLabels.ticket-move : MobileLabels.ticket-rerun;
+            ScrollView {
+                height: min(options.preferred-height, max(48px, root.height - 148px));
+                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                content-width: self.visible-width;
+                content-height: options.preferred-height;
+                options := VerticalLayout {
+                    width: parent.visible-width;
+                    height: self.preferred-height;
+                    spacing: 8px;
+                    if picker.messaging && root.model.prompt-choices.length == 0: EmptyLine { message: MobileLabels.ticket-no-connections; }
+                    for name[index] in root.model.prompt-choices: MobileButton {
+                        label: name;
+                        style: index == picker.selected ? ButtonStyle.filled : ButtonStyle.outlined;
+                        clicked => {
+                            if picker.messaging { picker.selected = index; }
+                            else { root.choose(index, "", ""); }
+                        }
+                    }
+                    if picker.messaging && picker.selected >= 0: UInput {
+                        placeholder: MobileLabels.ticket-destination;
+                        text <=> picker.destination;
+                        min-height: MobileTheme.touch-target;
+                    }
+                    if picker.messaging && picker.selected >= 0: UInput {
+                        placeholder: MobileLabels.ticket-duration;
+                        input-type: number;
+                        text <=> picker.duration;
+                        min-height: MobileTheme.touch-target;
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                MobileButton {
+                    label: MobileLabels.common-cancel;
+                    clicked => { root.choose(-1, "", ""); }
+                }
+                if picker.messaging && picker.selected >= 0: MobileButton {
+                    label: MobileLabels.ticket-send;
+                    enabled: picker.destination != "" && picker.duration.to-float() > 0;
+                    style: ButtonStyle.filled;
+                    clicked => { root.choose(picker.selected, picker.destination, picker.duration); }
+                }
+            }
         }
     }

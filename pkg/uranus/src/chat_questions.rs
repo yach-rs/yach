@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
+use std::time::Instant;
 
 use corv::{
     AnswerElicitationInput, DiscussElicitationAnswer, DiscussElicitationClassification, DiscussRestrictedFormField,
@@ -22,24 +23,23 @@ const MAX_FIELDS: usize = 64;
 const MAX_CARDS: usize = 32;
 
 thread_local! {
-    static ANSWERS: RefCell<HashMap<(String, String), Answers>> = RefCell::new(HashMap::new());
+    static ANSWERS: RefCell<HashMap<(DiscussSessionId, String), Answers>> = RefCell::new(HashMap::new());
 }
 
 /// One card's answers so far, and the boxes ticked on its current multi-choice step.
 struct Answers {
     schema: DiscussRestrictedFormSchema,
     answers: Vec<Option<(String, Value)>>,
-    selection_step: usize,
+    step: usize,
+    edited: Instant,
     selection: BTreeSet<String>,
 }
 
-/// One pending restricted-form question card of the open conversation, and the step the
-/// screen keeps for every card.
+/// One pending restricted-form question of the open conversation.
 pub(crate) struct Card<'a> {
     pub(crate) session: DiscussSessionId,
     pub(crate) id: &'a str,
     pub(crate) schema: &'a DiscussRestrictedFormSchema,
-    pub(crate) steps: &'a mut HashMap<String, usize>,
 }
 
 impl<'a> Card<'a> {
@@ -48,7 +48,6 @@ impl<'a> Card<'a> {
         session: DiscussSessionId,
         pending: &'a [Arc<DiscussStreamEvent>],
         id: &'a str,
-        steps: &'a mut HashMap<String, usize>,
     ) -> Option<Self> {
         let schema = pending
             .iter()
@@ -59,12 +58,15 @@ impl<'a> Card<'a> {
             session,
             id,
             schema,
-            steps,
         })
     }
 
     fn step(&self) -> usize {
-        self.steps.get(self.id).copied().unwrap_or_default()
+        ANSWERS.with(|answers| {
+            answers.borrow().get(&(self.session, self.id.to_owned()))
+                .filter(|entry| entry.schema == *self.schema)
+                .map_or(0, |entry| entry.step)
+        })
     }
 }
 
@@ -110,7 +112,18 @@ fn supported(schema: &DiscussRestrictedFormSchema) -> bool {
         })
 }
 
-/// Edits this card's retained answers, forgetting other conversations and other cards' ticked boxes.
+/// A live pending list only settles requests from its own conversation.
+pub(crate) fn retain_pending(session: DiscussSessionId, pending: &[Arc<DiscussStreamEvent>]) {
+    ANSWERS.with(|answers| {
+        answers.borrow_mut().retain(|(owner, id), entry| {
+            *owner != session || pending.iter().any(|event| {
+                request_id(event).as_ref() == Some(id) && form(event) == Some(&entry.schema)
+            })
+        });
+    });
+}
+
+/// Keep the step, accepted fields and current selection together across chat switches.
 fn with_answers<T>(
     session: DiscussSessionId,
     id: &str,
@@ -118,32 +131,25 @@ fn with_answers<T>(
     schema: &DiscussRestrictedFormSchema,
     edit: impl FnOnce(&mut Answers) -> Option<T>,
 ) -> Option<T> {
-    let session = session.to_string();
-    let key = (session.clone(), id.to_owned());
+    let key = (session, id.to_owned());
     ANSWERS.with(|answers| {
         let mut answers = answers.borrow_mut();
-        answers.retain(|(owner, _), _| *owner == session);
-        for (other, entry) in answers.iter_mut() {
-            if other != &key {
-                entry.selection.clear();
-            }
+        if answers.get(&key).is_some_and(|entry| entry.schema != *schema) {
+            answers.remove(&key);
         }
-        if !answers.contains_key(&key) && answers.len() >= MAX_CARDS {
-            return None;
+        if !answers.contains_key(&key) && answers.len() >= MAX_CARDS
+            && let Some(oldest) = answers.iter().min_by_key(|(_, entry)| entry.edited).map(|(key, _)| key.clone())
+        {
+            answers.remove(&oldest);
         }
         let entry = answers.entry(key).or_insert_with(|| Answers {
             schema: schema.clone(),
             answers: vec![None; schema.fields.len()],
-            selection_step: step,
+            step,
+            edited: Instant::now(),
             selection: BTreeSet::new(),
         });
-        if entry.schema != *schema || entry.answers.len() != schema.fields.len() {
-            return None;
-        }
-        if entry.selection_step != step {
-            entry.selection.clear();
-            entry.selection_step = step;
-        }
+        entry.edited = Instant::now();
         edit(entry)
     })
 }
@@ -164,7 +170,6 @@ pub(crate) fn answer(card: &mut Card<'_>, kind: Kind, value: &str) -> Option<Ans
         question.field
     };
     let elicitation_request_id = card.id.parse().map(ElicitationRequestId).ok()?;
-    let steps = &mut *card.steps;
     let content = with_answers(card.session, card.id, step, schema, |entry| {
         let selected = if kind == Kind::MultiChoice {
             field
@@ -180,7 +185,7 @@ pub(crate) fn answer(card: &mut Card<'_>, kind: Kind, value: &str) -> Option<Ans
         entry.answers[step] = Some((field.name.clone(), field_value(field, kind, &selected)?));
         if step + 1 < questions.len() {
             entry.selection.clear();
-            steps.insert(card.id.to_owned(), step + 1);
+            entry.step += 1;
             return None;
         }
         entry.answers[..questions.len()]
@@ -201,6 +206,10 @@ pub(crate) fn answer(card: &mut Card<'_>, kind: Kind, value: &str) -> Option<Ans
 pub(crate) fn toggle(card: &Card<'_>, option: &str, checked: bool) {
     let step = card.step();
     let questions = questions(card.schema);
+    if option.is_empty() && !checked && questions.get(step).is_some_and(|question| question.other.is_some()) {
+        with_answers(card.session, card.id, step, card.schema, |entry| Some(entry.selection.clear()));
+        return;
+    }
     let Some(Question { field, .. }) = questions.get(step) else {
         return;
     };
@@ -225,15 +234,16 @@ pub(crate) fn toggle(card: &Card<'_>, option: &str, checked: bool) {
 
 /// Returns the card to its previous step, clearing the ticked boxes of the step it leaves.
 pub(crate) fn back(card: &mut Card<'_>) {
-    let key = (card.session.to_string(), card.id.to_owned());
+    let key = (card.session, card.id.to_owned());
     ANSWERS.with(|answers| {
         if let Some(entry) = answers.borrow_mut().get_mut(&key) {
             entry.selection.clear();
+            entry.step = entry.step.saturating_sub(1);
+            if let Some((_, Value::Array(values))) = &entry.answers[entry.step] {
+                entry.selection.extend(values.iter().filter_map(Value::as_str).map(str::to_owned));
+            }
         }
     });
-    if let Some(step) = card.steps.get_mut(card.id) {
-        *step = step.saturating_sub(1);
-    }
 }
 
 /// Checks one control's input against its field: offered options, integer or number, and bounds.
@@ -308,17 +318,8 @@ impl Interaction {
         let pending = bridge
             .read_session(session, |held| held.pending.clone())
             .ok()??;
-        ANSWERS.with(|answers| {
-            let owner = session.to_string();
-            answers.borrow_mut().retain(|(session, request), _| {
-                *session == owner
-                    && pending
-                        .iter()
-                        .any(|event| request_id(event).as_ref() == Some(request))
-            });
-        });
-        with_chat(app, |open| {
-            let mut card = self::Card::find(session, &pending, id, &mut open.steps)?;
+        with_chat(app, |_| {
+            let mut card = self::Card::find(session, &pending, id)?;
             Some(edit(&mut card))
         })?
     }
@@ -402,11 +403,11 @@ pub(crate) fn request_id(event: &DiscussStreamEvent) -> Option<String> {
 pub(crate) fn decision(
     options: &Nested<crate::ChatChoice>,
     event: &DiscussStreamEvent,
-    steps: &HashMap<String, usize>,
+    session: DiscussSessionId,
     connected: bool,
 ) -> Option<crate::ChatDecision> {
     let id = request_id(event)?;
-    let step = steps.get(&id).copied().unwrap_or_default();
+    let step = form(event).map_or(0, |schema| Card { session, id: &id, schema }.step());
     let mut view = crate::ChatDecision {
         id: id.clone().into(),
         step_index: i32::try_from(step).unwrap_or(i32::MAX),
@@ -459,7 +460,16 @@ pub(crate) fn decision(
                         .or_else(|| field.title.clone())
                         .unwrap_or_else(|| field.name.clone())
                         .into();
-                    (question_field(&mut view, field), questions.len())
+                    let mut choices = question_field(&mut view, field);
+                    ANSWERS.with(|answers| {
+                        if let Some(entry) = answers.borrow().get(&(session, id.clone())) {
+                            for choice in &mut choices {
+                                choice.checked = entry.selection.contains(choice.id.as_str());
+                            }
+                            view.has_selection = !entry.selection.is_empty();
+                        }
+                    });
+                    (choices, questions.len())
                 }
                 _ => {
                     view.text = payload.message.clone().into();
@@ -521,13 +531,33 @@ fn question_field(view: &mut crate::ChatDecision, field: &DiscussRestrictedFormF
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
 
     use corv::{DiscussElicitationAnswer, DiscussRestrictedFormSchema, DiscussSessionId};
     use serde_json::json;
     use uuid::Uuid;
 
-    use super::{Card, Kind, answer, back, questions};
+    use super::{Card, Kind, answer, back, questions, toggle};
+
+    #[test]
+    fn returning_to_a_question_restores_the_step_and_answers_after_another_chat() {
+        let schema: DiscussRestrictedFormSchema = serde_json::from_value(json!({
+            "fields": [
+                {"name":"first", "type":"boolean", "options":[], "required":true},
+                {"name":"items", "type":"array", "options":[{"value":"one"},{"value":"two"}], "required":true}
+            ], "required":["first", "items"]
+        })).unwrap();
+        let id = Uuid::new_v4().to_string();
+        let session = DiscussSessionId::new();
+        let card = |session| Card { session, id: &id, schema: &schema };
+        assert!(answer(&mut card(session), Kind::Boolean, "true").is_none());
+        toggle(&card(session), "two", true);
+        assert!(answer(&mut card(DiscussSessionId::new()), Kind::Boolean, "false").is_none());
+        let mut resumed = card(session);
+        assert_eq!(resumed.step(), 1);
+        let input = answer(&mut resumed, Kind::MultiChoice, "").unwrap();
+        assert!(matches!(input.answer, DiscussElicitationAnswer::Accept { content }
+            if content == json!({"first":true, "items":["two"]})));
+    }
 
     #[test]
     fn choice_and_custom_answer_share_one_step_and_submit_only_the_selected_field() {
@@ -540,13 +570,11 @@ mod tests {
             "required": ["confirm"]
         }))
         .unwrap();
-        let mut steps = HashMap::new();
         let id = Uuid::new_v4().to_string();
         let mut card = Card {
             session: DiscussSessionId::new(),
             id: &id,
             schema: &schema,
-            steps: &mut steps,
         };
         assert_eq!(questions(&schema).len(), 2);
         assert!(answer(&mut card, Kind::SingleChoice, "mirror").is_none());
@@ -563,7 +591,6 @@ mod tests {
             session: DiscussSessionId::new(),
             id: &id,
             schema: &schema,
-            steps: &mut HashMap::new(),
         };
         let input = answer(&mut single, Kind::SingleChoice, "mirror").unwrap();
         assert!(matches!(input.answer, DiscussElicitationAnswer::Accept { content }

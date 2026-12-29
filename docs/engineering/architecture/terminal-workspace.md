@@ -1,7 +1,7 @@
 ---
 title: Terminal Workspace
 type: architecture
-updated: 2026-12-22
+updated: 2026-12-29
 references:
   - pkg/zeus/src/terminal/mod.rs
   - pkg/zeus/src/terminal/mechanism.rs
@@ -94,9 +94,9 @@ Not present: mouse reporting, alternate-screen scroll, hyperlink activation, in-
 
 ## Window chrome
 
-Three `terminal` settings control chrome (all default `true`): `show_status_bar`, `allow_menu_flyover`, `allow_my_day_flyover` (`zeus/src/settings.rs`, edited in Settings → Terminal).
+Two `terminal` settings control chrome (both default `true`): `show_status_bar`, `allow_menu_flyover` (`zeus/src/settings.rs`, edited in Settings → Terminal). `allow_my_day_flyover` is retired: accepted on load (deserialization-only, `#[serde(skip_serializing)]`), never written back, and no code reads it.
 
-Terminal workspace: shell frame (`shell/presentation.rs`) draws top/side strips only while `allow_menu_flyover` on, status bar only while `show_status_bar` on. Other finished workspaces always get full frame. Both off → Terminal shows zero chrome. Palette and workspace switcher never blocked. `allow_menu_flyover` gates topbar menu overlay; `allow_my_day_flyover` gates My Day overlay (`shell/view.rs`). Grid placement (`paint.rs`): bottom-anchored when menu flyover off, centred otherwise. Both first settings off → remainder stays at bottom by user decision.
+Terminal workspace: shell frame (`shell/presentation.rs`) draws top/side strips only while `allow_menu_flyover` on, status bar only while `show_status_bar` on. Other finished workspaces always get full frame. Both off → Terminal shows zero chrome. Palette, workspace switcher and the Sticky Notes flyover are never blocked. `allow_menu_flyover` gates topbar menu overlay (`shell/view.rs::overlay_allowed`). Grid placement (`paint.rs`): bottom-anchored when menu flyover off, centred otherwise. Both off → remainder stays at bottom by user decision.
 
 ## Persistence and restore
 

@@ -1,0 +1,21 @@
+pub(crate) const TITLE: &str = "Sticky Notes";
+pub(crate) const TOGGLE: &str = "Toggle Sticky Notes";
+pub(crate) const CLOSE: &str = "Close Sticky Notes";
+pub(crate) const LOADING: &str = "Loading Sticky Notes…";
+pub(crate) const RETRY: &str = "Retry";
+
+pub(crate) const ADD_NOTE: &str = "Add note";
+pub(crate) const SAVE_NOTE: &str = "Save";
+pub(crate) const CANCEL_NOTE: &str = "Cancel";
+pub(crate) const EDIT_NOTE: &str = "Edit";
+pub(crate) const DELETE_NOTE: &str = "Delete";
+pub(crate) const DELETE_NOTE_CONFIRMATION: &str = "Delete this note?";
+pub(crate) const CONFIRM_DELETE_NOTE: &str = "Delete";
+pub(crate) const CANCEL_DELETE_NOTE: &str = "Cancel";
+pub(crate) const SHOW_MORE: &str = "Show more";
+pub(crate) const SHOW_LESS: &str = "Show less";
+pub(crate) const NOTES_EMPTY: &str = "No notes yet.";
+pub(crate) const NOTES_READ_FAILED: &str = "Sticky notes could not be loaded.";
+pub(crate) const NOTE_SAVE_FAILED: &str = "This note could not be saved. Your text is still here.";
+pub(crate) const NOTE_DELETE_FAILED: &str = "This note could not be deleted.";
+pub(crate) const NOTE_NOT_FOUND: &str = "This note no longer exists.";

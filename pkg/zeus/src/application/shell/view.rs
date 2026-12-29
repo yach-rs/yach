@@ -849,7 +849,6 @@ impl YachUserInterface {
         self.workspace != Workspace::Terminal
             || match overlay {
                 Overlay::TopbarMenu => self.terminal_chrome.allow_menu_flyover,
-                Overlay::MyDay => self.terminal_chrome.allow_my_day_flyover,
                 _ => true,
             }
     }

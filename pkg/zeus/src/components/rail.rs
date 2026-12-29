@@ -1,5 +1,5 @@
 //! The parts every supplemental rail is built from: section labels, rows with their state mark, the segmented
-//! switch, scrolling, and the empty and failure lines. The panel frame stays in `chat/tool_rail.rs`.
+//! switch, scrolling, flyover framing, and the empty and failure lines.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -305,6 +305,42 @@ pub(crate) fn rail_header(lead: impl IntoElement, actions: Div) -> Div {
         .gap_2()
         .child(lead)
         .child(actions.flex_none())
+}
+
+/// The dimmed, dismissible layer behind a right-anchored flyover.
+pub(crate) fn flyover_backdrop(
+    id: impl Into<ElementId>,
+    on_dismiss: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    div()
+        .absolute()
+        .size_full()
+        .top_0()
+        .left_0()
+        .id(id)
+        .bg(cx.theme().background.opacity(0.38))
+        .on_click(on_dismiss)
+}
+
+/// Positions a flyover at the right edge without prescribing its content hierarchy.
+pub(crate) fn flyover_anchor(window: &Window) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right_0()
+        .w(px(super::layout::flyover_width(window)))
+}
+
+/// Common panel appearance; callers retain their own sizing, spacing and interaction.
+pub(crate) fn flyover_panel(panel: Div, cx: &App) -> Div {
+    panel
+        .flex()
+        .flex_col()
+        .bg(cx.theme().background)
+        .border_l_1()
+        .border_color(cx.theme().border)
 }
 
 /// A rail row's state mark from the shared stage classifier: a check when landed, a cross when failed, a triangle

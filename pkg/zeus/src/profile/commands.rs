@@ -5,22 +5,24 @@ use linkme::distributed_slice;
 
 use crate::application::overlays::coordinator::Overlay;
 use crate::application::shell::YachUserInterface;
-use crate::commands::{COMMANDS, Command, CommandContext, CommandScope, MenuPlacement, install_handler};
-use crate::labels::my_day as my_day_labels;
+use crate::commands::{
+    COMMANDS, Command, CommandContext, CommandScope, MenuPlacement, MenuSection, MenuSubsection, install_handler,
+};
+use crate::labels::sticky_notes as labels;
 
 #[distributed_slice(COMMANDS)]
-static TOGGLE_MY_DAY: &dyn Command = &ToggleMyDay;
+static TOGGLE_STICKY_NOTES: &dyn Command = &ToggleStickyNotes;
 
 #[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
 #[action(namespace = yach, no_json)]
-struct ToggleMyDay;
+struct ToggleStickyNotes;
 
-impl Command for ToggleMyDay {
+impl Command for ToggleStickyNotes {
     fn id(&self) -> &'static str {
-        "yach.toggle-my-day"
+        "yach.toggle-sticky-notes"
     }
     fn label(&self) -> &'static str {
-        my_day_labels::TOGGLE
+        labels::TOGGLE
     }
     fn scope(&self) -> CommandScope {
         CommandScope::Global
@@ -29,7 +31,11 @@ impl Command for ToggleMyDay {
         Some("secondary-j")
     }
     fn menu(&self) -> Option<MenuPlacement> {
-        None
+        Some(MenuPlacement {
+            section: MenuSection::View,
+            subsection: Some(MenuSubsection::Commands),
+            order: 0,
+        })
     }
     fn execute(
         &self,
@@ -38,7 +44,7 @@ impl Command for ToggleMyDay {
         window: &mut Window,
         cx: &mut Context<YachUserInterface>,
     ) {
-        shell.toggle_overlay(Overlay::MyDay, window, cx);
+        shell.toggle_overlay(Overlay::StickyNotes, window, cx);
     }
     fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {
         install_handler::<Self>(root, cx)

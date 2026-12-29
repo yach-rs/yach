@@ -25,7 +25,6 @@ use hades::ticket::qa_single_node;
 use hades::user::{
     CreateResponse, CreateSavedResponseInput, CreateStickyNote, CreateStickyNoteInput, GetUserStateInput,
     MarkCelebrationShownInput, dispatch_create_saved_response, dispatch_create_sticky_note, dispatch_get_user_state,
-    user_operation_descriptors_with_root_error,
 };
 use hades::utils::error::{QaError, YachError};
 use hades::workshop::{
@@ -166,24 +165,6 @@ pub(super) async fn seed(seeding: &Seeding<'_>) -> Result<(), YachError> {
         })
         .await?;
     wait_for_turn(&seeding.done(), SONYA_PROMPT).await?;
-    let operations = user_operation_descriptors_with_root_error::<YachError>();
-    let save_briefing = operations
-        .iter()
-        .find(|operation| operation.operation == "saveDayBriefing")
-        .ok_or_else(|| QaError::Session("User has no saveDayBriefing operation".to_owned()))?;
-    (save_briefing.dispatch)(
-        (*requests).clone(),
-        json!({
-            "greeting": "Good morning. Three tickets landed this week and nothing is blocked on you.",
-            "waiting": [],
-            "waitingNote": "",
-            "moved": [
-                { "projectId": project.0, "summary": "1036, 1035 and 1031 landed; 1046 has a review with one open finding." },
-            ],
-            "handled": "I decided nothing on your behalf. The weekly dependency check runs on Monday at 09:00.",
-        }),
-    )
-    .await?;
     // Last, so Bills earned while seeding do not open the session on their celebrations.
     let user = backend.user_sudo_service();
     let state = dispatch_get_user_state(requests, GetUserStateInput {})

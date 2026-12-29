@@ -13,7 +13,6 @@ use serde::Serialize;
 use tokio::sync::{Mutex, MutexGuard};
 use uuid::Uuid;
 
-use super::my_day_routine::SystemTaskIdentity;
 use super::routine_source_activation::{RoutineSourcePublication, publish_routine_source_binding};
 use super::routine_source_announce::RoutineSourceServices;
 use super::routine_source_fire::lock_routine_admission;
@@ -189,10 +188,6 @@ pub(super) async fn handoff(
     let db = open_local_db(&services.config_dir).await?;
     let connection = connect_database(&db).await?;
     let task = task_id.to_string();
-    let purpose = load_purpose(&connection, project_id, &task).await?;
-    if purpose.as_deref() == Some(SystemTaskIdentity::MyDay.purpose()) {
-        return Err(ProjectError::SystemTaskHandoffUnavailable);
-    }
     require_active_source(&connection, project_id, &task).await?;
     let target_text = target.to_string();
     if connection
@@ -228,9 +223,9 @@ async fn require_active_source(
 ) -> Result<(), ProjectError> {
     let mut rows = connection.query(LOAD, (project_id, task)).await?;
     let row = rows.next().await?.ok_or(ProjectError::TaskDataInvalid)?;
-    if row.get::<Option<String>>(9)?.is_some() {
+    if row.get::<Option<String>>(8)?.is_some() {
         let activation = row
-            .get::<Option<String>>(10)?
+            .get::<Option<String>>(9)?
             .and_then(|v| serde_json::from_str::<RoutineTaskActivationState>(&v).ok());
         if !matches!(activation, Some(RoutineTaskActivationState::Active)) {
             return Err(ProjectError::TaskSourceNotActive);
@@ -383,21 +378,15 @@ async fn load_intent(connection: &turso::Connection, project: &str, id: &str) ->
             .ok_or(ProjectError::TaskDataInvalid)?,
         payload: row.get(6)?,
         event_selector: row
-            .get::<Option<String>>(8)?
+            .get::<Option<String>>(7)?
             .map(|value| serde_json::from_str(&value))
             .transpose()?,
         source: row
-            .get::<Option<String>>(9)?
+            .get::<Option<String>>(8)?
             .map(|value| serde_json::from_str(&value))
             .transpose()?,
     };
     Ok(intent)
-}
-
-async fn load_purpose(connection: &turso::Connection, project: &str, id: &str) -> Result<Option<String>, ProjectError> {
-    let mut rows = connection.query(LOAD, (project, id)).await?;
-    let row = rows.next().await?.ok_or(ProjectError::TaskDataInvalid)?;
-    Ok(row.get(7)?)
 }
 
 async fn freeze(

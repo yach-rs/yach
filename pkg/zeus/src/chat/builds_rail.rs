@@ -757,7 +757,10 @@ impl BuildsRail {
         let Some(run) = &self.detail else {
             return view.child(rail_empty(labels::BUILD_LOADING, cx));
         };
-        let bytes = self.log_tab.unwrap_or_else(|| default_log_tab(run.state)).bytes(&self.logs);
+        let bytes = self
+            .log_tab
+            .unwrap_or_else(|| default_log_tab(run.state))
+            .bytes(&self.logs);
         let log = if bytes.is_empty() {
             rail_empty(labels::BUILD_LOG_EMPTY, cx).into_any_element()
         } else {
@@ -805,7 +808,7 @@ impl RailDetail for BuildsRail {
 
 impl BuildsRail {
     fn render_body(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut body = div().flex().flex_col().gap_3();
+        let mut body = div().flex().flex_col().w_full().min_w_0().gap_3();
         if let Some(reason) = self.start_failed.clone() {
             body = body.child(
                 div()
@@ -851,6 +854,8 @@ impl Render for BuildsRail {
             .flex()
             .flex_col()
             .flex_1()
+            .w_full()
+            .min_w_0()
             .min_h_0()
             .gap_3()
             .children(

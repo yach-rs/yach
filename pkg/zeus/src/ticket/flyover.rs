@@ -12,8 +12,11 @@ use crate::settings::store::AssistantReadingSettings;
 use hades::ticket::{Ticket, TicketId};
 use hermes::DiscussBridge;
 use {
-    crate::application::shell::services::DomainServices, crate::application::theme::section_heading,
-    crate::components::Button, crate::components::rail::rail_header, crate::labels::tickets_ui as labels,
+    crate::application::shell::services::DomainServices,
+    crate::application::theme::section_heading,
+    crate::components::Button,
+    crate::components::rail::{flyover_anchor, flyover_backdrop, flyover_panel, rail_header},
+    crate::labels::tickets_ui as labels,
 };
 
 pub(crate) enum TicketFlyoverEvent {
@@ -145,37 +148,23 @@ impl Render for TicketFlyover {
             .pb_3()
             .border_b_1()
             .border_color(cx.theme().border);
-        let width = crate::components::layout::flyover_width(window);
-        div()
-            .absolute()
-            .size_full()
-            .top_0()
-            .left_0()
-            .id("ticket-flyover-backdrop")
-            .bg(cx.theme().background.opacity(0.38))
-            .on_click(cx.listener(|this, _, _, cx| {
+        flyover_backdrop(
+            "ticket-flyover-backdrop",
+            cx.listener(|this, _, _, cx| {
                 this.page.update(cx, |page, cx| page.set_shown(false, cx));
                 cx.emit(TicketFlyoverEvent::DismissRequested)
-            }))
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right_0()
-                    .w(px(width))
-                    .flex()
-                    .flex_col()
-                    .bg(cx.theme().background)
-                    .border_l_1()
-                    .border_color(cx.theme().border)
-                    .p(px(24.0))
-                    .track_focus(&self.focus)
-                    .id("ticket-flyover-panel")
-                    .debug_selector(|| "ticket-flyover-panel".to_owned())
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(header)
-                    .child(div().flex_1().min_h_0().child(self.page.clone())),
-            )
+            }),
+            cx,
+        )
+        .child(
+            flyover_panel(flyover_anchor(window), cx)
+                .p(px(24.0))
+                .track_focus(&self.focus)
+                .id("ticket-flyover-panel")
+                .debug_selector(|| "ticket-flyover-panel".to_owned())
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(header)
+                .child(div().flex_1().min_h_0().child(self.page.clone())),
+        )
     }
 }

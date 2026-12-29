@@ -9,6 +9,8 @@ use std::path::Path;
 use aves::auth::MachineIssuerId;
 use aves::coordination::UserId;
 use aves::utils::database::connect_database;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use crate::enclave::certificates::PairingProfile;
 use crate::utils::database::open_local_db;
@@ -56,10 +58,9 @@ pub use messages::{SelectFirstTouchProviderInput, dispatch_select_first_touch_pr
 pub use messages::{UserBroadcast, user_operation_descriptors_with_root_error};
 pub use messages::{dispatch_finish_first_touch, dispatch_record_existing_profile, dispatch_record_provider_connected};
 pub use types::{
-    Bill, BillNumber, BillScene, DayBriefing, DayBriefingAction, DayBriefingMoved, DayBriefingWaiting,
-    HelloWorldCueState, PersonalChainPendingReason, PersonalChainState, PersonalValidatorRoster,
-    PersonalValidatorSubmissionState, PersonalValidatorUpdate, UserError, UserPublicIdentity, UserState, ViewKey,
-    WorkshopRoom,
+    Bill, BillNumber, BillScene, HelloWorldCueState, PersonalChainPendingReason, PersonalChainState,
+    PersonalValidatorRoster, PersonalValidatorSubmissionState, PersonalValidatorUpdate, UserError, UserPublicIdentity,
+    UserState, ViewKey, WorkshopRoom,
 };
 pub use types::{CreateResponse, Researcher, ResponseSourceSession, SavedResponse, UpdateResponse};
 pub use types::{CreateStickyNote, StickyNote, StickyNoteId, UpdateStickyNote};
@@ -76,6 +77,19 @@ const INSERT_STICKY_NOTE_SQL: &str = include_str!("queries/insert_sticky_note.sq
 const UPDATE_STICKY_NOTE_SQL: &str = include_str!("queries/update_sticky_note.sql");
 const DELETE_STICKY_NOTE_SQL: &str = include_str!("queries/delete_sticky_note.sql");
 
+#[derive(Default, Serialize, Deserialize)]
+struct StoredUserState {
+    #[serde(flatten)]
+    state: UserState,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_json")]
+    day_briefing: Option<Value>,
+}
+
+// Distinguish a missing key from a key whose stored value is JSON null.
+fn present_json<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
+}
+
 /// Resets the approved history and replaces the user record in one transaction.
 pub(crate) async fn reset_for_adoption(config_dir: &Path, user_id: UserId) -> Result<(), UserError> {
     let database = open_local_db(config_dir).await?;
@@ -84,7 +98,8 @@ pub(crate) async fn reset_for_adoption(config_dir: &Path, user_id: UserId) -> Re
     let mut rows = transaction.query(READ_SQL, ()).await?;
     let selected_provider = match rows.next().await? {
         Some(row) => {
-            serde_json::from_str::<UserState>(&row.get::<String>(0)?)?
+            serde_json::from_str::<StoredUserState>(&row.get::<String>(0)?)?
+                .state
                 .first_touch
                 .selected_provider
         }
@@ -101,7 +116,13 @@ pub(crate) async fn reset_for_adoption(config_dir: &Path, user_id: UserId) -> Re
         ..UserState::default()
     };
     transaction
-        .execute(WRITE_SQL, (serde_json::to_string(&state)?,))
+        .execute(
+            WRITE_SQL,
+            (serde_json::to_string(&StoredUserState {
+                state,
+                ..Default::default()
+            })?,),
+        )
         .await?;
     transaction.commit().await?;
     Ok(())
@@ -118,11 +139,12 @@ pub(crate) async fn write_adopted_user(
     let mut connection = connect_database(&database).await?;
     let transaction = connection.transaction().await?;
     let mut rows = transaction.query(READ_SQL, ()).await?;
-    let mut state: UserState = match rows.next().await? {
+    let mut stored: StoredUserState = match rows.next().await? {
         Some(row) => serde_json::from_str(&row.get::<String>(0)?)?,
-        None => UserState::default(),
+        None => StoredUserState::default(),
     };
     drop(rows);
+    let state = &mut stored.state;
     state.public_id = Some(user_id);
     state.sonya_project_id = profile.sonya_project_id.clone();
     state.display_name = profile.display_name.clone();
@@ -173,7 +195,7 @@ pub(crate) async fn write_adopted_user(
         ]);
     }
     transaction
-        .execute(WRITE_SQL, (serde_json::to_string(&state)?,))
+        .execute(WRITE_SQL, (serde_json::to_string(&stored)?,))
         .await?;
     transaction.commit().await?;
     Ok(())
@@ -185,7 +207,13 @@ pub async fn write_qa_user(data_dir: &Path, state: &UserState) -> Result<(), Use
     let database = open_local_db(data_dir).await?;
     let connection = connect_database(&database).await?;
     connection
-        .execute(WRITE_SQL, (serde_json::to_string(state)?,))
+        .execute(
+            WRITE_SQL,
+            (serde_json::to_string(&StoredUserState {
+                state: state.clone(),
+                ..Default::default()
+            })?,),
+        )
         .await?;
     Ok(())
 }

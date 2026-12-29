@@ -14,7 +14,7 @@ use hades::user::{
 use hermes::UserUnit;
 
 use self::folding::{NoteFold, fold_note};
-use super::MyDay;
+use super::StickyNotesFlyover;
 use crate::application::shell::services::DomainServices;
 
 struct ListedNote {
@@ -48,7 +48,7 @@ enum Issue {
     NotFound,
 }
 
-/// Retained notes state; My Day owns the selection and the GPUI context.
+/// Retained notes state; the flyover owns the GPUI context.
 pub(super) struct StickyNotes {
     domains: DomainServices,
     state: State,
@@ -61,7 +61,7 @@ pub(super) struct StickyNotes {
 }
 
 impl StickyNotes {
-    pub(super) fn new(domains: DomainServices, _cx: &mut Context<MyDay>) -> Self {
+    pub(super) fn new(domains: DomainServices, _cx: &mut Context<StickyNotesFlyover>) -> Self {
         let mut notes = Self {
             domains,
             state: State::Loading,
@@ -77,7 +77,7 @@ impl StickyNotes {
     }
 
     /// Takes the notes the store holds now; the store announces each change.
-    pub(super) fn sync(&mut self, cx: &mut Context<MyDay>) {
+    pub(super) fn sync(&mut self, cx: &mut Context<StickyNotesFlyover>) {
         self.take_held();
         cx.notify();
     }
@@ -127,7 +127,13 @@ impl StickyNotes {
         }
     }
 
-    fn open_editor(&mut self, kind: EditorKind, text: String, window: &mut Window, cx: &mut Context<MyDay>) {
+    fn open_editor(
+        &mut self,
+        kind: EditorKind,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<StickyNotesFlyover>,
+    ) {
         if self.write_in_flight || self.editor.is_some() || self.delete_confirm.is_some() {
             return;
         }
@@ -147,11 +153,11 @@ impl StickyNotes {
         cx.notify();
     }
 
-    fn open_add(&mut self, window: &mut Window, cx: &mut Context<MyDay>) {
+    fn open_add(&mut self, window: &mut Window, cx: &mut Context<StickyNotesFlyover>) {
         self.open_editor(EditorKind::Add, String::new(), window, cx);
     }
 
-    fn open_edit(&mut self, id: StickyNoteId, window: &mut Window, cx: &mut Context<MyDay>) {
+    fn open_edit(&mut self, id: StickyNoteId, window: &mut Window, cx: &mut Context<StickyNotesFlyover>) {
         let State::Ready(notes) = &self.state else {
             return;
         };
@@ -161,7 +167,7 @@ impl StickyNotes {
         self.open_editor(EditorKind::Edit(id), note.note.markdown.clone(), window, cx);
     }
 
-    fn cancel_editor(&mut self, cx: &mut Context<MyDay>) {
+    fn cancel_editor(&mut self, cx: &mut Context<StickyNotesFlyover>) {
         if !self.write_in_flight {
             self.editor = None;
             self.issue = None;
@@ -169,7 +175,7 @@ impl StickyNotes {
         }
     }
 
-    fn can_save(&self, cx: &Context<MyDay>) -> bool {
+    fn can_save(&self, cx: &Context<StickyNotesFlyover>) -> bool {
         !self.write_in_flight
             && self
                 .editor
@@ -177,7 +183,7 @@ impl StickyNotes {
                 .is_some_and(|editor| !editor.input.read(cx).value().trim().is_empty())
     }
 
-    fn save(&mut self, cx: &mut Context<MyDay>) {
+    fn save(&mut self, cx: &mut Context<StickyNotesFlyover>) {
         if !self.can_save(cx) {
             return;
         }
@@ -220,7 +226,7 @@ impl StickyNotes {
         cx.notify();
     }
 
-    fn request_delete(&mut self, id: StickyNoteId, cx: &mut Context<MyDay>) {
+    fn request_delete(&mut self, id: StickyNoteId, cx: &mut Context<StickyNotesFlyover>) {
         if self.write_in_flight || self.editor.is_some() || self.delete_confirm.is_some() {
             return;
         }
@@ -232,7 +238,7 @@ impl StickyNotes {
         cx.notify();
     }
 
-    fn cancel_delete(&mut self, cx: &mut Context<MyDay>) {
+    fn cancel_delete(&mut self, cx: &mut Context<StickyNotesFlyover>) {
         if !self.write_in_flight {
             self.delete_confirm = None;
             self.issue = None;
@@ -240,7 +246,7 @@ impl StickyNotes {
         }
     }
 
-    fn confirm_delete(&mut self, cx: &mut Context<MyDay>) {
+    fn confirm_delete(&mut self, cx: &mut Context<StickyNotesFlyover>) {
         if self.write_in_flight {
             return;
         }
@@ -266,7 +272,7 @@ impl StickyNotes {
         cx.notify();
     }
 
-    fn finish_write(&mut self, result: Result<(), UserError>, deleting: bool, cx: &mut Context<MyDay>) {
+    fn finish_write(&mut self, result: Result<(), UserError>, deleting: bool, cx: &mut Context<StickyNotesFlyover>) {
         self.write_in_flight = false;
         match result {
             Ok(()) => {
@@ -289,14 +295,14 @@ impl StickyNotes {
         cx.notify();
     }
 
-    fn toggle_expanded(&mut self, id: StickyNoteId, cx: &mut Context<MyDay>) {
+    fn toggle_expanded(&mut self, id: StickyNoteId, cx: &mut Context<StickyNotesFlyover>) {
         if !self.expanded.remove(&id) {
             self.expanded.insert(id);
         }
         cx.notify();
     }
 
-    fn retry(&mut self, cx: &mut Context<MyDay>) {
+    fn retry(&mut self, cx: &mut Context<StickyNotesFlyover>) {
         if matches!(self.state, State::Failed) {
             self.state = State::Loading;
         }

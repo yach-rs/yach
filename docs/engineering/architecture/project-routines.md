@@ -2,7 +2,7 @@
 title: Project Routines
 description: Aves flows linked to a project and fired by cron, a declared Yach broadcast, or an external source (webhook or Tyto message), with standing workspace intents, the attach sequence, broadcast and source drivers, the read view, and the cross-machine activation, handoff and retirement that bind one receiver to one routine.
 type: architecture
-updated: 2026-12-24
+updated: 2026-12-29
 references:
   - pkg/hades/src/project/routines.rs
   - pkg/hades/src/project/routine_revision.rs
@@ -33,7 +33,7 @@ The user-facing operation is `attachProjectRoutine` (`AttachProjectTask`). The r
 
 ## Storage
 
-`project_tasks` (`0029_project_tasks.sql`) keys rows by `flow_id`. Later migrations add `owner_machine`, `fence_generation`, `handoff_target`, `adopt_state` (`0062`), `purpose`, `provision_state` (`0068`, partial unique index on `(project_id, purpose)`; My Day is the only system purpose), `event_selector` (`0139`, `CHECK ((event_selector IS NULL) OR (schedule = ''))`), and `source_binding`, `source_activation`, `handoff_prepared_revision` (`0146_routine_sources.sql`, `CHECK (source_binding IS NULL OR (schedule = '' AND event_selector IS NULL))`). `source_activation` carries the serialized `AwaitingAcknowledgement` / `Activating` / `Active` state and requires a binding. `0146` adds receiver tables `routine_source_projections` (durable high-water pair `(generation, revision)`, live/released state retained after release, cutover owners) and `routine_source_claims` (event admission state); the owner keeps `routine_source_retirements` (journal of releases owed).
+`project_tasks` (`0029_project_tasks.sql`) keys rows by `flow_id`. Later migrations add `owner_machine`, `fence_generation`, `handoff_target`, `adopt_state` (`0062`), `purpose`, `provision_state` (`0068`, partial unique index on `(project_id, purpose)`), `event_selector` (`0139`, `CHECK ((event_selector IS NULL) OR (schedule = ''))`), and `source_binding`, `source_activation`, `handoff_prepared_revision` (`0146_routine_sources.sql`, `CHECK (source_binding IS NULL OR (schedule = '' AND event_selector IS NULL))`). `source_activation` carries the serialized `AwaitingAcknowledgement` / `Activating` / `Active` state and requires a binding. `0146` adds receiver tables `routine_source_projections` (durable high-water pair `(generation, revision)`, live/released state retained after release, cutover owners) and `routine_source_claims` (event admission state); the owner keeps `routine_source_retirements` (journal of releases owed). The only system purpose used was `my_day_briefing`; that routine and its provisioning are removed, and a pre-runtime sweep retires any remaining rows ([My Day retirement](my-profile.md#my-day-retirement)). The `purpose` column and partial unique index remain for future system purposes.
 
 ## Validation
 
@@ -120,15 +120,15 @@ New webhook sources go through the staged-credential path (`utils/credentials.rs
 
 ### Read view and usage
 
-`Actor::list_project_tasks` joins `next_fire_at` (cron only; broadcast and source return none, so neither appears in the masthead or flyover next-run), `dispatch_list_active_executions` (`is_active`), and `latest_routine_job.sql` (newest Parquet landing). The view is built on every read; `list_project_routines.sql` lists a row only when `purpose IS NULL OR provision_state = 'provisioned'`. Activation state (waiting with optional refusal, activating, active) is shown alongside the source.
+`Actor::list_project_tasks` joins `next_fire_at` (cron only; broadcast and source return none, so neither appears in the masthead or flyover next-run), `dispatch_list_active_executions` (`is_active`), and `latest_routine_job.sql` (newest Parquet landing). The view is built on every read; `list_project_routines.sql` filters `purpose IS NULL`, so the current UI sees only ordinary rows. Purpose rows (such as the retired My Day rows) are invisible to the list; the pre-runtime sweep deletes them by exact purpose match. Activation state (waiting with optional refusal, activating, active) is shown alongside the source.
 
 ## Standing workspace intent
 
-Each firing calls `takeoff_inner` (`workspace/hook.rs`), which resolves the parent with `git_head(root)` at takeoff, so every firing starts from the project's current commit. After the execution root is assembled, takeoff broadcasts `ProjectChanged`, so Running refreshes when a run begins. Landing uses the Parquet job-record path unchanged. Repair of a standing root is governed by [workspace rules](../../../pkg/hades/src/project/workspace/AGENTS.md#standing-project-root-repair).
+Each firing calls `takeoff_inner` (`workspace/hook.rs`), which resolves the parent with `git_head(root)` at takeoff, so every firing starts from the project's current commit. After the execution root is assembled, takeoff broadcasts `ProjectChanged`, so Running refreshes when a run begins. Landing uses the Parquet job-record path unchanged.
 
 ## System routine handoff
 
-`HandOffProjectTask` refuses the My Day purpose (`SystemTaskHandoffUnavailable`); each machine provisions its own. Ordinary rows hand off with their optional `eventSelector` and `source`. A target built before `0139` has no `event_selector` field; before `0146` it has no `source_binding`. Move broadcast or source routines only between builds that include them. Placement fields are unchanged.
+`HandOffProjectTask` transfers a routine to another machine. Ordinary rows hand off with their optional `eventSelector` and `source`. A target built before `0139` has no `event_selector` field; before `0146` it has no `source_binding`. Move broadcast or source routines only between builds that include them. Placement fields are unchanged.
 
 ## What a routine is not
 

@@ -4,7 +4,6 @@ use std::fmt::{Debug, Formatter, Result as FmtResult};
 use aves::auth::{AvesAuthError, MachineIssuerId};
 use aves::bus::DispatchContextError;
 use aves::coordination::{CoordinationEventId, DomainId, MachineId, UserId};
-use aves::flow::FlowExecutionId;
 use aves::machine::{MachineError, MachineStatus};
 use aves::runtime::GeneratedCallError;
 use aves::utils::database::DatabaseError;
@@ -16,7 +15,7 @@ use uuid::Uuid;
 use crate::enclave::EnclaveError;
 use crate::gate::GateError;
 use crate::labels::user as labels;
-use crate::ticket::{ProjectId, TicketError, TicketId};
+use crate::ticket::{ProjectId, TicketError};
 
 /// A snapshot of the chat session from which a response was saved.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
@@ -474,8 +473,6 @@ pub struct UserState {
     pub visited_views: BTreeSet<ViewKey>,
     pub bills: Vec<Bill>,
     pub first_touch: FirstTouch,
-    #[serde(default)]
-    pub day_briefing: Option<DayBriefing>,
 }
 
 impl UserState {
@@ -507,46 +504,6 @@ impl UserState {
     pub fn room_unlocked(&self, _room: WorkshopRoom) -> bool {
         self.tabs_unlocked()
     }
-}
-
-/// A saved, latest-only My Day briefing.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct DayBriefing {
-    pub saved_at: i64,
-    pub greeting: String,
-    pub waiting: Vec<DayBriefingWaiting>,
-    pub waiting_note: String,
-    pub moved: Vec<DayBriefingMoved>,
-    pub handled: String,
-}
-
-/// A waiting item bound to the exact ticket stage execution.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct DayBriefingWaiting {
-    pub summary: String,
-    pub project_id: ProjectId,
-    pub ticket_id: TicketId,
-    pub stage_number: u32,
-    pub execution_id: FlowExecutionId,
-    pub action: DayBriefingAction,
-}
-
-/// An action Sonya suggests for a waiting item.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum DayBriefingAction {
-    Approve,
-    LookInto,
-}
-
-/// A project with movement worth noting in the briefing.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct DayBriefingMoved {
-    pub project_id: ProjectId,
-    pub summary: String,
 }
 
 /// Live public facts from their respective owners; no local onboarding state is included.

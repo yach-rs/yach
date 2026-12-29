@@ -1138,6 +1138,10 @@ pub enum ProjectError {
     /// A stored task or its corresponding trigger is invalid or unavailable.
     #[error("Project storage could not be accessed")]
     TaskDataInvalid,
+    /// A stored task identifier is malformed.
+    #[error("{}", crate::labels::project::INVALID_STORED_TASK_ID)]
+    #[specta(skip)]
+    InvalidStoredTaskId(#[source] uuid::Error),
     /// A task revision must be applied on its current owner.
     #[error("This machine does not own the task.")]
     TaskNotOwnerLocal,
@@ -1156,9 +1160,6 @@ pub enum ProjectError {
     /// A task cannot move while a firing is active.
     #[error("The task is running and cannot be moved.")]
     TaskActive,
-    /// A machine-local system task cannot be handed off.
-    #[error("My Day briefing stays on this machine and can't be handed off.")]
-    SystemTaskHandoffUnavailable,
     /// A project identifier does not resolve to a stored project.
     #[error("Project not found")]
     NotFound,
@@ -1345,14 +1346,13 @@ impl ProjectError {
             Self::InvalidTaskTrigger => "invalid_task_trigger",
             Self::Flow(_) => "flow_operation_failed",
             Self::ManifestRejected => "delegation_manifest_rejected",
-            Self::TaskDataInvalid => "task_data_invalid",
+            Self::TaskDataInvalid | Self::InvalidStoredTaskId(_) => "task_data_invalid",
             Self::TaskNotOwnerLocal => "task_not_owner_local",
             Self::TaskHandoffInProgress => "task_handoff_in_progress",
             Self::TaskSourceNotActive => "task_source_not_active",
             Self::StaleTaskRevision => "stale_task_revision",
             Self::StaleTaskGeneration => "stale_task_generation",
             Self::TaskActive => "task_active",
-            Self::SystemTaskHandoffUnavailable => "system_task_handoff_unavailable",
             Self::NotFound => "project_not_found",
             Self::ArchiveUnavailable => "project_archive_unavailable",
             Self::Clock => "clock_unavailable",

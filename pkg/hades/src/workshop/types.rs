@@ -1019,7 +1019,8 @@ pub enum ApplyFailureReason {
     InvalidStage,
     InvalidGate,
     TaskEligibilityReadFailed,
-    TaskSchemasUnattached,
+    #[serde(alias = "task_schemas_unattached")]
+    TaskSetupInvalid,
     InvalidTerrain,
     MachineNotAdmitted,
     InvalidTask,

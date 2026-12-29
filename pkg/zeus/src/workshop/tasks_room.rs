@@ -4,20 +4,16 @@ use gpui_kit::component::{
     input::{Input, InputState},
     switch::Switch,
 };
-use std::collections::{HashMap, HashSet};
 
 use super::stages_room::{choice_group, setting_body};
 use super::tasks_lists::{ListForm, new_task_asset, render_lists, task_footer, task_picker};
 use super::{TaskSegment, WorkshopPage, data::WorkshopData};
-use crate::components::project_picker::ProjectChoice;
 use crate::labels::tasks as task_labels;
-use hades::project::{Project, ProjectMachineKind};
 use hades::tasks::{
     DeleteTaskListInput, DeleteTaskSchemaInput, ListTaskSchemaCaptureFieldsInput, SaveTaskSchemaInput,
     SetTaskSchemaCaptureFieldInput, StageTaskSetup, TaskError, TaskField, TaskFieldKind, TaskListId, TaskSchema,
     TaskSchemaId, dispatch_delete_task_list, dispatch_delete_task_schema,
 };
-use hades::ticket::ProjectId;
 use hermes::GlobalUnit;
 use {crate::components::Button, crate::components::library, crate::labels::workshop as labels};
 
@@ -36,15 +32,7 @@ pub(super) struct TasksRoom {
     pub(super) list_form: Option<ListForm>,
     pub(super) saving: bool,
     pub(super) error: Option<&'static str>,
-    eligibility: Option<EligibilityCache>,
     capture_generation: u64,
-}
-
-struct EligibilityCache {
-    key: (String, i64, usize),
-    setups: Vec<StageTaskSetup>,
-    candidates: Vec<ProjectId>,
-    results: HashMap<ProjectId, bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,7 +86,6 @@ fn setup_for_mode(
 struct SchemaForm {
     name: Entity<InputState>,
     fields: Vec<FieldRow>,
-    attachments: Vec<ProjectId>,
     capture: CaptureState,
     capture_error: Option<&'static str>,
     _subscription: Subscription,
@@ -138,8 +125,8 @@ fn schema_form(schema: Option<TaskSchema>, window: &mut Window, cx: &mut Context
     } else {
         CaptureState::Ready(None)
     };
-    let (name, fields, attachments) = schema
-        .map(|schema| (schema.name, schema.fields, schema.project_ids))
+    let (name, fields) = schema
+        .map(|schema| (schema.name, schema.fields))
         .unwrap_or_default();
     let name = cx.new(|cx| {
         let mut state = InputState::new(window, cx);
@@ -153,7 +140,6 @@ fn schema_form(schema: Option<TaskSchema>, window: &mut Window, cx: &mut Context
             .into_iter()
             .map(|field| field_row(field, window, cx))
             .collect(),
-        attachments,
         capture,
         capture_error: None,
         _subscription: subscription,
@@ -174,74 +160,6 @@ fn schema_fields(rows: &[(String, TaskFieldKind, bool)]) -> Vec<TaskField> {
 }
 
 impl WorkshopPage {
-    pub(super) fn clear_task_eligibility(&mut self) {
-        self.tasks.eligibility = None;
-    }
-
-    pub(super) fn task_eligible_projects(
-        &mut self,
-        set: (String, i64, usize),
-        setups: Vec<StageTaskSetup>,
-        projects: &[Project],
-        cx: &mut Context<Self>,
-    ) -> Option<HashSet<ProjectId>> {
-        let ids: Vec<_> = projects
-            .iter()
-            .map(|project| ProjectId(project.id.clone()))
-            .collect();
-        if setups
-            .iter()
-            .all(|setup| matches!(setup, StageTaskSetup::Unconfigured))
-        {
-            return Some(ids.into_iter().collect());
-        }
-        let changed = self
-            .tasks
-            .eligibility
-            .as_ref()
-            .is_none_or(|cache| cache.key != set || cache.setups != setups || cache.candidates != ids);
-        if changed {
-            self.tasks.eligibility = Some(EligibilityCache {
-                key: set.clone(),
-                setups: setups.clone(),
-                candidates: ids.clone(),
-                results: HashMap::new(),
-            });
-            for id in ids.clone() {
-                let spawned = self.check_task_setup_eligibility(id.clone(), setups.clone(), cx);
-                let key = setups.clone();
-                let set = set.clone();
-                let projects = ids.clone();
-                cx.spawn(async move |weak, cx| {
-                    let eligible = spawned.await.is_ok_and(|issues| issues.is_empty());
-                    let _ = weak.update(cx, |page, cx| {
-                        if let Some(cache) = &mut page.tasks.eligibility
-                            && cache.key == set
-                            && cache.setups == key
-                            && cache.candidates == projects
-                        {
-                            cache.results.insert(id, eligible);
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
-            }
-        }
-        let cache = self.tasks.eligibility.as_ref()?;
-        if cache.results.len() != cache.candidates.len() {
-            return None;
-        }
-        Some(
-            cache
-                .results
-                .iter()
-                .filter(|(_, eligible)| **eligible)
-                .map(|(id, _)| id.clone())
-                .collect(),
-        )
-    }
-
     pub(super) fn render_phase_tasks(&self, index: usize, setup: &StageTaskSetup, cx: &mut Context<Self>) -> Div {
         let data = self.data.data.as_ref().and_then(|data| data.as_ref().ok());
         let schemas = data
@@ -565,20 +483,6 @@ impl WorkshopPage {
         cx.notify();
     }
 
-    fn toggle_task_attachment(&mut self, project_id: ProjectId, cx: &mut Context<Self>) {
-        if self.tasks.saving {
-            return;
-        }
-        if let Some(form) = &mut self.tasks.schema_form {
-            if let Some(index) = form.attachments.iter().position(|id| *id == project_id) {
-                form.attachments.remove(index);
-            } else {
-                form.attachments.push(project_id);
-            }
-        }
-        cx.notify();
-    }
-
     fn cancel_task_schema(&mut self, cx: &mut Context<Self>) {
         if self.tasks.saving {
             return;
@@ -607,7 +511,6 @@ impl WorkshopPage {
             name: form.name.read(cx).value().to_string(),
             fields: schema_fields(&rows),
         };
-        let attachments = form.attachments.clone();
         // A loading or failed designation is left as stored rather than cleared.
         let capture = match &form.capture {
             // A choice whose File list field was renamed, retyped or removed is cleared.
@@ -624,25 +527,6 @@ impl WorkshopPage {
         let spawned = self.save_task_schema(input, cx);
         cx.spawn(async move |weak, cx| {
             let result = spawned.await;
-            let result = match result {
-                Ok(schema) => {
-                    let id = schema.id;
-                    let attachment_task = weak.update(cx, |page, cx| {
-                        page.tasks.selected_schema = Some(id);
-                        let changed = schema.project_ids.len() != attachments.len()
-                            || attachments
-                                .iter()
-                                .any(|id| !schema.project_ids.contains(id));
-                        changed.then(|| page.set_task_schema_attachments(id, attachments, cx))
-                    });
-                    match attachment_task {
-                        Ok(Some(spawned)) => spawned.await,
-                        Ok(None) => Ok(schema),
-                        Err(_) => return,
-                    }
-                }
-                Err(error) => Err(error),
-            };
             // Saving writes a new revision, so the capture choice is designated on it.
             let capture_failed = match (&result, capture, domains) {
                 (Ok(schema), Some(field_name), Some(domains)) => {
@@ -908,7 +792,6 @@ fn render_schema_editor(
         page.tasks.error.or(capture_error),
         cx,
     );
-    let footer = page.projects_footer(footer, schema_project_choices(page, data, form), saving, cx);
     library::detail(
         "task-schema-fields",
         header,
@@ -916,49 +799,6 @@ fn render_schema_editor(
         footer,
         cx,
     )
-}
-
-impl WorkshopPage {
-    /// Attaches or detaches a project and saves the schema at once, a new one included.
-    pub(super) fn toggle_schema_project(&mut self, project: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_task_attachment(ProjectId(project), cx);
-        self.save_task_schema_form(window, cx);
-    }
-}
-
-/// One flyup row per project repository: attached or not, and which task lists the schema serves there.
-fn schema_project_choices(page: &WorkshopPage, data: &WorkshopData, form: &SchemaForm) -> Vec<ProjectChoice> {
-    let used_by = data
-        .todo_lists
-        .as_ref()
-        .ok()
-        .map(|lists| {
-            lists
-                .iter()
-                .filter(|list| Some(list.schema_id) == page.tasks.selected_schema)
-                .map(|list| list.name.clone())
-                .collect::<Vec<_>>()
-                .join(", ")
-        })
-        .unwrap_or_default();
-    data.projects
-        .iter()
-        .filter(|project| !project.archived && project.machine_kind == ProjectMachineKind::UserRepository)
-        .map(|project| {
-            let on = form.attachments.contains(&ProjectId(project.id.clone()));
-            let detail = match (on, used_by.is_empty()) {
-                (true, false) => labels::task_schema_used_by(&used_by),
-                (true, true) => labels::PROJECT_ATTACHED.to_owned(),
-                (false, _) => labels::PROJECT_NOT_ATTACHED.to_owned(),
-            };
-            ProjectChoice {
-                id: project.id.clone(),
-                name: project.name.clone().into(),
-                on,
-                detail: detail.into(),
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]

@@ -80,6 +80,10 @@ pub(crate) trait Command: Action + Sync {
         None
     }
     fn menu(&self) -> Option<MenuPlacement>;
+    /// Choices dispatched through the same action handler, not separate top-level entries.
+    fn subcommands(&self) -> &'static [&'static dyn Command] {
+        &[]
+    }
     fn available(&self, workspace: Workspace, context: &CommandContext) -> bool {
         match self.scope() {
             CommandScope::Global => true,
@@ -151,7 +155,7 @@ pub(crate) fn install_handler<C: Command>(root: Div, cx: &mut Context<YachUserIn
 
 /// Validates registrations before the native application proceeds to window creation.
 pub(crate) fn validate_registry() -> Result<(), YachError> {
-    validate_commands(&COMMANDS)
+    validate_commands(&registry_entries().collect::<Vec<_>>())
 }
 
 /// Dispatches a command by stable ID from the compiled registry.
@@ -165,7 +169,14 @@ pub(crate) fn dispatch_registered_command(id: &str, window: &mut Window, cx: &mu
 
 /// Resolves a stable identity against the command registry.
 pub(crate) fn registered_command(id: &str) -> Option<&'static dyn Command> {
-    COMMANDS.iter().copied().find(|command| command.id() == id)
+    registry_entries().find(|command| command.id() == id)
+}
+
+fn registry_entries() -> impl Iterator<Item = &'static dyn Command> {
+    COMMANDS
+        .iter()
+        .copied()
+        .flat_map(|command| std::iter::once(command).chain(command.subcommands().iter().copied()))
 }
 
 fn validate_commands(commands: &[&'static dyn Command]) -> Result<(), YachError> {

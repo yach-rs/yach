@@ -252,9 +252,10 @@ pub(super) fn registration(
     )
 }
 
-/// Storage pressure is not terminal evidence about an interactive session.
+/// An unreachable Ticket service or busy storage is not evidence that the session failed.
 fn temporarily_unavailable(error: &TicketError) -> bool {
     let query = match error {
+        TicketError::ChannelSend { .. } | TicketError::ChannelRecv { .. } => return true,
         TicketError::Query(error) | TicketError::Gate(GateError::Query(error)) => error,
         TicketError::Database(error) | TicketError::Gate(GateError::Database(error)) => match error {
             DatabaseError::Database(error) | DatabaseError::OpenDatabase { source: error, .. } => error,

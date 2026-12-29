@@ -259,27 +259,20 @@ impl PluginService {
         let Ok(list) = shared::sessions().ask(&self.0.store).await else {
             return;
         };
-        let Ok(snapshot) = self.0.bridge.snapshot() else {
+        let Ok(live) = self.0.bridge.read_snapshot(|snapshot| {
+            snapshot
+                .sessions
+                .into_iter()
+                .filter(|s| !s.is_inspector && s.is_ready())
+                .map(|s| s.id)
+                .collect::<HashSet<_>>()
+        }) else {
             return;
         };
-        let ended: HashSet<_> = snapshot
-            .sessions
-            .iter()
-            .filter(|s| {
-                s.is_inspector
-                    || matches!(
-                        s.phase,
-                        crate::discuss::SessionPhase::Cancelled
-                            | crate::discuss::SessionPhase::Disposed
-                            | crate::discuss::SessionPhase::Stopped
-                    )
-            })
-            .map(|s| s.id)
-            .collect();
         let inventory = list
             .sessions
             .iter()
-            .filter(|s| !ended.contains(&s.discuss_session_id))
+            .filter(|s| live.contains(&s.discuss_session_id))
             .map(|s| SessionInventoryEntry {
                 session: s.discuss_session_id.to_string(),
                 harness: s.agent_name.clone(),

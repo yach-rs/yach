@@ -85,8 +85,6 @@ pub(crate) const PROJECTS_NONE: &str = "No project repositories yet.";
 pub(crate) const PROJECTS_NAVIGATE: &str = "to navigate";
 pub(crate) const PROJECTS_KEY_ENTER: &str = "↵";
 pub(crate) const PROJECTS_TOGGLE: &str = "to toggle";
-pub(crate) const PROJECT_ATTACHED: &str = "Attached";
-pub(crate) const PROJECT_NOT_ATTACHED: &str = "Not attached";
 pub(crate) const PROJECT_NOT_APPLIED: &str = "Not applied";
 pub(crate) const PROJECT_APPLYING: &str = "Applying…";
 
@@ -514,9 +512,6 @@ pub(crate) const PHASE_TASKS_HYBRID: &str = "Hybrid";
 pub(crate) const PHASE_TASKS_DYNAMIC_SCHEMA: &str = "Dynamic schema";
 pub(crate) const PHASE_TASKS_AFFIXED_LIST: &str = "Affixed task list";
 pub(crate) const PHASE_TASKS_NOTE: &str = "How this phase tracks its work as tasks.";
-pub(crate) fn task_schema_used_by(list_names: &str) -> String {
-    format!("Also uses {list_names}")
-}
 pub(crate) fn phase_tasks_uses_schema(schema: &str) -> String {
     format!("Uses {schema} schema")
 }
@@ -583,7 +578,7 @@ pub fn apply_failure_reason(reason: &hades::workshop::ApplyFailureReason) -> &st
         Reason::InvalidStage => "The phase definition is invalid",
         Reason::InvalidGate => "The selected gate policy is unavailable for this project",
         Reason::TaskEligibilityReadFailed => "Workshop response could not be received",
-        Reason::TaskSchemasUnattached => "This phase set's task schemas are not attached to this project",
+        Reason::TaskSetupInvalid => "This phase set refers to a missing task schema or list",
         Reason::MachineNotAdmitted => "Machine is not admitted or is unavailable",
         Reason::TaskUnavailable => "Routine unavailable",
         Reason::RevisionNotApplied => "Revision not applied",

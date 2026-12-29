@@ -165,7 +165,7 @@ impl Actor {
                     ApplyFailure::InvalidStage => ApplyFailureReason::InvalidStage,
                     ApplyFailure::InvalidGate => ApplyFailureReason::InvalidGate,
                     ApplyFailure::TaskEligibilityReadFailed(_) => ApplyFailureReason::TaskEligibilityReadFailed,
-                    ApplyFailure::TaskSchemasUnattached => ApplyFailureReason::TaskSchemasUnattached,
+                    ApplyFailure::TaskSetupInvalid => ApplyFailureReason::TaskSetupInvalid,
                     ApplyFailure::InvalidTerrain => ApplyFailureReason::InvalidTerrain,
                     ApplyFailure::MachineNotAdmitted => ApplyFailureReason::MachineNotAdmitted,
                     ApplyFailure::InvalidTask => ApplyFailureReason::InvalidTask,

@@ -7,7 +7,7 @@ use crate::gate::{GatePolicySelection, ValidatePolicySelectionInput, dispatch_va
 use crate::tasks::{
     CheckTaskSetupEligibilityInput, StageTaskSetup, TaskSetupIssue, dispatch_check_task_setup_eligibility,
 };
-use crate::ticket::{ChildSource, ProjectId, SequenceDefinition, StageDefinition, WorkshopProvenance};
+use crate::ticket::{ChildSource, SequenceDefinition, StageDefinition, WorkshopProvenance};
 use crate::user::WorkshopRoom;
 
 use super::actor::Actor;
@@ -34,7 +34,6 @@ pub(super) trait StageReads: Sync {
     async fn validate_gate(&self, project: &str, selection: &GatePolicySelection) -> Result<(), ApplyFailure>;
     async fn check_task_setup_eligibility(
         &self,
-        project: &str,
         setups: Vec<StageTaskSetup>,
     ) -> Result<Vec<TaskSetupIssue>, ApplyFailure>;
 }
@@ -56,18 +55,11 @@ impl StageReads for BusRpcContext {
 
     async fn check_task_setup_eligibility(
         &self,
-        project: &str,
         setups: Vec<StageTaskSetup>,
     ) -> Result<Vec<TaskSetupIssue>, ApplyFailure> {
-        let result = dispatch_check_task_setup_eligibility(
-            self,
-            CheckTaskSetupEligibilityInput {
-                project_id: ProjectId(project.to_owned()),
-                setups,
-            },
-        )
-        .await
-        .map_err(ApplyFailure::TaskEligibilityReadFailed)?;
+        let result = dispatch_check_task_setup_eligibility(self, CheckTaskSetupEligibilityInput { setups })
+            .await
+            .map_err(ApplyFailure::TaskEligibilityReadFailed)?;
         Ok(result.issues)
     }
 }
@@ -93,12 +85,8 @@ pub(super) async fn apply_with(
         .iter()
         .map(|stage| stage.task.clone())
         .collect();
-    if !reads
-        .check_task_setup_eligibility(&link.project_id, setups)
-        .await?
-        .is_empty()
-    {
-        return Err(ApplyFailure::TaskSchemasUnattached);
+    if !reads.check_task_setup_eligibility(setups).await?.is_empty() {
+        return Err(ApplyFailure::TaskSetupInvalid);
     }
     Ok(AppliedTarget::Stages {
         revision: revision.revision,

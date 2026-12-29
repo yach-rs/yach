@@ -7,7 +7,7 @@ use std::sync::Arc;
 use aves::config::ConfigError;
 use rio_vt::crosswords::Crosswords;
 use rio_vt::event::WindowSize;
-use rio_vt::event::sync::FairMutex;
+use rio_vt::event::sync::TerminalLock;
 use thiserror::Error as ThisError;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -45,7 +45,7 @@ impl TerminalSession {
     pub(super) fn resize(&self, size: WindowSize) {
         self.0.resize(size);
     }
-    pub(super) fn grid(&self) -> &Arc<FairMutex<Crosswords<Listener>>> {
+    pub(super) fn grid(&self) -> &Arc<TerminalLock<Crosswords<Listener>>> {
         self.0.grid()
     }
     pub(super) fn clear_dirty(&self) {

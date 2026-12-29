@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::documents::{FiledDocumentText, GalleryImage};
 use crate::labels::TASK_CAPTURE_FIELD_INVALID;
 use crate::project::ResolvedWorkbooks;
-use crate::ticket::{ProjectId, TicketId};
+use crate::ticket::TicketId;
 
 macro_rules! task_id {
     ($name:ident, $description:literal) => {
@@ -71,7 +71,7 @@ pub struct TaskField {
     pub required: bool,
 }
 
-/// Current schema revision and its project attachments.
+/// Current global task schema revision.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskSchema {
@@ -79,7 +79,6 @@ pub struct TaskSchema {
     pub name: String,
     pub revision: i64,
     pub fields: Vec<TaskField>,
-    pub project_ids: Vec<ProjectId>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -287,13 +286,12 @@ pub struct TaskValidationIssue {
     pub code: TaskValidationCode,
 }
 
-/// A setup reference that cannot be used for a project.
+/// A missing task setup reference.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum TaskSetupIssue {
     UnknownSchema { schema_id: TaskSchemaId },
     UnknownList { list_id: TaskListId },
-    UnattachedSchema { schema_id: TaskSchemaId },
 }
 
 /// Safe task operation failures.
@@ -323,8 +321,8 @@ pub enum TaskError {
     /// Payload fields violate the pinned schema.
     #[error("The task fields do not match the stage's schema.")]
     SchemaValidation { issues: Vec<TaskValidationIssue> },
-    /// Setup references are unavailable or unattached.
-    #[error("The task setup is not available for this project.")]
+    /// Setup references are unavailable.
+    #[error("The task setup refers to a missing schema or list.")]
     SetupRejected { issues: Vec<TaskSetupIssue> },
     /// The requested dependency is not permitted.
     #[error("This task dependency is not allowed.")]

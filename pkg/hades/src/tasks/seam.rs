@@ -6,7 +6,7 @@ use serde_json::Value;
 use turso::Connection;
 use uuid::Uuid;
 
-use crate::ticket::{ProjectId, TicketId};
+use crate::ticket::TicketId;
 
 use super::catalog::validate_payload;
 use super::types::{
@@ -17,7 +17,6 @@ use super::types::{
 const CURRENT_SCHEMA: &str = include_str!("queries/seam_current_schema.sql");
 const SCHEMA_REVISION: &str = include_str!("queries/seam_schema_revision.sql");
 const CURRENT_LIST: &str = include_str!("queries/seam_current_list.sql");
-const ATTACHMENT: &str = include_str!("queries/seam_attachment.sql");
 const INSERT_PLAN: &str = include_str!("queries/seam_insert_plan.sql");
 const INSERT_TASK: &str = include_str!("queries/seam_insert_task.sql");
 const SET_REVIEW_SCHEMA_SNAPSHOT: &str = include_str!("queries/seam_set_review_schema_snapshot.sql");
@@ -243,28 +242,9 @@ async fn current_list(tx: &Connection, id: TaskListId) -> Result<Option<AffixedS
     }))
 }
 
-async fn check_attachment(
-    tx: &Connection,
-    project: &ProjectId,
-    id: TaskSchemaId,
-    issues: &mut Vec<TaskSetupIssue>,
-) -> Result<(), TaskError> {
-    let mut rows = tx
-        .query(ATTACHMENT, (id.0.to_string(), project.0.as_str()))
-        .await?;
-    if rows.next().await?.is_none() {
-        let issue = TaskSetupIssue::UnattachedSchema { schema_id: id };
-        if !issues.contains(&issue) {
-            issues.push(issue);
-        }
-    }
-    Ok(())
-}
-
 /// Pin a configured stage using the caller's transaction.
 pub async fn attach_stage_tasks(
     tx: &Connection,
-    project_id: &ProjectId,
     ticket_id: &TicketId,
     stage_number: u32,
     setup: &StageTaskSetup,
@@ -281,21 +261,16 @@ pub async fn attach_stage_tasks(
         if found.is_none() {
             issues.push(TaskSetupIssue::UnknownSchema { schema_id: id });
         }
-        check_attachment(tx, project_id, id, &mut issues).await?;
         found
     } else {
         None
     };
     let affixed = if let Some(id) = list_id {
-        let found = match current_list(tx, id).await {
+        match current_list(tx, id).await {
             Err(TaskError::SetupRejected { issues: more }) => {
                 for issue in more {
-                    if let TaskSetupIssue::UnknownSchema { schema_id } = issue {
-                        check_attachment(tx, project_id, schema_id, &mut issues).await?;
-                        let unknown = TaskSetupIssue::UnknownSchema { schema_id };
-                        if !issues.contains(&unknown) {
-                            issues.push(unknown);
-                        }
+                    if !issues.contains(&issue) {
+                        issues.push(issue);
                     }
                 }
                 None
@@ -306,11 +281,7 @@ pub async fn attach_stage_tasks(
             }
             Ok(found) => found,
             Err(error) => return Err(error),
-        };
-        if let Some(snapshot) = &found {
-            check_attachment(tx, project_id, snapshot.schema.schema_id, &mut issues).await?;
         }
-        found
     } else {
         None
     };
@@ -498,11 +469,10 @@ pub async fn detach_stage_tasks(tx: &Connection, ticket_id: &TicketId, stage_num
 /// Replace a stage's task plan and generate fresh identities.
 pub async fn reset_stage_tasks(
     tx: &Connection,
-    project_id: &ProjectId,
     ticket_id: &TicketId,
     stage_number: u32,
     setup: &StageTaskSetup,
 ) -> Result<(), TaskError> {
     detach_stage_tasks(tx, ticket_id, stage_number).await?;
-    attach_stage_tasks(tx, project_id, ticket_id, stage_number, setup).await
+    attach_stage_tasks(tx, ticket_id, stage_number, setup).await
 }

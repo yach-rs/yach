@@ -15,7 +15,6 @@
     <div class="content">{{ page.content | safe }}</div>
 </article>
 {% else %}
-<h1>{{ page.title | default(value=t.documentation) }}</h1>
 {% if nav %}
 {% for section in nav %}
 <section class="docs-section-overview">

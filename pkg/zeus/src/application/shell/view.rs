@@ -306,6 +306,10 @@ impl YachUserInterface {
         if !restore_last_view {
             boot_state.last_view = LastView::Dashboard;
         }
+        // Installed before any view is built: a view created earlier would get no store watchers at all.
+        if ProjectStore::global(cx).is_none() {
+            ProjectStore::install(Some(domains.clone()), cx);
+        }
         let chat = cx.new(|cx| {
             ChatPage::new(
                 discuss.clone(),

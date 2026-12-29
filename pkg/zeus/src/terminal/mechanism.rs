@@ -19,7 +19,7 @@ use rio_vt::crosswords::{
     square::Wide,
     style::StyleFlags,
 };
-use rio_vt::event::sync::FairMutex;
+use rio_vt::event::sync::TerminalLock;
 use rio_vt::event::{EventListener, Msg, RioEvent, WindowId, WindowSize};
 use rio_vt::performer::Machine;
 #[cfg(windows)]
@@ -31,7 +31,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 /// Owns the PTY-facing machine, terminal grid, and event listener for one shell.
 pub(super) struct TerminalMechanism {
-    grid: Arc<FairMutex<Crosswords<Listener>>>,
+    grid: Arc<TerminalLock<Crosswords<Listener>>>,
     sender: Sender<Msg>,
     dirty: Arc<AtomicBool>,
 }
@@ -54,7 +54,7 @@ impl TerminalMechanism {
             dirty: Arc::clone(&dirty),
             events,
         };
-        let grid = Arc::new(FairMutex::new(Crosswords::new(
+        let grid = Arc::new(TerminalLock::new(Crosswords::new(
             CrosswordsSize::new(usize::from(size.cols), usize::from(size.rows)),
             CursorShape::Block,
             listener.clone(),
@@ -109,7 +109,7 @@ impl TerminalMechanism {
     }
 
     /// Provides the shared terminal grid for view and paint operations.
-    pub(super) fn grid(&self) -> &Arc<FairMutex<Crosswords<Listener>>> {
+    pub(super) fn grid(&self) -> &Arc<TerminalLock<Crosswords<Listener>>> {
         &self.grid
     }
 

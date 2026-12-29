@@ -17,7 +17,7 @@ use crate::components::project_store::ProjectStore;
 use crate::labels::reports as labels;
 
 /// The reports available from the Machine dashboard action.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Report {
     UsageByWork,
     UsageByProvider,

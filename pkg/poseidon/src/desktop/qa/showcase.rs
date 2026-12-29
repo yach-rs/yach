@@ -280,7 +280,7 @@ pub(super) async fn run_ticket(seeding: &Seeding<'_>, ticket: &ShowcaseTicket) -
             }
         };
         if ticket.tasks {
-            attach_dynamic_tasks(data_dir, project, &id, *schema_id).await?;
+            attach_dynamic_tasks(data_dir, &id, *schema_id).await?;
         }
         dispatch_launch_current_stage(requests, LaunchCurrentStageInput { ticket_id: id.clone() }).await?;
         wait_for_turn(&done, ticket.prompt).await?;
@@ -543,19 +543,14 @@ async fn grant_test_build(
     Ok(())
 }
 
-async fn attach_dynamic_tasks(
-    data_dir: &Path,
-    project: &ProjectId,
-    ticket: &TicketId,
-    schema_id: TaskSchemaId,
-) -> Result<(), YachError> {
+async fn attach_dynamic_tasks(data_dir: &Path, ticket: &TicketId, schema_id: TaskSchemaId) -> Result<(), YachError> {
     let database = open_local_db(data_dir).await?;
     let mut connection = connect_database(&database).await?;
     let tx = connection
         .transaction()
         .await
         .map_err(DatabaseError::from)?;
-    attach_stage_tasks(&tx, project, ticket, 1, &StageTaskSetup::Dynamic { schema_id }).await?;
+    attach_stage_tasks(&tx, ticket, 1, &StageTaskSetup::Dynamic { schema_id }).await?;
     tx.commit().await.map_err(DatabaseError::from)?;
     Ok(())
 }

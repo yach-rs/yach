@@ -20,13 +20,10 @@ use hades::documents::{
 use hades::gate::{ListPoliciesInput, RoleScope, dispatch_list_policies};
 use hades::project::{Project, Workbook};
 use hades::tasks::{
-    CheckTaskSetupEligibilityInput, ListTaskListsInput, ListTaskSchemasInput, SaveTaskListInput, SaveTaskSchemaInput,
-    SetTaskSchemaAttachmentsInput, StageTaskSetup, TaskList, TaskSchema, TaskSchemaId, TaskSetupIssue,
-    dispatch_check_task_setup_eligibility, dispatch_list_task_lists, dispatch_list_task_schemas,
-    dispatch_save_task_list, dispatch_save_task_schema, dispatch_set_task_schema_attachments,
+    ListTaskListsInput, ListTaskSchemasInput, SaveTaskListInput, SaveTaskSchemaInput, TaskList, TaskSchema,
+    dispatch_list_task_lists, dispatch_list_task_schemas, dispatch_save_task_list, dispatch_save_task_schema,
 };
 use hades::ticket::CapabilitySubject;
-use hades::ticket::ProjectId;
 use hades::user::WorkshopRoom;
 use hades::utils::agents;
 use hades::workshop::{
@@ -395,65 +392,6 @@ impl WorkshopPage {
         })
     }
 
-    pub(super) fn set_task_schema_attachments(
-        &mut self,
-        schema_id: TaskSchemaId,
-        project_ids: Vec<ProjectId>,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<TaskSchema, &'static str>> {
-        let spawned = self.data.domains.as_ref().map(|domains| {
-            let requests = domains.requests.clone();
-            domains.runtime.spawn(async move {
-                dispatch_set_task_schema_attachments(
-                    &requests,
-                    SetTaskSchemaAttachmentsInput { schema_id, project_ids },
-                )
-                .await
-                .map(|output| output.schema)
-            })
-        });
-        cx.spawn(async move |weak, cx| {
-            let result = match spawned {
-                Some(spawned) => spawned
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .ok_or(labels::TASK_SCHEMA_SAVE_FAILED),
-                None => Err(labels::TASK_SCHEMA_SAVE_FAILED),
-            };
-            if result.is_ok() {
-                let _ = weak.update(cx, |page, cx| {
-                    if let Some(domains) = &page.data.domains {
-                        domains.store.invalidate_global(GlobalUnit::TaskSchemas);
-                    }
-                    page.refresh_floor(cx)
-                });
-            }
-            result
-        })
-    }
-
-    pub(super) fn check_task_setup_eligibility(
-        &self,
-        project_id: ProjectId,
-        setups: Vec<StageTaskSetup>,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<Vec<TaskSetupIssue>, ()>> {
-        let spawned = self.data.domains.as_ref().map(|domains| {
-            let requests = domains.requests.clone();
-            domains.runtime.spawn(async move {
-                dispatch_check_task_setup_eligibility(&requests, CheckTaskSetupEligibilityInput { project_id, setups })
-                    .await
-                    .map(|output| output.issues)
-                    .map_err(|_| ())
-            })
-        });
-        cx.spawn(async move |_, _| match spawned {
-            Some(spawned) => spawned.await.unwrap_or(Err(())),
-            None => Err(()),
-        })
-    }
-
     pub(super) fn refresh_floor(&mut self, cx: &mut Context<Self>) {
         use hades::workshop::AppliedTarget;
 
@@ -587,7 +525,6 @@ impl WorkshopPage {
                 if page.data.generation == generation {
                     page.data.loading = false;
                     page.data.data = Some(result);
-                    page.clear_task_eligibility();
                     if page.active && page.visible {
                         cx.notify();
                         if page.data.dirty {

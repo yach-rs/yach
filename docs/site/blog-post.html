@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block title %}{{ page.title }} · Yach Blog{% endblock %}
+{% block head %}{% include "helpers/blog.html" %}{% endblock %}
+{% block body_class %}blog-page blog-post{% endblock %}
+{% block header %}{% endblock %}
+{% block content %}
+<div class="blog-shell">
+  <header class="blog-header">
+    <p class="blog-eyebrow">
+      <a href="{{ lang_prefix }}/blog/">← Blog</a>
+      {% if page.date %}<span aria-hidden="true">·</span><time datetime="{{ page.date }}">{{ page.date }}</time>{% endif %}
+      {% if page.reading_time %}<span aria-hidden="true">·</span><span>{{ page.reading_time }} {{ t.min_read }}</span>{% endif %}
+      {% if page.updated and page.updated != page.date %}<span aria-hidden="true">·</span><span>Updated {{ page.updated }}</span>{% endif %}
+    </p>
+    <h1 id="{{ page.title | slugify }}">{{ page.title }}</h1>
+    {% if page.description %}<p class="blog-lede">{{ page.description }}</p>{% endif %}
+    {% if page.taxonomies and page.taxonomies.tags and page.taxonomies.tags | length > 0 %}
+    <div class="blog-tags">
+      {% for tag in page.taxonomies.tags %}<a class="blog-tag" href="{{ tag.url }}">{{ tag.name }}</a>{% endfor %}
+    </div>
+    {% endif %}
+  </header>
+
+  {% if page.toc and page.toc | length > 1 %}
+  <details class="contents">
+    <summary>{{ t.on_this_page }}</summary>
+    <ul>{% for entry in page.toc %}<li class="toc-level-{{ entry.level }}"><a href="#{{ entry.id | escape_attr }}">{{ entry.text | escape }}</a></li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+
+  <article id="document">{{ page.content | safe }}</article>
+
+  {% if page.series %}
+  <nav class="blog-series" aria-label="{{ t.series }}">
+    <p class="blog-series-label">{{ t.series_part | replace(from="{n}", to=page.series.index ~ "") | replace(from="{total}", to=page.series.total ~ "") }} · <a href="{{ page.series.url }}">{{ page.series.name }}</a></p>
+    <ol>
+      {% for part in page.series.parts %}
+      <li>{% if part.current %}<strong>{{ part.title }}</strong>{% else %}<a href="{{ part.url }}">{{ part.title }}</a>{% endif %}</li>
+      {% endfor %}
+    </ol>
+  </nav>
+  {% endif %}
+
+  {% set has_prev = prev_post and prev_post.url != lang_prefix ~ "/blog/index" %}
+  {% set has_next = next_post and next_post.url != lang_prefix ~ "/blog/index" %}
+  {% if has_prev or has_next %}
+  <nav class="blog-post-nav" aria-label="Adjacent posts">
+    <div>{% if has_prev %}<a href="{{ prev_post.url }}"><span>← {{ t.older }}</span><strong>{{ prev_post.title }}</strong></a>{% endif %}</div>
+    <div>{% if has_next %}<a class="next" href="{{ next_post.url }}"><span>{{ t.newer }} →</span><strong>{{ next_post.title }}</strong></a>{% endif %}</div>
+  </nav>
+  {% endif %}
+
+  {% if page.related and page.related | length > 0 %}
+  <aside class="blog-related">
+    <h2>{{ t.related }}</h2>
+    <ul>
+      {% for r in page.related %}<li><a href="{{ r.url }}">{{ r.title }}</a></li>{% endfor %}
+    </ul>
+  </aside>
+  {% endif %}
+
+  <section class="blog-cta">
+    <div>
+      <h2>Try Yach with the coding agent you already use.</h2>
+      <p>Native, open source, local-first. Zero accounts, zero cloud.</p>
+    </div>
+    <a class="btn btn-primary" href="/#download">Install Yach</a>
+  </section>
+</div>
+
+<footer class="blog-foot">
+  <span>Yach · The loop orchestrator for those who craft code</span>
+  <nav aria-label="Site">
+    <a href="/#tour">Tour</a>
+    <a href="/engineering/">Docs</a>
+    <a href="/blog/">Blog</a>
+    <a href="/planning/">Roadmap</a>
+    <a href="https://github.com/yach-rs/yach">GitHub</a>
+    <a href="/privacy">Privacy</a>
+  </nav>
+</footer>
+
+<dialog id="image-viewer" aria-label="Image gallery" aria-describedby="image-caption">
+  <div class="viewer-toolbar">
+    <p id="image-caption" aria-live="polite"></p>
+    <button type="button" id="image-previous" aria-label="Previous image">← Previous</button>
+    <button type="button" id="image-next" aria-label="Next image">Next →</button>
+    <button type="button" id="image-zoom" aria-pressed="false">Zoom</button>
+    <button type="button" id="image-close" autofocus>Close</button>
+  </div>
+  <div class="viewer-canvas"><img id="image-full" alt=""></div>
+</dialog>
+{% endblock %}

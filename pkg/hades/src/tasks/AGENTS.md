@@ -1,10 +1,10 @@
 # Task Domain Rules
 
-This folder holds the Task bus domain: project-defined task schemas, predefined task lists, and each ticket stage's pinned task plan with its tasks and dependencies. Architecture is in [the Task domain page](../../../../docs/engineering/architecture/tasks-domain.md).
+This folder holds the Task bus domain: global task schemas, predefined task lists, and each ticket stage's pinned task plan with its tasks and dependencies. Projects use schemas through phase sets. Architecture is in [the Task domain page](../../../../docs/engineering/architecture/tasks-domain.md).
 
 ## Rules
 
-- Bus identity is `ticket_tasks` (`TaskDomain`, `TaskRequestPayload` → `TaskResponse`, errors `TaskError`). Its broadcasts are `TaskBroadcast::TasksChanged` (a ticket's tasks) and `TaskBroadcast::SchemasChanged` (a task schema, task list or schema attachment), relayed as `YachBroadcast::Task`.
+- Bus identity is `ticket_tasks` (`TaskDomain`, `TaskRequestPayload` → `TaskResponse`, errors `TaskError`). Its broadcasts are `TaskBroadcast::TasksChanged` (a ticket's tasks) and `TaskBroadcast::SchemasChanged` (a task schema or task list), relayed as `YachBroadcast::Task`.
 - Every operation is public except the two capture-designation operations, `SetTaskSchemaCaptureField` and `ListTaskSchemaCaptureFields`. Those are `#[privileged]`, `#[serde(skip)]`, and exposed through `TaskSudoService`; no agent wire form exists. Capture designation is never read through an agent-readable projection. Routes are local MCP only: `remote_operations()` in `app.rs` returns no operations for `task`.
 - `AttributedCompletion` is `#[serde(skip)]` and built only by `capture_ingress.rs` from the verified caller identity. Never accept completer identity from a request payload.
 - Completion capture is a best-effort edge: `set_task_progress_attributed` queues a capture only on a real transition to `Completed`, after the ordinary write and broadcast. Failures are tracing-only and never change the task response. Capture is a separate tree input: a successful capture can change the landed tree, but no decision reads it, and a failed or missing capture never blocks landing.

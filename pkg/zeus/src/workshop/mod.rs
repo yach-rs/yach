@@ -570,14 +570,13 @@ impl WorkshopPage {
     }
 
     /// A Projects flyup toggle, applied at once by the open item's owner.
-    fn project_toggled(&mut self, project: String, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn project_toggled(&mut self, project: String, on: bool, cx: &mut Context<Self>) {
         match self.selection {
             WorkshopDestination::Researcher(WorkshopRoom::Build) => self.toggle_build_project(project, on, cx),
             WorkshopDestination::Researcher(WorkshopRoom::Stages) => self.toggle_phase_project(project, on, cx),
             WorkshopDestination::Researcher(room @ (WorkshopRoom::Terrain | WorkshopRoom::Context)) => {
                 self.toggle_room_project(room, project, on, cx)
             }
-            WorkshopDestination::Tasks(TaskSegment::Schemas) => self.toggle_schema_project(project, window, cx),
             _ => {}
         }
     }
@@ -617,21 +616,13 @@ fn active_link<'a>(data: &'a data::WorkshopData, item: &str, project: &str) -> O
         .find(|link| !link.detached && link.work_item_id == item && link.project_id == project)
 }
 
-/// One flyup row per project repository for a linkable Workshop item; `eligible` limits which unlinked projects
-/// may be offered.
-fn link_choices(
-    data: &data::WorkshopData,
-    item: &str,
-    eligible: impl Fn(&hades::project::Project) -> bool,
-) -> Vec<ProjectChoice> {
+/// One flyup row per project repository for a linkable Workshop item.
+fn link_choices(data: &data::WorkshopData, item: &str) -> Vec<ProjectChoice> {
     data.projects
         .iter()
         .filter(|project| !project.archived && project.machine_kind == ProjectMachineKind::UserRepository)
-        .filter_map(|project| {
+        .map(|project| {
             let link = active_link(data, item, &project.id);
-            if link.is_none() && !eligible(project) {
-                return None;
-            }
             let detail = match link {
                 Some(link) if link.pending_revision.is_some() => labels::PROJECT_APPLYING.to_owned(),
                 Some(link) => link
@@ -639,12 +630,12 @@ fn link_choices(
                     .map_or_else(|| labels::PROJECT_APPLYING.to_owned(), labels::project_applied),
                 None => labels::PROJECT_NOT_APPLIED.to_owned(),
             };
-            Some(ProjectChoice {
+            ProjectChoice {
                 id: project.id.clone(),
                 name: project.name.clone().into(),
                 on: link.is_some(),
                 detail: detail.into(),
-            })
+            }
         })
         .collect()
 }
@@ -934,8 +925,8 @@ impl WorkshopPage {
     fn selected_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         if self.project_picker.is_none() {
             let picker = cx.new(|cx| ProjectPicker::new("workshop-projects", window, cx));
-            let subscription = cx.subscribe_in(&picker, window, |page, _, event: &ProjectToggled, window, cx| {
-                page.project_toggled(event.project.clone(), event.on, window, cx)
+            let subscription = cx.subscribe_in(&picker, window, |page, _, event: &ProjectToggled, _, cx| {
+                page.project_toggled(event.project.clone(), event.on, cx)
             });
             self.project_picker = Some((picker, subscription));
         }

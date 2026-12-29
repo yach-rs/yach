@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
-use crate::ticket::{ProjectId, TicketId};
+use crate::ticket::TicketId;
 
 use super::domain::TaskDomain;
 use super::types::{
@@ -57,31 +57,22 @@ pub enum TaskRequestPayload {
         entries: Vec<TaskListEntry>,
         dependencies: Vec<TaskEntryDependency>,
     },
-    /// Remove a task schema with its revisions and project attachments; refused while a task list uses it.
+    /// Remove a task schema with its revisions; refused while a task list uses it.
     /// Stage plans keep their own pinned copy, so running tickets are unaffected.
     #[operation(name = "deleteTaskSchema", kind = "mutation", response = TaskSchemaDeletedOutput, response_variant = "TaskSchemaDeleted")]
     DeleteTaskSchema { schema_id: TaskSchemaId },
     /// Remove a predefined task list with its revisions. Stage plans keep their own pinned copy.
     #[operation(name = "deleteTaskList", kind = "mutation", response = TaskListDeletedOutput, response_variant = "TaskListDeleted")]
     DeleteTaskList { list_id: TaskListId },
-    /// Replace the projects attached to a task schema.
-    #[operation(name = "setTaskSchemaAttachments", kind = "mutation", response = TaskSchemaAttachmentsSetOutput, response_variant = "TaskSchemaAttachmentsSet")]
-    SetTaskSchemaAttachments {
-        schema_id: TaskSchemaId,
-        project_ids: Vec<ProjectId>,
-    },
-    /// List the current task schemas and their attachments.
+    /// List the current global task schemas.
     #[operation(name = "listTaskSchemas", kind = "query", response = TaskSchemasListedOutput, response_variant = "TaskSchemasListed")]
     ListTaskSchemas {},
     /// List the current predefined task lists.
     #[operation(name = "listTaskLists", kind = "query", response = TaskListsListedOutput, response_variant = "TaskListsListed")]
     ListTaskLists {},
-    /// Check setup eligibility for a project; an empty issues list means eligible.
+    /// Check that the referenced schemas and lists exist.
     #[operation(name = "checkTaskSetupEligibility", kind = "query", response = TaskSetupEligibilityCheckedOutput, response_variant = "TaskSetupEligibilityChecked")]
-    CheckTaskSetupEligibility {
-        project_id: ProjectId,
-        setups: Vec<StageTaskSetup>,
-    },
+    CheckTaskSetupEligibility { setups: Vec<StageTaskSetup> },
     /// List a ticket stage's pinned plan, tasks, and dependencies.
     #[operation(name = "listStageTasks", kind = "query", response = StageTasksListedOutput, response_variant = "StageTasksListed")]
     ListStageTasks { ticket_id: TicketId, stage_number: u32 },
@@ -161,9 +152,6 @@ mod responses {
         TaskListSaved {
             list: TaskList,
         },
-        TaskSchemaAttachmentsSet {
-            schema: TaskSchema,
-        },
         TaskSchemaDeleted {
             schema_id: TaskSchemaId,
         },
@@ -206,8 +194,8 @@ mod responses {
 pub use responses::{
     StageTaskAddedOutput, StageTaskReadOutput, StageTasksListedOutput, TaskEditedOutput, TaskListDeletedOutput,
     TaskListSavedOutput, TaskListsListedOutput, TaskPayloadSetOutput, TaskProgressSetOutput, TaskResponse,
-    TaskSchemaAttachmentsSetOutput, TaskSchemaCaptureFieldSetOutput, TaskSchemaCaptureFieldsListedOutput,
-    TaskSchemaDeletedOutput, TaskSchemaSavedOutput, TaskSchemasListedOutput, TaskSetupEligibilityCheckedOutput,
+    TaskSchemaCaptureFieldSetOutput, TaskSchemaCaptureFieldsListedOutput, TaskSchemaDeletedOutput,
+    TaskSchemaSavedOutput, TaskSchemasListedOutput, TaskSetupEligibilityCheckedOutput,
     TicketFileDeclarationsReadOutput, WorkbookReferencesCountedOutput,
 };
 
@@ -217,6 +205,6 @@ pub enum TaskBroadcast {
     TasksChanged {
         ticket_id: TicketId,
     },
-    /// A task schema, a task list or a schema's project attachments changed.
+    /// A task schema or task list changed.
     SchemasChanged,
 }

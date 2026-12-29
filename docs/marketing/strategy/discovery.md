@@ -3,7 +3,7 @@ title: Audience Discovery Map
 description: Prioritized map of where Yach's target audience discovers and evaluates local developer tools, plus explicit non-channels.
 type: concept
 status: active
-updated: 2026-12-18
+updated: 2026-12-27
 references:
   - docs/marketing/strategy/strategy.md
   - docs/marketing/campaigns/awesome-lists.md
@@ -13,7 +13,7 @@ references:
 
 # How this audience finds new software
 
-Discovery map for the audience in [strategy.md](strategy.md): OSS maintainers, solo and founder engineers, and senior ICs on teams of about ten or fewer, with local tool autonomy. They already run parallel agent sessions and repo rules, and are bottlenecked on process repetition, multi-session coordination, and diff quality rather than raw generation speed.
+Discovery map for the audience in [strategy.md](strategy.md): OSS maintainers, solo and founder engineers, and senior ICs on teams with local tool autonomy who already run parallel agent sessions and repo rules.
 
 Tier 1 lists our highest-priority, highest-consensus channels. Tier 2 captures secondary and opportunistic venues. Unlike [awesome-lists.md](../campaigns/awesome-lists.md), individual rooms and newsletters here should be spot-checked for activity before pitching.
 
@@ -23,7 +23,7 @@ Tier 1 lists our highest-priority, highest-consensus channels. Tier 2 captures s
 
 - **Hacker News.** Show HN framed as the layer above a harness they already have, and the comments under someone else's post. Recurring threads such as "Ask HN: How are you actually using coding agents?"
 - **Lobsters.** Denser with Rust, Nix, `jj`, and maintainers. Architectural depth travels further here than a launch.
-- **Problem-first essays** that can carry either front page without being a launch: why prompt prose fails at holding build and review process, stopping terminal-glue handoffs across harnesses, what *Usage / Allowance Pace / Velocity* data reveals across archived runs, or delegating a 20-task feature without a 2am diff.
+- **Yach Blog (problem-first essays)** that can carry Hacker News or Lobste.rs without being a launch: why prompt prose fails at holding build and review process, setting agents up with clean stage context across harnesses, what *Usage / Allowance Pace / Velocity* data reveals across archived runs, or shipping a 20-task feature with structured findings and file impact heat maps.
 
 ### Threads where the pain is already the topic
 
@@ -41,7 +41,7 @@ Tier 1 lists our highest-priority, highest-consensus channels. Tier 2 captures s
 ### Search
 
 - Queries they type while stuck: parallel coding-agent sessions, a worktree per agent, keeping the checkout clean, forcing the project's build command, `jj` with coding agents, coordinating agents across harnesses, a huge diff, the agent declaring done.
-- **Comparison pages** a search or a chat answer can land on: against `tmux` plus worktrees, against parallel session launchers (`Conductor`, `claude-squad`, `Superset`), against cloud background agents (`Cursor` / `Codex` Cloud), and against unattended `Ralph` or `/goal` loops.
+- **Comparison pages** a search or a chat answer can land on: against `tmux` plus worktrees, against parallel session launchers (`Conductor`, `claude-squad`, `Superset`), against pure-harness multi-agent setups (Antigravity Teams, Grok Bots, perpetual agents, `T3`), against cloud background agents (`Cursor` / `Codex` Cloud), and against unattended `Ralph` or `/goal` loops.
 - **Answers from Claude, ChatGPT, Perplexity, and Gemini.** Those answers repeat whatever the docs, the lists, and the threads already say. A chatbot is a waypoint into those, not a separate decision.
 
 ### Publications, audio, and video

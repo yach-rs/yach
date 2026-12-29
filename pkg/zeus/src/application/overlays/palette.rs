@@ -8,7 +8,7 @@ use gpui_kit::component::Disableable;
 use gpui_kit::component::input::{Enter, Escape, MoveDown, MoveUp};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, button::ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Selectable as _, button::ButtonVariants as _};
 use linkme::distributed_slice;
 
 use super::super::shell::YachUserInterface;
@@ -300,7 +300,29 @@ impl CommandPaletteOverlay {
         self.scroll_handle.scroll_to_top_of_item(0);
     }
 
+    fn choose_command(&mut self, command: &'static dyn Command, window: &mut Window, cx: &mut Context<Self>) {
+        if command.subcommands().is_empty() {
+            cx.emit(PaletteEvent::Execute(command));
+            return;
+        }
+        self.model.reset();
+        self.model.parent = Some(command);
+        self.model.refresh();
+        self.selection = 0;
+        self.reset_layer_search(window, cx);
+        self.focus(window, cx);
+        cx.notify();
+    }
+
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layers.is_none() && self.model.parent.is_some() {
+            self.model.reset();
+            self.selection = self.model.selected_index();
+            self.reset_layer_search(window, cx);
+            self.focus(window, cx);
+            cx.notify();
+            return;
+        }
         if let Some(layers) = self.layers.as_mut()
             && layers.stack.len() > 1
         {
@@ -503,6 +525,7 @@ impl Render for CommandPaletteOverlay {
         let selected_index =
             (self.selection < actions.len() + self.model.runtime_results().len()).then_some(self.selection);
         let runtime_results = self.model.runtime_results().to_vec();
+        let parent = self.model.parent;
         let error = self.error;
         let layer_view = self.layers.as_ref().map(|layers| {
             let query = self.search.read(cx).value().trim().to_lowercase();
@@ -547,7 +570,7 @@ impl Render for CommandPaletteOverlay {
                         this.choose_layer(layers.selected, window, cx);
                     } else if let Some(command) = this.model.results().get(this.selection).copied() {
                         if this.model.disabled_reason(command).is_none() {
-                            cx.emit(PaletteEvent::Execute(command));
+                            this.choose_command(command, window, cx);
                         }
                     } else if let Some(command) = this
                         .model
@@ -613,6 +636,7 @@ impl Render for CommandPaletteOverlay {
                 } else {
                     render_content(
                         PaletteContent {
+                            parent,
                             entity: &content_entity,
                             search: &content_search,
                             actions: &content_actions,
@@ -677,6 +701,7 @@ impl Render for CommandPaletteOverlay {
 }
 
 struct PaletteContent<'a> {
+    parent: Option<&'static dyn Command>,
     entity: &'a Entity<CommandPaletteOverlay>,
     search: &'a Entity<components::InputState>,
     actions: &'a [(&'static dyn Command, Option<String>, Option<&'static str>)],
@@ -692,6 +717,7 @@ fn render_content(
     cx: &mut Context<gpui_kit::component::popover::PopoverState>,
 ) -> impl IntoElement {
     let PaletteContent {
+        parent,
         entity,
         search,
         actions,
@@ -731,8 +757,8 @@ fn render_content(
                     .map(|(index, (command, keystrokes, reason))| {
                         let command = *command;
                         let entity = entity.clone();
-                        let on_action = move |_: &gpui::ClickEvent, _: &mut Window, app: &mut App| {
-                            entity.update(app, |_, cx| cx.emit(PaletteEvent::Execute(command)));
+                        let on_action = move |_: &gpui::ClickEvent, window: &mut Window, app: &mut App| {
+                            entity.update(app, |view, cx| view.choose_command(command, window, cx));
                         };
                         let shortcut = keystrokes
                             .as_deref()
@@ -741,7 +767,10 @@ fn render_content(
                             .flex()
                             .w_full()
                             .justify_between()
-                            .child(command.label());
+                            .child(command.label())
+                            .when(!command.subcommands().is_empty(), |row| {
+                                row.child(Icon::new(IconName::ChevronRight))
+                            });
                         if let Some(shortcut) = shortcut {
                             row = row.child(
                                 div()
@@ -820,6 +849,17 @@ fn render_content(
         .flex_col()
         .gap_2()
         .p_2()
+        .when_some(parent, |panel, parent| {
+            let entity = entity.clone();
+            panel.child(
+                components::Button::new("palette-back")
+                    .ghost()
+                    .compact()
+                    .icon(IconName::ChevronLeft)
+                    .label(parent.label())
+                    .on_click(move |_, window, app| entity.update(app, |view, cx| view.back(window, cx))),
+            )
+        })
         .child(
             components::Input::new(search)
                 .aria_label(labels::SEARCH)
@@ -833,7 +873,11 @@ fn render_content(
         })
         .child(palette_footer(
             selected_index.map(|_| labels::RUN_HINT),
-            labels::CLOSE_HINT,
+            if parent.is_some() {
+                plugin_labels::BACK_HINT
+            } else {
+                labels::CLOSE_HINT
+            },
             cx,
         ))
 }

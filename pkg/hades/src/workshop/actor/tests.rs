@@ -1820,10 +1820,8 @@ async fn linked_stage_read_pins_last_applied_and_excludes_detached() {
         }
         async fn check_task_setup_eligibility(
             &self,
-            project: &str,
             setups: Vec<StageTaskSetup>,
         ) -> Result<Vec<crate::tasks::TaskSetupIssue>, crate::workshop::apply::ApplyFailure> {
-            assert!(project == "p" || project == "copy-project");
             assert_eq!(
                 setups,
                 vec![StageTaskSetup::Dynamic {
@@ -1882,13 +1880,13 @@ async fn linked_stage_read_pins_last_applied_and_excludes_detached() {
     );
     let ineligible = Reads {
         gate_ok: true,
-        issues: vec![crate::tasks::TaskSetupIssue::UnattachedSchema {
+        issues: vec![crate::tasks::TaskSetupIssue::UnknownSchema {
             schema_id: TaskSchemaId(Uuid::from_u128(3)),
         }],
     };
     assert!(matches!(
         apply_with(&ineligible, &link_row, &revision).await,
-        Err(ApplyFailure::TaskSchemasUnattached)
+        Err(ApplyFailure::TaskSetupInvalid)
     ));
 
     struct FakeApplier(Reads);

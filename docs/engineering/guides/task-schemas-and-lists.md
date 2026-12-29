@@ -37,7 +37,7 @@ Workshop → Phases → Tasks → Schemas.
 - Mark a field **required** if every task must have it.
 - Names must be non-empty and unique within the schema.
 - Saving appends a new **revision**. Existing stage plans keep the revision they pinned.
-- **Attach to projects** sets which projects may use the schema. Attachments are not revisions; changing them does not create a revision.
+- Task schemas are global. Assign the phase set that uses the schema to a project.
 
 ## 2. Author a predefined list
 
@@ -54,7 +54,7 @@ Saving a list appends a new list revision.
 Workshop phase editor → **Tasks** disclosure → None / Dynamic / Affixed / Hybrid.
 
 - Dynamic and Hybrid need a schema. Affixed and Hybrid need a list.
-- The Tasks room checks the chosen setups with `checkTaskSetupEligibility`, and Workshop checks them again at link time (`apply_stages.rs`). A project whose required schemas are unattached fails with `TaskSchemasUnattached`.
+- Workshop checks the chosen setups with `checkTaskSetupEligibility` when linking the phase set (`apply_stages.rs`). A missing schema or list returns `TaskSetupInvalid`.
 
 ## 4. Extend the domain
 
@@ -98,7 +98,7 @@ Errors appear as `YachError::Task`. The `rpc_code` is the first key to match.
 
 | `rpc_code` | Meaning | Fix |
 |---|---|---|
-| `setup_rejected` | A setup reference is unusable. Each `issues[].code` says why | `unknown_schema`, `unknown_list`: the id does not exist. `unattached_schema`: attach the schema to the project |
+| `setup_rejected` | A setup reference is unusable. Each `issues[].code` says why | `unknown_schema`, `unknown_list`: choose an existing schema or list |
 | `schema_validation` | Payload does not match the stage schema. Each `issues[].code` says why | `missing`: add the field. `wrong_type`: fix the type. `not_allowed`: remove an unknown field. `invalid`: fix the value |
 | `plan_stale` | The stage was replaced; the `planId` is old | Call `listStageTasks` and retry |
 | `dynamic_writes_refused` | The stage is affixed | Use `setTaskProgress` only |

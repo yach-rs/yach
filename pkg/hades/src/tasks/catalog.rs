@@ -7,13 +7,10 @@ use serde_json::{Map, Value, json};
 use turso::{Connection, Row, transaction::TransactionBehavior};
 use uuid::Uuid;
 
-use crate::ticket::ProjectId;
 use crate::utils::database::open_local_db;
 
 use super::actor::TaskActor;
-use super::messages::{
-    CheckTaskSetupEligibilityInput, SaveTaskListInput, SaveTaskSchemaInput, SetTaskSchemaAttachmentsInput,
-};
+use super::messages::{CheckTaskSetupEligibilityInput, SaveTaskListInput, SaveTaskSchemaInput};
 use super::types::{
     StageTaskSetup, TaskEntryDependency, TaskEntryId, TaskError, TaskField, TaskFieldKind, TaskList, TaskListEntry,
     TaskListId, TaskSchema, TaskSchemaCaptureField, TaskSchemaId, TaskSetupIssue, TaskValidationCode,
@@ -23,7 +20,6 @@ use super::types::{
 const CURRENT_SCHEMA: &str = include_str!("queries/seam_current_schema.sql");
 const SCHEMA_REVISION: &str = include_str!("queries/seam_schema_revision.sql");
 const CURRENT_LIST: &str = include_str!("queries/seam_current_list.sql");
-const ATTACHMENT: &str = include_str!("queries/seam_attachment.sql");
 const SCHEMA_NAMES: &str = include_str!("queries/catalog_schema_names.sql");
 const LIST_NAMES: &str = include_str!("queries/catalog_list_names.sql");
 const INSERT_SCHEMA: &str = include_str!("queries/catalog_insert_schema.sql");
@@ -32,9 +28,6 @@ const INSERT_SCHEMA_REVISION: &str = include_str!("queries/catalog_insert_schema
 const INSERT_LIST: &str = include_str!("queries/catalog_insert_list.sql");
 const UPDATE_LIST: &str = include_str!("queries/catalog_update_list.sql");
 const INSERT_LIST_REVISION: &str = include_str!("queries/catalog_insert_list_revision.sql");
-const DELETE_ATTACHMENTS: &str = include_str!("queries/catalog_delete_attachments.sql");
-const INSERT_ATTACHMENT: &str = include_str!("queries/catalog_insert_attachment.sql");
-const ATTACHMENTS: &str = include_str!("queries/catalog_attachments.sql");
 const SCHEMAS: &str = include_str!("queries/catalog_schemas.sql");
 const LISTS: &str = include_str!("queries/catalog_lists.sql");
 const SCHEMA: &str = include_str!("queries/catalog_schema.sql");
@@ -332,7 +325,7 @@ impl TaskActor {
         Ok(list)
     }
 
-    /// Removes a schema, its revisions and attachments, unless a task list still uses it.
+    /// Removes a schema and its revisions unless a task list still uses it.
     pub(super) async fn delete_task_schema(&self, schema_id: TaskSchemaId) -> Result<(), TaskError> {
         let database = open_local_db(&self.config_dir).await?;
         let mut connection = connect_database(&database).await?;
@@ -349,9 +342,6 @@ impl TaskActor {
         if lists > 0 {
             return Err(TaskError::SchemaInUse);
         }
-        transaction
-            .execute(DELETE_ATTACHMENTS, (id.as_str(),))
-            .await?;
         transaction
             .execute(DELETE_SCHEMA_REVISIONS, (id.as_str(),))
             .await?;
@@ -378,45 +368,13 @@ impl TaskActor {
         Ok(())
     }
 
-    pub(super) async fn set_task_schema_attachments(
-        &self,
-        input: SetTaskSchemaAttachmentsInput,
-    ) -> Result<TaskSchema, TaskError> {
-        let database = open_local_db(&self.config_dir).await?;
-        let mut connection = connect_database(&database).await?;
-        let transaction = connection.transaction().await?;
-        if Self::schema_revision_number(&transaction, input.schema_id)
-            .await?
-            .is_none()
-        {
-            return Err(TaskError::NotFound);
-        }
-        let id = input.schema_id.0.to_string();
-        transaction
-            .execute(DELETE_ATTACHMENTS, (id.as_str(),))
-            .await?;
-        let mut seen = HashSet::new();
-        for project in input.project_ids {
-            if seen.insert(project.0.clone()) {
-                transaction
-                    .execute(INSERT_ATTACHMENT, (id.as_str(), project.0.as_str()))
-                    .await?;
-            }
-        }
-        let schema = Self::read_schema(&transaction, input.schema_id)
-            .await?
-            .ok_or(TaskError::NotFound)?;
-        transaction.commit().await?;
-        Ok(schema)
-    }
-
     pub(super) async fn list_task_schemas(&self) -> Result<Vec<TaskSchema>, TaskError> {
         let database = open_local_db(&self.config_dir).await?;
         let connection = connect_database(&database).await?;
         let mut rows = connection.query(SCHEMAS, ()).await?;
         let mut schemas = Vec::new();
         while let Some(row) = rows.next().await? {
-            schemas.push(Self::schema_from_row(&connection, &row).await?);
+            schemas.push(Self::schema_from_row(&row)?);
         }
         Ok(schemas)
     }
@@ -447,7 +405,7 @@ impl TaskActor {
                 StageTaskSetup::Hybrid { schema_id, list_id } => (Some(schema_id), Some(list_id)),
             };
             if let Some(id) = schema {
-                Self::check_schema_eligibility(&connection, &input.project_id, id, &mut issues).await?;
+                Self::check_schema_eligibility(&connection, id, &mut issues).await?;
             }
             if let Some(id) = list {
                 let mut rows = connection.query(CURRENT_LIST, (id.0.to_string(),)).await?;
@@ -455,7 +413,7 @@ impl TaskActor {
                     let schema_id =
                         TaskSchemaId(Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| TaskError::InvalidInput)?);
                     drop(rows);
-                    Self::check_schema_eligibility(&connection, &input.project_id, schema_id, &mut issues).await?;
+                    Self::check_schema_eligibility(&connection, schema_id, &mut issues).await?;
                 } else {
                     let issue = TaskSetupIssue::UnknownList { list_id: id };
                     if !issues.contains(&issue) {
@@ -469,7 +427,6 @@ impl TaskActor {
 
     async fn check_schema_eligibility(
         connection: &Connection,
-        project: &ProjectId,
         id: TaskSchemaId,
         issues: &mut Vec<TaskSetupIssue>,
     ) -> Result<(), TaskError> {
@@ -478,15 +435,6 @@ impl TaskActor {
             .is_none()
         {
             let issue = TaskSetupIssue::UnknownSchema { schema_id: id };
-            if !issues.contains(&issue) {
-                issues.push(issue);
-            }
-        }
-        let mut rows = connection
-            .query(ATTACHMENT, (id.0.to_string(), project.0.as_str()))
-            .await?;
-        if rows.next().await?.is_none() {
-            let issue = TaskSetupIssue::UnattachedSchema { schema_id: id };
             if !issues.contains(&issue) {
                 issues.push(issue);
             }
@@ -516,24 +464,18 @@ impl TaskActor {
     async fn read_schema(connection: &Connection, id: TaskSchemaId) -> Result<Option<TaskSchema>, TaskError> {
         let mut rows = connection.query(SCHEMA, (id.0.to_string(),)).await?;
         match rows.next().await? {
-            Some(row) => Ok(Some(Self::schema_from_row(connection, &row).await?)),
+            Some(row) => Ok(Some(Self::schema_from_row(&row)?)),
             None => Ok(None),
         }
     }
 
-    async fn schema_from_row(connection: &Connection, row: &Row) -> Result<TaskSchema, TaskError> {
+    fn schema_from_row(row: &Row) -> Result<TaskSchema, TaskError> {
         let id = TaskSchemaId(Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| TaskError::InvalidInput)?);
-        let mut rows = connection.query(ATTACHMENTS, (id.0.to_string(),)).await?;
-        let mut project_ids = Vec::new();
-        while let Some(row) = rows.next().await? {
-            project_ids.push(ProjectId(row.get(0)?));
-        }
         Ok(TaskSchema {
             id,
             name: row.get(1)?,
             revision: row.get(2)?,
             fields: serde_json::from_str(&row.get::<String>(3)?)?,
-            project_ids,
             created_at: row.get(4)?,
             updated_at: row.get(5)?,
         })

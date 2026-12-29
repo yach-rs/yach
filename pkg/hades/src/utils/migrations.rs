@@ -690,6 +690,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "routine_sources",
         sql: include_str!("../../../migrations/0146_routine_sources.sql"),
     },
+    Migration {
+        version: 147,
+        name: "global_task_schemas",
+        sql: include_str!("../../../migrations/0147_global_task_schemas.sql"),
+    },
 ];
 
 pub(crate) async fn apply_all_migrations(config_dir: &Path) -> Result<(), DatabaseError> {

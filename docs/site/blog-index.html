@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}{{ page.title | default(value="Blog") }} · Yach{% endblock %}
+{% block head %}{% include "helpers/blog.html" %}{% endblock %}
+{% block body_class %}blog-page blog-index{% endblock %}
+{% block header %}{% endblock %}
+{% block content %}
+<div class="blog-shell">
+  <header class="blog-header">
+    <p class="blog-eyebrow">Writing &amp; Engineering Notes</p>
+    <h1>{{ page.title | default(value="Yach Blog") }}</h1>
+    {% if page.description %}<p class="blog-lede">{{ page.description }}</p>{% endif %}
+    <div class="blog-feeds">
+      <a href="/feed.xml">RSS</a>
+      <a href="/atom.xml">Atom</a>
+    </div>
+  </header>
+
+  {% if page.content %}
+  <div class="blog-intro">{{ page.content | safe }}</div>
+  {% endif %}
+
+  {% if items and items | length > 0 %}
+  <ul class="blog-list">
+    {% for item in items %}
+    <li class="blog-item">
+      <a class="blog-card" href="{{ item.url }}">
+        <div class="blog-meta">
+          {% if item.date %}<time datetime="{{ item.date }}">{{ item.date }}</time>{% endif %}
+          {% if item.date and item.reading_time %}<span aria-hidden="true">·</span>{% endif %}
+          {% if item.reading_time %}<span>{{ item.reading_time }} {{ t.min_read }}</span>{% endif %}
+        </div>
+        <h2>{{ item.title }}</h2>
+        {% if item.description %}<p>{{ item.description }}</p>{% endif %}
+        {% if item.tags and item.tags | length > 0 %}
+        <div class="blog-tags">
+          {% for tag in item.tags %}<span class="blog-tag">{{ tag }}</span>{% endfor %}
+        </div>
+        {% endif %}
+      </a>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="blog-empty">No posts published yet.</p>
+  {% endif %}
+
+  {% if pagination and pagination.total_pages > 1 %}
+  <nav class="blog-pagination" aria-label="Pagination">
+    <div>{% if pagination.prev_url %}<a href="{{ pagination.prev_url }}">← {{ t.newer }}</a>{% endif %}</div>
+    <span>{{ t.page_n_of_total | replace(from="{n}", to=pagination.current_page ~ "") | replace(from="{total}", to=pagination.total_pages ~ "") }}</span>
+    <div>{% if pagination.next_url %}<a href="{{ pagination.next_url }}">{{ t.older }} →</a>{% endif %}</div>
+  </nav>
+  {% endif %}
+</div>
+
+<footer class="blog-foot">
+  <span>Yach · The loop orchestrator for those who craft code</span>
+  <nav aria-label="Site">
+    <a href="/#tour">Tour</a>
+    <a href="/engineering/">Docs</a>
+    <a href="/blog/">Blog</a>
+    <a href="/planning/">Roadmap</a>
+    <a href="https://github.com/yach-rs/yach">GitHub</a>
+    <a href="/privacy">Privacy</a>
+  </nav>
+</footer>
+{% endblock %}

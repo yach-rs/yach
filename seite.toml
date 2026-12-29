@@ -34,15 +34,6 @@ url_prefix = ""
 default_template = "index.html"
 
 [[collections]]
-name = "overview"
-label = "Product overview"
-directory = "product/overview"
-url_prefix = "/overview"
-nested = true
-listed = true
-default_template = "doc.html"
-
-[[collections]]
 name = "planning"
 label = "Product planning"
 directory = "product/planning"
@@ -63,6 +54,17 @@ url_prefix = "/engineering"
 nested = true
 listed = true
 default_template = "doc.html"
+
+[[collections]]
+name = "blog"
+label = "Blog"
+directory = "marketing/content/blog"
+url_prefix = "/blog"
+has_date = true
+has_rss = true
+listed = true
+default_template = "blog-post.html"
+paginate = 12
 
 [deploy]
 target = "cloudflare"

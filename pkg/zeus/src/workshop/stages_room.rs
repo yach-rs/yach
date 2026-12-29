@@ -26,10 +26,9 @@ use gpui_kit::component::{
 use super::data::{SessionAgent, WorkshopData};
 use super::{WorkshopPage, WorkshopPageEvent};
 use crate::components::model_menu::{ModelSelect, OptionChoice, model_menu};
-use crate::components::project_picker::ProjectChoice;
 use hades::gate::GatePolicySelection;
 use hades::tasks::StageTaskSetup;
-use hades::ticket::{CapabilitySubject, InteractiveConfig, MergeBackConfig, ProjectId, StageWorkspace};
+use hades::ticket::{CapabilitySubject, InteractiveConfig, MergeBackConfig, StageWorkspace};
 use hades::user::WorkshopRoom;
 use hades::workshop::{
     ArchiveStageSetInput, DismissStageDraftInput, LinkWorkInput, MoveStageSetToDraftsInput, PublicationStep,
@@ -1326,29 +1325,6 @@ impl WorkshopPage {
         )
     }
 
-    /// The Projects flyup rows for the examined set: its links, plus every project its tasks can run in.
-    fn phase_project_choices(
-        &mut self,
-        data: &WorkshopData,
-        edit: &Edit,
-        cx: &mut Context<Self>,
-    ) -> Vec<ProjectChoice> {
-        let setups = edit
-            .shapes
-            .get(edit.shape)
-            .map(|(_, stages)| stages.iter().map(|stage| stage.step.task.clone()).collect())
-            .unwrap_or_default();
-        let item = match &edit.source {
-            Examined::Draft(id) | Examined::Set(id) => id.clone(),
-        };
-        let eligible = self.task_eligible_projects((item.clone(), edit.stamp, edit.shape), setups, &data.projects, cx);
-        super::link_choices(data, &item, |project| {
-            eligible
-                .as_ref()
-                .is_some_and(|ids| ids.contains(&ProjectId(project.id.clone())))
-        })
-    }
-
     /// Applies the examined set to a project, or removes it; a draft is saved and linked in one step.
     pub(super) fn toggle_phase_project(&mut self, project: String, on: bool, cx: &mut Context<Self>) {
         let Some(edit) = self.stages.edit.clone() else {
@@ -2320,7 +2296,8 @@ impl WorkshopPage {
             footer = footer.error(labels::STAGES_GATE_QUESTION_REQUIRED.to_owned());
         }
         let busy = self.stages.busy || !complete || matches!(&edit.source, Examined::Set(_) if edit.dirty);
-        let choices = self.phase_project_choices(data, &edit, cx);
+        let (Examined::Draft(item) | Examined::Set(item)) = &edit.source;
+        let choices = super::link_choices(data, item);
         self.projects_footer(footer, choices, busy, cx)
     }
 

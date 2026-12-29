@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::TaskActor;
 use crate::tasks::messages::{
     AddStageTaskInput, CheckTaskSetupEligibilityInput, ListStageTasksInput, SaveTaskListInput, SaveTaskSchemaInput,
-    SetTaskProgressInput, SetTaskSchemaAttachmentsInput, TaskBroadcast,
+    SetTaskProgressInput, TaskBroadcast,
 };
 use crate::tasks::seam::{
     SchemaSnapshot, attach_stage_tasks, detach_stage_tasks, reset_stage_tasks, restore_stage_tasks, take_stage_tasks,
@@ -17,7 +17,7 @@ use crate::tasks::types::{
     StageTaskSetup, StageTasks, TaskEntryDependency, TaskEntryId, TaskError, TaskField, TaskFieldKind, TaskId,
     TaskList, TaskListEntry, TaskListId, TaskPlanId, TaskProgress, TaskSchema, TaskSetupIssue, TaskValidationCode,
 };
-use crate::ticket::{ProjectId, TicketId};
+use crate::ticket::TicketId;
 use crate::utils::database::open_local_db;
 use crate::utils::migrations::apply_all_migrations;
 
@@ -148,7 +148,7 @@ async fn ticket_file_declarations_read_pinned_stages_and_exclude_cancelled() {
         .set_capture_field(schema.id, Some("files".into()))
         .await
         .unwrap();
-    attach_schema(&actor, &schema).await;
+
     for stage in [1, 2] {
         attach(&actor, stage, &StageTaskSetup::Dynamic { schema_id: schema.id }).await;
     }
@@ -204,9 +204,6 @@ fn entry(title: &str) -> TaskListEntry {
     }
 }
 
-fn project() -> ProjectId {
-    ProjectId("project".to_string())
-}
 fn ticket() -> TicketId {
     TicketId("ticket".to_string())
 }
@@ -255,7 +252,7 @@ async fn completion_capture_is_admitted_once_and_failure_is_silent() {
         })
         .await
         .unwrap();
-    attach_schema(&actor, &schema).await;
+
     let setup = StageTaskSetup::Dynamic { schema_id: schema.id };
     attach(&actor, 2, &setup).await;
     actor
@@ -527,7 +524,7 @@ async fn capture_designation_is_validated_and_revision_specific() {
         .await
         .unwrap();
     assert_eq!(actor.capture_fields().await.unwrap()[0].revision, first.revision);
-    attach_schema(&actor, &first).await;
+
     seed(&actor).await;
     let setup = StageTaskSetup::Dynamic { schema_id: first.id };
     attach(&actor, 1, &setup).await;
@@ -583,17 +580,6 @@ async fn capture_designation_is_validated_and_revision_specific() {
         .unwrap();
     actor.set_capture_field(second.id, None).await.unwrap();
     assert!(actor.capture_fields().await.unwrap().is_empty());
-}
-
-async fn attach_schema(actor: &TaskActor, schema: &TaskSchema) {
-    let result = actor
-        .set_task_schema_attachments(SetTaskSchemaAttachmentsInput {
-            schema_id: schema.id,
-            project_ids: vec![project()],
-        })
-        .await
-        .unwrap();
-    assert_eq!(result.revision, schema.revision);
 }
 
 async fn list(actor: &TaskActor, schema: &TaskSchema) -> TaskList {
@@ -681,7 +667,7 @@ async fn attach(actor: &TaskActor, stage: u32, setup: &StageTaskSetup) {
     let db = open_local_db(&actor.config_dir).await.unwrap();
     let mut conn = connect_database(&db).await.unwrap();
     let tx = conn.transaction().await.unwrap();
-    attach_stage_tasks(&tx, &project(), &ticket(), stage, setup)
+    attach_stage_tasks(&tx, &ticket(), stage, setup)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -827,7 +813,7 @@ async fn list_validation_and_revision_pinning() {
 }
 
 #[tokio::test]
-async fn eligibility_resolves_old_list_schema_and_attachments() {
+async fn eligibility_resolves_global_schema_and_old_list_revision() {
     let (_dir, actor, _events) = setup().await;
     let schema = schema(&actor).await;
     let list = list(&actor, &schema).await;
@@ -847,30 +833,13 @@ async fn eligibility_resolves_old_list_schema_and_attachments() {
         StageTaskSetup::Affixed { list_id: unknown },
     ];
     let issues = actor
-        .check_task_setup_eligibility(CheckTaskSetupEligibilityInput {
-            project_id: project(),
-            setups,
-        })
+        .check_task_setup_eligibility(CheckTaskSetupEligibilityInput { setups })
         .await
         .unwrap();
-    assert_eq!(
-        issues,
-        vec![
-            TaskSetupIssue::UnattachedSchema { schema_id: schema.id },
-            TaskSetupIssue::UnknownList { list_id: unknown }
-        ]
-    );
-    attach_schema(
-        &actor,
-        &TaskSchema {
-            revision: 2,
-            ..schema.clone()
-        },
-    )
-    .await;
+    assert_eq!(issues, vec![TaskSetupIssue::UnknownList { list_id: unknown }]);
+
     let issues = actor
         .check_task_setup_eligibility(CheckTaskSetupEligibilityInput {
-            project_id: project(),
             setups: vec![
                 StageTaskSetup::Unconfigured,
                 StageTaskSetup::Affixed { list_id: list.id },
@@ -885,26 +854,25 @@ async fn eligibility_resolves_old_list_schema_and_attachments() {
 async fn seam_rejects_invalid_setups_without_writes() {
     let (_dir, actor, _events) = setup().await;
     seed(&actor).await;
-    let schema = schema(&actor).await;
+    let schema_id = crate::tasks::types::TaskSchemaId(Uuid::new_v4());
     let unknown = TaskListId(Uuid::new_v4());
     let db = open_local_db(&actor.config_dir).await.unwrap();
     let mut conn = connect_database(&db).await.unwrap();
     let tx = conn.transaction().await.unwrap();
-    attach_stage_tasks(&tx, &project(), &ticket(), 1, &StageTaskSetup::Unconfigured)
+    attach_stage_tasks(&tx, &ticket(), 1, &StageTaskSetup::Unconfigured)
         .await
         .unwrap();
     for (setup, expected) in [
         (
-            StageTaskSetup::Dynamic { schema_id: schema.id },
-            TaskSetupIssue::UnattachedSchema { schema_id: schema.id },
+            StageTaskSetup::Dynamic { schema_id },
+            TaskSetupIssue::UnknownSchema { schema_id },
         ),
         (
             StageTaskSetup::Affixed { list_id: unknown },
             TaskSetupIssue::UnknownList { list_id: unknown },
         ),
     ] {
-        let Err(TaskError::SetupRejected { issues }) = attach_stage_tasks(&tx, &project(), &ticket(), 1, &setup).await
-        else {
+        let Err(TaskError::SetupRejected { issues }) = attach_stage_tasks(&tx, &ticket(), 1, &setup).await else {
             panic!("expected setup rejection")
         };
         assert!(issues.contains(&expected));
@@ -922,7 +890,7 @@ async fn affixed_seam_pins_moves_resets_and_detaches() {
     seed(&actor).await;
     let schema = schema(&actor).await;
     let list = list(&actor, &schema).await;
-    attach_schema(&actor, &schema).await;
+
     actor
         .save_task_schema(SaveTaskSchemaInput {
             id: Some(schema.id),
@@ -975,9 +943,7 @@ async fn affixed_seam_pins_moves_resets_and_detaches() {
     assert_eq!(moved.tasks, before.tasks);
     assert_eq!(moved.dependencies, before.dependencies);
     let tx = conn.transaction().await.unwrap();
-    reset_stage_tasks(&tx, &project(), &ticket(), 2, &setup)
-        .await
-        .unwrap();
+    reset_stage_tasks(&tx, &ticket(), 2, &setup).await.unwrap();
     tx.commit().await.unwrap();
     let reset = read_stage(&actor, 2).await;
     assert_ne!(reset.plan.unwrap().plan_id, moved.plan.unwrap().plan_id);
@@ -999,7 +965,7 @@ async fn dynamic_writes_validate_identity_payload_dependencies_and_broadcast() {
     let (_dir, actor, mut events) = setup().await;
     seed(&actor).await;
     let schema = schema(&actor).await;
-    attach_schema(&actor, &schema).await;
+
     let setup = StageTaskSetup::Dynamic { schema_id: schema.id };
     attach(&actor, 1, &setup).await;
     attach(&actor, 2, &setup).await;
@@ -1036,9 +1002,7 @@ async fn dynamic_writes_validate_identity_payload_dependencies_and_broadcast() {
     let mut conn = connect_database(&db).await.unwrap();
     let tx = conn.transaction().await.unwrap();
     detach_stage_tasks(&tx, &ticket(), 1).await.unwrap();
-    attach_stage_tasks(&tx, &project(), &ticket(), 1, &setup)
-        .await
-        .unwrap();
+    attach_stage_tasks(&tx, &ticket(), 1, &setup).await.unwrap();
     tx.commit().await.unwrap();
     assert!(matches!(
         actor.add_stage_task(add_input(1, plan.plan_id)).await,
@@ -1051,7 +1015,7 @@ async fn correction_preserves_identity_and_locks_when_its_own_stage_starts() {
     let (_dir, actor, _events) = setup().await;
     seed(&actor).await;
     let schema = schema(&actor).await;
-    attach_schema(&actor, &schema).await;
+
     attach(&actor, 2, &StageTaskSetup::Dynamic { schema_id: schema.id }).await;
     let plan = read_stage(&actor, 2).await.plan.unwrap().plan_id;
     let first = actor.add_stage_task(add_input(2, plan)).await.unwrap();
@@ -1101,7 +1065,7 @@ async fn cancellation_records_a_replacement_without_editing_the_task() {
     seed(&actor).await;
     let schema = schema(&actor).await;
     let list = list(&actor, &schema).await;
-    attach_schema(&actor, &schema).await;
+
     attach(&actor, 1, &StageTaskSetup::Affixed { list_id: list.id }).await;
     let stage = read_stage(&actor, 1).await;
     let original = &stage.tasks[0];
@@ -1137,7 +1101,7 @@ async fn runtime_rejects_affixed_add_and_inactive_or_archived_writes() {
     seed(&actor).await;
     let schema = schema(&actor).await;
     let list = list(&actor, &schema).await;
-    attach_schema(&actor, &schema).await;
+
     attach(&actor, 1, &StageTaskSetup::Affixed { list_id: list.id }).await;
     attach(&actor, 2, &StageTaskSetup::Dynamic { schema_id: schema.id }).await;
     let affixed = read_stage(&actor, 1).await;

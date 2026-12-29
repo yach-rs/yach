@@ -13,10 +13,9 @@ use uuid::Uuid;
 use crate::project::{CreateProjectInput, ListProjectsInput, dispatch_create_project, dispatch_list_projects};
 use crate::tasks::{
     AddStageTaskInput, ListStageTasksInput, SaveTaskListInput, SaveTaskSchemaInput, SetTaskProgressInput,
-    SetTaskSchemaAttachmentsInput, StageTaskSetup, TaskEntryDependency, TaskEntryId, TaskError, TaskField,
-    TaskFieldKind, TaskListEntry, TaskProgress, TaskSchemaId, attach_stage_tasks, dispatch_add_stage_task,
-    dispatch_list_stage_tasks, dispatch_save_task_list, dispatch_save_task_schema, dispatch_set_task_progress,
-    dispatch_set_task_schema_attachments,
+    StageTaskSetup, TaskEntryDependency, TaskEntryId, TaskError, TaskField, TaskFieldKind, TaskListEntry, TaskProgress,
+    TaskSchemaId, attach_stage_tasks, dispatch_add_stage_task, dispatch_list_stage_tasks, dispatch_save_task_list,
+    dispatch_save_task_schema, dispatch_set_task_progress,
 };
 use crate::ticket::{CreateJustDoItInput, ProjectId, dispatch_create_just_do_it};
 use crate::user::{
@@ -160,14 +159,6 @@ async fn task_schema(
     .await?
     .schema
     .id;
-    dispatch_set_task_schema_attachments(
-        requests,
-        SetTaskSchemaAttachmentsInput {
-            schema_id,
-            project_ids: vec![project_id.clone()],
-        },
-    )
-    .await?;
     Ok((project_id, schema_id))
 }
 
@@ -225,7 +216,7 @@ async fn tasks(data_dir: &Path, requests: &BusRpcContext) -> Result<(), YachErro
         .transaction()
         .await
         .map_err(DatabaseError::from)?;
-    attach_stage_tasks(&tx, &project_id, &ticket_id, 1, &StageTaskSetup::Dynamic { schema_id }).await?;
+    attach_stage_tasks(&tx, &ticket_id, 1, &StageTaskSetup::Dynamic { schema_id }).await?;
     tx.commit().await.map_err(DatabaseError::from)?;
     let plan_id = dispatch_list_stage_tasks(
         requests,

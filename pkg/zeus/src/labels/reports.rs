@@ -2,7 +2,7 @@ use chrono::{DateTime, FixedOffset, Utc};
 use chrono_humanize::HumanTime;
 
 pub(crate) const MENU: &str = "Reports";
-pub(crate) const OPEN_MENU: &str = "Open Reports Menu";
+pub(crate) const OPEN_MENU: &str = "Open reports";
 pub(crate) const USAGE_BY_WORK: &str = "Usage by Work";
 pub(crate) const USAGE_BY_PROVIDER: &str = "Usage by Harness";
 pub(crate) const ALLOWANCE_BURN: &str = "Allowance Burn";

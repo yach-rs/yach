@@ -9,7 +9,7 @@
 
 <section class="hero">
   <h1>Build the right thing.<br><em>The right way.</em></h1>
-  <p class="lede">Yach is the loop orchestrator for those who craft code. Keep Claude Code, Codex, OpenCode, Goose, Pi or any other harness that speaks ACP. Yach runs the loop around it: what gets worked on, by which agent, in what order, and who signs off.</p>
+  <p class="lede">Yach is the loop orchestrator for those who craft code. Keep the coding agents you already trust—works with any harness that speaks ACP. Run reusable workflows, clean stage context, and reviewable changes on your own machines, with no cloud or accounts.</p>
   <div class="downloads" data-downloads>
     <a class="btn btn-primary" data-os="mac" href="{{ release }}">Download for macOS<small>Apple Silicon · .dmg</small></a>
     <a class="btn" data-os="win" href="{{ release }}">Download for Windows<small>x86-64 · .exe</small></a>
@@ -24,8 +24,8 @@
 <section class="problem">
   <h2>Agents write the code. You still run the process.</h2>
   <div class="problem-body">
-    <p>Coding agents are fast, but nothing manages the work around them. Every session starts from zero, so you re-explain your standards, paste failures from one session into another, and review big diffs to find out whether the agent built the right thing.</p>
-    <p>The process lives in your head: which session is waiting on you, which agent does what next, and whether "done" actually holds up. <strong>You became the glue between terminals.</strong></p>
+    <p>Writing rules in prompts doesn't stick. Every session starts from zero, so you re-explain your standards and build commands every morning—only for an agent to improvise a command three turns later, burn turns digging through bloated chat history, or stall silently in a background terminal waiting on a yes or no.</p>
+    <p>Then a focused fix comes back as a 1,500-line rewrite with raw review text to sort by hand and closed terminals that erase <em>why</em> files changed. <strong>You became the glue between terminals.</strong></p>
   </div>
 </section>
 
@@ -33,7 +33,7 @@
   <h2 id="stack-title">Not a model. Not a harness.<br>A loop orchestrator.</h2>
   <div class="nest" role="group" aria-label="Yach contains your harness, which contains the model">
     <div class="layer layer-yach">
-      <div class="layer-head"><b>Yach</b><span>One ticket → many sessions</span><p>Decides what happens next, who does it, and when it's good enough to ship.</p></div>
+      <div class="layer-head"><b>Yach</b><span>One ticket → many sessions</span><p>Turns how you build into reusable workflows, feeds every stage clean context, and decides when work is ready to ship.</p></div>
       <div class="layer layer-harness">
         <div class="layer-head"><b>Your harness</b><span>One session → many calls</span><p>Reads and edits your code, runs tools, keeps memory.</p></div>
         <div class="layer layer-model">
@@ -47,47 +47,55 @@
 <section class="features" id="why">
   <article class="feature">
     <div class="feature-copy">
-      <h2>Describe it once. Yach runs it forever.</h2>
-      <p>Agents have too much entropy to be good at process, so stop asking them to follow it. Set up your phases, agents, instructions and checks once. Every ticket follows them, and every improvement reaches every future ticket.</p>
-      <p class="kicker-line">Your process is an asset, not a prompt. Assets compound.</p>
+      <p class="feature-eyebrow">Compounding process</p>
+      <h2>Your process is an asset, not a prompt.</h2>
+      <p>Writing rules in prompts doesn't stick. Save your stages, real build commands, permissions, and recurring upkeep tasks once and reuse them across projects—including routines triggered on a schedule or by incoming repository events.</p>
+      <p class="kicker-line">Describe how you build once. Every improvement upgrades every future ticket across every coding agent you use.</p>
     </div>
     <figure class="shot"><img loading="lazy" src="/marketing/describe.png" width="2000" height="1250" alt="The Workshop's phase editor, defining the steps every ticket moves through"></figure>
   </article>
 
   <article class="feature">
     <div class="feature-copy">
-      <h2>Stop being the glue.</h2>
-      <p>Copy the error from terminal A. Paste it into B. Tab across panes wondering which session stalled, or write a scratch file when you hit a rate limit. Yach shows which ticket needs you, runs builds the way you defined them, keeps ticket state across compaction and harness switches, and lets agents talk directly to each other—even across completely different harnesses.</p>
-      <p class="kicker-line">Agents coordinate directly across harnesses. No more spinners you can't read, no more stray files in <code>/tmp</code>.</p>
+      <p class="feature-eyebrow">Set up agents for success</p>
+      <h2>Give every agent the exact context it needs.</h2>
+      <p>Coding agents burn turns and drift when they have to guess how a project works or hunt through bloated chat history. Start each stage with a fresh session handed the exact plans, indexed docs, and tasks it needs—never raw scrollback.</p>
+      <p>Let agents across different coding tools message each other directly, run heavy builds on your own paired machine while leaving your checkout untouched, and see what actually needs you from your desk, Slack, Telegram, or phone.</p>
+      <p class="kicker-line">Remove the guesswork before an agent writes a line of code—and interrupt you only when your judgment matters.</p>
     </div>
     <figure class="shot"><img loading="lazy" src="/marketing/builds.png" width="2000" height="931" alt="A conversation beside a live build run, its output streaming in the side panel"></figure>
   </article>
 
   <article class="feature">
     <div class="feature-copy">
-      <h2>Big jobs, without the 2am diff.</h2>
-      <p>Break complex work into ordered tasks. Loop builds until they pass. Chain reviews and rework. Gates decide when work moves on: when your reviewers vote yes, when you approve, or when you overrule them.</p>
-      <p class="kicker-line">The speed of delegation, with judgment codified.</p>
+      <p class="feature-eyebrow">Craft at scale</p>
+      <h2>Take on bigger work without losing control.</h2>
+      <p>Start with a simple chat for quick fixes and add structure only as the job grows. Break complex features into ordered steps with clear dependencies, loop real builds until they pass, and turn messy agent reviews into structured findings you can approve, revise, or send straight back as fixes—including pull request feedback.</p>
+      <p>When a choice is tricky, open a live multi-agent debate room so different roles weigh in before code lands, and decide whether each gate waits on you or on reviewer sign-off.</p>
+      <p class="kicker-line">Keep small fixes effortless and large changes reviewable—so you ship faster without sacrificing craft.</p>
     </div>
     <figure class="shot"><img loading="lazy" src="/marketing/tasks.png" width="2000" height="931" alt="A ticket's task list beside the agent conversation working through it"></figure>
   </article>
 
   <article class="feature">
     <div class="feature-copy">
-      <h2>It keeps the receipts.</h2>
-      <p>"Why did you build it like that?" From any ticket, open the full record and see, down to the turn, why an agent did what it did. Bad plan? Did you approve it? Every session, decision and result stays linked, not buried in a commit with 74 unrelated changes.</p>
+      <p class="feature-eyebrow">Craft at scale · Provenance</p>
+      <h2>Keep every receipt, down to the line.</h2>
+      <p>"Why was this built like that?" Inspect file impact heat maps at a glance, trace any changed line back to the exact task that touched it, and open the full record—plans, review findings, debate decisions, build logs, and conversations—instead of guessing from a 74-file commit months later.</p>
+      <p class="kicker-line">Every ticket becomes a permanent, shareable record you can reopen or hand to a teammate directly.</p>
     </div>
     <figure class="shot"><img loading="lazy" src="/marketing/receipts.png" width="2000" height="931" alt="A ticket's context: the documents and decisions its agents worked from"></figure>
   </article>
 
   <article class="feature">
     <div class="feature-copy">
-      <h2>A lab for how you work.</h2>
-      <p>The Workshop is your personal lab for skills, agents, builds and phases. Work with its room researchers to refine how tickets run and test changes in disposable trial runs before touching your live setup:</p>
+      <p class="feature-eyebrow">Compounding process · Workshop</p>
+      <h2>Measure it, test it, make tomorrow faster.</h2>
+      <p>The Workshop is your personal lab for improving how your tickets run. See where your tokens, weekly allowance pace, and wall-clock hours actually go across projects and providers, then work with built-in research agents that study your finished work:</p>
       <ul class="quotes">
-        <li>Draft or tune a phase set, review schema or build definition with a researcher.</li>
-        <li>Test a change in a disposable trial run before applying it to your projects.</li>
-        <li>Keep every revision versioned—approve, adjust or dismiss before anything lands.</li>
+        <li>Draft or refine stages, review checks, or build definitions from real ticket history.</li>
+        <li>Test workflow changes in disposable trial runs before touching your live projects.</li>
+        <li>Keep every revision versioned—approve, adjust, or dismiss before anything lands.</li>
       </ul>
       <p>Nothing about your process changes without you.</p>
     </div>
@@ -96,9 +104,9 @@
 </section>
 
 <section class="pillars" aria-label="Principles">
-  <div><h3>Keep your harness</h3><p>Yach finds the coding agents you already have and connects them. Your skills, agents and commands work the same whichever one runs.</p></div>
+  <div><h3>Keep your harness</h3><p>Yach connects the coding agents you already trust—Claude Code, Codex, OpenCode, Antigravity, Grok, Goose, Pi, or any ACP agent. Your skills and workflows carry across them.</p></div>
   <div><h3>Never wanders your disk</h3><p>Yach and every agent it runs touch only Yach's own folders and the projects you hand over. Nothing else, ever.</p></div>
-  <div><h3>Peer to peer, no cloud</h3><p>Pair your phone or send heavy builds to a droplet over encrypted peer-to-peer links. No server you don't own.</p></div>
+  <div><h3>Peer to peer, no cloud</h3><p>Pair your phone or send heavy builds to your own machine over encrypted peer-to-peer links. No cloud, no accounts, no telemetry.</p></div>
   <div><h3>Control without ceremony</h3><p>Steer whenever you want. Approve only where you choose to. "Should work" and "checked and works" never look the same.</p></div>
 </section>
 
@@ -120,44 +128,45 @@
   <h2 id="features-title">Everything in the box.</h2>
   <table>
     <tbody>
-      <tr><th rowspan="2" scope="rowgroup">Tickets</th><td>Just do it tickets</td><td>Reusable phase sets</td><td>Flow and gate stages</td><td>Steer any time</td></tr>
-      <tr><td>Ticket flyover</td><td>Response templates</td><td></td><td></td></tr>
+      <tr><th rowspan="2" scope="rowgroup">Tickets</th><td>Just do it tickets</td><td>Reusable stage sets</td><td>Fresh session per stage</td><td>Steer any time</td></tr>
+      <tr><td>Ticket flyover</td><td>Response templates</td><td>Needs-you dashboard</td><td></td></tr>
     </tbody>
     <tbody>
-      <tr><th scope="row">Tasks</th><td>Ordered task plans</td><td>Task dependencies</td><td>Commit per task</td><td>Task schemas and lists</td></tr>
+      <tr><th rowspan="2" scope="rowgroup">Tasks</th><td>Ordered task plans</td><td>Visual task dependencies</td><td>Commit per task</td><td>Task-linked blame</td></tr>
+      <tr><td>Task schemas and lists</td><td></td><td></td><td></td></tr>
     </tbody>
     <tbody>
-      <tr><th rowspan="2" scope="rowgroup">Reviews and approvals</th><td>Reviewer quorum gates</td><td>Approve where you choose</td><td>Override any gate</td><td>Gate vote history</td></tr>
-      <tr><td>Structured review findings</td><td>Review schemas</td><td></td><td></td></tr>
+      <tr><th rowspan="2" scope="rowgroup">Reviews and debates</th><td>Structured review findings</td><td>Per-finding decisions &amp; PR feedback</td><td>Multi-agent debate rooms</td><td>Review schemas</td></tr>
+      <tr><td>Reviewer sign-off gates</td><td>Approve where you choose</td><td>Override any gate</td><td>Gate vote history</td></tr>
     </tbody>
     <tbody>
-      <tr><th rowspan="2" scope="rowgroup">Code and Git</th><td>Isolated execution workspaces</td><td>Automatic merge-back</td><td>Push or PR publishing</td><td>Change map</td></tr>
-      <tr><td>Landing records</td><td></td><td></td><td></td></tr>
+      <tr><th rowspan="2" scope="rowgroup">Code and Git</th><td>Isolated workspaces</td><td>Automatic merge-back</td><td>Push or PR publishing</td><td>File impact heat map</td></tr>
+      <tr><td>Change map</td><td>Landing records</td><td>Shareable ticket archives</td><td></td></tr>
     </tbody>
     <tbody>
-      <tr><th rowspan="2" scope="rowgroup">Builds and routines</th><td>Agent-run builds</td><td>Build logs per run</td><td>Project build definitions</td><td>Remote build machines</td></tr>
-      <tr><td>Scheduled routines</td><td></td><td></td><td></td></tr>
+      <tr><th rowspan="2" scope="rowgroup">Builds and routines</th><td>Managed project builds</td><td>Streaming build logs</td><td>Remote build machines</td><td>Scheduled routines</td></tr>
+      <tr><td>External-event routines</td><td></td><td></td><td></td></tr>
     </tbody>
     <tbody>
-      <tr><th rowspan="3" scope="rowgroup">Agents and chat</th><td>Teams and agents</td><td>Skills and commands</td><td>Reusable permission sets</td><td>Cross-harness agent cross-talk</td></tr>
+      <tr><th rowspan="3" scope="rowgroup">Agents and chat</th><td>Teams and agents</td><td>Skills and commands</td><td>Reusable permission sets</td><td>Cross-harness agent messaging</td></tr>
       <tr><td>Sonya, chief of staff</td><td>Message queue with Send now</td><td>Subagent inspector</td><td>Per-ticket chat history</td></tr>
-      <tr><td>Per-stage provider and model</td><td>Continue in your editor</td><td></td><td></td></tr>
+      <tr><td>Per-stage provider and model</td><td>In-chat allowance pace</td><td>Continue in your editor</td><td></td></tr>
     </tbody>
     <tbody>
       <tr><th rowspan="2" scope="rowgroup">Documents</th><td>Ticket workbooks</td><td>Global workbooks</td><td>Filed plans and decisions</td><td>Document version history</td></tr>
-      <tr><td>Vault and document viewer</td><td>Project context canvases</td><td>Docs as MCP resources</td><td></td></tr>
+      <tr><td>Indexed docs and viewer</td><td>Project context canvases</td><td>Docs as MCP resources</td><td></td></tr>
     </tbody>
     <tbody>
-      <tr><th rowspan="2" scope="rowgroup">Workshop</th><td>Workshop lab</td><td>Research agents</td><td>Trial runs</td><td>Evidence-backed suggestions</td></tr>
-      <tr><td>Approve, change or dismiss</td><td>Versioned revisions</td><td></td><td></td></tr>
+      <tr><th rowspan="2" scope="rowgroup">Workshop and reports</th><td>Personal workflow lab</td><td>Room research agents</td><td>Disposable trial runs</td><td>Versioned revisions</td></tr>
+      <tr><td>Usage by work &amp; provider</td><td>Allowance burn &amp; pace</td><td>Ticket velocity reports</td><td>Evidence-backed suggestions</td></tr>
     </tbody>
     <tbody>
-      <tr><th rowspan="2" scope="rowgroup">Machines and sharing</th><td>Pair your machines</td><td>Phone companion app</td><td>Encrypted project sharing</td><td>Signed shared history</td></tr>
+      <tr><th rowspan="2" scope="rowgroup">Machines and sharing</th><td>Pair your own machines</td><td>Phone companion app</td><td>Encrypted project sharing</td><td>Signed shared history</td></tr>
       <tr><td>Passphrase or FIDO key</td><td>Root key rotation</td><td>Machine removal</td><td>No cloud server</td></tr>
     </tbody>
     <tbody>
       <tr><th rowspan="2" scope="rowgroup">App</th><td>Built-in terminal</td><td>Command palette</td><td>Full keyboard navigation</td><td>Desktop notifications</td></tr>
-      <tr><td>Slack and Telegram</td><td>My Day</td><td>Usage and velocity reports</td><td>Themes and typography</td></tr>
+      <tr><td>Slack and Telegram</td><td>My Day</td><td>Themes and typography</td><td></td></tr>
     </tbody>
   </table>
 </section>
@@ -184,6 +193,7 @@
     <a href="/#tour">Tour</a>
     <a href="/engineering/">Docs</a>
     <a href="/blog/">Blog</a>
+    <a href="/feed.xml">RSS</a>
     <a href="/planning/">Roadmap</a>
     <a href="https://github.com/yach-rs/yach">GitHub</a>
     <a href="/privacy">Privacy</a>

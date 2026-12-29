@@ -286,6 +286,11 @@
                     meta = {
                       mainProgram = "yach";
                       description = "The loop orchestrator for those who craft code";
+                      longDescription = ''
+                        Keep the coding agents you already trust—works with any harness that speaks
+                        ACP. Run reusable workflows, clean stage context, and reviewable changes on
+                        your own machines, with no cloud or accounts.
+                      '';
                       homepage = "https://yach.fun";
                       license = pkgs.lib.licenses.asl20;
                       platforms = [

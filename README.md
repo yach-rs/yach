@@ -13,14 +13,13 @@
   <a href="#quick-start">Quick start</a> ·
   <a href="#a-tour-of-yach">Tour</a> ·
   <a href="#what-is-yach">Product</a> ·
+  <a href="https://yach.fun/blog/">Blog</a> ·
   <a href="#contributing">Contributing</a>
 </p>
 
 ---
 
-Build the right thing, the right way. Yach runs the loop around your coding agents. You decide who does what, in what order, and who signs off.
-
-Keep your harness. Yach works with **any harness that speaks the Agent Client Protocol (ACP)**, including Claude Code, Codex, OpenCode, Goose, and Pi.
+**Build the right thing. The right way.** Keep the coding agents you already trust—Claude Code, Codex, OpenCode, Antigravity, Grok, Goose, Pi, or any other harness that speaks the Agent Client Protocol (ACP). Yach runs the work around them: giving agents the context and structure to execute cleanly, turning how you build into reusable workflows that improve over time, and keeping every change reviewable and traceable on your own machines, with no cloud or accounts.
 
 ## Install
 
@@ -73,69 +72,74 @@ flowchart TB
 
 ## Why Yach?
 
-**Describe it once.** Save your agents, instructions, checks, and sign-off points as a reusable template. Improve the template instead of rewriting the same prompt on every ticket.
+### Compounding Process — *Your process is an asset, not a prompt.*
 
-**Keep the diff reviewable.** Break a big change into ordered tasks, each with its own commit. Review the plan before coding starts, or the changes before they ship.
+Writing rules in prompts doesn't stick. Re-explaining your standards and build commands every morning—only for an agent to improvise a command three turns later—burns time and tokens without making tomorrow faster. Save your stages, real build commands, permissions, and recurring upkeep tasks once and reuse them across projects. Test workflow changes safely in disposable trials before applying them, see where your tokens, weekly allowance pace, and hours actually go, and let built-in Workshop research agents suggest fixes from your finished work.
 
-**Stop being the glue.** Yach runs your builds, routes failures back to the right agent, and lets agents message each other directly—even across completely different harnesses. See which tickets need you, and keep ticket state across compaction and harness switches without scratch-file handoffs. You're an engineer, not a message queue.
+### Set Up Agents for Success — *Give every agent the exact context and structure it needs.*
 
-**Keep the receipts.** “Why did we build it like that?” Open the ticket. Read the original plan, inspect the review findings, and follow the conversation back to the decision.
+Coding agents burn turns, drift off course, and stall when they have to guess how a project works, dig through bloated chat history, or wait on you to copy errors between terminals. Start each stage with a fresh session handed the exact plans, indexed docs, and tasks it needs—never raw scrollback. Let agents across different coding tools message each other directly, run heavy builds on your own paired machine while leaving your checkout untouched, and see what actually needs you from your desk, Slack, Telegram, or phone.
+
+### Craft at Scale — *Take on bigger, harder work without losing control of your codebase.*
+
+Start with a simple chat for quick fixes and add structure only as the job grows. Break complex features into ordered steps with clear dependencies, turn messy agent reviews into structured findings you can approve, revise, or send straight back as fixes (including pull request feedback), let multiple agents debate tricky choices before code lands, inspect file impact heat maps at a glance, and keep a permanent, shareable record of every plan, review, and decision.
 
 ## A tour of Yach
 
 ### Projects: where work lives
 
-A project connects your repository to its remote, publishing destinations, and authorized publishers. Keep your coding standards, architecture decisions, and conventions here for every ticket to use.
+A project connects your repository to its remote, publishing destinations, real build definitions, and authorized publishers. Keep your coding standards, architecture decisions, and conventions here for every ticket to use.
 
-Schedule **routines** to tidy the docs nightly or refresh dependencies weekly. Each run gets its own copy of the project.
+Run **routines** on a schedule (tidy docs nightly, refresh dependencies weekly) or trigger them from **external repository events** (such as triaging and checking incoming pull requests). Each run gets its own isolated copy of the project.
 
 ### Tickets: where work happens
 
-A ticket tracks one piece of work, from a login fix to an authentication overhaul. It brings the code changes, agent sessions, decisions, and results together.
+A ticket tracks one piece of work, from a quick bug fix to an authentication overhaul. It brings code changes, fresh stage sessions, task plans, reviews, debates, and results together.
 
-Each **stage** pairs a flow with a gate. After the last gate, you can publish the approved work.
+Each **stage** pairs work with a gate. After the last gate, you can publish the approved work.
 
 | Part | What it does |
 |---|---|
-| **Flow** | Runs the work: a chat, an unattended agent session, a build, or a test run. |
-| **Gate** | Opens on your approval or when enough assigned reviewers vote yes. You can override it. |
-| **Publication** | Optionally opens a pull request, pushes changes, or cuts a release. |
+| **Stage work** | Runs a fresh session with exact context: a chat, an unattended agent run, a managed build, or a test loop. |
+| **Reviews & debates** | Turns agent reviews into structured findings you can approve or send back as fixes, or opens a live multi-agent debate room on tricky decisions. |
+| **Gate** | Opens on your approval or when enough assigned reviewers sign off. You can override any gate. |
+| **Publication** | Optionally opens a pull request, pushes changes, or cuts a release with isolated credentials. |
 
 Ask Sonya to set up the loop you want:
 
 - **Just do it.** One chat, one approval.
 - **Build and watch.** Let your reviewers decide when to move on.
-- **Build and decide.** Inspect the result and decide for yourself.
-- **Hand off more.** Chain planning, coding, review, and rework.
+- **Build and decide.** Inspect the result, file impact heat map, and structured findings, and decide for yourself.
+- **Hand off more.** Chain planning, ordered task execution, build-until-green, review, debate, and rework.
 
 ### Set up your process once
 
-1. **Name the stages.** Start with plan, code, and review, or use your own sequence.
-2. **Define the work.** Specify recurring steps like “build, fix, repeat until green.” Let the planner break each new feature into tasks.
-3. **Pick the agents.** Use a built-in agent, adapt one, or write your own. Choose its model, skills, and permissions.
-4. **Set the gates.** Decide where you want the final say and where reviewers can approve.
+1. **Name the stages.** Start with plan, code, and review, or define your own sequence.
+2. **Define the work.** Configure real project builds once so agents run your exact checks instead of improvising commands. Let planners break big features into ordered tasks with clear dependencies.
+3. **Pick the agents.** Use a built-in agent, adapt one, or write your own. Choose its harness, model, skills, and reusable permission set per stage.
+4. **Set the gates.** Decide where you want the final say and where reviewer sign-off can move work forward.
 
-Use the ticket workbook to pass plans, instructions, and decisions between sessions. See [how to set up flows](docs/product/overview/03.stories/0001-setup/flows.md).
+Use the ticket workbook to hand clean plans, instructions, and decisions into each fresh stage session. See [how to set up flows](docs/product/overview/03.stories/0001-setup/flows.md).
 
 ### Chat with your agents
 
-Switch conversations with `Ctrl+Tab`, or `@`-mention another ticket session so agents coordinate directly—even across different harnesses. Close a tab without losing the conversation. Removing a conversation requires separate confirmation. See the [chat guide](docs/engineering/guides/chat-conversations.md).
+Switch conversations with `Ctrl+Tab`, queue follow-ups with **Send now**, watch your live allowance pace right in chat, or `@`-mention another ticket session so agents coordinate directly—even across different harnesses. Close a tab without losing the conversation. Removing a conversation requires separate confirmation. See the [chat guide](docs/engineering/guides/chat-conversations.md).
 
-### The Workshop: a lab for how you work
+### The Workshop & reports: a lab for how you work
 
-Use the Workshop to refine the skills, agents, builds, and stages your tickets use.
+Use the Workshop to measure and refine the skills, agents, builds, permissions, and stages your tickets use.
 
 Start with personal defaults, adapt them for a project, then narrow them for a ticket. See [skills and agents](docs/product/overview/03.stories/0001-setup/skills-and-agents.md).
 
-Work with the Workshop's room researchers to draft phase sets, tune review or task schemas, refine project context, and test changes in disposable trial runs before applying them to live projects. Every revision is versioned—you approve, change, or dismiss it. Nothing about your process changes without you.
+Track where tokens, weekly allowance pace, and wall-clock hours actually go across five live reports (*Usage by Work*, *Usage by Provider*, *Allowance Burn*, *Allowance Pace*, and *Velocity*). Work with the Workshop's room researchers to study finished tickets, draft improvements, and test changes in **disposable trial runs** before applying them to live projects. Every revision is versioned—you approve, change, or dismiss it. Nothing about your process changes without you.
 
 ### Docs your agents can find
 
-Yach indexes your project docs so you and your agents can search them. Find related decisions, spot conflicting guidance, and serve the docs as a local site.
+Yach indexes your project docs so you and your agents can search them directly as MCP resources. Find related decisions, spot conflicting guidance, and serve the docs as a local site.
 
-### Revisit finished work
+### Revisit finished work & work across your own machines
 
-Open an archived ticket to retrace a change or share its history with a teammate. Next month's you will appreciate the paper trail.
+Inspect file impact heat maps, trace any changed line back to the exact task that touched it, or reopen an archived ticket to inspect its full history—plans, review findings, debate records, build logs, and conversations—and share it directly with a teammate. Pair your phone or offload heavy builds to your own remote machine over encrypted peer-to-peer links, with no central server.
 
 ## Goals
 
@@ -152,15 +156,14 @@ In priority order:
 
 What we're not trying to do with Yach:
 
-1. Memory - this is a harness's job
-2. Context - another harness job
-3. Access and Permissions - another harness job
-4. Build a cloud company - been there; done that
-5. See your data - don't care; we have too much of our own data
+1. Replace your coding harness — bring the ones you already trust
+2. Train or host models — use whichever providers and models you want
+3. Build a cloud company — been there; done that
+4. See your data — don't care; we have too much of our own data
 
 ## Status
 
-Yach is early-stage software, used every day to build itself. See [docs/product/planning](docs/product/planning/) for what's next.
+Yach is early-stage software, used every day to build itself. Read engineering notes and workflow teardowns on the [Yach Blog](https://yach.fun/blog/) (full-length [RSS](https://yach.fun/feed.xml) and [Atom](https://yach.fun/atom.xml) feeds), and see [docs/product/planning](docs/product/planning/) for what's next.
 
 ## Contributing
 

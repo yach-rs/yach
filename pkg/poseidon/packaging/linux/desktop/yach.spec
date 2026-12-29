@@ -10,7 +10,9 @@ Requires: alsa-lib
 Requires: vulkan-loader
 
 %description
-Guide people and coding agents through project work using your existing harnesses.
+Keep the coding agents you already trust—works with any harness that speaks
+ACP. Run reusable workflows, clean stage context, and reviewable changes on
+your own machines, with no cloud or accounts.
 
 %install
 mkdir -p "%{buildroot}"

@@ -23,7 +23,6 @@ pub use profile_transfer::{
     ProfileImportSummary,
 };
 mod promotion;
-mod prompts;
 mod session_messaging;
 pub(crate) mod share_coverage;
 mod sharing_invitation_ops;
@@ -34,7 +33,7 @@ mod sharing_work;
 mod sonya_session;
 mod ticket_order;
 pub use agent_project::ensure_sonya_project;
-pub use my_day_routine::ensure_my_day_task;
+pub(crate) use my_day_routine::retire_my_day_routines;
 pub(crate) use sonya_session::scope_for_session;
 pub use sonya_session::{EnsureMode, SonyaScope};
 pub use sonya_session::{

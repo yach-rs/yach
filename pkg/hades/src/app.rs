@@ -714,6 +714,7 @@ impl YachBackend {
                 .set_managed_execution_parent(canonical)
                 .map_err(ProjectError::from)?;
         }
+        crate::project::retire_my_day_routines(&self.data_dir, &self.runtime.rpc_context()).await?;
         tracing::debug!("startup: starting domains");
         self.runtime.start().await?;
         tracing::debug!(

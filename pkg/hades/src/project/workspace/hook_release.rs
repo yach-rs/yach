@@ -23,6 +23,100 @@ const RESERVE_CLEANUP: &str = include_str!("queries/reserve_cleanup.sql");
 const RESERVED_CLEANUP: &str = include_str!("queries/reserved_cleanup.sql");
 const PENDING_CLEANUP: &str = include_str!("queries/pending_cleanup.sql");
 const FINISH_CLEANUP: &str = include_str!("queries/finish_cleanup.sql");
+const MY_DAY_ARTIFACTS: &str = include_str!("queries/list_my_day_workspace_artifacts.sql");
+const DELETE_MY_DAY_ROOT: &str = include_str!("queries/delete_my_day_workspace_root.sql");
+
+/// First cleanup failure, with database failures kept distinct for startup.
+#[derive(Debug, thiserror::Error)]
+#[error("{first}")]
+pub(in crate::project) struct MyDayCleanupError {
+    #[source]
+    pub(in crate::project) first: WorkspaceError,
+    pub(in crate::project) database_failed: bool,
+}
+
+impl From<WorkspaceError> for MyDayCleanupError {
+    fn from(first: WorkspaceError) -> Self {
+        let database_failed = is_cleanup_database_error(&first);
+        Self { first, database_failed }
+    }
+}
+
+fn is_cleanup_database_error(error: &WorkspaceError) -> bool {
+    matches!(error, WorkspaceError::Database(_))
+        || matches!(error, WorkspaceError::RootRecord(source) if source.is::<turso::Error>())
+}
+
+/// Removes only the durable workspace artifacts belonging to the retired flow.
+pub(in crate::project) async fn cleanup_my_day_workspaces(
+    data_dir: &Path,
+    flow_id: FlowId,
+) -> Result<(), MyDayCleanupError> {
+    let db = open_local_db(data_dir)
+        .await
+        .map_err(WorkspaceError::from)?;
+    let conn = connect_database(&db).await.map_err(WorkspaceError::from)?;
+    let mut rows = conn
+        .query(MY_DAY_ARTIFACTS, (flow_id.to_string(),))
+        .await
+        .map_err(cleanup_error)?;
+    let mut artifacts = Vec::new();
+    while let Some(row) = rows.next().await.map_err(cleanup_error)? {
+        artifacts.push((
+            row.get::<String>(0).map_err(cleanup_error)?,
+            row.get::<Option<String>>(1).map_err(cleanup_error)?,
+            row.get::<Option<String>>(2).map_err(cleanup_error)?,
+            row.get::<String>(3).map_err(cleanup_error)?,
+        ));
+    }
+    drop(rows);
+    let mut first_error = None;
+    let mut database_failed = false;
+    for (execution, root_id, cleanup_id, record) in artifacts {
+        let result = async {
+            let root: RootAssemblyRecord = serde_json::from_str(&record).map_err(cleanup_error)?;
+            if root.flow_id != flow_id
+                || root.execution_id.to_string() != execution
+                || root_id.as_ref().is_some_and(|id| id != &root.root_id)
+            {
+                return Err(WorkspaceError::JobRecordExecutionMismatch);
+            }
+            let reserved = cleanup_id
+                .as_ref()
+                .map(|id| cleanup_path(&root, Uuid::parse_str(id).map_err(cleanup_error)?))
+                .transpose()?;
+            cleanup_execution_workspace(&root).await?;
+            if let Some(path) = reserved {
+                remove_execution_root(&path).await?;
+            }
+            conn.execute(DELETE_CHECKPOINT_SQL, (execution.as_str(),))
+                .await
+                .map_err(cleanup_error)?;
+            if let Some(id) = cleanup_id {
+                conn.execute(FINISH_CLEANUP, (execution.as_str(), id))
+                    .await
+                    .map_err(cleanup_error)?;
+            }
+            if let Some(id) = root_id {
+                conn.execute(DELETE_MY_DAY_ROOT, (id, execution.as_str(), record))
+                    .await
+                    .map_err(cleanup_error)?;
+            }
+            Ok::<(), WorkspaceError>(())
+        }
+        .await;
+        if let Err(error) = result {
+            database_failed |= is_cleanup_database_error(&error);
+            if first_error.is_none() {
+                first_error = Some(error);
+            }
+        }
+    }
+    match first_error {
+        Some(first) => Err(MyDayCleanupError { first, database_failed }),
+        None => Ok(()),
+    }
+}
 
 /// The identity and recorded mount point of an execution to release.
 struct ReleaseTarget {

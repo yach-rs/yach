@@ -1369,6 +1369,75 @@ async fn sticky_note_setup() -> (tempfile::TempDir, Actor, mpsc::Receiver<crate:
     (dir, actor, events)
 }
 
+#[tokio::test]
+async fn unrelated_user_write_retains_opaque_brief_and_hides_it_from_reads() {
+    let (dir, mut actor, _events) = sticky_note_setup().await;
+    let database = crate::utils::database::open_local_db(dir.path())
+        .await
+        .unwrap();
+    let connection = aves::utils::database::connect_database(&database)
+        .await
+        .unwrap();
+    for brief in [serde_json::json!({"nested": [1, null, {"future": true}]}), Value::Null] {
+        let mut record = to_value(UserState::default()).unwrap();
+        record["day_briefing"] = brief.clone();
+        connection
+            .execute(super::WRITE_SQL, (record.to_string(),))
+            .await
+            .unwrap();
+        let UserResponse::UserStateChanged { state } = actor
+            .handle_message(UserRequestPayload::SetIdentity {
+                display_name: "Ada".into(),
+                avatar_letter: "A".into(),
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("unexpected response")
+        };
+        assert!(to_value(state).unwrap().get("day_briefing").is_none());
+        let UserResponse::UserStateRead { state } = actor
+            .handle_message(UserRequestPayload::GetUserState)
+            .await
+            .unwrap()
+        else {
+            panic!("unexpected response")
+        };
+        assert!(to_value(state).unwrap().get("day_briefing").is_none());
+        let mut rows = connection.query(super::READ_SQL, ()).await.unwrap();
+        let json: String = rows.next().await.unwrap().unwrap().get(0).unwrap();
+        let saved: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(saved.get("day_briefing"), Some(&brief));
+    }
+}
+
+#[tokio::test]
+async fn unrelated_user_write_does_not_add_missing_brief_key() {
+    let (dir, mut actor, _events) = sticky_note_setup().await;
+    let database = crate::utils::database::open_local_db(dir.path())
+        .await
+        .unwrap();
+    let connection = aves::utils::database::connect_database(&database)
+        .await
+        .unwrap();
+    let record = to_value(UserState::default()).unwrap();
+    connection
+        .execute(super::WRITE_SQL, (record.to_string(),))
+        .await
+        .unwrap();
+    actor
+        .handle_message(UserRequestPayload::SetIdentity {
+            display_name: "Ada".into(),
+            avatar_letter: "A".into(),
+        })
+        .await
+        .unwrap();
+    let mut rows = connection.query(super::READ_SQL, ()).await.unwrap();
+    let json: String = rows.next().await.unwrap().unwrap().get(0).unwrap();
+    let saved: Value = serde_json::from_str(&json).unwrap();
+    assert!(saved.get("day_briefing").is_none());
+}
+
 async fn create_note(actor: &mut Actor, markdown: &str) -> StickyNote {
     let UserResponse::StickyNoteCreated { note } = actor
         .handle_message(UserRequestPayload::CreateStickyNote {

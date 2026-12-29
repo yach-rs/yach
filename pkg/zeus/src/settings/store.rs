@@ -355,6 +355,8 @@ pub(crate) struct TerminalSettings {
     pub(crate) font_size: Option<u16>,
     pub(crate) show_status_bar: bool,
     pub(crate) allow_menu_flyover: bool,
+    /// Retired; accepted on load and never written back.
+    #[serde(skip_serializing)]
     pub(crate) allow_my_day_flyover: bool,
 }
 
@@ -1277,15 +1279,18 @@ mod tests {
         let settings: TerminalSettings = serde_json::from_str("{\"shell\":\"sh\"}").unwrap();
         assert!(settings.show_status_bar);
         assert!(settings.allow_menu_flyover);
-        assert!(settings.allow_my_day_flyover);
         let disabled = TerminalSettings {
             show_status_bar: false,
             allow_menu_flyover: false,
-            allow_my_day_flyover: false,
             ..settings
         };
         let restored: TerminalSettings = serde_json::from_value(serde_json::to_value(&disabled).unwrap()).unwrap();
         assert_eq!(restored, disabled);
+
+        let stored: TerminalSettings = serde_json::from_str(r#"{"allow_my_day_flyover":false}"#).unwrap();
+        let serialized = serde_json::to_value(stored).unwrap();
+        assert!(serialized.get("allow_my_day_flyover").is_none());
+        assert!(serde_json::from_str::<TerminalSettings>(r#"{"unrelated":true}"#).is_err());
     }
 
     #[test]

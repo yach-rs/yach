@@ -25,8 +25,8 @@ pub(crate) enum Overlay {
     TaskFlyover,
     /// The selected project's retained overview.
     ProjectFlyover,
-    /// The user's global daily briefing.
-    MyDay,
+    /// The user's sticky notes.
+    StickyNotes,
     /// The user's own profile, keys and machines, full screen like Settings.
     Myself,
     /// An earned achievement awaiting the user's choice.
@@ -73,10 +73,6 @@ impl OverlayCoordinator {
 
     pub(crate) fn has_overlay(&self) -> bool {
         self.current.is_some() || self.pending.is_some()
-    }
-
-    pub(crate) fn proximity_reveals_allowed(&self) -> bool {
-        !self.has_overlay()
     }
 
     pub(crate) fn transitioning(&self) -> bool {
@@ -222,24 +218,20 @@ pub(crate) fn transition_element(
     match (overlay_type, phase.expect("transition phase checked above")) {
         // The palette slides its own panel; sliding its anchor too stacks two motions.
         (Overlay::TopbarMenu | Overlay::CommandPalette, _) => element.into_any_element(),
-        (Overlay::TicketFlyover | Overlay::ProjectFlyover | Overlay::TaskFlyover, TransitionPhase::Entering) => element
+        (
+            Overlay::TicketFlyover | Overlay::ProjectFlyover | Overlay::TaskFlyover | Overlay::StickyNotes,
+            TransitionPhase::Entering,
+        ) => element
             .with_animation(identity, animation, move |element, progress| {
                 element.left(px(width.as_f32() * (1.0 - progress)))
             })
             .into_any_element(),
-        (Overlay::TicketFlyover | Overlay::ProjectFlyover | Overlay::TaskFlyover, TransitionPhase::Exiting) => element
+        (
+            Overlay::TicketFlyover | Overlay::ProjectFlyover | Overlay::TaskFlyover | Overlay::StickyNotes,
+            TransitionPhase::Exiting,
+        ) => element
             .with_animation(identity, animation, move |element, progress| {
                 element.left(px(width.as_f32() * progress))
-            })
-            .into_any_element(),
-        (Overlay::MyDay, TransitionPhase::Entering) => element
-            .with_animation(identity, animation, move |element, progress| {
-                element.left(px(-width.as_f32() * (1.0 - progress)))
-            })
-            .into_any_element(),
-        (Overlay::MyDay, TransitionPhase::Exiting) => element
-            .with_animation(identity, animation, move |element, progress| {
-                element.left(px(-width.as_f32() * progress))
             })
             .into_any_element(),
         (_, TransitionPhase::Entering) => element
@@ -300,6 +292,7 @@ mod test {
             Overlay::ApplicationSettings,
             Overlay::KeyboardShortcuts,
             Overlay::TicketFlyover,
+            Overlay::StickyNotes,
         ] {
             let mut coordinator = OverlayCoordinator::default();
             coordinator.open_initial(overlay, None);
@@ -320,7 +313,7 @@ mod test {
     }
 
     #[test]
-    fn every_identity_is_exclusive_and_suppresses_proximity() {
+    fn every_identity_is_exclusive() {
         let overlays = [
             Overlay::ApplicationSettings,
             Overlay::CommandPalette,
@@ -333,7 +326,6 @@ mod test {
             coordinator.open_initial(overlay, None);
             assert_eq!(coordinator.current(), Some(overlay));
             assert!(coordinator.has_overlay());
-            assert!(!coordinator.proximity_reveals_allowed());
         }
     }
 
@@ -346,7 +338,6 @@ mod test {
         coordinator.dismiss();
         assert_eq!(coordinator.current(), None);
         assert_eq!(coordinator.phase(), None);
-        assert!(coordinator.proximity_reveals_allowed());
         assert!(coordinator.focus_restore_pending);
     }
 
@@ -414,12 +405,10 @@ mod test {
         coordinator.dismiss();
         assert_eq!(coordinator.phase(), Some(super::TransitionPhase::Exiting));
         assert!(coordinator.generation() > generation);
-        assert!(!coordinator.proximity_reveals_allowed());
 
         assert!(!coordinator.complete_transition());
         assert_eq!(coordinator.current(), None);
         assert!(coordinator.focus_restore_pending);
-        assert!(coordinator.proximity_reveals_allowed());
     }
 
     #[test]

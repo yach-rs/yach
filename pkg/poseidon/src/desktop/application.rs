@@ -28,7 +28,6 @@ use super::{
     LaunchKind, LoggingConfig, Shutdown, Tray, YachInstance, run_cmd, setup_tracing, unlock_daemon, until_requested,
     with_shutdown,
 };
-use crate::project::ensure_my_day_task;
 use hades::utils::error::YachError;
 
 /// The started backend, its bridges and the configuration they publish.
@@ -118,14 +117,6 @@ impl Services {
             return Ok(None);
         };
         let credential_supply = credential_supply.unwrap_or(CredentialSupplyState::Unavailable);
-
-        let task_roots = roots.clone();
-        let task_context = app.harness_connection().bus_requests.clone();
-        tokio::spawn(async move {
-            if let Err(error) = ensure_my_day_task(&task_roots, &task_context).await {
-                tracing::error!(?error, "My Day task provisioning failed");
-            }
-        });
 
         tracing::debug!("startup: backend started; starting bridges");
         let app = Arc::new(app);

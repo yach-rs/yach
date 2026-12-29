@@ -757,7 +757,10 @@ impl BuildsRail {
         let Some(run) = &self.detail else {
             return view.child(rail_empty(labels::BUILD_LOADING, cx));
         };
-        let bytes = self.log_tab.unwrap_or_else(|| default_log_tab(run.state)).bytes(&self.logs);
+        let bytes = self
+            .log_tab
+            .unwrap_or_else(|| default_log_tab(run.state))
+            .bytes(&self.logs);
         let log = if bytes.is_empty() {
             rail_empty(labels::BUILD_LOG_EMPTY, cx).into_any_element()
         } else {

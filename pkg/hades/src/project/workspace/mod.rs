@@ -54,6 +54,7 @@ pub(in crate::project) use hook::confined_dir;
 pub(crate) use hook::git_head;
 pub(crate) use hook::{YachWorkspaceHook, canonical_execution_blob_uri};
 pub(crate) use hook_landing::ExecutionLandingRequest;
+pub(super) use hook_release::cleanup_my_day_workspaces;
 pub(in crate::project) use hook_release::remove_execution_root;
 pub(crate) use intent::WorkspaceAgentIdentity;
 pub(crate) use intent::{

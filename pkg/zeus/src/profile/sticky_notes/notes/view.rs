@@ -5,13 +5,17 @@ use gpui_kit::base::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, button::ButtonVariants as _, input::Textarea};
 use hades::user::StickyNoteId;
 
-use super::{Editor, EditorKind, Issue, ListedNote, MyDay, State, StickyNotes, adapters};
+use super::{Editor, EditorKind, Issue, ListedNote, State, StickyNotes, StickyNotesFlyover, adapters};
 use crate::components::Button;
 use crate::components::{front_matter, markdown};
-use crate::labels::my_day as labels;
+use crate::labels::sticky_notes as labels;
 
 impl StickyNotes {
-    pub(in super::super) fn render(&mut self, _window: &mut Window, cx: &mut Context<MyDay>) -> AnyElement {
+    pub(in super::super) fn render(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<StickyNotesFlyover>,
+    ) -> AnyElement {
         let busy = self.write_in_flight || self.editor.is_some() || self.delete_confirm.is_some();
         let top_editor = self
             .editor
@@ -52,7 +56,7 @@ impl StickyNotes {
         body.into_any_element()
     }
 
-    fn render_editor(&self, editor: &Editor, cx: &mut Context<MyDay>) -> AnyElement {
+    fn render_editor(&self, editor: &Editor, cx: &mut Context<StickyNotesFlyover>) -> AnyElement {
         let mut body = div().w_full().flex().flex_col().gap_2().child(
             Textarea::new(&editor.input)
                 .disabled(self.write_in_flight)
@@ -83,7 +87,7 @@ impl StickyNotes {
         .into_any_element()
     }
 
-    fn render_note(&self, listed: &ListedNote, busy: bool, cx: &mut Context<MyDay>) -> AnyElement {
+    fn render_note(&self, listed: &ListedNote, busy: bool, cx: &mut Context<StickyNotesFlyover>) -> AnyElement {
         let note = &listed.note;
         let id = note.id;
         let mut row = div()
@@ -138,7 +142,7 @@ impl StickyNotes {
         row.into_any_element()
     }
 
-    fn render_delete_confirm(&self, cx: &mut Context<MyDay>) -> AnyElement {
+    fn render_delete_confirm(&self, cx: &mut Context<StickyNotesFlyover>) -> AnyElement {
         let mut body = div()
             .flex()
             .flex_col()
@@ -174,7 +178,7 @@ fn key(id: StickyNoteId) -> usize {
     usize::try_from(id.0).unwrap_or_default()
 }
 
-fn note_actions(id: StickyNoteId, busy: bool, cx: &mut Context<MyDay>) -> AnyElement {
+fn note_actions(id: StickyNoteId, busy: bool, cx: &mut Context<StickyNotesFlyover>) -> AnyElement {
     div()
         .flex()
         .gap_2()
@@ -195,7 +199,7 @@ fn note_actions(id: StickyNoteId, busy: bool, cx: &mut Context<MyDay>) -> AnyEle
         .into_any_element()
 }
 
-fn read_failure(cx: &mut Context<MyDay>) -> AnyElement {
+fn read_failure(cx: &mut Context<StickyNotesFlyover>) -> AnyElement {
     div()
         .flex()
         .flex_wrap()
@@ -215,7 +219,7 @@ fn read_failure(cx: &mut Context<MyDay>) -> AnyElement {
         .into_any_element()
 }
 
-fn issue_message(issue: Issue, cx: &Context<MyDay>) -> AnyElement {
+fn issue_message(issue: Issue, cx: &Context<StickyNotesFlyover>) -> AnyElement {
     let message = match issue {
         Issue::SaveFailed => labels::NOTE_SAVE_FAILED,
         Issue::DeleteFailed => labels::NOTE_DELETE_FAILED,

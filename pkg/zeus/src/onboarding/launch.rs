@@ -10,7 +10,6 @@ use super::provider_screen::{ProviderChoice, ProviderScreen, ProviderSelected, c
 use crate::application::shell::workspace::Workspace;
 use crate::components::project_store::ProjectStore;
 use crate::labels::first_touch as first_touch_labels;
-use hades::project::ensure_my_day_task;
 use hades::utils::error::YachError;
 use {
     crate::application::shell::view::FirstTouchScreen, crate::application::shell::view::LaunchStep,
@@ -461,20 +460,6 @@ impl YachUserInterface {
                         shell.first_touch_error = None;
                         shell.pending_first_touch_project = Some(project);
                         shell.first_touch = FirstTouchScreen::Finished;
-                        if let Some(domains) = shell.runtime_services.domains.clone() {
-                            let roots = domains.roots.clone();
-                            let requests = domains.requests.clone();
-                            let task = domains
-                                .runtime
-                                .spawn(async move { ensure_my_day_task(&roots, &requests).await });
-                            // A provisioned routine reaches the views through the store's project broadcast.
-                            cx.spawn(async move |_, _| match task.await {
-                                Ok(Ok(_)) => {}
-                                Ok(Err(error)) => tracing::error!(?error, "My Day task provisioning failed"),
-                                Err(error) => tracing::error!(?error, "My Day task provisioning task failed"),
-                            })
-                            .detach();
-                        }
                     }
                     Ok(Ok(None)) => {
                         shell.first_touch_error = None;

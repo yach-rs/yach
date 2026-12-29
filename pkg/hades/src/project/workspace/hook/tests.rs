@@ -3426,6 +3426,255 @@ async fn first_landing_with_empty_correlations_records_evidence() {
 }
 
 #[tokio::test]
+async fn removed_intent_makes_abort_landing_return_without_handoff() {
+    let (temp, project_root, context, hook, _) = workspace_fixture().await;
+    own_execution(
+        temp.path(),
+        &context,
+        &project_root,
+        WorkspaceOwner {
+            kind: WorkspaceOwnerKind::Publication,
+            reference: "publication".into(),
+        },
+        WorkspaceCancelMode::Discard,
+    )
+    .await;
+    let (handoff, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    hook.set_landing_handoff(handoff);
+    let database = open_local_db(temp.path()).await.unwrap();
+    let db = connect_database(&database).await.unwrap();
+    db.execute(
+        "DELETE FROM workspace_intents WHERE flow_id = ?1",
+        (context.flow_id.to_string(),),
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        hook.landing(landing_context(&context, FlowExecutionStatus::Aborted, Vec::new())),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(requests.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn retired_flow_cleanup_removes_managed_root_and_is_idempotent() {
+    let (temp, project_root, context, _hook, _) = workspace_fixture().await;
+    assert!(context.execution_root.exists());
+    super::super::hook_release::cleanup_my_day_workspaces(temp.path(), context.flow_id)
+        .await
+        .unwrap();
+    assert!(!context.execution_root.exists());
+    assert!(project_root.exists());
+    assert!(
+        RootStore::new(temp.path())
+            .load_execution(context.flow_id, context.execution_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    super::super::hook_release::cleanup_my_day_workspaces(temp.path(), context.flow_id)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn retired_flow_resumes_renamed_checkout_even_without_root_record() {
+    for remove_root in [false, true] {
+        let (temp, project_root, context, _hook, _) = workspace_fixture().await;
+        let root = load_execution_root(temp.path(), context.execution_id)
+            .await
+            .unwrap();
+        let cleanup_id = Uuid::new_v4().to_string();
+        let sibling = context.execution_root.with_file_name(&cleanup_id);
+        let database = open_local_db(temp.path()).await.unwrap();
+        let db = connect_database(&database).await.unwrap();
+        db.execute(
+            "INSERT INTO workspace_cleanup (execution_id, cleanup_id, record_json) VALUES (?1, ?2, ?3)",
+            (
+                context.execution_id.to_string(),
+                cleanup_id,
+                serde_json::to_string(&root).unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+        fs::rename(&context.execution_root, &sibling).unwrap();
+        if remove_root {
+            db.execute(
+                "DELETE FROM workspace_roots WHERE execution_id = ?1",
+                (context.execution_id.to_string(),),
+            )
+            .await
+            .unwrap();
+        }
+        super::super::hook_release::cleanup_my_day_workspaces(temp.path(), context.flow_id)
+            .await
+            .unwrap();
+        assert!(!sibling.exists());
+        assert!(project_root.exists());
+        let mut rows = db
+            .query(
+                "SELECT 1 FROM workspace_cleanup WHERE execution_id = ?1",
+                (context.execution_id.to_string(),),
+            )
+            .await
+            .unwrap();
+        assert!(rows.next().await.unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn retired_flow_cleanup_refuses_unproven_parent() {
+    let (temp, project_root, context, _hook, _) = workspace_fixture().await;
+    let mut root = load_execution_root(temp.path(), context.execution_id)
+        .await
+        .unwrap();
+    root.managed_parent = None;
+    let database = open_local_db(temp.path()).await.unwrap();
+    let db = connect_database(&database).await.unwrap();
+    db.execute(
+        "UPDATE workspace_roots SET record_json = ?1 WHERE execution_id = ?2",
+        (serde_json::to_string(&root).unwrap(), context.execution_id.to_string()),
+    )
+    .await
+    .unwrap();
+    let error = super::super::hook_release::cleanup_my_day_workspaces(temp.path(), context.flow_id)
+        .await
+        .unwrap_err();
+    assert!(!error.database_failed);
+    assert!(context.execution_root.exists());
+    assert!(project_root.exists());
+    assert!(
+        RootStore::new(temp.path())
+            .load_execution(context.flow_id, context.execution_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn retired_flow_cleans_safe_artifacts_after_unsafe_artifact() {
+    let (temp, project_root, unsafe_context, hook, _) = workspace_fixture().await;
+    let mut safe_context = unsafe_context.clone();
+    safe_context.execution_id = FlowExecutionId(Uuid::new_v4());
+    safe_context.execution_root = unsafe_context
+        .execution_root
+        .with_file_name(safe_context.execution_id.to_string());
+    fs::create_dir_all(&safe_context.execution_root).unwrap();
+    hook.takeoff(takeoff_context(&safe_context)).await.unwrap();
+
+    let mut root = load_execution_root(temp.path(), unsafe_context.execution_id)
+        .await
+        .unwrap();
+    root.managed_parent = None;
+    let database = open_local_db(temp.path()).await.unwrap();
+    let db = connect_database(&database).await.unwrap();
+    db.execute(
+        "UPDATE workspace_roots SET record_json = ?1 WHERE execution_id = ?2",
+        (
+            serde_json::to_string(&root).unwrap(),
+            unsafe_context.execution_id.to_string(),
+        ),
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        super::super::hook_release::cleanup_my_day_workspaces(temp.path(), unsafe_context.flow_id)
+            .await
+            .is_err()
+    );
+    assert!(unsafe_context.execution_root.exists());
+    assert!(!safe_context.execution_root.exists());
+    assert!(project_root.exists());
+    let roots = RootStore::new(temp.path());
+    assert!(
+        roots
+            .load_execution(unsafe_context.flow_id, unsafe_context.execution_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        roots
+            .load_execution(safe_context.flow_id, safe_context.execution_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn retired_flow_retries_after_root_clear_fails() {
+    let (temp, _project, context, _hook, _) = workspace_fixture().await;
+    let database = open_local_db(temp.path()).await.unwrap();
+    let db = connect_database(&database).await.unwrap();
+    db.execute(
+        "CREATE TRIGGER reject_root_delete BEFORE DELETE ON workspace_roots BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+        (),
+    )
+    .await
+    .unwrap();
+    let error = super::super::hook_release::cleanup_my_day_workspaces(temp.path(), context.flow_id)
+        .await
+        .unwrap_err();
+    assert!(error.database_failed);
+    assert!(!context.execution_root.exists());
+    assert!(
+        RootStore::new(temp.path())
+            .load_execution(context.flow_id, context.execution_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    db.execute("DROP TRIGGER reject_root_delete", ())
+        .await
+        .unwrap();
+    super::super::hook_release::cleanup_my_day_workspaces(temp.path(), context.flow_id)
+        .await
+        .unwrap();
+    assert!(
+        RootStore::new(temp.path())
+            .load_execution(context.flow_id, context.execution_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn retired_flow_cleans_landed_root_without_removing_job_record() {
+    let (temp, _project, context, _hook, _) = workspace_fixture().await;
+    let database = open_local_db(temp.path()).await.unwrap();
+    let db = connect_database(&database).await.unwrap();
+    db.execute("INSERT INTO job_records (execution_id, flow_id, record_location, landing_marker, landing_phase) VALUES (?1, ?2, 'saved-record', 1, 'done')", (context.execution_id.to_string(), context.flow_id.to_string())).await.unwrap();
+    super::super::hook_release::cleanup_my_day_workspaces(temp.path(), context.flow_id)
+        .await
+        .unwrap();
+    assert!(!context.execution_root.exists());
+    let mut rows = db
+        .query(
+            "SELECT record_location FROM job_records WHERE execution_id = ?1",
+            (context.execution_id.to_string(),),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap(),
+        "saved-record"
+    );
+}
+
+#[tokio::test]
 async fn mismatched_status_fails_closed_and_keeps_first_evidence() {
     let (temp, project_root, context, hook, _) = workspace_fixture().await;
     hook.landing(landing_context(&context, FlowExecutionStatus::Succeeded, Vec::new()))

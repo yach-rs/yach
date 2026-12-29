@@ -28,6 +28,18 @@ fn completed_user() -> UserState {
     state
 }
 
+#[gpui::test]
+async fn sticky_notes_are_allowed_in_terminal(app: &mut TestAppContext) {
+    let (_runtime, domains) = test_domains();
+    app.executor().allow_parking();
+    let (shell, cx) = create_test_shell(app, true, domains);
+    load_completed_profile(&shell, cx).await;
+    cx.update_window_entity(&shell, |view, _, _| {
+        view.workspace = Workspace::Terminal;
+        assert!(view.overlay_allowed(Overlay::StickyNotes));
+    });
+}
+
 fn reply_config(request: ConfigRequest) {
     let value = match request.payload {
         ConfigRequestPayload::GetConfigSection { section } if section == "terminal" => {

@@ -49,16 +49,15 @@ click 64 17; pause 800
 move_to 720 420
 rec_start "01-managed-builds"
 pause 1400
-click 1205 653; pause 900                                  # Fix duration parsing -> Open chat
-click 24 547; click 24 605; pause 800                      # Expand recorded build tool calls
-click 844 97; pause 1200                                   # Open Builds rail
-click 1265 407; pause 800                                  # Open failed test run (exit 2)
-click 1178 273; pause 2400                                 # Inspect stdout failure
-click 1114 158; pause 800                                  # Back to Builds list
-click 400 875
-type_text "Re-run the test build to verify."
-press enter
-pause 4500                                                 # Watch live runBuild + green pass
+click 1205 653; pause 1000                                 # Fix duration parsing -> Open chat
+click 24 547; click 24 605; pause 1000                     # Expand recorded build tool calls
+click 844 97; pause 1400                                   # Open Builds rail (failed + passed runs)
+click 1265 407; pause 900                                  # Open failed test run (exit 2)
+click 1178 273; pause 2600                                 # Inspect stdout failure (42 passed; 1 failed)
+click 844 97; pause 400; click 844 97; pause 1000          # Return to Builds list
+click 1265 355; pause 900                                  # Open passing test run (exit 0)
+click 1178 273; pause 2800                                 # Inspect green stdout receipt
+click 844 97; pause 400; click 844 97; pause 2400          # Hold on both recorded runs side-by-side
 rec_stop
 
 # ---------------------------------------------------------------------------
@@ -69,7 +68,7 @@ click 775 55; pause 900                                    # Select 1047: Retry 
 move_to 450 420
 rec_start "03-cross-harness-crosstalk"
 pause 1600
-click 400 875
+click 400 790
 type_text "@1046"
 pause 1200                                                 # Show live @ recipient picker
 press enter
@@ -87,13 +86,13 @@ click 975 55; pause 900                                    # Select live Debate 
 move_to 500 320
 rec_start "04-structured-reviews-and-gates"
 pause 2600                                                 # Inspect live Debate room + Proposal 1
-click 427 475; pause 2000                                  # View Proposal 1 detail
+click 427 427; pause 2000                                  # View Proposal 1 detail
 press escape; pause 500
 click 165 55; pause 900                                    # Switch to 1046: Seconds in Durations
 click 863 97; pause 1000                                   # Open Findings rail
 click 1220 295; pause 1600                                 # Open review detail (4 typed findings)
 click 1220 540; pause 1600                                 # Open Finding 04 decision detail
-click 1205 242; pause 2600                                 # Adjudicate Finding 04 -> Fix
+click 1205 216; pause 2600                                 # Adjudicate Finding 04 -> Fix
 rec_stop
 
 # ---------------------------------------------------------------------------
@@ -109,7 +108,7 @@ click 1195 335; pause 2600                                 # Inspect filed Push 
 click 1399 160; pause 600                                  # Close document viewer
 click 707 97; pause 600                                    # Close Workbooks rail
 click 610 97; pause 3800                                   # Click Approve -> advance to fresh Plan session
-click 400 875
+click 400 790
 type_text "Draft the stage steps from the loaded decision."
 press enter
 pause 4400                                                 # Fresh Plan session loads workbook bundle

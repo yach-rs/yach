@@ -12,6 +12,7 @@
   <a href="#install">Install</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#a-tour-of-yach">Tour</a> ·
+  <a href="https://yach.fun/compare/">Compare</a> ·
   <a href="#what-is-yach">Product</a> ·
   <a href="https://yach.fun/blog/">Blog</a> ·
   <a href="#contributing">Contributing</a>

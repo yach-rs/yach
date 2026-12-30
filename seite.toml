@@ -68,7 +68,7 @@ paginate = 12
 
 [[collections]]
 name = "compare"
-label = "Comparisons"
+label = "Compare"
 directory = "marketing/content/compare"
 url_prefix = "/compare"
 listed = true

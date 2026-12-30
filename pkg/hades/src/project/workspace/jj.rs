@@ -7,6 +7,7 @@ use std::sync::Arc;
 use cap_std::{ambient_authority, fs::Dir};
 use futures_util::StreamExt as _;
 use jj_lib::backend::{BackendError, ChangeId, CommitId};
+use jj_lib::config::StackedConfig;
 use jj_lib::conflicts::{
     ConflictMarkerStyle, ConflictMaterializeOptions, MaterializedTreeValue, materialize_tree_value,
 };
@@ -68,6 +69,39 @@ impl JjLanding {
     }
 }
 
+fn snapshot_options() -> Result<SnapshotOptions<'static>, WorkspaceError> {
+    let patterns = "/workflow/\n/artifacts/\n";
+    Ok(SnapshotOptions {
+        base_ignores: GitIgnoreFile::empty()
+            .chain(RepoPath::root(), Path::new(".yach-flow-ignore"), patterns.as_bytes())
+            .map_err(jj_error)?,
+        progress: None,
+        start_tracking_matcher: &EverythingMatcher,
+        force_tracking_matcher: &NothingMatcher,
+        max_new_file_size: u64::MAX,
+    })
+}
+
+/// Read the working tree without finishing a mutation or advancing the workspace operation.
+pub(super) async fn live_tree(execution_root: &Path) -> Result<gix::ObjectId, WorkspaceError> {
+    let settings = UserSettings::from_config_and_home_dir(StackedConfig::with_defaults(), None).map_err(jj_error)?;
+    let (mut workspace, _repo) = load_workspace_for_landing(&settings, execution_root).await?;
+    let mut locked = workspace
+        .start_working_copy_mutation()
+        .await
+        .map_err(jj_error)?;
+    let (tree, _) = locked
+        .locked_wc()
+        .snapshot(&snapshot_options()?)
+        .await
+        .map_err(jj_error)?;
+    let id = tree
+        .tree_ids()
+        .as_resolved()
+        .ok_or(WorkspaceError::LandingIncomplete)?;
+    gix::ObjectId::from_hex(id.hex().as_bytes()).map_err(jj_error)
+}
+
 /// Snapshots one application checkpoint and returns its committed identity; `message` becomes its description.
 pub(super) async fn checkpoint(
     settings: &UserSettings,
@@ -79,16 +113,7 @@ pub(super) async fn checkpoint(
         .start_working_copy_mutation()
         .await
         .map_err(jj_error)?;
-    let patterns = "/workflow/\n/artifacts/\n";
-    let options = SnapshotOptions {
-        base_ignores: GitIgnoreFile::empty()
-            .chain(RepoPath::root(), Path::new(".yach-flow-ignore"), patterns.as_bytes())
-            .map_err(jj_error)?,
-        progress: None,
-        start_tracking_matcher: &EverythingMatcher,
-        force_tracking_matcher: &NothingMatcher,
-        max_new_file_size: u64::MAX,
-    };
+    let options = snapshot_options()?;
     let (tree, _) = locked
         .locked_wc()
         .snapshot(&options)
@@ -949,11 +974,35 @@ mod tests {
         fs::write(execution_root.join("src/main.rs"), "agent source\n").unwrap();
         fs::create_dir_all(execution_root.join("target/debug")).unwrap();
         fs::write(execution_root.join("target/debug/output"), "scratch").unwrap();
+        let preview = super::live_tree(&execution_root).await.unwrap();
         let user_settings = settings();
         let landed = checkpoint(&user_settings, &execution_root, None)
             .await
             .unwrap();
         assert_landed_tree(&project_root, &landed.commit_id().hex(), &parent);
+        let repo = gix::open(&project_root).unwrap();
+        let commit = repo
+            .find_commit(gix::ObjectId::from_hex(landed.commit_id().hex().as_bytes()).unwrap())
+            .unwrap();
+        assert_eq!(preview, commit.tree_id().unwrap().detach());
+        fs::write(execution_root.join("new.txt"), "live").unwrap();
+        fs::remove_file(execution_root.join("README.md")).unwrap();
+        let current = repo
+            .find_tree(super::live_tree(&execution_root).await.unwrap())
+            .unwrap();
+        assert!(current.find_entry("new.txt").is_some());
+        assert!(current.find_entry("README.md").is_none());
+        assert_eq!(
+            current.find_entry("src").unwrap().object_id(),
+            commit
+                .tree()
+                .unwrap()
+                .find_entry("src")
+                .unwrap()
+                .object_id()
+        );
+        fs::remove_file(execution_root.join("new.txt")).unwrap();
+        fs::write(execution_root.join("README.md"), "committed readme\n").unwrap();
         let again = checkpoint(&user_settings, &execution_root, None)
             .await
             .unwrap();

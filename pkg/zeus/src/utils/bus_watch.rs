@@ -1,6 +1,8 @@
 //! Drives GPUI views from backend and cache changes.
 
 use std::sync::Arc;
+#[cfg(feature = "profiler")]
+use std::time::{Duration, Instant};
 
 use gpui::{Context, Task};
 use tokio::sync::broadcast::error::RecvError;
@@ -86,8 +88,20 @@ pub(crate) fn watch_bridge_with<View: 'static>(
     let mut changed = bridge.subscribe_changes();
     cx.spawn(async move |view, cx| {
         while changed.changed().await.is_ok() {
+            #[cfg(feature = "profiler")]
+            let started = Instant::now();
             if view.update(cx, |view, cx| on_changed(view, cx)).is_err() {
                 break;
+            }
+            // Every follower shares this spawn site, so the lag journal cannot name the slow one.
+            #[cfg(feature = "profiler")]
+            if started.elapsed() >= Duration::from_millis(100) {
+                tracing::info!(
+                    target: "yach::lag",
+                    view = std::any::type_name::<View>(),
+                    ms = started.elapsed().as_millis(),
+                    "slow chat-state follower"
+                );
             }
         }
     })

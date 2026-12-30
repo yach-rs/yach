@@ -185,29 +185,6 @@ impl Dashboard {
         }
     }
 
-    /// The selected project's masthead, with Open project at its right edge.
-    fn masthead_slot(&self, cx: &mut Context<Self>) -> Div {
-        let selected = self.selected_project.clone();
-        div()
-            .w_full()
-            .flex()
-            .items_start()
-            .gap(px(24.0))
-            .child(div().flex_1().min_w_0().child(self.masthead.clone()))
-            .child(
-                Button::new("selector-open-project")
-                    .mt(px(8.0))
-                    .label(labels::OPEN_PROJECT)
-                    .outline()
-                    .disabled(selected.is_none())
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        if let Some(id) = &selected {
-                            cx.emit(DashboardEvent::OpenProject(id.clone()));
-                        }
-                    })),
-            )
-    }
-
     fn build_box_slot(&self) -> Div {
         div().children(self.build_box.clone())
     }
@@ -334,18 +311,53 @@ impl Dashboard {
         if let Some(error) = &self.add_failed {
             row = row.child(error.clone());
         }
+        let mut actions = div().flex_none().flex().items_center().gap_2().child(
+            Button::new("selector-open-project")
+                .outline()
+                .small()
+                .label(labels::OPEN_PROJECT)
+                .disabled(self.selected_project.is_none())
+                .on_click(cx.listener(|view, _, _, cx| {
+                    if let Some(id) = view.selected_project() {
+                        cx.emit(DashboardEvent::OpenProject(id));
+                    }
+                })),
+        );
         if self.domains.is_some() {
-            row = row
-                .child(div().flex_1())
-                .child(
-                    Button::new("dashboard-archived-projects")
-                        .ghost()
-                        .label(project_labels::ARCHIVED_PROJECTS)
-                        .on_click(cx.listener(|view, _, window, cx| view.open_archived_projects(window, cx))),
-                )
-                .child(div().flex_none().child(self.reports_menu(cx)));
+            actions = actions
+                .child(self.reports_menu(cx))
+                .child(self.more_menu(cx));
         }
-        row
+        row.child(div().flex_1()).child(actions)
+    }
+
+    fn more_menu(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let dashboard = cx.weak_entity();
+        Popover::new("dashboard-more")
+            .anchor(Anchor::TopRight)
+            .trigger(
+                Button::new("dashboard-more-trigger")
+                    .outline()
+                    .small()
+                    .icon(IconName::Ellipsis)
+                    .accessibility_label(labels::MORE_PROJECT_ACTIONS)
+                    .tooltip(labels::MORE_PROJECT_ACTIONS),
+            )
+            .overlay_closable(true)
+            .content(move |_, _, cx| {
+                let menu = cx.weak_entity();
+                let dashboard = dashboard.clone();
+                div().min_w(px(160.0)).child(
+                    crate::components::layout::menu_item(
+                        "dashboard-archived-projects",
+                        project_labels::ARCHIVED_PROJECTS,
+                    )
+                    .on_click(move |_, window, cx| {
+                        let _ = menu.update(cx, |state, cx| state.dismiss(window, cx));
+                        let _ = dashboard.update(cx, |view, cx| view.open_archived_projects(window, cx));
+                    }),
+                )
+            })
     }
 
     fn open_archived_projects(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -483,7 +495,8 @@ impl Dashboard {
         cx.notify();
     }
 
-    fn show_report(&mut self, report: Report, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_report(&mut self, report: Report, window: &mut Window, cx: &mut Context<Self>) {
+        self.report_selection = None;
         if let Some(page) = &self.reports {
             page.update(cx, |page, cx| page.select(report, cx));
         } else if let Some(domains) = self.domains.clone() {
@@ -817,7 +830,7 @@ impl Render for Dashboard {
             .when(self.failed, |content| {
                 content.child(crate::labels::tickets_ui::LOAD_FAILED)
             })
-            .child(self.masthead_slot(cx))
+            .child(div().w_full().min_w_0().child(self.masthead.clone()))
             .child(self.ticket_groups_slot(cx))
             .child(self.recently_landed_slot(cx));
         page.child(content).child(self.build_box_slot())

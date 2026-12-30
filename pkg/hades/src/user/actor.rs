@@ -26,15 +26,15 @@ use uuid::Uuid;
 
 use super::messages::{UserBroadcast, UserRequest, UserRequestPayload, UserResponse};
 use super::types::{
-    Bill, BillNumber, BillUnlock, CreateResponse, CreateStickyNote, DayBriefing, DayBriefingMoved, DayBriefingWaiting,
-    FailedProjectAttempt, HelloWorldCueState, PersonalChainPendingReason, PersonalChainRole, PersonalChainState,
-    PersonalValidatorRoster, PersonalValidatorSubmissionState, PersonalValidatorUpdate, PersonalValidatorWeight,
-    ResponseSourceSession, SavedResponse, StickyNote, StickyNoteId, UpdateResponse, UpdateStickyNote, UserError,
-    UserPublicIdentity, UserState, ViewKey,
+    Bill, BillNumber, BillUnlock, CreateResponse, CreateStickyNote, FailedProjectAttempt, HelloWorldCueState,
+    PersonalChainPendingReason, PersonalChainRole, PersonalChainState, PersonalValidatorRoster,
+    PersonalValidatorSubmissionState, PersonalValidatorUpdate, PersonalValidatorWeight, ResponseSourceSession,
+    SavedResponse, StickyNote, StickyNoteId, UpdateResponse, UpdateStickyNote, UserError, UserPublicIdentity,
+    UserState, ViewKey,
 };
 use super::{
     DELETE_RESPONSE_SQL, DELETE_STICKY_NOTE_SQL, INSERT_RESPONSE_SQL, INSERT_STICKY_NOTE_SQL, LIST_RESPONSES_SQL,
-    LIST_STICKY_NOTES_SQL, READ_SQL, UPDATE_RESPONSE_SQL, UPDATE_STICKY_NOTE_SQL, WRITE_SQL,
+    LIST_STICKY_NOTES_SQL, READ_SQL, StoredUserState, UPDATE_RESPONSE_SQL, UPDATE_STICKY_NOTE_SQL, WRITE_SQL,
 };
 use crate::coordination::{
     BindMachineInput, GetMachineInput, GetMemberPowerInput, MachineBound, MachineRegistered, MachineUnbound,
@@ -164,23 +164,24 @@ impl Actor {
         let mut connection = connect_database(&database).await?;
         let transaction = connection.transaction().await?;
         let mut rows = transaction.query(READ_SQL, ()).await?;
-        let mut state: UserState = match rows.next().await? {
+        let mut stored: StoredUserState = match rows.next().await? {
             Some(row) => serde_json::from_str(&row.get::<String>(0)?)?,
-            None => UserState::default(),
+            None => StoredUserState::default(),
         };
         drop(rows);
-        if initialize_public_id(&mut state, status, || {
+        let state = &mut stored.state;
+        if initialize_public_id(state, status, || {
             let mut bytes = [0u8; 32];
             getrandom::fill(&mut bytes).map_err(|_| UserError::EntropyUnavailable)?;
             Ok(UserId(bytes))
         })? {
             state.sonya_project_id = self.local_sonya.clone();
             transaction
-                .execute(WRITE_SQL, (serde_json::to_string(&state)?,))
+                .execute(WRITE_SQL, (serde_json::to_string(&stored)?,))
                 .await?;
         }
         transaction.commit().await?;
-        Ok(public_identity(state, local_root_public_key(status), machine))
+        Ok(public_identity(stored.state, local_root_public_key(status), machine))
     }
 
     pub(super) fn with_readers(
@@ -343,11 +344,12 @@ impl Actor {
         let mut connection = connect_database(&database).await?;
         let transaction = connection.transaction().await?;
         let mut rows = transaction.query(READ_SQL, ()).await?;
-        let mut state: UserState = match rows.next().await? {
+        let mut stored: StoredUserState = match rows.next().await? {
             Some(row) => serde_json::from_str(&row.get::<String>(0)?)?,
-            None => UserState::default(),
+            None => StoredUserState::default(),
         };
         drop(rows);
+        let mut state = stored.state.clone();
         let before = state.clone();
         normalize_bill_scenes(&mut state);
         let approval_before = before
@@ -364,8 +366,9 @@ impl Actor {
                     .iter()
                     .any(|bill| bill.number == BillNumber::Bill02Approval);
             if state != before {
+                stored.state = state.clone();
                 transaction
-                    .execute(WRITE_SQL, (serde_json::to_string(&state)?,))
+                    .execute(WRITE_SQL, (serde_json::to_string(&stored)?,))
                     .await?;
             }
             transaction.commit().await?;
@@ -389,7 +392,6 @@ impl Actor {
         let celebration = matches!(payload, UserRequestPayload::MarkCelebrationShown { .. });
         let visited = matches!(payload, UserRequestPayload::MarkViewVisited { .. });
         let adopted = matches!(payload, UserRequestPayload::AdoptVerifiedIdentity { .. });
-        let briefing_saved = matches!(payload, UserRequestPayload::SaveDayBriefing { .. });
         match payload {
             UserRequestPayload::GetUserState => unreachable!(),
             UserRequestPayload::ClearPendingProfileImport => state.first_touch.pending_profile_import = None,
@@ -463,28 +465,6 @@ impl Actor {
                 } else {
                     HelloWorldCueState::SettledFailure
                 };
-            }
-            UserRequestPayload::SaveDayBriefing {
-                greeting,
-                waiting,
-                waiting_note,
-                moved,
-                handled,
-            } => {
-                validate_day_briefing(&greeting, &waiting, &waiting_note, &moved, &handled)?;
-                let seconds = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_err(|_| UserError::Clock)?
-                    .as_secs();
-                let saved_at = i64::try_from(seconds).map_err(|_| UserError::Clock)?;
-                state.day_briefing = Some(DayBriefing {
-                    saved_at,
-                    greeting,
-                    waiting,
-                    waiting_note,
-                    moved,
-                    handled,
-                });
             }
             UserRequestPayload::GrantEverything { reason } => {
                 for bill in [
@@ -604,8 +584,9 @@ impl Actor {
             }
         }
         if state != before {
+            stored.state = state.clone();
             transaction
-                .execute(WRITE_SQL, (serde_json::to_string(&state)?,))
+                .execute(WRITE_SQL, (serde_json::to_string(&stored)?,))
                 .await?;
         }
         transaction.commit().await?;
@@ -631,8 +612,6 @@ impl Actor {
         }
         if adopted {
             Ok(UserResponse::IdentityAdopted)
-        } else if briefing_saved {
-            Ok(UserResponse::DayBriefingSaved { state })
         } else if celebration {
             Ok(UserResponse::CelebrationShown)
         } else if visited {
@@ -1560,26 +1539,26 @@ impl PersonalChainWork {
         let mut connection = connect_database(&database).await.ok()?;
         let transaction = connection.transaction().await.ok()?;
         let mut rows = transaction.query(READ_SQL, ()).await.ok()?;
-        let mut state: UserState = match rows.next().await.ok()? {
+        let mut stored: StoredUserState = match rows.next().await.ok()? {
             Some(row) => serde_json::from_str(&row.get::<String>(0).ok()?).ok()?,
-            None => UserState::default(),
+            None => StoredUserState::default(),
         };
         drop(rows);
-        let changed = initialize_public_id(&mut state, root, || {
+        let changed = initialize_public_id(&mut stored.state, root, || {
             let mut bytes = [0; 32];
             getrandom::fill(&mut bytes).map_err(|_| UserError::EntropyUnavailable)?;
             Ok(UserId(bytes))
         })
         .ok()?;
         if changed {
-            state.sonya_project_id = self.sonya.clone();
+            stored.state.sonya_project_id = self.sonya.clone();
             transaction
-                .execute(WRITE_SQL, (serde_json::to_string(&state).ok()?,))
+                .execute(WRITE_SQL, (serde_json::to_string(&stored).ok()?,))
                 .await
                 .ok()?;
         }
         transaction.commit().await.ok()?;
-        state.public_id
+        stored.state.public_id
     }
 }
 
@@ -1684,42 +1663,6 @@ pub(crate) fn normalize_image(bytes: Vec<u8>, formats: &[ImageFormat]) -> Result
         .write_to(&mut png, ImageFormat::Png)
         .map_err(|_| UserError::InvalidInput)?;
     Ok(png.into_inner())
-}
-
-fn validate_day_briefing(
-    greeting: &str,
-    waiting: &[DayBriefingWaiting],
-    waiting_note: &str,
-    moved: &[DayBriefingMoved],
-    handled: &str,
-) -> Result<(), UserError> {
-    let valid_length = |value: &str, min: usize, max: usize| {
-        let count = value.chars().count();
-        count >= min && count <= max
-    };
-    if !valid_length(greeting, 1, 2000)
-        || !valid_length(handled, 1, 4000)
-        || !valid_length(waiting_note, 0, 400)
-        || (waiting.is_empty() != !waiting_note.trim().is_empty())
-        || waiting.len() > 20
-        || moved.len() > 40
-        || waiting.iter().any(|row| {
-            !valid_length(&row.summary, 1, 400)
-                || !valid_id(&row.project_id.0)
-                || !valid_id(&row.ticket_id.0)
-                || row.stage_number == 0
-        })
-        || moved
-            .iter()
-            .any(|row| !valid_length(&row.summary, 1, 400) || !valid_id(&row.project_id.0))
-    {
-        return Err(UserError::InvalidInput);
-    }
-    Ok(())
-}
-
-fn valid_id(value: &str) -> bool {
-    !value.trim().is_empty() && value.chars().count() <= 128
 }
 
 fn initialize_public_id(

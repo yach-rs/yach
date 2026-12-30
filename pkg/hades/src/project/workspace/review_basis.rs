@@ -40,7 +40,7 @@ pub(in crate::project) async fn read_review_file_diff(
     if !normal_path(path) {
         return ReviewDiffOutcome::Refused;
     }
-    let basis = read_review_basis(project_root, config_dir, project_id, ticket_id, running.clone()).await;
+    let (basis, preview) = resolve_basis(project_root, config_dir, project_id, ticket_id, running.clone(), true).await;
     let (old_path, new_path, source_path, live, sections) = match basis {
         ReviewBasisState::Landed(basis) => {
             let Some(unit) = basis.paths.into_iter().find(|unit| unit.path == path) else {
@@ -101,6 +101,7 @@ pub(in crate::project) async fn read_review_file_diff(
         ) else {
             return ReviewDiffOutcome::MissingObject;
         };
+        let tip = preview.unwrap_or(tip);
         let (old_path, source_path) = if live {
             let Ok(comparison) = compare_trees(&repo, base, tip, &mut budget) else {
                 return ReviewDiffOutcome::MissingObject;
@@ -175,7 +176,7 @@ pub(in crate::project) async fn read_review_file_diff(
                 },
             });
         }
-        annotate_review_diff(project_root, config_dir, ticket_id, &sources, diff).await;
+        annotate_review_diff(project_root, config_dir, ticket_id, &sources, diff, preview).await;
     }
     outcome
 }
@@ -187,6 +188,7 @@ async fn annotate_review_diff(
     ticket: &str,
     sources: &[ReviewLandingDelta],
     diff: &mut ReviewFileDiff,
+    preview: Option<gix::ObjectId>,
 ) {
     let mut heads = Vec::new();
     for source in sources {
@@ -200,7 +202,9 @@ async fn annotate_review_diff(
     let links = tokio::task::spawn_blocking(move || {
         let repo = gix::open::Options::isolated().open(&root).ok()?;
         let target_id = gix::ObjectId::from_hex(target.landed_commit.as_bytes()).ok()?;
-        let target_bytes = read_diff_blob(&repo, target_id, &target.new_path).ok()??.1;
+        let target_bytes = read_diff_blob(&repo, preview.unwrap_or(target_id), &target.new_path)
+            .ok()??
+            .1;
         let target_text = std::str::from_utf8(&target_bytes).ok()?;
         let cache = tempfile::tempdir().ok()?;
         let settings = UserSettings::from_config_and_home_dir(StackedConfig::with_defaults(), None).ok()?;
@@ -222,7 +226,7 @@ async fn annotate_review_diff(
             let Ok(old) = read_diff_blob(&repo, base, &source.old_path) else {
                 continue;
             };
-            let Ok(Some((_, after))) = read_diff_blob(&repo, tip, &source.new_path) else {
+            let Ok(Some((_, after))) = read_diff_blob(&repo, preview.unwrap_or(tip), &source.new_path) else {
                 continue;
             };
             let Ok(text) = std::str::from_utf8(&after) else {
@@ -347,9 +351,9 @@ fn read_diff_blob(
     path: &str,
 ) -> Result<Option<(EntryKind, Vec<u8>)>, ReviewDiffOutcome> {
     let tree = repo
-        .find_commit(commit)
+        .find_object(commit)
         .map_err(|_| ReviewDiffOutcome::MissingObject)?
-        .tree()
+        .peel_to_tree()
         .map_err(|_| ReviewDiffOutcome::MissingObject)?;
     let Some(entry) = tree
         .lookup_entry_by_path(Path::new(path))
@@ -436,6 +440,20 @@ pub(in crate::project) async fn read_review_basis(
     ticket_id: &str,
     running: Option<FileEvidenceAttempt>,
 ) -> ReviewBasisState {
+    resolve_basis(project_root, config_dir, project_id, ticket_id, running, false)
+        .await
+        .0
+}
+
+/// Keep the checkpoint as the authorization pair; only a diff read needs the current working tree.
+async fn resolve_basis(
+    project_root: &Path,
+    config_dir: &Path,
+    project_id: &str,
+    ticket_id: &str,
+    running: Option<FileEvidenceAttempt>,
+    include_preview: bool,
+) -> (ReviewBasisState, Option<gix::ObjectId>) {
     let root = project_root.to_path_buf();
     let directory = config_dir.to_path_buf();
     let project = project_id.to_owned();
@@ -445,14 +463,20 @@ pub(in crate::project) async fn read_review_basis(
     tokio::task::spawn_blocking(move || {
         let mut budget = ReadBudget::new(started);
         if !supported_evidence_root(&root, budget.deadline) {
-            return ReviewBasisState::Unavailable(if Instant::now() >= budget.deadline {
-                ReviewBasisUnavailable::TimeBound
-            } else {
-                ReviewBasisUnavailable::UnsupportedRoot
-            });
+            return (
+                ReviewBasisState::Unavailable(if Instant::now() >= budget.deadline {
+                    ReviewBasisUnavailable::TimeBound
+                } else {
+                    ReviewBasisUnavailable::UnsupportedRoot
+                }),
+                None,
+            );
         }
         let Ok(repo) = gix::open::Options::isolated().open(&root) else {
-            return ReviewBasisState::Unavailable(ReviewBasisUnavailable::MissingObject);
+            return (
+                ReviewBasisState::Unavailable(ReviewBasisUnavailable::MissingObject),
+                None,
+            );
         };
         let context = ReadContext {
             repo: &repo,
@@ -461,11 +485,19 @@ pub(in crate::project) async fn read_review_basis(
             project: &project,
             ticket: &ticket,
         };
-        runtime.block_on(read_basis(&context, &mut budget, running))
+        let mut preview = None;
+        let state = runtime.block_on(read_basis(
+            &context,
+            &mut budget,
+            running,
+            include_preview.then_some(&mut preview),
+        ));
+        (state, preview)
     })
     .await
-    .unwrap_or(ReviewBasisState::Unavailable(
-        ReviewBasisUnavailable::UnreadableLandingRecord,
+    .unwrap_or((
+        ReviewBasisState::Unavailable(ReviewBasisUnavailable::UnreadableLandingRecord),
+        None,
     ))
 }
 
@@ -473,6 +505,7 @@ async fn read_basis(
     context: &ReadContext<'_>,
     budget: &mut ReadBudget,
     running: Option<FileEvidenceAttempt>,
+    preview: Option<&mut Option<gix::ObjectId>>,
 ) -> ReviewBasisState {
     if let Some(attempt) = running {
         let Ok(db) = open_local_db(context.directory).await else {
@@ -488,6 +521,12 @@ async fn read_basis(
         if bound.state != ProjectFileState::InProgress {
             return ReviewBasisState::Unavailable(ReviewBasisUnavailable::UnboundAttempt);
         }
+        if let Some(preview) = preview {
+            let Ok(tree) = bound.preview_tree().await else {
+                return ReviewBasisState::Unavailable(ReviewBasisUnavailable::MissingObject);
+            };
+            *preview = Some(tree);
+        }
         let checkpoint_at_ms = context
             .repo
             .find_commit(bound.tip)
@@ -497,7 +536,7 @@ async fn read_basis(
         return ReviewBasisState::Live(LiveReviewBasis {
             base_commit: bound.base.to_string(),
             checkpoint_commit: bound.tip.to_string(),
-            checkpoint_at_ms,
+            checkpoint_at_ms: checkpoint_at_ms.filter(|_| bound.workspace.is_none()),
         });
     }
     read_landings(context, budget).await

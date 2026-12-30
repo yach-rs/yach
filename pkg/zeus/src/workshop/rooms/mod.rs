@@ -229,7 +229,7 @@ fn render_accepted(
     } else {
         card = card.child(labels::ROOM_PAYLOAD_UNAVAILABLE);
     }
-    let choices = super::link_choices(data, &selected.id, |_| true);
+    let choices = super::link_choices(data, &selected.id);
     let card = card.child(
         div()
             .flex()

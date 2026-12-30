@@ -2,7 +2,7 @@
 title: Overlay Lifecycle
 description: Shared overlay coordination, retained surfaces, transition phases, generations, and focus return in the native shell.
 type: architecture
-updated: 2026-11-17
+updated: 2026-12-29
 references:
   - pkg/zeus/src/application/overlays/coordinator.rs
   - pkg/zeus/src/application/overlays/manager.rs
@@ -11,6 +11,11 @@ references:
   - pkg/zeus/src/application/overlays/topbar_menu.rs
   - pkg/zeus/src/application/overlays/command_palette.rs
   - pkg/zeus/src/ticket/flyover.rs
+  - pkg/zeus/src/project/flyover.rs
+  - pkg/zeus/src/ticket/task_flyover.rs
+  - pkg/zeus/src/profile/sticky_notes.rs
+  - pkg/zeus/src/profile/myself.rs
+  - pkg/zeus/src/profile/celebration.rs
   - pkg/zeus/src/application/shell/view.rs
 ---
 
@@ -20,7 +25,7 @@ Two layers: `OverlayCoordinator` is pure state (selection, phase, generation, fo
 
 ## Identities and phase
 
-Five `Overlay` variants: `ApplicationSettings`, `CommandPalette`, `KeyboardShortcuts`, `TopbarMenu`, `TicketFlyover`. The phase is **`Some(Entering)`, `Some(Exiting)`, or `None`** (stable). `TopbarMenu` does **not** animate — `animates_lifecycle` returns false for it, and it is never returned from `active_surface`.
+Ten `Overlay` variants: `ApplicationSettings`, `CommandPalette`, `KeyboardShortcuts`, `TopbarMenu`, `TicketFlyover`, `TaskFlyover`, `ProjectFlyover`, `StickyNotes`, `Myself`, `Celebration`. The phase is **`Some(Entering)`, `Some(Exiting)`, or `None`** (stable). `TopbarMenu` and `Celebration` do **not** animate — `animates_lifecycle` returns false for them. `TopbarMenu` is never returned from `active_surface`. The four undocked flyovers (`TicketFlyover`, `ProjectFlyover`, `TaskFlyover`, `StickyNotes`) share one right-sliding transition and the shared rail backdrop/anchor/panel components in `components/rail.rs`. `ApplicationSettings`, `KeyboardShortcuts`, and `Myself` slide from the top. `Celebration` has no transition.
 
 ## Coordinator state
 
@@ -28,38 +33,37 @@ Five `Overlay` variants: `ApplicationSettings`, `CommandPalette`, `KeyboardShort
 
 ## Dismiss semantics
 
-`coordinator.dismiss()` always **clears `pending`**. So Escape during an exit transition discards any queued replacement rather than no-oping; the exit completes, `current` becomes `None`, and `focus_restore_pending` is set. `request_dismiss` on the manager additionally clears `menu_revealed`.
+`coordinator.dismiss()` always **clears `pending`**. So Escape during an exit transition discards any queued replacement rather than no-oping; the exit completes, `current` becomes `None`, and `focus_restore_pending` is set.
 
 ## Manager render
 
-The manager's `render` creates the menu entity if absent (`get_or_insert_with`) and mounts it as a **permanent child** on every render via `configure_menu`; the entity itself is retained, not reconstructed. Visibility is driven by props (`self.menu_revealed`, arc translation), not by `active_surface`. Only `ApplicationSettings`, `KeyboardShortcuts`, `CommandPalette`, and `TicketFlyover` flow through `active_surface`.
+The manager's `render` creates the menu entity if absent (`get_or_insert_with`) and mounts it as a **permanent child** on every render via `configure_menu`; the entity itself is retained, not reconstructed. `ApplicationSettings`, `KeyboardShortcuts`, `CommandPalette`, `TicketFlyover`, `ProjectFlyover`, `TaskFlyover`, `StickyNotes`, `Myself`, and `Celebration` flow through `active_surface`.
 
-## TicketFlyover — retained entity
+## TicketFlyover, ProjectFlyover, TaskFlyover, StickyNotes — retained entities
 
-`TicketFlyover` is a retained entity (`Option<Entity<TicketFlyover>>`) with its own event subscription (`ticket_flyover_events`), managed alongside the palette and menu. The manager creates it lazily via `get_or_insert_with(|| cx.new(|cx| TicketFlyover::new(ticket, domains, bridge, reading, window, cx)))` and subscribes to `TicketFlyoverEvent::DismissRequested`. The ticket flyover takes no directory: the manager supplies only the domain services, bridge and reading settings it was given.
+Each of the four undocked flyovers is a retained entity (`Option<Entity<_>>`) with its own event subscription, managed alongside the palette and menu. The manager creates each lazily via `get_or_insert_with` and subscribes to its `DismissRequested` event.
 
-The flyover is a thin viewport-flush panel around a real `TicketPage`: `TicketFlyover::new` builds that page for the selected ticket id over the live domain services, bridge and reading settings.
+`TicketFlyover::new` builds a `TicketPage` for the selected ticket id over the live domain services, bridge and reading settings. When the selected ticket changes, the manager drops the retained flyover and its subscription so the next open builds a page for the new ticket.
 
-`ProjectFlyover::new` takes `data_dir: Option<PathBuf>`. The shell's manager passes `roots.data_dir()` from the `ProfileRoots` it receives through `set_ticket_roots` (`application/shell/view.rs`, `overlays/manager.rs`). The standalone chat page passes `None` (`chat/page.rs`), so `None` is valid and does not describe every caller. The page loads the ticket's real read model through `GetTicketDetail`, so the flyover shows live ticket state rather than a fixed-data snapshot. When the selected ticket changes, the manager drops the retained flyover and its subscription so the next open builds a page for the new ticket.
+`ProjectFlyover::new` takes `data_dir: Option<PathBuf>`. The shell's manager passes `roots.data_dir()` from the `ProfileRoots` it receives through `set_ticket_roots` (`application/shell/view.rs`, `overlays/manager.rs`). The standalone chat page passes `None` (`chat/page.rs`), so `None` is valid and does not describe every caller. The page loads the ticket's real read model through `GetTicketDetail`.
+
+`StickyNotesFlyover::new` takes `DomainServices`. It watches `UserUnit::StickyNotes` through the Hermes store and syncs on each store publication. `reopen` (called by the overlay manager when the flyover is shown again) re-syncs from the store.
 
 ## Retained wrappers
 
-`ApplicationSettingsOverlay` and `KeyboardShortcutsOverlay` are `#[derive(Default)]` structs holding `Option<Entity<_>>`. `surface(|| factory.build(...))` materializes the real `config` view on first open and retains it thereafter. `CommandPalette` and `TicketFlyover` entities are also created lazily via `get_or_insert_with`.
+`ApplicationSettingsOverlay` and `KeyboardShortcutsOverlay` are `#[derive(Default)]` structs holding `Option<Entity<_>>`. `surface(|| factory.build(...))` materializes the real `config` view on first open and retains it thereafter. `CommandPalette`, `TicketFlyover`, `ProjectFlyover`, `TaskFlyover`, and `StickyNotes` entities are also created lazily via `get_or_insert_with`.
 
 ## Focus
 
-- **Settings / Shortcuts / Palette / TicketFlyover**: `focus_current` dispatches to their surface.
+- **Settings / Shortcuts / Palette / TicketFlyover / ProjectFlyover / TaskFlyover / StickyNotes**: `focus_current` dispatches to their surface.
 - **TopbarMenu**: focused when it becomes the current overlay.
+- **Myself**: the Myself page owns its own focus handle.
 
 `schedule_focus` gates on `(overlay, generation)` via `cx.on_next_frame` so a stale schedule from an earlier open is skipped when a newer transition is underway.
 
-## Pointer reveals — asymmetric rules
+## TopbarMenu
 
-`OverlayManager::update_pointer` applies two different allowances:
-
-- **TopbarMenu**: only the general `proximity_reveals_allowed()` guard — i.e. `!has_overlay()`. While another overlay is open, the application menu mark's area cannot reveal the menu.
-
-Application menu mark **hover** sets `menu_revealed = true` via `MenuEvent::RevealRequested` (the mark lights up). Application menu mark **click** sends `MenuEvent::OpenRequested` which calls `host.open_unfocused(Overlay::TopbarMenu)` — the menu is latched open. Leaving the pointer reveal zone while the menu is not latched clears `revealed`.
+`MenuEvent::OpenRequested` (menubar click) calls `host.open_unfocused(Overlay::TopbarMenu)`. `MenuEvent::DismissRequested` clears the menu. `on_hover` sets `active_category` on the menubar entity for submenu switching within the open menu.
 
 ## Escape handling
 

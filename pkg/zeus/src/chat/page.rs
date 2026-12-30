@@ -9,8 +9,8 @@ use corv::{
     DiscussConfigOption, DiscussError, DiscussSessionId, DiscussSessionInfo, DiscussSessionModes, ProviderRuntimeState,
 };
 use gpui::{
-    AnyElement, AsyncWindowContext, Context, Div, Entity, EventEmitter, IntoElement, KeyDownEvent, ParentElement as _,
-    Render, StyleRefinement, Subscription, Task, Window, div, prelude::*, px, relative,
+    AnyElement, App, AsyncWindowContext, Context, Div, Entity, EventEmitter, IntoElement, KeyDownEvent,
+    ParentElement as _, Render, StyleRefinement, Subscription, Task, Window, div, prelude::*, px, relative,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _,
@@ -31,6 +31,8 @@ use {
     crate::chat::transcript::HistoryLoad,
     crate::chat::transcript::TranscriptControls,
     crate::chat::transcript::TranscriptPane,
+    crate::chat::view_model::ContextUsage,
+    crate::chat::view_model::SessionProblem,
     crate::chat::view_model::TranscriptProjection,
     crate::chat::view_model::TurnIdentity,
     crate::commands::CommandContext,
@@ -42,6 +44,7 @@ use {
     crate::project::flyover::ProjectFlyover,
     crate::settings::store::AssistantReadingSettings,
     crate::ticket::TicketFlyover,
+    crate::utils::draw_timing::{RenderSections, timed},
     crate::workshop::WorkshopDestination,
 };
 
@@ -533,12 +536,21 @@ impl ChatPage {
             if session.usable && session.ready_broadcast {
                 changed |= self.reconnect_errors.remove(&id).is_some();
             }
-            if self.session_revisions.get(&id) == Some(&session.revision) {
+            let previous = self.session_revisions.get(&id);
+            if previous == Some(&session.revision) {
                 continue;
             }
+            // A streamed chunk moves only the event history; the page redraws only for what it shows of that.
+            let streamed = previous.is_some_and(|previous| previous.same_outside_events(&session.revision))
+                && !self.page_draws_transcript(id, cx);
             self.session_revisions.insert(id, session.revision.clone());
-            changed = true;
+            let header = self.transcript_header_facts(id);
             self.sync_transcript(id);
+            if streamed && header == self.transcript_header_facts(id) {
+                self.refresh_transcript(id, cx);
+            } else {
+                changed = true;
+            }
             let commands = self.advertised_commands(id);
             if let Some(composer) = self.composers.get(&id) {
                 composer
@@ -548,6 +560,38 @@ impl ChatPage {
         }
         if changed {
             cx.notify();
+        }
+    }
+
+    /// Whether the page's own panels show transcript content: a selected tool's details or a subagent's launcher.
+    fn page_draws_transcript(&self, id: DiscussSessionId, cx: &App) -> bool {
+        self.transcript_controls
+            .get(&id)
+            .is_some_and(|controls| controls.selected_tool().is_some())
+            || self
+                .composers
+                .get(&id)
+                .is_some_and(|entry| entry.view.read(cx).inspector_view().is_some())
+    }
+
+    /// What the info bar reads from the transcript: context use, the provider's mode and the counted problems.
+    fn transcript_header_facts(&self, id: DiscussSessionId) -> Option<TranscriptHeaderFacts> {
+        let transcript = self.transcripts.get(&id)?;
+        Some((
+            transcript.context_usage(),
+            transcript.current_mode().map(str::to_owned),
+            transcript.problems().to_vec(),
+        ))
+    }
+
+    /// Hands the shown transcript its new inputs without redrawing the page around it.
+    fn refresh_transcript(&self, id: DiscussSessionId, cx: &mut Context<Self>) {
+        if !self.transcript_is_displayed(id) {
+            return;
+        }
+        if let Some(pane) = self.transcript_panes.get(&id) {
+            let inputs = self.transcript_inputs(id, cx);
+            pane.update(cx, |pane, cx| pane.refresh(inputs, cx));
         }
     }
 
@@ -652,7 +696,7 @@ impl ChatPage {
             .gap_3()
             .flex_1()
             .min_h_0()
-            .child(history);
+            .child(timed("transcript", history));
         let sidebar = self.render_supplemental_sidebar(id, composer_view.as_ref(), window, cx);
         self.sidebar_shown = !sidebar.is_empty();
         // Full screen: the panels take the whole chat area, conversation and composer set aside until it closes.
@@ -680,9 +724,9 @@ impl ChatPage {
                 .min_h_0()
                 .children(sidebar);
             if outside {
-                detached = Some(column.size_full().into_any_element());
+                detached = Some(timed("sidebar", column.size_full()));
             } else {
-                body = body.child(column.flex_shrink_0().w(gpui::rems(20.0)));
+                body = body.child(timed("sidebar", column.flex_shrink_0().w(gpui::rems(20.0))));
             }
         }
         let mut content = div().flex().flex_col().gap_3().flex_1().min_h_0().w_full();
@@ -707,8 +751,13 @@ impl ChatPage {
             }
         }
         // Questions and permission requests dock between the transcript and the message input.
-        content = content.child(body).children(requests);
-        content = content.child(self.render_input_area(id, composer_view, attached, has_provider_session, cx));
+        content = content
+            .child(body)
+            .children(requests.map(|requests| timed("requests", requests)));
+        content = content.child(timed(
+            "input area",
+            self.render_input_area(id, composer_view, attached, has_provider_session, cx),
+        ));
         (content.into_any_element(), detached)
     }
 }
@@ -724,6 +773,8 @@ fn voice_availability(
         dictation,
     }
 }
+
+type TranscriptHeaderFacts = (Option<ContextUsage>, Option<String>, Vec<SessionProblem>);
 
 /// The flags of one bridge session that rendering reads, kept without its events.
 #[derive(Clone)]
@@ -767,6 +818,7 @@ impl SessionFacts {
 impl Render for ChatPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sidebar_shown = false;
+        let mut sections = RenderSections::start("ChatPage");
         if let Some(fullscreen) = self.surface.fullscreen_for_render(window, cx) {
             return div()
                 .size_full()
@@ -791,9 +843,11 @@ impl Render for ChatPage {
             if self.session_id == Some(id) {
                 // A focused chat (Manage) wears Chat's own info bar across the page.
                 if !self.hosted_info_bar {
-                    bar = Some(info_bar(self.render_info_bar(id, window, cx), cx));
+                    bar = Some(timed("info bar", info_bar(self.render_info_bar(id, window, cx), cx)));
+                    sections.mark("info bar");
                 }
                 let (session, detached) = self.render_session(id, window, cx);
+                sections.mark("session");
                 view = view.child(session);
                 sidebar = detached;
             } else {
@@ -838,17 +892,20 @@ impl Render for ChatPage {
             .map_or(labels::TITLE, session_title)
             .to_owned();
         let title_element = self.render_title(shown_session, title, window, cx);
+        sections.mark("title");
         // With no chat open the Resume column lists the saved sessions, so there is no about bar.
         let info_bar = if let Some(room_id) = self.tabs.selected_debate {
             let bar = self.render_debate_view_bar(room_id, window, cx);
-            Some(info_bar(bar, cx))
+            Some(timed("info bar", info_bar(bar, cx)))
         } else {
-            shown_session.map(|id| info_bar(self.render_info_bar(id, window, cx), cx))
+            shown_session.map(|id| timed("info bar", info_bar(self.render_info_bar(id, window, cx), cx)))
         };
+        sections.mark("info bar");
         let reading = shown_session.map(|_| self.render_reading_toggle(cx));
         // The tab bar: the conversation tabs (right-click or the session menu renames in place), then reading.
         let renaming = self.rename_open && shown_session.is_some();
-        let tabs = (!renaming).then(|| self.render_tabs(cx).into_any_element());
+        let tabs = (!renaming).then(|| timed("tabs", self.render_tabs(cx)));
+        sections.mark("tabs");
         let title_element = renaming.then_some(title_element);
         let theme = cx.theme();
         let header = div()
@@ -916,6 +973,7 @@ impl Render for ChatPage {
                 page = page.child(band);
             } else {
                 let (session, detached) = self.render_session(id, window, cx);
+                sections.mark("session");
                 page = page.child(session);
                 sidebar = detached;
                 expanded_panel = self.panel_full;

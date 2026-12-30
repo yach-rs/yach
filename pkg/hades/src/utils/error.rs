@@ -267,8 +267,6 @@ mod task_issues {
         UnknownSchema(String),
         #[error("Choose an existing task list; list {0} was not found.")]
         UnknownList(String),
-        #[error("Attach task schema {0} to this project before using it.")]
-        UnattachedSchema(String),
     }
 
     pub(super) fn project(error: &YachError) -> Option<Vec<Value>> {
@@ -297,16 +295,12 @@ mod task_issues {
                         let (reference, code) = match issue {
                             TaskSetupIssue::UnknownSchema { schema_id } => (schema_id.0, "unknown_schema"),
                             TaskSetupIssue::UnknownList { list_id } => (list_id.0, "unknown_list"),
-                            TaskSetupIssue::UnattachedSchema { schema_id } => (schema_id.0, "unattached_schema"),
                         };
                         let guidance = match issue {
                             TaskSetupIssue::UnknownSchema { schema_id } => {
                                 Guidance::UnknownSchema(schema_id.0.to_string())
                             }
                             TaskSetupIssue::UnknownList { list_id } => Guidance::UnknownList(list_id.0.to_string()),
-                            TaskSetupIssue::UnattachedSchema { schema_id } => {
-                                Guidance::UnattachedSchema(schema_id.0.to_string())
-                            }
                         };
                         json!({"reference": reference, "code": code, "guidance": guidance.to_string()})
                     })
@@ -390,17 +384,13 @@ mod tests {
             issues: vec![
                 TaskSetupIssue::UnknownSchema { schema_id: schema },
                 TaskSetupIssue::UnknownList { list_id: list },
-                TaskSetupIssue::UnattachedSchema { schema_id: schema },
             ],
         }
         .into();
         let projection = serde_json::to_value(error).expect("serialize error");
         assert_eq!(projection["domain"], "ticket_tasks");
         assert_eq!(projection["code"], "setup_rejected");
-        for (index, code) in ["unknown_schema", "unknown_list", "unattached_schema"]
-            .iter()
-            .enumerate()
-        {
+        for (index, code) in ["unknown_schema", "unknown_list"].iter().enumerate() {
             assert_eq!(
                 projection["issues"][index]["reference"],
                 "00000000-0000-0000-0000-000000000000"

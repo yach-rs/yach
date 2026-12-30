@@ -13,10 +13,9 @@ use uuid::Uuid;
 use crate::project::{CreateProjectInput, ListProjectsInput, dispatch_create_project, dispatch_list_projects};
 use crate::tasks::{
     AddStageTaskInput, ListStageTasksInput, SaveTaskListInput, SaveTaskSchemaInput, SetTaskProgressInput,
-    SetTaskSchemaAttachmentsInput, StageTaskSetup, TaskEntryDependency, TaskEntryId, TaskError, TaskField,
+    SetTaskSchemaCaptureFieldInput, StageTaskSetup, TaskEntryDependency, TaskEntryId, TaskError, TaskField,
     TaskFieldKind, TaskListEntry, TaskProgress, TaskSchemaId, attach_stage_tasks, dispatch_add_stage_task,
     dispatch_list_stage_tasks, dispatch_save_task_list, dispatch_save_task_schema, dispatch_set_task_progress,
-    dispatch_set_task_schema_attachments,
 };
 use crate::ticket::{CreateJustDoItInput, ProjectId, dispatch_create_just_do_it};
 use crate::user::{
@@ -75,19 +74,19 @@ impl Profile {
     ) -> Result<(), YachError> {
         match self {
             Self::Showcase => {
-                let (project, schema_id) = task_schema(data_dir, requests, &[]).await?;
+                let (project, schema_id) = task_schema(data_dir, requests, backend, &[]).await?;
                 super::showcase::seed(session, data_dir, requests, backend, &project, schema_id).await?;
                 Ok(())
             }
             Self::Full => {
-                let (project, schema_id) = task_schema(data_dir, requests, &[]).await?;
+                let (project, schema_id) = task_schema(data_dir, requests, backend, &[]).await?;
                 let seeding = super::showcase::seed(session, data_dir, requests, backend, &project, schema_id).await?;
-                super::full::seed(&seeding).await
+                super::full::seed(session, &seeding).await
             }
             Self::Onboarded => onboarded(data_dir, requests, &TICKETS).await,
             Self::DashboardStates => dashboard_states(data_dir, requests).await,
             Self::Everything => everything(data_dir, requests, &TICKETS).await,
-            Self::Tasks => tasks(data_dir, requests).await,
+            Self::Tasks => tasks(data_dir, requests, backend).await,
             Self::Workshop => {
                 everything(data_dir, requests, &TICKETS).await?;
                 crate::workshop::write_qa_workshop(data_dir).await?;
@@ -101,6 +100,7 @@ impl Profile {
 async fn task_schema(
     data_dir: &Path,
     requests: &BusRpcContext,
+    backend: &YachBackend,
     tickets: &[&str],
 ) -> Result<(ProjectId, TaskSchemaId), YachError> {
     // Just do it tickets come from the built-in set, which needs a harness.
@@ -160,19 +160,18 @@ async fn task_schema(
     .await?
     .schema
     .id;
-    dispatch_set_task_schema_attachments(
-        requests,
-        SetTaskSchemaAttachmentsInput {
+    backend
+        .tasks_sudo_service()
+        .set_task_schema_capture_field(SetTaskSchemaCaptureFieldInput {
             schema_id,
-            project_ids: vec![project_id.clone()],
-        },
-    )
-    .await?;
+            field_name: Some("files affected".to_owned()),
+        })
+        .await?;
     Ok((project_id, schema_id))
 }
 
-async fn tasks(data_dir: &Path, requests: &BusRpcContext) -> Result<(), YachError> {
-    let (project_id, schema_id) = task_schema(data_dir, requests, &TICKETS).await?;
+async fn tasks(data_dir: &Path, requests: &BusRpcContext, backend: &YachBackend) -> Result<(), YachError> {
+    let (project_id, schema_id) = task_schema(data_dir, requests, backend, &TICKETS).await?;
     let guide = TaskEntryId(Uuid::new_v4());
     let decisions = TaskEntryId(Uuid::new_v4());
     let links = TaskEntryId(Uuid::new_v4());
@@ -225,7 +224,7 @@ async fn tasks(data_dir: &Path, requests: &BusRpcContext) -> Result<(), YachErro
         .transaction()
         .await
         .map_err(DatabaseError::from)?;
-    attach_stage_tasks(&tx, &project_id, &ticket_id, 1, &StageTaskSetup::Dynamic { schema_id }).await?;
+    attach_stage_tasks(&tx, &ticket_id, 1, &StageTaskSetup::Dynamic { schema_id }).await?;
     tx.commit().await.map_err(DatabaseError::from)?;
     let plan_id = dispatch_list_stage_tasks(
         requests,

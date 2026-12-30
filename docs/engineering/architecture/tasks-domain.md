@@ -1,6 +1,6 @@
 ---
 title: Task Domain
-description: Task bus domain that owns the catalog, project attachments, pinned stage plans and runtime stage tasks, and how Ticket and Workshop drive it.
+description: How Ticket and Workshop use the global task catalog, pinned stage plans and runtime stage tasks.
 type: architecture
 updated: 2026-12-01
 references:
@@ -48,7 +48,7 @@ references:
 
 # Task Domain
 
-The `task` bus domain owns four things: the reusable **catalog** (schemas and lists), **project attachments** of schemas, **pinned stage plans**, and **runtime stage tasks**. Ticket and Workshop call it; it never controls stage execution.
+The `ticket_tasks` bus domain owns the global **catalog** (schemas and lists), **pinned stage plans**, and **runtime stage tasks**. Workshop assigns phase sets to projects, not individual task schemas. Tasks never control stage execution.
 
 ## Bus surface
 
@@ -59,7 +59,7 @@ The `task` bus domain owns four things: the reusable **catalog** (schemas and li
 
 ## Tables (migrations 0094 and 0128)
 
-- Catalog: `todo_schemas`, `todo_schema_revisions` (append-only), `todo_lists`, `todo_list_revisions`, `todo_schema_projects`.
+- Catalog: `todo_schemas`, `todo_schema_revisions` (append-only), `todo_lists`, `todo_list_revisions`.
 - Stage state: `todo_stage_plans` (one per ticket stage, `plan_id` unique, `mode` CHECK), `todo_todos` (`kind`, `progress` CHECK), `todo_dependencies`.
 - Capture: `todo_schema_capture_fields` (0128), one designation per exact revision, never inherited.
 - The declared foreign keys to `ticket_stages` are integrity only. Every stage-row delete path runs an explicit Task-owned companion delete first (`seam_delete_dependencies`, `seam_delete_tasks`, `seam_delete_plan`). The stage-row delete is `ticket/queries/delete_unstarted_shape_stage.sql`.
@@ -134,14 +134,14 @@ No launch, settle, approve, review, archive or gate path reads tasks. Tasks are 
 ## Error projection
 
 - `TaskError::rpc_code()` gives the stable code (`plan_stale`, `stage_not_enabled`, `dynamic_writes_refused`, `schema_validation`, `setup_rejected`, `dependency_not_allowed`, and others). `YachError::Task` maps to domain `task`.
-- `utils/error.rs` adds an `issues` array only for `SchemaValidation` (`{field, code, guidance}`) and `SetupRejected` (`{reference, code, guidance}`). Issue codes are `unknown_schema`, `unknown_list`, `unattached_schema`; validation codes are `missing`, `wrong_type`, `not_allowed`, `invalid`.
+- `utils/error.rs` adds an `issues` array only for `SchemaValidation` (`{field, code, guidance}`) and `SetupRejected` (`{reference, code, guidance}`). Issue codes are `unknown_schema`, `unknown_list`; validation codes are `missing`, `wrong_type`, `not_allowed`, `invalid`.
 - Payload values and schema documents are never echoed.
 - Ticket-path setup rejections (`TicketError::Task`) project the code only, because the `issues` projection matches `YachError::Task` alone. This is current behaviour.
-- Workshop maps eligibility failures to `ApplyFailure::TaskSchemasUnattached` and read failures to `TaskEligibilityReadFailed`.
+- Workshop maps missing references to `ApplyFailure::TaskSetupInvalid` and read failures to `TaskEligibilityReadFailed`.
 
 ## Adoption reset
 
-`user/queries/adoption_reset.sql` deletes `todo_dependencies`, `todo_todos` and `todo_stage_plans`. The catalog (schemas, lists, revisions, attachments) is kept.
+`user/queries/adoption_reset.sql` deletes `todo_dependencies`, `todo_todos` and `todo_stage_plans`. The catalog (schemas, lists, revisions) is kept.
 
 ## Related
 

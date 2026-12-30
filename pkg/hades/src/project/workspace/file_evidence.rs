@@ -14,7 +14,7 @@ use super::git_link::phase_branch_tip;
 use super::git_reads::supported_evidence_root;
 use super::record::LandingCapture;
 use super::task_capture::{CaptureRow, decode_capture_description, read_close, read_head};
-use super::{JobRecordStore, RootStore, WorkspaceIntent};
+use super::{JobRecordStore, RootAssemblyRecord, RootStore, WorkspaceIntent, YachWorkspaceHook, hook_landing, jj};
 use crate::project::types::{
     FileEvidenceAttempt, ProjectFileChange, ProjectFileNote, ProjectFileNoteReason, ProjectFileState,
     ProjectLandingState, ProjectTaskEdge, TicketFileEvidence,
@@ -43,7 +43,7 @@ pub(super) struct ReadContext<'a> {
     pub(super) ticket: &'a str,
 }
 
-/// Reads only durable, bound execution identities and their recorded trees.
+/// Reads bound execution trees, including the working copy of a local running attempt.
 pub(in crate::project) async fn read_ticket_file_evidence(
     project_root: &Path,
     config_dir: &Path,
@@ -250,7 +250,18 @@ async fn bind_and_resolve_attempt(
     let Some(binding) = bind_attempt(context, connection, attempt, current, output).await else {
         return false;
     };
-    let BoundAttempt { base, tip, state, head } = binding;
+    let tip = match binding.preview_tree().await {
+        Ok(tree) => tree,
+        Err(_) => {
+            note(
+                output,
+                ProjectFileNoteReason::RecordUnreadable,
+                Some(attempt.stage_number),
+            );
+            binding.tip
+        }
+    };
+    let BoundAttempt { base, state, head, .. } = binding;
     match whole_attempt_changes(context, (base, tip), state, attempt, current, budget, output) {
         Ok(false) => {}
         Ok(true) => return true,
@@ -274,6 +285,35 @@ pub(super) struct BoundAttempt {
     pub(super) tip: gix::ObjectId,
     pub(super) state: ProjectFileState,
     pub(super) head: Option<String>,
+    pub(super) workspace: Option<RootAssemblyRecord>,
+}
+
+impl BoundAttempt {
+    /// Never derive a filesystem path from a requested file or from the caller's execution ID.
+    pub(super) async fn preview_tree(&self) -> Result<gix::ObjectId, WorkspaceError> {
+        let Some(root) = &self.workspace else {
+            return Ok(self.tip);
+        };
+        let parent = root
+            .managed_parent
+            .as_deref()
+            .ok_or(WorkspaceError::JobRecordPathInvalid)?;
+        let path = YachWorkspaceHook::managed_root(
+            parent,
+            root.execution_id,
+            &root.mount_point,
+            Some(&root.project_root),
+            false,
+        )?;
+        if !path.is_dir() {
+            return Ok(self.tip);
+        }
+        match path.join(".jj").symlink_metadata() {
+            Ok(meta) if meta.is_dir() => jj::live_tree(&path).await,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => hook_landing::live_git_tree(root),
+            _ => Err(WorkspaceError::JobRecordPathInvalid),
+        }
+    }
 }
 
 async fn bind_identity(
@@ -282,7 +322,7 @@ async fn bind_identity(
     attempt: &FileEvidenceAttempt,
     current: bool,
     output: &mut TicketFileEvidence,
-) -> Option<(ProjectLandingState, Option<(String, Option<String>)>, Option<String>)> {
+) -> Option<(ProjectLandingState, Option<RootAssemblyRecord>, Option<String>)> {
     let ReadContext {
         root,
         directory,
@@ -401,11 +441,7 @@ async fn bind_identity(
         note(output, ProjectFileNoteReason::UnboundRecord, stage);
         return None;
     }
-    Some((
-        landing,
-        local_root.map(|root| (root.commit_id, root.phase_branch)),
-        record.map(|record| record.root.commit_id.clone()),
-    ))
+    Some((landing, local_root, record.map(|record| record.root.commit_id.clone())))
 }
 
 /// Bind an attempt to its durable base and landing or checkpoint.
@@ -417,10 +453,11 @@ pub(super) async fn bind_attempt(
     output: &mut TicketFileEvidence,
 ) -> Option<BoundAttempt> {
     let (landing, local_root, recorded_base) = bind_identity(context, connection, attempt, current, output).await?;
-    let (local_base, phase_branch) = local_root.unzip();
-    let phase_tip = phase_branch
-        .flatten()
-        .and_then(|branch| phase_branch_tip(context.repo, &branch));
+    let local_base = local_root.as_ref().map(|root| root.commit_id.clone());
+    let phase_tip = local_root
+        .as_ref()
+        .and_then(|root| root.phase_branch.as_deref())
+        .and_then(|branch| phase_branch_tip(context.repo, branch));
     let ticket = context.ticket;
     let stage = Some(attempt.stage_number);
     let (state, tip) = match landing {
@@ -442,7 +479,7 @@ pub(super) async fn bind_attempt(
             match (checkpoint, phase_tip) {
                 (Ok(Some(tip)), _) => (ProjectFileState::InProgress, tip),
                 (Ok(None), Some(tip)) => (ProjectFileState::InProgress, tip.to_string()),
-                (Ok(None), None) if local_base.is_some() => return None,
+                (Ok(None), None) if local_base.is_some() => (ProjectFileState::InProgress, local_base.clone()?),
                 (Ok(None), None) => {
                     note(output, ProjectFileNoteReason::NoLocalRecord, stage);
                     return None;
@@ -505,6 +542,8 @@ pub(super) async fn bind_attempt(
         tip: tip_id,
         state,
         head,
+        workspace: local_root
+            .filter(|root| current && state == ProjectFileState::InProgress && root.managed_parent.is_some()),
     })
 }
 
@@ -925,9 +964,9 @@ pub(super) fn compare_trees(
         .tree()
         .map_err(|e| WorkspaceError::Jj(Box::new(e)))?;
     let tip = repo
-        .find_commit(tip)
+        .find_object(tip)
         .map_err(|e| WorkspaceError::Jj(Box::new(e)))?
-        .tree()
+        .peel_to_tree()
         .map_err(|e| WorkspaceError::Jj(Box::new(e)))?;
     let mut visitor = DiffVisitor {
         recorder: tree::Recorder::default(),

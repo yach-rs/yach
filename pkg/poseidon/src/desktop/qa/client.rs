@@ -142,12 +142,48 @@ pub(super) fn capture(paths: &SessionPaths, label: &str, delay_ms: u64) -> Resul
     request(paths, Request::Capture { path, delay_ms })
 }
 
+/// Starts encoding video frames to `output` or `clips/qa_<label>_<unix-ms>.mp4`.
+pub(super) fn record_start(
+    paths: &SessionPaths,
+    label: &str,
+    output: Option<PathBuf>,
+    fps: u32,
+) -> Result<(), YachError> {
+    let path = match output {
+        Some(path) => {
+            let absolute = if path.is_absolute() {
+                path
+            } else {
+                current_dir()?.join(path)
+            };
+            if let Some(parent) = absolute.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            absolute
+        }
+        None => {
+            let directory = paths.root.join("clips");
+            fs::create_dir_all(&directory)?;
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis();
+            directory.join(format!("qa_{label}_{stamp}.mp4"))
+        }
+    };
+    request(paths, Request::RecordStart { path, fps })
+}
+
 /// Sends one request and prints its outcome.
 pub(super) fn request(paths: &SessionPaths, request: Request) -> Result<(), YachError> {
     match send(&paths.socket, &request)? {
         Reply::Done => Ok(()),
         Reply::Captured { path, width, height } => {
             println!("Captured {width}x{height}: {}", path.display());
+            Ok(())
+        }
+        Reply::Recorded { path, frames } => {
+            println!("Recorded {frames} frames: {}", path.display());
             Ok(())
         }
         Reply::Failed(message) => Err(QaError::Session(message).into()),

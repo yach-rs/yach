@@ -12,6 +12,7 @@ mod client;
 mod full;
 mod profiles;
 mod protocol;
+mod recorder;
 mod session;
 mod showcase;
 
@@ -63,6 +64,11 @@ enum QaAction {
     Key { keys: String },
     /// Type text into the focused input.
     Type { text: String },
+    /// Advance real and simulated time while recording or waiting for background work.
+    Wait {
+        #[arg(long)]
+        ms: u64,
+    },
     /// Save a screenshot under the session's `screenshots/` directory.
     Capture {
         #[arg(long, default_value = "capture")]
@@ -71,6 +77,18 @@ enum QaAction {
         #[arg(long, default_value_t = 0)]
         delay_ms: u64,
     },
+    /// Begin recording H.264 MP4 frames from the headless window.
+    RecordStart {
+        #[arg(long, default_value = "clip")]
+        label: String,
+        /// Optional destination `.mp4` path; defaults to `.tmp/sessions/<session>/clips/`.
+        #[arg(long)]
+        output: Option<PathBuf>,
+        #[arg(long, default_value_t = 24)]
+        fps: u32,
+    },
+    /// Finalize the active MP4 recording.
+    RecordStop,
     /// Serve the scripted Showcase agent over ACP stdio (launched by Corv as a provider).
     #[command(hide = true)]
     Agent,
@@ -98,6 +116,9 @@ pub fn run_qa(command: QaCommand, data_dir: Option<PathBuf>, verbose: bool) -> R
         QaAction::Click { x, y, button } => client::request(&paths()?, Request::Click { x, y, button }),
         QaAction::Key { keys } => client::request(&paths()?, Request::Key { keys }),
         QaAction::Type { text } => client::request(&paths()?, Request::Type { text }),
+        QaAction::Wait { ms } => client::request(&paths()?, Request::Wait { ms }),
         QaAction::Capture { label, delay_ms } => client::capture(&paths()?, &label, delay_ms),
+        QaAction::RecordStart { label, output, fps } => client::record_start(&paths()?, &label, output, fps),
+        QaAction::RecordStop => client::request(&paths()?, Request::RecordStop),
     }
 }

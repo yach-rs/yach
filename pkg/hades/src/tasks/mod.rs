@@ -16,7 +16,7 @@ pub use domain::{TaskDomain, TaskSudoService};
 pub use messages::{AddStageTaskInput, SetTaskProgressInput, dispatch_add_stage_task, dispatch_set_task_progress};
 pub use messages::{
     CheckTaskSetupEligibilityInput, ListStageTasksInput, ListTaskListsInput, ListTaskSchemasInput, SaveTaskListInput,
-    SaveTaskSchemaInput, SetTaskSchemaAttachmentsInput, TaskBroadcast, task_operation_descriptors_with_root_error,
+    SaveTaskSchemaInput, TaskBroadcast, task_operation_descriptors_with_root_error,
 };
 pub use messages::{
     CountWorkbookReferencesInput, DeleteTaskListInput, DeleteTaskSchemaInput, GetStageTaskInput, SetTaskPayloadInput,
@@ -31,7 +31,6 @@ pub use messages::{StageTaskReadOutput, StageTasksListedOutput};
 pub use messages::{
     dispatch_check_task_setup_eligibility, dispatch_list_stage_tasks, dispatch_list_task_lists,
     dispatch_list_task_schemas, dispatch_save_task_list, dispatch_save_task_schema,
-    dispatch_set_task_schema_attachments,
 };
 pub use seam::{
     HeldStageTasks, attach_stage_tasks, detach_stage_tasks, reset_stage_tasks, restore_stage_tasks, take_stage_tasks,

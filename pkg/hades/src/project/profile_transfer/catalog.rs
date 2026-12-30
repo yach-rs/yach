@@ -720,7 +720,6 @@ mod tests {
                 name: "x".repeat(1024 * 1024),
                 revision: 1,
                 fields: Vec::new(),
-                project_ids: Vec::new(),
                 created_at: 0,
                 updated_at: 0,
             }],
@@ -762,7 +761,6 @@ mod tests {
             name: "Tasks".into(),
             revision: 1,
             fields: vec![],
-            project_ids: vec![],
             created_at: 0,
             updated_at: 0,
         };

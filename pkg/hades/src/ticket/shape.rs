@@ -546,7 +546,7 @@ async fn rewrite_suffix(
                     if !same_definition(&old.definition, &new.definition)?
                         && let SequenceDefinition::Stage { stage } = &new.definition
                     {
-                        reset_stage_tasks(tx, &ticket.project_id, &ticket.id, new.stage_number, &stage.task).await?;
+                        reset_stage_tasks(tx, &ticket.id, new.stage_number, &stage.task).await?;
                     }
                     continue;
                 }
@@ -577,7 +577,7 @@ async fn rewrite_suffix(
         if matches!(action, Replacement::Fresh)
             && let SequenceDefinition::Stage { stage } = &entry.definition
         {
-            attach_stage_tasks(tx, &ticket.project_id, &ticket.id, entry.stage_number, &stage.task).await?;
+            attach_stage_tasks(tx, &ticket.id, entry.stage_number, &stage.task).await?;
         }
     }
     for (number, tasks) in held {

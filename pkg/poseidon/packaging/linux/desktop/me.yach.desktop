@@ -5,4 +5,5 @@ Comment=The loop orchestrator for those who craft code
 Exec=yach
 Icon=me.yach
 Categories=Development;
+Keywords=coding;agent;acp;orchestrator;workflow;git;
 Terminal=false

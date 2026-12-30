@@ -11,6 +11,7 @@ pub(crate) struct PaletteModel {
     workspace: Workspace,
     context: CommandContext,
     results: Vec<&'static dyn Command>,
+    pub(crate) parent: Option<&'static dyn Command>,
     runtime_commands: Vec<RuntimeCommand>,
     runtime_results: Vec<RuntimeCommand>,
     selected_index: usize,
@@ -33,6 +34,7 @@ impl PaletteModel {
             workspace,
             context,
             results: Vec::new(),
+            parent: None,
             runtime_commands: Vec::new(),
             runtime_results: Vec::new(),
             selected_index: 0,
@@ -81,6 +83,14 @@ impl PaletteModel {
     }
 
     pub(crate) fn refresh(&mut self) {
+        if let Some(parent) = self.parent {
+            if parent.available(self.workspace, &self.context) {
+                self.results = matching_commands_from(&self.query, parent.subcommands());
+                self.runtime_results.clear();
+                return;
+            }
+            self.parent = None;
+        }
         let mut commands = (self.catalog)(self.workspace, &self.context);
         if self.workspace == Workspace::Ticket
             && matches!(self.context, CommandContext::Ticket { .. })
@@ -146,6 +156,7 @@ impl PaletteModel {
     }
 
     pub(crate) fn reset(&mut self) {
+        self.parent = None;
         self.query.clear();
         self.selected_index = 0;
         self.refresh();

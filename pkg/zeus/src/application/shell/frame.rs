@@ -1,7 +1,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AppContext as _, Context, InteractiveElement as _, IntoElement, KeyDownEvent, MouseMoveEvent, ParentElement as _,
-    Render, Styled as _, Window, div, px,
+    AppContext as _, Context, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
+    Styled as _, Window, div, px,
 };
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, button::ButtonVariants as _};
 
@@ -124,10 +124,8 @@ impl Render for YachUserInterface {
         }
         self.dispatch_pending_events(window, cx);
         let menu_allowed = self.overlay_allowed(Overlay::TopbarMenu);
-        let my_day_allowed = self.overlay_allowed(Overlay::MyDay);
-        self.overlays.update(cx, |host, cx| {
-            host.set_terminal_flyovers(menu_allowed, my_day_allowed, cx)
-        });
+        self.overlays
+            .update(cx, |host, cx| host.set_terminal_flyovers(menu_allowed, cx));
         self.save_chat_view(cx);
         if self.first_touch == FirstTouchScreen::Finished
             && self.bill_acknowledging.is_none()
@@ -172,7 +170,7 @@ impl Render for YachUserInterface {
                 | Overlay::TicketFlyover
                 | Overlay::ProjectFlyover
                 | Overlay::TaskFlyover
-                | Overlay::MyDay,
+                | Overlay::StickyNotes,
             ) => true,
         };
 
@@ -212,21 +210,6 @@ impl Render for YachUserInterface {
                 }
                 this.overlays
                     .update(cx, |host, cx| host.handle_key_down(event, window, cx));
-            }))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                if this.gallery.is_some() {
-                    return;
-                }
-                this.overlays
-                    .update(cx, |host, cx| host.update_pointer(event.position, window, cx));
-            }))
-            .on_mouse_exit(cx.listener(|this, _, window, cx| {
-                if this.gallery.is_some() {
-                    return;
-                }
-                this.overlays.update(cx, |host, cx| {
-                    host.update_pointer(gpui::point(gpui::px(-1.0), gpui::px(-1.0)), window, cx)
-                });
             }))
             .child(
                 div()

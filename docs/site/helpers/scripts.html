@@ -55,7 +55,6 @@ function assetUrl(raw, pageUrl) {
   const target = new URL(raw, directory);
   if (target.origin !== location.origin) return target.href;
   if (target.pathname.startsWith('/planning/')) target.pathname = target.pathname.replace('/planning/', '/static/');
-  else if (target.pathname.startsWith('/overview/')) target.pathname = target.pathname.slice('/overview'.length);
   return target.href;
 }
 

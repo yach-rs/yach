@@ -1,5 +1,7 @@
 use crate::project::SessionMessageSource;
 
+pub(crate) const INVALID_STORED_TASK_ID: &str = "Project storage contains an invalid task identifier.";
+
 pub(crate) const DIRECT_BRIEF_SELF: &str = "A colleague cannot send a direct brief to itself.";
 pub(crate) const HELLO_WORLD_TITLE: &str = "Hello World";
 pub(crate) const HELLO_WORLD_TICKET_INVALID: &str =

@@ -19,7 +19,10 @@ use super::tasks;
 use crate::application::shell::services::DomainServices;
 use crate::application::theme::section_heading;
 use crate::components::{
-    Button, layout::flyover_width, project_store::ProjectStore, rail::rail_header, task_workbooks::TaskWorkbookChoices,
+    Button,
+    project_store::ProjectStore,
+    rail::{flyover_anchor, flyover_backdrop, flyover_panel, rail_header},
+    task_workbooks::TaskWorkbookChoices,
 };
 use crate::labels::files_review as labels;
 
@@ -145,13 +148,8 @@ impl Render for TaskFlyover {
             .pb_3()
             .border_b_1()
             .border_color(cx.theme().border);
-        let panel = div()
-            .flex()
-            .flex_col()
+        let panel = flyover_panel(div(), cx)
             .h_full()
-            .bg(cx.theme().background)
-            .border_l_1()
-            .border_color(cx.theme().border)
             .p(px(24.0))
             .track_focus(&self.focus)
             .id("task-flyover-panel")
@@ -168,24 +166,13 @@ impl Render for TaskFlyover {
         if self.docked {
             div().size_full().child(panel).into_any_element()
         } else {
-            div()
-                .absolute()
-                .size_full()
-                .top_0()
-                .left_0()
-                .id("task-flyover-backdrop")
-                .bg(cx.theme().background.opacity(0.38))
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(TaskFlyoverEvent::DismissRequested)))
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right_0()
-                        .w(px(flyover_width(window)))
-                        .child(panel),
-                )
-                .into_any_element()
+            flyover_backdrop(
+                "task-flyover-backdrop",
+                cx.listener(|_, _, _, cx| cx.emit(TaskFlyoverEvent::DismissRequested)),
+                cx,
+            )
+            .child(flyover_anchor(window).child(panel))
+            .into_any_element()
         }
     }
 }

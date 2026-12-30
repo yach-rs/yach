@@ -569,7 +569,13 @@ impl Store {
             reader = read.0;
             let mut logs = read.1;
             logs.watch_failed = !watching;
-            sender.send_replace(Arc::new(logs));
+            sender.send_if_modified(|current| {
+                if current.as_ref() == &logs {
+                    return false;
+                }
+                *current = Arc::new(logs);
+                true
+            });
         }
         store.drop_live(run_id, &sender);
     }

@@ -3,6 +3,7 @@
 
 pub(crate) mod bus_watch;
 pub mod desktop_action;
+pub(crate) mod draw_timing;
 pub(crate) mod host_os;
 pub mod notification_catalog;
 pub(crate) mod reviews;

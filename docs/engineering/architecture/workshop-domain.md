@@ -100,7 +100,7 @@ Each room has a Bill 03 variant. Sonya submits evidence; `bill_verify.rs` checks
 
 ## Linked application
 
-Stage linking checks task schema eligibility via Tasks domain's `checkTaskSetupEligibility`. Any issue (unknown or unattached schema/list) fails with `TaskSchemasUnattached`; failed read fails with `TaskEligibilityReadFailed`. Tasks segment of Phases tab (`tasks_room.rs`) edits schemas and lists through Tasks domain public operations. Accepted work reaches projects by link or copy. Each room has its own applier (`apply_*.rs`) that records `AppliedTarget` and journals progress in `workshop_links`. Context teams composed at launch from linked and copied skills. See [Workshop links and adoption](../concepts/workshop-links-and-adoption.md) and [Workshop Context delivery](../concepts/workshop-context-delivery.md).
+When linking a phase set, Workshop calls `checkTaskSetupEligibility` to check global task references. A missing schema or list returns `TaskSetupInvalid`; a failed read returns `TaskEligibilityReadFailed`. Tasks segment of Phases tab (`tasks_room.rs`) edits schemas and lists through Tasks domain public operations. Accepted work reaches projects by link or copy. Each room has its own applier (`apply_*.rs`) that records `AppliedTarget` and journals progress in `workshop_links`. Context teams composed at launch from linked and copied skills. See [Workshop links and adoption](../concepts/workshop-links-and-adoption.md) and [Workshop Context delivery](../concepts/workshop-context-delivery.md).
 
 ## Errors
 

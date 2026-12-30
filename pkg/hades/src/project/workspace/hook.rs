@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::error::Error as StdError;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,7 @@ use gix::ObjectId as GitObjectId;
 use jj_lib::backend::{ChangeId, CommitId};
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::settings::UserSettings;
+use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex, Notify, mpsc};
 
@@ -45,6 +47,7 @@ use crate::utils::database::open_local_db;
 
 const TASK_PLACEMENT_SQL: &str = include_str!("queries/routine_placement_by_flow.sql");
 const TICKET_FOR_EXECUTION_SQL: &str = include_str!("queries/ticket_for_execution.sql");
+const WATCH_STAGE_TICKET: &str = include_str!("queries/watch_stage_ticket.sql");
 
 /// Returns the canonical content URI carried by an execution landing record.
 pub(crate) fn canonical_execution_blob_uri(hash: &[u8; 32]) -> String {
@@ -60,6 +63,7 @@ pub(crate) struct YachWorkspaceHook {
     settings: UserSettings,
     tickets: OnceLock<ServiceReader<dyn TicketSudoService>>,
     project_broadcasts: OnceLock<mpsc::Sender<ProjectBroadcast>>,
+    evidence_watches: Mutex<HashMap<FlowExecutionId, RecommendedWatcher>>,
     landing_handoff: OnceLock<mpsc::UnboundedSender<LandingWork>>,
     task_fence: OnceLock<(BusRpcContext, mpsc::Sender<(FlowId, String)>)>,
     execution_chain: OnceLock<(BusRpcContext, Option<ServiceReader<dyn YachCoordinationSudoService>>)>,
@@ -196,6 +200,86 @@ impl YachWorkspaceHook {
                 })
                 .await;
         }
+    }
+
+    /// Keep file events off the workspace lifecycle path and coalesce bursts into one ticket invalidation.
+    async fn watch_evidence(&self, root: &RootAssemblyRecord) {
+        let Some(sender) = self.project_broadcasts().cloned() else {
+            return;
+        };
+        let Some(parent) = root.managed_parent.as_deref() else {
+            return;
+        };
+        let Ok(path) = Self::managed_root(
+            parent,
+            root.execution_id,
+            &root.mount_point,
+            Some(&root.project_root),
+            false,
+        ) else {
+            return;
+        };
+        let ticket = async {
+            let db = open_local_db(&self.config_dir).await.ok()?;
+            let connection = connect_database(&db).await.ok()?;
+            let mut rows = connection
+                .query(
+                    WATCH_STAGE_TICKET,
+                    (root.flow_id.to_string(), root.execution_id.to_string()),
+                )
+                .await
+                .ok()?;
+            rows.next().await.ok()??.get::<String>(0).ok()
+        }
+        .await;
+        let Some(ticket_id) = ticket else { return };
+        let (changed, mut events) = mpsc::channel(1);
+        let worker = tokio::task::spawn_blocking(move || {
+            let directory = path.clone();
+            let mut watcher = RecommendedWatcher::new(
+                move |event: notify::Result<Event>| {
+                    if event.is_ok_and(|event| {
+                        !matches!(event.kind, EventKind::Access(_))
+                            && event.paths.iter().any(|path| {
+                                path.strip_prefix(&directory).is_ok_and(|relative| {
+                                    ![".git", ".jj", "workflow", "artifacts", ".tmp/build"]
+                                        .iter()
+                                        .any(|prefix| relative.starts_with(prefix))
+                                })
+                            })
+                    }) {
+                        let _ = changed.try_send(());
+                    }
+                },
+                Config::default().with_follow_symlinks(false),
+            )?;
+            watcher.watch(&path, RecursiveMode::Recursive)?;
+            Ok::<_, notify::Error>(watcher)
+        })
+        .await;
+        let Ok(Ok(watcher)) = worker else {
+            tracing::warn!(%ticket_id, "Failed to watch execution files");
+            return;
+        };
+        self.evidence_watches
+            .lock()
+            .await
+            .insert(root.execution_id, watcher);
+        tokio::spawn(async move {
+            while events.recv().await.is_some() {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                let _ = events.try_recv();
+                if sender
+                    .send(ProjectBroadcast::TicketEvidenceChanged {
+                        ticket_id: ticket_id.clone(),
+                    })
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
     }
 
     pub(super) fn landing_handoff(&self) -> Option<&mpsc::UnboundedSender<LandingWork>> {
@@ -377,6 +461,7 @@ impl YachWorkspaceHook {
             settings,
             tickets: OnceLock::new(),
             project_broadcasts: OnceLock::new(),
+            evidence_watches: Mutex::default(),
             landing_handoff: OnceLock::new(),
             task_fence: OnceLock::new(),
             execution_chain: OnceLock::new(),
@@ -838,6 +923,7 @@ impl YachWorkspaceHook {
                 Err(error) => tracing::warn!(%error, "execution-created chain effect deferred"),
             }
         }
+        self.watch_evidence(&record).await;
         if fresh && let Some(project_id) = intent.project_id {
             let data_dir = self.config_dir.clone();
             let workspace = context.execution_root.clone();
@@ -949,7 +1035,12 @@ impl FlowAppWorkspaceHook for YachWorkspaceHook {
         })
     }
     fn landing(&self, context: FlowAppLandingContext) -> FlowAppHookFuture<'_> {
-        Box::pin(async move { self.landing_inner(context).await.map_err(hook_error) })
+        Box::pin(async move {
+            let id = context.execution.execution_id;
+            self.landing_inner(context).await.map_err(hook_error)?;
+            self.evidence_watches.lock().await.remove(&id);
+            Ok(())
+        })
     }
     fn release_artifacts(&self, context: FlowAppHookContext) -> FlowAppHookFuture<'_> {
         Box::pin(async move { self.release_inner(context).await.map_err(hook_error) })
@@ -1042,10 +1133,10 @@ impl YachWorkspaceHook {
             return Ok(folder);
         }
         context.execution_root = self.select_execution_root(&context).await?;
-        if let Some(root) = RootStore::new(&self.config_dir)
+        let recorded = RootStore::new(&self.config_dir)
             .load_execution(context.flow_id, context.execution_id)
-            .await?
-        {
+            .await?;
+        if let Some(root) = &recorded {
             let parent = self.effective_parent(&context, false).await?;
             Self::managed_root(
                 &parent,
@@ -1074,6 +1165,9 @@ impl YachWorkspaceHook {
             })
             .await
             .map_err(WorkspaceError::JobRecordWorker)??;
+            if let Some(record) = &recorded {
+                self.watch_evidence(record).await;
+            }
             return Ok(context.execution_root);
         }
         let root = load_execution_root(&self.config_dir, context.execution_id).await?;
@@ -1089,6 +1183,9 @@ impl YachWorkspaceHook {
         tokio::task::spawn_blocking(move || takeoff_jj(&settings, &project, &destination, parent, &scope))
             .await
             .map_err(WorkspaceError::JobRecordWorker)??;
+        if let Some(record) = &recorded {
+            self.watch_evidence(record).await;
+        }
         Ok(context.execution_root)
     }
 }

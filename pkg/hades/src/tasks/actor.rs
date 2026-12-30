@@ -11,7 +11,7 @@ use crate::project::{ProjectSudoService, ResolveWorkbooksInput, dispatch_resolve
 
 use super::messages::{
     AddStageTaskInput, CheckTaskSetupEligibilityInput, ListStageTasksInput, SaveTaskListInput, SaveTaskSchemaInput,
-    SetTaskProgressInput, SetTaskSchemaAttachmentsInput, TaskBroadcast, TaskRequest, TaskRequestPayload, TaskResponse,
+    SetTaskProgressInput, TaskBroadcast, TaskRequest, TaskRequestPayload, TaskResponse,
 };
 use super::types::{TaskError, TaskId};
 
@@ -109,7 +109,7 @@ impl TaskActor {
         });
     }
 
-    /// Announces that a task schema, a task list or a schema's project attachments changed.
+    /// Announces that a task schema or task list changed.
     async fn schemas_changed(&self) {
         let _ = self.broadcasts.send(TaskBroadcast::SchemasChanged).await;
     }
@@ -168,13 +168,6 @@ impl TaskActor {
                 self.schemas_changed().await;
                 Ok(TaskResponse::TaskListDeleted { list_id })
             }
-            TaskRequestPayload::SetTaskSchemaAttachments { schema_id, project_ids } => {
-                let schema = self
-                    .set_task_schema_attachments(SetTaskSchemaAttachmentsInput { schema_id, project_ids })
-                    .await?;
-                self.schemas_changed().await;
-                Ok(TaskResponse::TaskSchemaAttachmentsSet { schema })
-            }
             TaskRequestPayload::ListTaskSchemas {} => {
                 let schemas = self.list_task_schemas().await?;
                 Ok(TaskResponse::TaskSchemasListed { schemas })
@@ -183,9 +176,9 @@ impl TaskActor {
                 let lists = self.list_task_lists().await?;
                 Ok(TaskResponse::TaskListsListed { lists })
             }
-            TaskRequestPayload::CheckTaskSetupEligibility { project_id, setups } => {
+            TaskRequestPayload::CheckTaskSetupEligibility { setups } => {
                 let issues = self
-                    .check_task_setup_eligibility(CheckTaskSetupEligibilityInput { project_id, setups })
+                    .check_task_setup_eligibility(CheckTaskSetupEligibilityInput { setups })
                     .await?;
                 Ok(TaskResponse::TaskSetupEligibilityChecked { issues })
             }

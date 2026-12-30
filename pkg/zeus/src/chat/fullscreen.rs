@@ -422,7 +422,7 @@ impl SafeImagePlugin {
         let mut element_id = element_key("chat-inline-image", &self.turn, self.part_index);
         element_id.push('-');
         element_id.push_str(image.source_offset.to_string().as_str());
-        let (_, height) = thumbnail_size(source, width);
+        // Let Kit derive the baseline from layout: the scaled height can exceed its rounded bounds.
         InlineElement::new(image_thumbnail(
             element_id,
             source,
@@ -439,7 +439,6 @@ impl SafeImagePlugin {
             },
             cx,
         ))
-        .with_baseline(px(height))
     }
 }
 

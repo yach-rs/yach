@@ -14,6 +14,7 @@ use tokio::{
 
 use aves::bus::BusRpcContext;
 
+use crate::application::theme::apply_theme;
 use crate::application::{
     THEME_CHOICES, TYPOGRAPHY_PAIRINGS, TypographyPairing, active_theme_choice, active_typography, available_families,
     missing_families,
@@ -114,7 +115,15 @@ impl AppearanceArea {
         cx.spawn(async move |weak, app| {
             let mut state_updates = state_updates;
             while state_updates.changed().await.is_ok() {
-                let _ = weak.update(app, |_, cx| cx.notify());
+                let snapshot = state_updates.borrow_and_update().clone();
+                let _ = weak.update(app, |view, cx| {
+                    let target = match snapshot.feedback {
+                        EditFeedback::Pending => snapshot.attempted.as_ref().unwrap_or(&snapshot.persisted),
+                        _ => &snapshot.persisted,
+                    };
+                    view.theme_unavailable = !apply_theme(cx, &target.selected_theme);
+                    cx.notify();
+                });
             }
         })
         .detach();

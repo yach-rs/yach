@@ -44,5 +44,37 @@
         "text": "The plan and the decision behind it are filed on this ticket. Anyone asking *why events?* later can read the answer here."
       }
     ]
+  },
+  {
+    "prompt": "Draft the stage steps from the loaded decision.",
+    "steps": [
+      {
+        "type": "thought",
+        "text": "Read the ticket's filed workbook bundle directly in this fresh Plan session instead of relying on Explore chat scrollback."
+      },
+      {
+        "type": "tool",
+        "title": "Find this ticket",
+        "kind": "read",
+        "tool": "listTickets",
+        "arguments": {},
+        "bind": {
+          "ticket": "/tickets[title=1042: Push Status Updates]/id"
+        }
+      },
+      {
+        "type": "tool",
+        "title": "Read the ticket workbook",
+        "kind": "read",
+        "tool": "getTicketBundle",
+        "arguments": {
+          "ticketId": "{{ticket}}"
+        }
+      },
+      {
+        "type": "message",
+        "text": "Loaded **Why events, not a shorter poll** from the ticket workbook in a fresh context window:\n\n1. Emit `StatusChanged` from the status owner.\n2. Subscribe dashboard listeners directly.\n3. Delete the 30-second poll timer."
+      }
+    ]
   }
 ]

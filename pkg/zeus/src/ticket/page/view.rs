@@ -1,5 +1,5 @@
-//! What the ticket page and its sidebar draw. Work is one stack for the shown stage: its heading with the ranked
-//! actions, then Tasks, Reviews, on the sidebar the ticket's Workbook, and Where it runs. Context, on the page only,
+//! The ticket page and sidebar. Work stacks the stage heading, Tasks, Reviews, the sidebar's Workbook,
+//! and Where it runs. Context, on the page only,
 //! is the workbook's list and the open document.
 
 use crate::application::theme::mono_text;
@@ -30,9 +30,8 @@ use crate::components::marks::MarkSize;
 use crate::components::project_store::ProjectStore;
 use crate::components::rail::{RailDetail, rail_section};
 use crate::components::reviews_rail::ReviewsRail;
-use crate::components::ticket_row::{RowAction, action_buttons, ranked_actions};
+use crate::components::ticket_row::{ActionSurface, RowAction, action_buttons, ranked_actions};
 use crate::components::{Button, frame, machine_row};
-use crate::labels::project_view::ticket_share as share_labels;
 use crate::labels::ticket as labels;
 use crate::labels::tickets_ui as ui_labels;
 use crate::settings::store::{AssistantReadingSettings, Workspace, save_assistant_reading_settings};
@@ -360,7 +359,7 @@ impl TicketPage {
         })
     }
 
-    /// The page's one bar: identity and title; Work and Context; Continue in and Share.
+    /// Identity, title, tabs and the same ranked actions across every tab.
     fn page_bar(
         &mut self,
         detail: &TicketDetail,
@@ -423,26 +422,7 @@ impl TicketPage {
                     })),
             );
         }
-        let context = command_context(detail);
-        let available = crate::commands::registered_command(ticket_commands::SHARE_ID)
-            .is_some_and(|command| command.available(Workspace::Ticket, &context));
-        let share = Button::new("ticket-share-open")
-            .label(share_labels::OPEN)
-            .outline()
-            .small()
-            .disabled(!available)
-            .on_click(cx.listener(move |_, _, _, cx| {
-                cx.emit(TicketPageEvent::ExecuteCommand(
-                    ticket_commands::SHARE_ID,
-                    context.clone(),
-                ));
-            }));
-        let actions = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .when(self.interactive(), |actions| actions.child(self.continuation.clone()))
-            .child(share);
+        let actions = self.stage_actions(detail, cx);
         let toolbar = frame::toolbar(
             cx,
             identity,
@@ -561,6 +541,12 @@ impl TicketPage {
         if controls.move_enabled {
             tail.push(RowAction::MoveTo);
         }
+        if !flyover
+            && crate::commands::registered_command(ticket_commands::SHARE_ID)
+                .is_some_and(|command| command.available(Workspace::Ticket, &command_context(detail)))
+        {
+            tail.push(RowAction::Share);
+        }
         let at = actions
             .iter()
             .position(|action| matches!(action, RowAction::Archive | RowAction::Cancel))
@@ -598,12 +584,16 @@ impl TicketPage {
                 );
             }
         }
-        let continue_in = (flyover && self.interactive()).then(|| self.continuation.clone());
+        let surface = if flyover {
+            ActionSurface::Row(self.interactive().then(|| self.continuation.clone()))
+        } else {
+            ActionSurface::Toolbar
+        };
         let handler = cx.listener(|page, action: &RowAction, window, cx| page.run_action(action, window, cx));
         action_buttons(
             ElementId::from("ticket-stage-actions"),
             actions,
-            continue_in,
+            surface,
             Rc::new(handler),
             self.approving,
         )
@@ -667,6 +657,7 @@ impl TicketPage {
             RowAction::Cancel => cx.emit(command(ticket_commands::CANCEL_ID)),
             RowAction::RetrySetup => self.retry_setup(ticket.current_stage, window, cx),
             RowAction::MoveTo => cx.emit(command(ticket_commands::MOVE_TO_ID)),
+            RowAction::Share => cx.emit(command(ticket_commands::SHARE_ID)),
             RowAction::VoteNo => cx.emit(command(ticket_commands::DECLINE_ID)),
             RowAction::Override => cx.emit(command(ticket_commands::OVERRIDE_ID)),
             RowAction::RequestByMessage => cx.emit(command("ticket.review.request_messaging")),
@@ -804,7 +795,7 @@ impl TicketPage {
     fn work_stack(&mut self, detail: &TicketDetail, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let page = self.on_page();
         let muted = cx.theme().muted_foreground;
-        let actions = self.stage_actions(detail, cx);
+        let actions = (!page).then(|| self.stage_actions(detail, cx));
         let heading = self.stage_heading(actions, cx);
         let ticket = &detail.view.ticket;
         let shown = self.shown_stage().and_then(|number| {

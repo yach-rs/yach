@@ -190,15 +190,18 @@ impl YachUserInterface {
                     .into_any_element(),
                 Workspace::Chat => div()
                     .size_full()
-                    .when_some(self.chat.clone(), |this, chat| this.child(chat.cached(full())))
+                    // Uncached: a cached page that re-renders switches off the transcript's own cache below it,
+                    // and every keystroke re-renders the page.
+                    .when_some(self.chat.clone(), |this, chat| this.child(chat))
                     .into_any_element(),
                 Workspace::Project => div()
                     .size_full()
                     .when(self.received_page_active, |this| {
                         this.when_some(self.received_page.clone(), |this, page| this.child(page.cached(full())))
                     })
+                    // Uncached, as Chat is: the page embeds a chat whose transcript keeps its own cache.
                     .when(!self.received_page_active, |this| {
-                        this.when_some(self.project_view.clone(), |this, page| this.child(page.cached(full())))
+                        this.when_some(self.project_view.clone(), |this, page| this.child(page))
                     })
                     .into_any_element(),
                 Workspace::Ticket => div()
@@ -212,7 +215,8 @@ impl YachUserInterface {
                     .into_any_element(),
                 Workspace::Workshop => div()
                     .size_full()
-                    .when_some(self.workshop.clone(), |this, page| this.child(page.cached(full())))
+                    // Uncached, as Chat is: the page embeds a chat whose transcript keeps its own cache.
+                    .when_some(self.workshop.clone(), |this, page| this.child(page))
                     .into_any_element(),
                 Workspace::Welcome => div().into_any_element(),
             })

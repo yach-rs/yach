@@ -22,7 +22,7 @@ use super::{Store, StoreChange, Stored};
 /// One of the user's units; a change to it is announced as [`StoreChange::User`].
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum UserUnit {
-    /// The profile: identity, Bills, unlocked views, first touch and the day briefing.
+    /// The profile: identity, Bills, unlocked views and first touch.
     State,
     /// The local avatar image.
     Avatar,

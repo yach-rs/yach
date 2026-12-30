@@ -23,7 +23,6 @@ use resvg::{
     usvg::{FontdbResolver, ImageHrefResolver, Options, Resolvers, Tree, fontdb::Database},
 };
 use roxmltree::{Document, Node, ParsingOptions};
-use smallvec::smallvec;
 
 use crate::application::TYPOGRAPHY_PAIRINGS;
 use crate::components::Button;
@@ -454,7 +453,7 @@ fn rasterize_mermaid(
         swap_rgba_pa_to_bgra(pixel);
     }
     let image = RgbaImage::from_raw(width, height, data).ok_or(MermaidFailure::Rasterization)?;
-    Ok(RenderImage::new(smallvec![Frame::new(image)]))
+    Ok(RenderImage::new([Frame::new(image)]))
 }
 
 fn screen_svg(svg: &str) -> Result<(), MermaidFailure> {

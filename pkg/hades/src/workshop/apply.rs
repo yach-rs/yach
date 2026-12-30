@@ -35,8 +35,8 @@ pub(super) enum ApplyFailure {
     InvalidGate,
     #[error("Workshop response could not be received")]
     TaskEligibilityReadFailed(#[source] TaskError),
-    #[error("This phase set's task schemas are not attached to this project")]
-    TaskSchemasUnattached,
+    #[error("This phase set refers to a missing task schema or list")]
+    TaskSetupInvalid,
     // --- terrain apply (subtask 12) ---
     #[error("Workshop input is invalid")]
     InvalidTerrain,

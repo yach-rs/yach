@@ -1,7 +1,7 @@
 ---
 title: Terminal Workspace Guide
 type: guide
-updated: 2026-11-20
+updated: 2026-12-29
 references:
   - pkg/zeus/src/terminal/launch.rs
   - pkg/zeus/src/terminal/page.rs
@@ -99,15 +99,14 @@ Keys go to the shell, except:
 
 ## Window chrome
 
-Three checkboxes in **Settings → Terminal** control the window chrome on Terminal. All are on by default.
+Two checkboxes in **Settings → Terminal** control the window chrome on Terminal. Both are on by default.
 
 | Setting | Key | When off |
 |---|---|---|
 | Show status bar | `show_status_bar` | The bottom status bar is hidden on Terminal |
 | Allow menu flyover | `allow_menu_flyover` | The window's top and side frame strips are hidden on Terminal, and the topbar menu cannot open |
-| Allow My Day flyover | `allow_my_day_flyover` | My Day cannot open |
 
-With the first two off, Terminal shows no chrome. The command palette and the workspace switcher still open. The shell grid sits at the bottom of the page when the menu flyover is off, and is centred otherwise. With both of those off, the leftover space stays at the bottom by design.
+With both off, Terminal shows no chrome. The command palette, the workspace switcher and the Sticky Notes flyover still open. The shell grid sits at the bottom of the page when the menu flyover is off, and is centred otherwise. With both of those off, the leftover space stays at the bottom by design.
 
 ## Colors and font
 

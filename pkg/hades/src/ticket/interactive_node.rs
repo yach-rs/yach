@@ -28,9 +28,9 @@ use crate::gate::{
 use crate::project::delegation::{DelegationManifest, DelegationRecord};
 use crate::project::{
     EnsureMode, EnsureSonyaScopeSessionInput, GetProjectInput, ListSonyaScopeSessionsInput,
-    PrepareStageReviewWorkspaceInput, Project, ProjectMachineKind, ProjectSudoService, ReadDelegationForFlowInput,
-    SonyaScope, StageReviewWorkspace, dispatch_ensure_sonya_scope_session, dispatch_get_project,
-    dispatch_list_sonya_scope_sessions, ensure_sonya_project,
+    PrepareStageReviewWorkspaceInput, Project, ProjectError, ProjectMachineKind, ProjectSudoService,
+    ReadDelegationForFlowInput, SonyaScope, StageReviewWorkspace, dispatch_ensure_sonya_scope_session,
+    dispatch_get_project, dispatch_list_sonya_scope_sessions, ensure_sonya_project,
 };
 
 use crate::user::{GetUserStateInput, ListSavedResponsesInput, dispatch_get_user_state, dispatch_list_saved_responses};
@@ -252,9 +252,13 @@ pub(super) fn registration(
     )
 }
 
-/// Storage pressure is not terminal evidence about an interactive session.
+/// An unreachable Ticket or Project service or busy storage is not evidence that the session failed.
 fn temporarily_unavailable(error: &TicketError) -> bool {
     let query = match error {
+        TicketError::ChannelSend { .. } | TicketError::ChannelRecv { .. } => return true,
+        TicketError::ProjectValidation(error) => {
+            return matches!(error.as_ref(), ProjectError::ChannelSend | ProjectError::ChannelReceive);
+        }
         TicketError::Query(error) | TicketError::Gate(GateError::Query(error)) => error,
         TicketError::Database(error) | TicketError::Gate(GateError::Database(error)) => match error {
             DatabaseError::Database(error) | DatabaseError::OpenDatabase { source: error, .. } => error,
@@ -1612,12 +1616,28 @@ mod tests {
     use aves::utils::database::connect_database;
     use uuid::Uuid;
 
-    use super::{delegated_session_input, read_delegated_session, reserve_delegated_session, session_setup};
+    use super::{
+        TicketError, delegated_session_input, read_delegated_session, reserve_delegated_session, session_setup,
+        temporarily_unavailable,
+    };
+    use crate::project::ProjectError;
     use crate::project::delegation::DelegationManifest;
     use crate::ticket::CapabilitySubject;
     use crate::utils::database::open_local_db;
     use crate::utils::migrations::apply_all_migrations;
     use corv::DiscussSessionSetup;
+
+    #[test]
+    fn interactive_tick_defers_project_transport_loss_but_not_invalid_delegation_data() {
+        for error in [ProjectError::ChannelSend, ProjectError::ChannelReceive] {
+            assert!(temporarily_unavailable(&TicketError::ProjectValidation(Box::new(
+                error
+            ))));
+        }
+        assert!(!temporarily_unavailable(&TicketError::ProjectValidation(Box::new(
+            ProjectError::TaskDataInvalid,
+        ))));
+    }
 
     #[tokio::test]
     async fn recorded_roots_follow_only_persisted_launch_evidence() {

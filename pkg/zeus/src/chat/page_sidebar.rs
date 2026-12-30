@@ -2,7 +2,8 @@ use std::rc::Rc;
 
 use corv::{DiscussSessionId, DiscussSubagentRecord};
 use gpui::{
-    AnyElement, App, Context, Div, Entity, IntoElement, ParentElement as _, SharedString, Window, div, prelude::*,
+    AnyElement, App, Context, Div, Entity, IntoElement, ParentElement as _, SharedString, StyleRefinement, Window, div,
+    prelude::*,
 };
 use hades::{
     tasks::TaskId,
@@ -535,7 +536,10 @@ impl ChatPage {
                 None,
                 None,
                 close,
-                rail.clone().into_any_element(),
+                // Composer edits must not parse and lay out the entire build log again.
+                rail.clone()
+                    .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
+                    .into_any_element(),
                 window,
                 cx,
             ));

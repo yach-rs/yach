@@ -107,6 +107,24 @@ pub struct SessionRevision {
     command_error: Option<String>,
 }
 
+impl SessionRevision {
+    /// Whether only the event history moved: a reader of [`SessionSnapshot::without_events`] sees no change.
+    pub fn same_outside_events(&self, other: &Self) -> bool {
+        self.phase == other.phase
+            && self.connection_generation == other.connection_generation
+            && self.connection == other.connection
+            && self.connection_resync == other.connection_resync
+            && self.ready_broadcast == other.ready_broadcast
+            && self.turn_active == other.turn_active
+            && self.epoch_start_offset == other.epoch_start_offset
+            && self.pending == other.pending
+            && self.utilities == other.utilities
+            && self.warning == other.warning
+            && self.mcp_status == other.mcp_status
+            && self.command_error == other.command_error
+    }
+}
+
 impl SessionSnapshot {
     pub fn revision(&self) -> SessionRevision {
         SessionRevision {

@@ -237,7 +237,7 @@ impl TicketPage {
             machine: None,
             certification: machine_row::CertificationFacts::default(),
             selected: None,
-            tab: Tab::Flows,
+            tab: Tab::About,
             tab_focus: [
                 cx.focus_handle().tab_stop(true),
                 cx.focus_handle().tab_stop(true),
@@ -349,6 +349,7 @@ impl TicketPage {
 
     pub(crate) fn set_flyover(&mut self, cx: &mut Context<Self>) {
         self.surface = CanvasSurface::Flyover;
+        self.tab = Tab::Flows;
         if let Some(files) = &self.files {
             files.update(cx, |files, cx| files.set_shown(false, cx));
         }
@@ -471,8 +472,8 @@ impl TicketPage {
     }
 
     /// The shown stage's heading: its name (renameable on the live page), on the page its place in the ticket,
-    /// then the ranked actions, over one rule.
-    fn stage_heading(&self, actions: Div, cx: &mut Context<Self>) -> Option<Div> {
+    /// and in the sidebar its ranked actions, over one rule.
+    fn stage_heading(&self, actions: Option<Div>, cx: &mut Context<Self>) -> Option<Div> {
         let detail = self.detail.as_ref()?;
         let number = self.shown_stage()?;
         let ticket = &detail.view.ticket;
@@ -548,7 +549,7 @@ impl TicketPage {
                         .gap_3()
                         .child(heading)
                         .children(place)
-                        .child(div().ml_auto().child(actions)),
+                        .children(actions.map(|actions| div().ml_auto().child(actions))),
                 )
                 .child(div().h(px(1.0)).bg(cx.theme().border))
                 .when(self.stage_rename_failed == Some(number), |view| {

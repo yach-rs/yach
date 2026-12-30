@@ -1008,14 +1008,7 @@ impl Actor {
                 )
                 .await?;
             if let SequenceDefinition::Stage { stage } = &entry.definition {
-                attach_stage_tasks(
-                    &transaction,
-                    &ticket.project_id,
-                    &ticket.id,
-                    entry.stage_number,
-                    &stage.task,
-                )
-                .await?;
+                attach_stage_tasks(&transaction, &ticket.id, entry.stage_number, &stage.task).await?;
             }
         }
         if just_do_it

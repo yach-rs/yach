@@ -1323,6 +1323,7 @@ impl ProjectView {
             | RowAction::RerunMergeBack { .. }
             | RowAction::ConfirmManualMergeBack { .. }
             | RowAction::MoveTo
+            | RowAction::Share
             | RowAction::VoteNo
             | RowAction::Override
             | RowAction::RequestByMessage => cx.emit(ProjectViewEvent::OpenTicket(id)),

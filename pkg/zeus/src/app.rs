@@ -502,40 +502,98 @@ async fn refresh_agent_server(app: &YachBackend, updates: &mpsc::Sender<Option<b
     }
 }
 
-/// Dev-only lag tracking: every few seconds, logs where GPUI spent the foreground thread.
+/// Dev-only lag tracking: every few seconds, logs where GPUI spent the foreground thread, names each long
+/// piece of foreground work outside drawing, and reports a task the foreground is stuck in while it is stuck.
 #[cfg(feature = "profiler")]
 mod lag {
     use std::collections::HashMap;
-    use std::thread;
+    use std::thread::{self, ThreadId};
     use std::time::Duration;
 
-    use gpui::App;
     use gpui::profiler::journal::{ForegroundEvent, ForegroundJournalEntry};
+    use gpui::profiler::{FrameDurationSnapshot, InputLatencySnapshot, ViewPhase, get_all_timings};
+    use gpui::{App, TasksIncluded, WindowId};
 
-    const INTERVAL: Duration = Duration::from_secs(5);
+    const TICK: Duration = Duration::from_secs(1);
+    const TICKS_PER_REPORT: u32 = 5;
     const TOP_VIEWS: usize = 8;
+    /// Foreground work outside drawing is logged by itself from this length.
+    const SLOW: Duration = Duration::from_millis(100);
+    /// A running foreground task is reported as stuck from this length, once per tick.
+    const STUCK: Duration = Duration::from_secs(1);
 
-    /// Spawns the reporting thread over the app's foreground journal.
+    /// One view's time per draw phase (layout, prepaint, paint) and how often it was rendered.
+    #[derive(Default)]
+    struct ViewCost {
+        phases: [Duration; 3],
+        renders: u32,
+    }
+
+    /// Spawns the reporting thread over the app's foreground journal; call it on the foreground thread.
     pub(super) fn start(cx: &App) {
+        watch_windows(cx);
         let mut collector = cx.foreground_journal().collector();
+        let foreground = thread::current().id();
         thread::spawn(move || {
             loop {
-                thread::sleep(INTERVAL);
+                for _ in 0..TICKS_PER_REPORT {
+                    thread::sleep(TICK);
+                    report_stuck(foreground);
+                }
                 let drained = collector.collect_unseen();
                 let (mut frames, mut draw, mut longest) = (0_u32, Duration::ZERO, Duration::ZERO);
-                let mut views: HashMap<&'static str, (Duration, u32)> = HashMap::new();
+                let mut phases = [Duration::ZERO; 3];
+                let mut invalidations = 0_u64;
+                let mut views: HashMap<&'static str, ViewCost> = HashMap::new();
                 for entry in drained.entries {
-                    match entry {
-                        ForegroundJournalEntry::Event(ForegroundEvent::Draw(frame)) => {
+                    let ForegroundJournalEntry::Event(event) = entry else {
+                        continue;
+                    };
+                    match event {
+                        ForegroundEvent::Draw(frame) => {
                             let took = frame.draw_end.saturating_duration_since(frame.draw_start);
                             frames += 1;
                             draw += took;
                             longest = longest.max(took);
+                            invalidations += frame.invalidations;
+                            phases[0] += frame.phases.request_layout;
+                            phases[1] += frame.phases.prepaint;
+                            phases[2] += frame.phases.paint;
                         }
-                        ForegroundJournalEntry::Event(ForegroundEvent::View(view)) => {
+                        ForegroundEvent::View(view) => {
                             let slot = views.entry(view.name).or_default();
-                            slot.0 += view.self_duration;
-                            slot.1 += 1;
+                            let phase = match view.phase {
+                                ViewPhase::RequestLayout => {
+                                    slot.renders += 1;
+                                    0
+                                }
+                                ViewPhase::Prepaint => 1,
+                                ViewPhase::Paint => 2,
+                            };
+                            slot.phases[phase] += view.self_duration;
+                        }
+                        // A poll that encloses a draw includes that draw's time.
+                        ForegroundEvent::TaskPoll(task) if task.poll_duration() >= SLOW => tracing::info!(
+                            target: "yach::lag",
+                            file = task.location.file(),
+                            line = task.location.line(),
+                            ms = task.poll_duration().as_millis() as u64,
+                            "slow foreground task"
+                        ),
+                        ForegroundEvent::Action(action) if action.duration() >= SLOW => tracing::info!(
+                            target: "yach::lag",
+                            action = action.name,
+                            ms = action.duration().as_millis() as u64,
+                            "slow action handler"
+                        ),
+                        ForegroundEvent::Input(input) if input.end.saturating_duration_since(input.start) >= SLOW => {
+                            tracing::info!(
+                                target: "yach::lag",
+                                input = input.kind,
+                                ms = input.end.saturating_duration_since(input.start).as_millis() as u64,
+                                invalidated = input.caused_invalidation,
+                                "slow input dispatch"
+                            )
                         }
                         _ => {}
                     }
@@ -548,21 +606,152 @@ mod lag {
                     frames,
                     draw_ms = draw.as_millis() as u64,
                     longest_ms = longest.as_millis() as u64,
+                    layout_ms = phases[0].as_millis() as u64,
+                    prepaint_ms = phases[1].as_millis() as u64,
+                    paint_ms = phases[2].as_millis() as u64,
+                    invalidations,
                     lost = drained.lost,
                     "foreground draws in the last interval"
                 );
                 let mut ranked: Vec<_> = views.into_iter().collect();
-                ranked.sort_by_key(|(_, (total, _))| std::cmp::Reverse(*total));
-                for (view, (total, count)) in ranked.into_iter().take(TOP_VIEWS) {
+                ranked.sort_by_key(|(_, cost)| std::cmp::Reverse(cost.phases.iter().sum::<Duration>()));
+                for (view, cost) in ranked.into_iter().take(TOP_VIEWS) {
                     tracing::info!(
                         target: "yach::lag",
                         view,
-                        self_ms = total.as_millis() as u64,
-                        renders = count,
+                        self_ms = cost.phases.iter().sum::<Duration>().as_millis() as u64,
+                        layout_ms = cost.phases[0].as_millis() as u64,
+                        prepaint_ms = cost.phases[1].as_millis() as u64,
+                        paint_ms = cost.phases[2].as_millis() as u64,
+                        renders = cost.renders,
                         "view render time"
                     );
                 }
             }
         });
+    }
+
+    /// Names the task the foreground thread has been inside for too long, by where it was spawned.
+    fn report_stuck(foreground: ThreadId) {
+        let running = get_all_timings(TasksIncluded::CompletedAndRunning)
+            .into_iter()
+            .find(|thread| thread.thread_id == foreground)
+            .and_then(|thread| thread.timings.last().copied());
+        // A running task's end is the moment it was read; a finished one ended earlier.
+        if let Some(task) = running
+            && task.end.0.elapsed() < TICK
+            && task.poll_duration() >= STUCK
+        {
+            tracing::warn!(
+                target: "yach::lag",
+                file = task.location.file(),
+                line = task.location.line(),
+                running_ms = task.poll_duration().as_millis() as u64,
+                "foreground stuck in a task"
+            );
+        }
+    }
+
+    /// A window's cumulative latency and frame histograms, kept to log only what an interval added.
+    struct WindowReading {
+        input: InputLatencySnapshot,
+        frames: FrameDurationSnapshot,
+    }
+
+    /// What `$now` holds beyond `$before`, both cumulative histograms of one window.
+    macro_rules! added {
+        ($now:expr, $before:expr) => {{
+            let mut added = $now.clone();
+            if let Some(before) = $before {
+                let _ = added.subtract(before);
+            }
+            added
+        }};
+    }
+
+    /// Reads every window's histograms on the foreground thread once per report interval.
+    fn watch_windows(cx: &App) {
+        cx.spawn(async move |cx| {
+            let mut before: HashMap<WindowId, WindowReading> = HashMap::new();
+            loop {
+                cx.background_executor()
+                    .timer(TICK * TICKS_PER_REPORT)
+                    .await;
+                cx.update(|cx| {
+                    for handle in cx.windows() {
+                        let read = handle.update(cx, |_, window, _| WindowReading {
+                            input: window.input_latency_snapshot(),
+                            frames: window.frame_duration_snapshot(),
+                        });
+                        if let Ok(now) = read {
+                            let id = handle.window_id();
+                            report_window(id, &now, before.get(&id));
+                            before.insert(id, now);
+                        }
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Logs how long input waited for its frame, how long a change waited to be shown, and late frames.
+    fn report_window(id: WindowId, now: &WindowReading, before: Option<&WindowReading>) {
+        let window = id.as_u64();
+        let latency = added!(
+            now.input.latency_histogram,
+            before.map(|reading| &reading.input.latency_histogram)
+        );
+        if !latency.is_empty() {
+            tracing::info!(
+                target: "yach::lag",
+                window,
+                samples = latency.len(),
+                p50_ms = millis(latency.value_at_quantile(0.5)),
+                p99_ms = millis(latency.value_at_quantile(0.99)),
+                max_ms = millis(latency.max()),
+                dropped_mid_draw = now.input.mid_draw_events_dropped
+                    - before.map_or(0, |reading| reading.input.mid_draw_events_dropped),
+                "input to frame latency"
+            );
+        }
+        let shown = added!(
+            now.frames.dirty_to_present_histogram,
+            before.map(|reading| &reading.frames.dirty_to_present_histogram)
+        );
+        if !shown.is_empty() {
+            let [on_time, late, missed] = pacing(&now.frames);
+            let [on_time_before, late_before, missed_before] = before.map_or([0; 3], |reading| pacing(&reading.frames));
+            tracing::info!(
+                target: "yach::lag",
+                window,
+                samples = shown.len(),
+                p50_ms = millis(shown.value_at_quantile(0.5)),
+                p99_ms = millis(shown.value_at_quantile(0.99)),
+                max_ms = millis(shown.max()),
+                on_time = on_time - on_time_before,
+                late = late - late_before,
+                missed_refreshes = missed - missed_before,
+                "change to presented frame"
+            );
+        }
+    }
+
+    /// Cumulative on-time frames, late frames and missed refreshes over every refresh interval.
+    fn pacing(frames: &FrameDurationSnapshot) -> [u64; 3] {
+        frames
+            .by_refresh_interval
+            .iter()
+            .fold([0; 3], |sum, frames| {
+                [
+                    sum[0] + frames.frames_on_time,
+                    sum[1] + frames.frames_late,
+                    sum[2] + frames.missed_refreshes,
+                ]
+            })
+    }
+
+    fn millis(nanos: u64) -> u64 {
+        nanos / 1_000_000
     }
 }

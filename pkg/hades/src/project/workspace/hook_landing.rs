@@ -850,10 +850,6 @@ impl YachWorkspaceHook {
 /// Capture eligible working-tree changes on top of the execution branch's current tip.
 /// The commit carries the user's own Git identity and, when `sign` is set, their Git-configured signature.
 fn git_landing(root: &RootAssemblyRecord, sign: bool, message: Option<&str>) -> Result<JjLanding, WorkspaceError> {
-    use gix::index::entry::Flags;
-    use gix::object::tree::EntryKind;
-    use gix::refs::{Target, transaction::PreviousValue};
-
     let repo = gix::open(&root.mount_point).map_err(evidence_error)?;
     let name = [
         "refs/heads/",
@@ -877,6 +873,36 @@ fn git_landing(root: &RootAssemblyRecord, sign: bool, message: Option<&str>) -> 
     if repo.head_id().map_err(evidence_error)?.detach() != tip {
         return Err(WorkspaceError::CommitBackIdentityMismatch);
     }
+    let (tip_tree, tree_id) = working_tree(&repo, root, tip)?;
+    commit_landing(&repo, name, tip, tip_tree, tree_id, sign, message)
+}
+
+/// Git-only preview uses the same eligible paths as landing but never creates a commit or updates a ref.
+pub(super) fn live_git_tree(root: &RootAssemblyRecord) -> Result<gix::ObjectId, WorkspaceError> {
+    let repo = gix::open::Options::isolated()
+        .open(&root.mount_point)
+        .map_err(evidence_error)?;
+    if repo.common_dir().canonicalize().map_err(evidence_error)? != root.project_root.join(".git")
+        || repo
+            .config_snapshot()
+            .plumbing()
+            .sections_by_name("filter")
+            .is_some()
+    {
+        return Err(WorkspaceError::JobRecordPathInvalid);
+    }
+    let tip = repo.head_id().map_err(evidence_error)?.detach();
+    working_tree(&repo, root, tip).map(|(_, tree)| tree)
+}
+
+fn working_tree(
+    repo: &gix::Repository,
+    root: &RootAssemblyRecord,
+    tip: gix::ObjectId,
+) -> Result<(gix::ObjectId, gix::ObjectId), WorkspaceError> {
+    use gix::index::entry::Flags;
+    use gix::object::tree::EntryKind;
+
     let index = repo.index().map_err(evidence_error)?;
     let status = repo
         .status(gix::progress::Discard)
@@ -953,6 +979,20 @@ fn git_landing(root: &RootAssemblyRecord, sign: bool, message: Option<&str>) -> 
         }
     }
     let tree_id = tree.write().map_err(evidence_error)?.detach();
+    Ok((tip_tree, tree_id))
+}
+
+fn commit_landing(
+    repo: &gix::Repository,
+    name: String,
+    tip: gix::ObjectId,
+    tip_tree: gix::ObjectId,
+    tree_id: gix::ObjectId,
+    sign: bool,
+    message: Option<&str>,
+) -> Result<JjLanding, WorkspaceError> {
+    use gix::refs::{Target, transaction::PreviousValue};
+
     let tip = if tree_id == tip_tree {
         tip
     } else {
@@ -978,7 +1018,7 @@ fn git_landing(root: &RootAssemblyRecord, sign: bool, message: Option<&str>) -> 
         if sign {
             let mut payload = Vec::new();
             gix::objs::WriteTo::write_to(&commit, &mut payload).map_err(evidence_error)?;
-            let signature = git_signer(&repo)
+            let signature = git_signer(repo)
                 .sign(&payload, None)
                 .map_err(|error| WorkspaceError::CommitSigningFailed(Box::new(error)))?;
             let signature = signature.trim_ascii_end().to_vec();
@@ -1229,9 +1269,12 @@ mod capture_landing_tests {
         std::fs::write(dir.path().join("src/file"), b"landed").unwrap();
         std::fs::write(dir.path().join("src/skipped"), b"excluded").unwrap();
         std::fs::write(dir.path().join("outside"), b"excluded").unwrap();
+        let preview = super::live_git_tree(&root).unwrap();
+        assert_eq!(repo.head_id().unwrap().detach(), intermediate);
         let landed = git_landing(&root, false, Some("wrap up")).unwrap();
         let id = gix::ObjectId::from_hex(landed.commit_id().hex().as_bytes()).unwrap();
         let commit = repo.find_commit(id).unwrap();
+        assert_eq!(preview, commit.tree_id().unwrap().detach());
         assert_eq!(commit.author().unwrap().name, "Fixture");
         assert_eq!(commit.committer().unwrap().email, "fixture@example.invalid");
         assert_eq!(

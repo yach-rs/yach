@@ -7,7 +7,7 @@ use gpui::{
     Render, Role, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::popover::{Popover, PopoverState};
-use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, button::ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Selectable as _, button::ButtonVariants as _};
 use linkme::distributed_slice;
 
 use super::super::shell::YachUserInterface;
@@ -109,6 +109,7 @@ pub(crate) struct MenubarOverlay {
     context: CommandContext,
     shortcut_resolver: ShortcutResolver,
     active_category: Category,
+    submenu: Option<&'static dyn RegisteredCommand>,
     focus_handle: FocusHandle,
     runtime: Vec<RuntimeCommand>,
 }
@@ -123,6 +124,7 @@ impl MenubarOverlay {
             context: CommandContext::None,
             shortcut_resolver: Rc::new(|_, _| None),
             active_category: Category::File,
+            submenu: None,
             focus_handle: cx.focus_handle(),
             runtime: Vec::new(),
         }
@@ -138,6 +140,9 @@ impl MenubarOverlay {
         } = configuration;
         if open && !self.open {
             self.active_category = Category::File;
+        }
+        if !open || self.workspace != workspace || self.context != context {
+            self.submenu = None;
         }
         self.workspace = workspace;
         self.context = context;
@@ -177,6 +182,7 @@ impl Render for MenubarOverlay {
         let workspace = self.workspace;
         let context = self.context.clone();
         let active = self.active_category;
+        let submenu = self.submenu;
         let shortcuts = Rc::clone(&self.shortcut_resolver);
         let runtime = self.runtime.clone();
         let tabs = available_categories_with(workspace, &context, &runtime)
@@ -197,6 +203,9 @@ impl Render for MenubarOverlay {
                     .on_hover(move |hovered, _, app| {
                         if *hovered {
                             hover.update(app, |menu, cx| {
+                                if menu.active_category != category {
+                                    menu.submenu = None;
+                                }
                                 menu.active_category = category;
                                 cx.notify();
                             });
@@ -204,11 +213,25 @@ impl Render for MenubarOverlay {
                     })
                     .on_click(move |_, _, app| {
                         click.update(app, |menu, cx| {
+                            menu.submenu = None;
                             menu.active_category = category;
                             cx.notify();
                         })
                     });
-                let commands = category_commands(category, shortcuts.as_ref(), workspace, &context);
+                let parent = submenu.filter(|_| category == active);
+                let commands = if let Some(parent) = parent {
+                    parent
+                        .subcommands()
+                        .iter()
+                        .map(|&command| MenuCommand {
+                            command,
+                            section: None,
+                            shortcut: None,
+                        })
+                        .collect()
+                } else {
+                    category_commands(category, shortcuts.as_ref(), workspace, &context)
+                };
                 let runtime_commands = if category == Category::Chat {
                     runtime_menu_commands(&runtime)
                 } else {
@@ -228,7 +251,7 @@ impl Render for MenubarOverlay {
                         }
                     })
                     .content(move |_, _, cx| {
-                        dropdown(&commands, &runtime_commands, execute.clone(), cx).into_any_element()
+                        dropdown(&commands, &runtime_commands, parent, execute.clone(), cx).into_any_element()
                     })
                     .border_0()
                     .p_0()
@@ -242,7 +265,13 @@ impl Render for MenubarOverlay {
             .gap(px(2.0))
             .on_key_down(move |event, _, app| {
                 if event.keystroke.key == "escape" {
-                    entity.update(app, |_, cx| cx.emit(MenuEvent::DismissRequested));
+                    entity.update(app, |menu, cx| {
+                        if menu.submenu.take().is_some() {
+                            cx.notify();
+                        } else {
+                            cx.emit(MenuEvent::DismissRequested);
+                        }
+                    });
                 }
             })
             .children(tabs)
@@ -254,6 +283,7 @@ impl Render for MenubarOverlay {
 fn dropdown(
     commands: &[MenuCommand],
     runtime: &[RuntimeCommand],
+    parent: Option<&'static dyn RegisteredCommand>,
     menu: gpui::Entity<MenubarOverlay>,
     cx: &mut Context<PopoverState>,
 ) -> impl IntoElement {
@@ -269,6 +299,22 @@ fn dropdown(
         .border_color(border)
         .rounded(px(4.0))
         .debug_selector(|| "yach-menu-panel".to_owned())
+        .when_some(parent, |panel, parent| {
+            let menu = menu.clone();
+            panel.child(
+                components::Button::new("menu-back")
+                    .ghost()
+                    .compact()
+                    .icon(IconName::ChevronLeft)
+                    .label(parent.label())
+                    .on_click(move |_, _, app| {
+                        menu.update(app, |menu, cx| {
+                            menu.submenu = None;
+                            cx.notify();
+                        })
+                    }),
+            )
+        })
         .children(
             groups(commands)
                 .into_iter()
@@ -294,6 +340,9 @@ fn dropdown(
                                 .items_center()
                                 .justify_between()
                                 .child(registered.label())
+                                .when(!registered.subcommands().is_empty(), |row| {
+                                    row.child(Icon::new(IconName::ChevronRight))
+                                })
                                 .when_some(command.shortcut.clone(), |row, shortcut| {
                                     row.child(
                                         div()
@@ -315,7 +364,14 @@ fn dropdown(
                                 .w_full()
                                 .role(Role::MenuItem)
                                 .on_click(move |_, _, app| {
-                                    menu.update(app, |_, cx| cx.emit(MenuEvent::Execute(registered)))
+                                    menu.update(app, |menu, cx| {
+                                        if registered.subcommands().is_empty() {
+                                            cx.emit(MenuEvent::Execute(registered));
+                                        } else {
+                                            menu.submenu = Some(registered);
+                                            cx.notify();
+                                        }
+                                    })
                                 })
                                 .child(row)
                         }))

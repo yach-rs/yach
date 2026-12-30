@@ -2,6 +2,7 @@
 //! A run opens as its own view with a status line and its logs.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -42,6 +43,15 @@ enum LogTab {
     Stderr,
 }
 
+impl LogTab {
+    fn bytes(self, logs: &BuildLogs) -> &[u8] {
+        match self {
+            Self::Stdout => &logs.stdout,
+            Self::Stderr => &logs.stderr,
+        }
+    }
+}
+
 fn default_log_tab(state: BuildRunState) -> LogTab {
     if state == BuildRunState::Failed {
         LogTab::Stderr
@@ -68,7 +78,7 @@ pub(super) struct BuildsRail {
     cancel_failed: Option<Uuid>,
     busy: bool,
     generation: u64,
-    logs: BuildLogs,
+    logs: Arc<BuildLogs>,
     list_scroll: ScrollHandle,
     detail_scroll: ScrollHandle,
     follow: PanelFollow,
@@ -111,7 +121,7 @@ impl BuildsRail {
             cancel_failed: None,
             busy: false,
             generation: 0,
-            logs: BuildLogs::default(),
+            logs: Arc::default(),
             list_scroll: ScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
             follow: PanelFollow::default(),
@@ -290,7 +300,7 @@ impl BuildsRail {
 
     fn stop_logs(&mut self) {
         self.log_updates = None;
-        self.logs = BuildLogs::default();
+        self.logs = Arc::default();
     }
 
     fn show_feed(&mut self, feed: BuildRunFeed, generation: u64, cx: &mut Context<Self>) {
@@ -300,21 +310,29 @@ impl BuildsRail {
                 self.follow.set_active(run.state == BuildRunState::Running);
                 self.follow.updated();
                 self.detail = Some((*run).clone());
-                self.logs = (*logs).clone();
+                self.logs = logs;
             }
             BuildRunFeed::Running { run, mut logs } => {
                 self.follow.set_active(true);
                 self.follow.updated();
                 let run_id = run.run_id;
                 self.detail = Some((*run).clone());
-                self.logs = (*logs.borrow_and_update()).as_ref().clone();
+                self.logs = Arc::clone(&logs.borrow_and_update());
                 self.log_updates = Some(cx.spawn(async move |weak, cx| {
                     while logs.changed().await.is_ok() {
-                        let value = logs.borrow_and_update().as_ref().clone();
+                        let value = Arc::clone(&logs.borrow_and_update());
                         if weak
                             .update(cx, |rail, cx| {
                                 if rail.generation == generation && rail.selected_run == Some(run_id) {
-                                    rail.logs = value;
+                                    let previous = std::mem::replace(&mut rail.logs, value);
+                                    let tab = rail.log_tab.unwrap_or_else(|| default_log_tab(run.state));
+                                    if previous.unavailable == rail.logs.unavailable
+                                        && previous.output_incomplete == rail.logs.output_incomplete
+                                        && previous.watch_failed == rail.logs.watch_failed
+                                        && tab.bytes(&previous) == tab.bytes(&rail.logs)
+                                    {
+                                        return;
+                                    }
                                     rail.follow.updated();
                                     cx.notify();
                                 }
@@ -739,10 +757,10 @@ impl BuildsRail {
         let Some(run) = &self.detail else {
             return view.child(rail_empty(labels::BUILD_LOADING, cx));
         };
-        let bytes = match self.log_tab.unwrap_or_else(|| default_log_tab(run.state)) {
-            LogTab::Stdout => &self.logs.stdout,
-            LogTab::Stderr => &self.logs.stderr,
-        };
+        let bytes = self
+            .log_tab
+            .unwrap_or_else(|| default_log_tab(run.state))
+            .bytes(&self.logs);
         let log = if bytes.is_empty() {
             rail_empty(labels::BUILD_LOG_EMPTY, cx).into_any_element()
         } else {
@@ -790,7 +808,7 @@ impl RailDetail for BuildsRail {
 
 impl BuildsRail {
     fn render_body(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut body = div().flex().flex_col().gap_3();
+        let mut body = div().flex().flex_col().w_full().min_w_0().gap_3();
         if let Some(reason) = self.start_failed.clone() {
             body = body.child(
                 div()
@@ -836,6 +854,8 @@ impl Render for BuildsRail {
             .flex()
             .flex_col()
             .flex_1()
+            .w_full()
+            .min_w_0()
             .min_h_0()
             .gap_3()
             .children(

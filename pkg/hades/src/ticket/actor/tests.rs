@@ -2858,7 +2858,7 @@ fn unapproved_build_answers_are_rejected_before_execution() {
     ));
 }
 
-async fn seed_task_catalog(connection: &turso::Connection, attached: bool) {
+async fn seed_task_catalog(connection: &turso::Connection) {
     connection
         .execute(
             "INSERT INTO todo_schemas VALUES ('00000000-0000-0000-0000-000000000001', 'schema', 1, 0, 0)",
@@ -2872,15 +2872,6 @@ async fn seed_task_catalog(connection: &turso::Connection, attached: bool) {
         r#"[{"id":"00000000-0000-0000-0000-000000000003","title":"first","payload":{}},{"id":"00000000-0000-0000-0000-000000000004","title":"second","payload":{}}]"#,
         r#"[{"entryId":"00000000-0000-0000-0000-000000000004","dependsOn":"00000000-0000-0000-0000-000000000003"}]"#,
     )).await.unwrap();
-    if attached {
-        connection
-            .execute(
-                "INSERT INTO todo_schema_projects VALUES ('00000000-0000-0000-0000-000000000001', 'project-1')",
-                (),
-            )
-            .await
-            .unwrap();
-    }
 }
 
 fn task_stage(name: &str) -> crate::ticket::types::SequenceDefinition {
@@ -3201,14 +3192,13 @@ async fn ticket_creation_records_unattached_bundle_pin() {
 }
 
 #[tokio::test]
-async fn affixed_creation_copies_entries_and_rejects_unattached_schema_atomically() {
+async fn affixed_creation_copies_global_entries_and_rejects_missing_list_atomically() {
     use crate::tasks::TaskError;
     use crate::ticket::types::TicketError;
     let directory = tempdir().unwrap();
     apply_all_migrations(directory.path()).await.unwrap();
     let db = open_local_db(directory.path()).await.unwrap();
     let connection = connect_database(&db).await.unwrap();
-    seed_task_catalog(&connection, false).await;
     let actor = task_test_actor(directory.path());
     let result = actor
         .create_ticket("project-1".into(), "ticket".into(), vec![task_stage("one")], None, None)
@@ -3225,13 +3215,7 @@ async fn affixed_creation_copies_entries_and_rejects_unattached_schema_atomicall
     ] {
         assert!(task_rows(&connection, sql).await.is_empty());
     }
-    connection
-        .execute(
-            "INSERT INTO todo_schema_projects VALUES ('00000000-0000-0000-0000-000000000001', 'project-1')",
-            (),
-        )
-        .await
-        .unwrap();
+    seed_task_catalog(&connection).await;
     actor
         .create_ticket("project-1".into(), "ticket".into(), vec![task_stage("one")], None, None)
         .await
@@ -3268,7 +3252,7 @@ async fn origin_edits_preserve_move_reauthor_and_remove_tasks() {
     apply_all_migrations(directory.path()).await.unwrap();
     let db = open_local_db(directory.path()).await.unwrap();
     let connection = connect_database(&db).await.unwrap();
-    seed_task_catalog(&connection, true).await;
+    seed_task_catalog(&connection).await;
     let actor = task_test_actor(directory.path());
     let ticket = actor
         .create_ticket(
@@ -3418,7 +3402,7 @@ async fn invalid_origins_and_stale_revisions_leave_tasks_unchanged() {
     apply_all_migrations(directory.path()).await.unwrap();
     let db = open_local_db(directory.path()).await.unwrap();
     let connection = connect_database(&db).await.unwrap();
-    seed_task_catalog(&connection, true).await;
+    seed_task_catalog(&connection).await;
     let actor = task_test_actor(directory.path());
     let ticket = actor
         .create_ticket("project-1".into(), "ticket".into(), vec![task_stage("one")], None, None)
@@ -3485,7 +3469,7 @@ async fn launch_failed_retry_retains_task_identities() {
     apply_all_migrations(directory.path()).await.unwrap();
     let db = open_local_db(directory.path()).await.unwrap();
     let connection = connect_database(&db).await.unwrap();
-    seed_task_catalog(&connection, true).await;
+    seed_task_catalog(&connection).await;
     let actor = task_test_actor(directory.path());
     let ticket = actor
         .create_ticket("project-1".into(), "ticket".into(), vec![task_stage("one")], None, None)
@@ -3530,7 +3514,7 @@ async fn origin_existing_only_on_another_ticket_is_rejected_atomically() {
     apply_all_migrations(directory.path()).await.unwrap();
     let db = open_local_db(directory.path()).await.unwrap();
     let connection = connect_database(&db).await.unwrap();
-    seed_task_catalog(&connection, true).await;
+    seed_task_catalog(&connection).await;
     let actor = task_test_actor(directory.path());
     let a = actor
         .create_ticket("project-1".into(), "A".into(), vec![task_stage("one")], None, None)
@@ -3589,7 +3573,7 @@ async fn adoption_reset_clears_ticket_tasks_but_preserves_catalog_and_attachment
     apply_all_migrations(directory.path()).await.unwrap();
     let db = open_local_db(directory.path()).await.unwrap();
     let connection = connect_database(&db).await.unwrap();
-    seed_task_catalog(&connection, true).await;
+    seed_task_catalog(&connection).await;
     let actor = task_test_actor(directory.path());
     actor
         .create_ticket("project-1".into(), "ticket".into(), vec![task_stage("one")], None, None)
@@ -3627,12 +3611,6 @@ async fn adoption_reset_clears_ticket_tasks_but_preserves_catalog_and_attachment
     }
     assert_eq!(
         task_rows(&connection, "SELECT id FROM todo_schemas")
-            .await
-            .len(),
-        1
-    );
-    assert_eq!(
-        task_rows(&connection, "SELECT schema_id FROM todo_schema_projects")
             .await
             .len(),
         1

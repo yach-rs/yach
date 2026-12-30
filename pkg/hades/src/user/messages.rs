@@ -8,8 +8,8 @@ use uuid::Uuid;
 
 use super::domain::UserDomain;
 use super::types::{
-    BillNumber, CreateResponse, CreateStickyNote, DayBriefingMoved, DayBriefingWaiting, PersonalChainState,
-    StickyNoteId, UpdateResponse, UpdateStickyNote, UserError, UserPublicIdentity, UserState, ViewKey, WorkshopRoom,
+    BillNumber, CreateResponse, CreateStickyNote, PersonalChainState, StickyNoteId, UpdateResponse, UpdateStickyNote,
+    UserError, UserPublicIdentity, UserState, ViewKey, WorkshopRoom,
 };
 use crate::ticket::ProjectId;
 
@@ -74,14 +74,6 @@ pub enum UserRequestPayload {
     #[privileged(reason = "First-touch import failures are managed by the application")]
     #[serde(skip)]
     ClearFirstTouchProjectFailure,
-    #[operation(name = "saveDayBriefing", kind = "mutation", response = DayBriefingSavedOutput, response_variant = "DayBriefingSaved")]
-    SaveDayBriefing {
-        greeting: String,
-        waiting: Vec<DayBriefingWaiting>,
-        waiting_note: String,
-        moved: Vec<DayBriefingMoved>,
-        handled: String,
-    },
     #[operation(name = "grantEverything", kind = "mutation", response = UserStateChangedOutput, response_variant = "UserStateChanged")]
     GrantEverything { reason: String },
     #[operation(name = "recordProviderConnected", kind = "mutation", response = UserStateChangedOutput, response_variant = "UserStateChanged")]
@@ -167,7 +159,6 @@ mod responses {
         UserStateChanged { state: UserState },
         FirstTouchTaskContextRead { text: Option<String> },
         HelloWorldCueRead { cue: HelloWorldCueState },
-        DayBriefingSaved { state: UserState },
         CelebrationShown,
         ViewVisited,
         IdentityAdopted,
@@ -184,12 +175,11 @@ mod responses {
 }
 
 pub use responses::{
-    CelebrationShownOutput, DayBriefingSavedOutput, FirstTouchTaskContextReadOutput, HelloWorldCueReadOutput,
-    IdentityAdoptedOutput, LocalAvatarReadOutput, PersonalChainStateReadOutput, PersonalValidatorsReadOutput,
-    PersonalValidatorsSetOutput, SavedResponseCreatedOutput, SavedResponseDeletedOutput, SavedResponseUpdatedOutput,
-    SavedResponsesListedOutput, StickyNoteCreatedOutput, StickyNoteDeletedOutput, StickyNoteUpdatedOutput,
-    StickyNotesListedOutput, UserPublicIdentityReadOutput, UserResponse, UserStateChangedOutput, UserStateReadOutput,
-    ViewVisitedOutput,
+    CelebrationShownOutput, FirstTouchTaskContextReadOutput, HelloWorldCueReadOutput, IdentityAdoptedOutput,
+    LocalAvatarReadOutput, PersonalChainStateReadOutput, PersonalValidatorsReadOutput, PersonalValidatorsSetOutput,
+    SavedResponseCreatedOutput, SavedResponseDeletedOutput, SavedResponseUpdatedOutput, SavedResponsesListedOutput,
+    StickyNoteCreatedOutput, StickyNoteDeletedOutput, StickyNoteUpdatedOutput, StickyNotesListedOutput,
+    UserPublicIdentityReadOutput, UserResponse, UserStateChangedOutput, UserStateReadOutput, ViewVisitedOutput,
 };
 
 /// An unlock committed to durable user state.

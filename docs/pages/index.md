@@ -1,5 +1,5 @@
 ---
 title: "Yach · The loop orchestrator for those who craft code"
-description: "Bring any ACP harness. Yach runs the loop around it: what gets worked on, by which agent, and who signs off."
+description: "Keep the coding agents you trust. Yach runs the work around them—reusable process, clean stage context, and reviewable changes on your own machines."
 image: /marketing/og-home.png
 ---

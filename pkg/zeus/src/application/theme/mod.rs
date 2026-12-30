@@ -10,7 +10,7 @@ pub(crate) use fonts::{
     page_heading, pairing_preview, section_heading, ticket_heading,
 };
 pub(crate) use terminal::{TerminalStyle, terminal_font, terminal_font_override, terminal_paint, terminal_style};
-pub(crate) use themes::{CATALOG as THEME_CHOICES, active_choice as active_theme_choice};
+pub(crate) use themes::{CATALOG as THEME_CHOICES, active_choice as active_theme_choice, apply as apply_theme};
 
 /// QR codes need fixed, high-contrast colours regardless of the active theme.
 #[expect(

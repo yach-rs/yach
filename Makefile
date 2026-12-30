@@ -119,7 +119,7 @@ prep_release:
 release:
 	$(DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/desktop/release.sh release
 
-.PHONY: qa-start qa-stop qa-move qa-click qa-key qa-type qa-capture qa-showcase
+.PHONY: qa-start qa-stop qa-move qa-click qa-key qa-type qa-wait qa-capture qa-record-start qa-record-stop qa-showcase qa-clips
 QA = $(DESKTOP_ENV) target/debug/yach qa --session "$(SESSION_DIR)"
 
 qa-start:
@@ -140,12 +140,30 @@ qa-key:
 qa-type:
 	$(QA) type "$(TEXT)"
 
+qa-wait:
+	$(QA) wait --ms "$(MS)"
+
 qa-capture:
 	$(QA) capture $(if $(LABEL),--label "$(LABEL)") $(if $(DELAY),--delay-ms "$(DELAY)")
+
+qa-record-start:
+	$(QA) record-start $(if $(LABEL),--label "$(LABEL)") $(if $(OUTPUT),--output "$(OUTPUT)") $(if $(FPS),--fps "$(FPS)")
+
+qa-record-stop:
+	$(QA) record-stop
 
 qa-showcase:
 	$(DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/desktop/qa-showcase.sh
 
-.PHONY: marketing_strategy_pdf
+qa-clips:
+	$(DESKTOP_ENV) bash $(LINUX_PACKAGING_DIR)/desktop/qa-clips.sh
+
+.PHONY: marketing_strategy_pdf build_site
 marketing_strategy_pdf:
 	$(DESKTOP_ENV) node docs/marketing/strategy/builder/build.mjs
+
+SEITE ?= $(or $(shell command -v seite 2>/dev/null),$(HOME)/.cargo/bin/seite)
+
+build_site:
+	$(SEITE) build
+	$(DESKTOP_ENV) node docs/site/full-feeds.mjs

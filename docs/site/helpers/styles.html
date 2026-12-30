@@ -59,9 +59,13 @@ nav a, #search-results a { display:block; padding:8px 0; text-decoration:none; }
 #search-results .result-meta, #search-results .no-results { color:var(--soft); }
 main { margin-left:260px; padding:48px; max-width:1440px; }
 .page-heading { margin-bottom:40px; max-width:75ch; }
-.docs-section-overview { margin:28px 0; max-width:75ch; }
-.docs-section-list { list-style:none; margin:0; padding:0; }
-.docs-section-list a { display:block; padding:8px 0; text-decoration:none; }
+.docs-section-overview { margin:0 0 36px; padding-bottom:28px; border-bottom:1px solid var(--line); max-width:1120px; }
+.docs-section-overview:last-of-type { border-bottom:0; }
+.docs-section-overview h2 { margin:0 0 14px; }
+.docs-section-list { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px 28px; list-style:none; margin:0; padding:0; }
+.docs-section-list a { display:block; padding:6px 0; text-decoration:none; }
+@media(max-width:1100px) { .docs-section-list { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:640px) { .docs-section-list { grid-template-columns:1fr; } }
 .planning-board main { max-width:none; }
 .roadmap-kanban { display:grid; grid-template-columns:repeat(4,minmax(240px,1fr)); align-items:start; gap:16px; margin-top:32px; padding:4px 4px 20px; overflow-x:auto; }
 .roadmap-column { min-width:0; padding:12px; border:1px solid var(--line); border-radius:4px; background:var(--surface); }

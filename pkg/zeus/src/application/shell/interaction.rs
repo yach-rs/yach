@@ -10,6 +10,7 @@ use crate::labels::reports as reports_labels;
 use crate::labels::switcher as switcher_labels;
 use crate::labels::tray as tray_labels;
 use crate::labels::{palette as palette_labels, tickets_commands as ticket_labels};
+use crate::reports::Report;
 use {crate::settings::store::Workspace, crate::utils::desktop_action::DesktopAction};
 
 pub(crate) const BACK_TO_PROJECT_ID: &str = "yach.back-to-project";
@@ -491,22 +492,40 @@ impl Command for BackToProject {
 
 #[derive(Clone, Debug, Default, PartialEq, gpui::Action)]
 #[action(namespace = yach, no_json)]
-struct OpenReportsMenu;
+struct OpenReportsMenu(Option<Report>);
 
 #[distributed_slice(COMMANDS)]
-static OPEN_REPORTS_MENU: &dyn Command = &OpenReportsMenu;
+static OPEN_REPORTS_MENU: &dyn Command = &OpenReportsMenu(None);
 
 impl Command for OpenReportsMenu {
     fn id(&self) -> &'static str {
-        "yach.dashboard.open-reports-menu"
+        match self.0 {
+            None => "yach.dashboard.open-reports-menu",
+            Some(Report::UsageByWork) => "yach.reports.usage-by-work",
+            Some(Report::UsageByProvider) => "yach.reports.usage-by-provider",
+            Some(Report::AllowanceBurn) => "yach.reports.allowance-burn",
+            Some(Report::AllowancePace) => "yach.reports.allowance-pace",
+            Some(Report::Velocity) => "yach.reports.velocity",
+        }
     }
 
     fn label(&self) -> &'static str {
-        reports_labels::OPEN_MENU
+        self.0.map_or(reports_labels::OPEN_MENU, Report::label)
+    }
+
+    fn subcommands(&self) -> &'static [&'static dyn Command] {
+        static CHOICES: [&dyn Command; Report::ALL.len()] = [
+            &OpenReportsMenu(Some(Report::UsageByWork)),
+            &OpenReportsMenu(Some(Report::UsageByProvider)),
+            &OpenReportsMenu(Some(Report::AllowanceBurn)),
+            &OpenReportsMenu(Some(Report::AllowancePace)),
+            &OpenReportsMenu(Some(Report::Velocity)),
+        ];
+        if self.0.is_none() { &CHOICES } else { &[] }
     }
 
     fn scope(&self) -> CommandScope {
-        CommandScope::Workspaces(&[Workspace::Dashboard])
+        CommandScope::Global
     }
 
     fn default_shortcut(&self) -> Option<&'static str> {
@@ -514,7 +533,11 @@ impl Command for OpenReportsMenu {
     }
 
     fn menu(&self) -> Option<MenuPlacement> {
-        None
+        self.0.is_none().then_some(MenuPlacement {
+            section: MenuSection::View,
+            subsection: None,
+            order: 50,
+        })
     }
 
     fn execute(
@@ -524,9 +547,13 @@ impl Command for OpenReportsMenu {
         window: &mut Window,
         cx: &mut Context<YachUserInterface>,
     ) {
-        shell
-            .dashboard
-            .update(cx, |dashboard, cx| dashboard.open_reports_menu(window, cx));
+        if shell.workspace != ShellWorkspace::Dashboard {
+            shell.select_workspace(ShellWorkspace::Dashboard, cx);
+        }
+        shell.dashboard.update(cx, |dashboard, cx| match self.0 {
+            Some(report) => dashboard.show_report(report, window, cx),
+            None => dashboard.open_reports_menu(window, cx),
+        });
     }
 
     fn install_handler(&'static self, root: Div, cx: &mut Context<YachUserInterface>) -> Div {

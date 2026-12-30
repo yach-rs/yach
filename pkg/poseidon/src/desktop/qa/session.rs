@@ -18,19 +18,17 @@ use gpui::{
 };
 use gpui_kit::assets::Assets;
 use gpui_platform::{current_headless_renderer, current_platform};
+use hades::utils::error::{QaError, YachError};
 use log::{LevelFilter, set_max_level};
-
 use zeus::app::open_ui_window;
 
 use super::super::LaunchKind;
 use super::super::LoggingConfig;
 use super::super::application::{YachApplication, run_application};
-use hades::utils::error::YachError;
-
 use super::client::SessionPaths;
 use super::profiles::Profile;
 use super::protocol::{Reply, Request};
-use hades::utils::error::QaError;
+use super::recorder::{CLICK_PULSE_FRAMES, Recorder};
 
 /// Simulated time each input step advances; exceeds the longest UI transition (450 ms).
 const INPUT_SETTLE: Duration = Duration::from_millis(500);
@@ -38,6 +36,10 @@ const INPUT_SETTLE: Duration = Duration::from_millis(500);
 const SETTLE_STEPS: u32 = 10;
 const SETTLE_YIELD: Duration = Duration::from_millis(5);
 const IDLE_POLL: Duration = Duration::from_millis(16);
+/// Frames used to glide the pointer across the window while recording.
+const GLIDE_FRAMES: u32 = 10;
+/// Characters typed per video frame while recording (~48 chars/s at 24 fps).
+const CHARS_PER_FRAME: usize = 2;
 
 type Pending = (Request, Sender<Reply>);
 
@@ -94,17 +96,26 @@ fn serve_requests(runtime: &YachApplication, paths: &SessionPaths, window_size: 
         .now_or_never()
         .ok_or_else(|| QaError::Session("the QA window did not open".to_owned()))??;
     cx.update_window(window, |_, window, _| window.activate_window())?;
-    let mut session = Session { cx, window };
+    let mut session = Session {
+        cx,
+        window,
+        logical_size: window_size,
+        cursor: None,
+        click_pulse: 0,
+        recorder: None,
+    };
     session.settle(INPUT_SETTLE)?;
 
     let requests = listen(&paths.socket)?;
     let shutdown = runtime.shutdown_signal();
     loop {
         if *shutdown.borrow() {
+            session.abort_recording();
             return Ok(());
         }
         match requests.recv_timeout(IDLE_POLL) {
             Ok((Request::Stop, reply)) => {
+                session.abort_recording();
                 let _ = reply.send(Reply::Done);
                 return Ok(());
             }
@@ -115,7 +126,10 @@ fn serve_requests(runtime: &YachApplication, paths: &SessionPaths, window_size: 
                 let _ = reply.send(answer);
             }
             Err(RecvTimeoutError::Timeout) => session.cx.run_until_parked(),
-            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            Err(RecvTimeoutError::Disconnected) => {
+                session.abort_recording();
+                return Ok(());
+            }
         }
     }
 }
@@ -165,16 +179,34 @@ fn answer(stream: &UnixStream, requests: &Sender<Pending>) -> Result<bool, YachE
 struct Session {
     cx: HeadlessAppContext,
     window: AnyWindowHandle,
+    logical_size: Size<Pixels>,
+    cursor: Option<Point<Pixels>>,
+    click_pulse: u32,
+    recorder: Option<Recorder>,
 }
 
 impl Session {
     fn handle(&mut self, request: Request) -> Result<Reply, YachError> {
         match request {
             Request::Ping | Request::Stop => return Ok(Reply::Done),
-            Request::Move { x, y } => self.dispatch(vec![mouse_move(point(px(x), px(y)))])?,
+            Request::Move { x, y } => {
+                let target = point(px(x), px(y));
+                if self.recorder.is_some() {
+                    self.glide_to(target)?;
+                } else {
+                    self.cursor = Some(target);
+                    self.dispatch(vec![mouse_move(target)])?;
+                }
+            }
             Request::Click { x, y, button } => {
                 let position = point(px(x), px(y));
                 let button = MouseButton::from(button);
+                if self.recorder.is_some() {
+                    self.glide_to(position)?;
+                    self.click_pulse = CLICK_PULSE_FRAMES;
+                } else {
+                    self.cursor = Some(position);
+                }
                 self.dispatch(vec![
                     mouse_move(position),
                     mouse_down(position, button),
@@ -189,14 +221,112 @@ impl Session {
                 }
             }
             Request::Type { text } => {
-                for character in text.chars() {
-                    self.keystroke(typed(character))?;
+                if self.recorder.is_some() {
+                    self.type_recorded(&text)?;
+                } else {
+                    for character in text.chars() {
+                        self.keystroke(typed(character))?;
+                    }
                 }
             }
+            Request::Wait { ms } => {
+                self.wait(ms)?;
+                return Ok(Reply::Done);
+            }
             Request::Capture { path, delay_ms } => return self.capture(&path, delay_ms),
+            Request::RecordStart { path, fps } => {
+                self.start_recording(path, fps)?;
+                return Ok(Reply::Done);
+            }
+            Request::RecordStop => return self.stop_recording(),
         }
         self.settle(INPUT_SETTLE)?;
         Ok(Reply::Done)
+    }
+
+    fn start_recording(&mut self, path: std::path::PathBuf, fps: u32) -> Result<(), YachError> {
+        if self.recorder.is_some() {
+            return Err(QaError::Session("a recording is already in progress".to_owned()).into());
+        }
+        self.draw()?;
+        let initial = self.cx.capture_screenshot(self.window)?;
+        let mut recorder = Recorder::start(path, initial.width(), initial.height(), fps)?;
+        let (scale, cursor) = self.physical_cursor(initial.width());
+        recorder.write_frame(initial, cursor, scale, self.click_pulse)?;
+        self.recorder = Some(recorder);
+        Ok(())
+    }
+
+    fn stop_recording(&mut self) -> Result<Reply, YachError> {
+        let recorder = self
+            .recorder
+            .take()
+            .ok_or_else(|| QaError::Session("no recording is in progress".to_owned()))?;
+        let (path, frames) = recorder.finish()?;
+        Ok(Reply::Recorded { path, frames })
+    }
+
+    fn abort_recording(&mut self) {
+        if let Some(mut recorder) = self.recorder.take() {
+            recorder.abort();
+        }
+    }
+
+    /// Glides the pointer smoothly to `target` so hover transitions and eye-tracking read cleanly.
+    fn glide_to(&mut self, target: Point<Pixels>) -> Result<(), YachError> {
+        let start = self.cursor.unwrap_or_else(|| {
+            point(
+                px(self.logical_size.width.as_f32() * 0.5),
+                px(self.logical_size.height.as_f32() * 0.5),
+            )
+        });
+        let dx = target.x.as_f32() - start.x.as_f32();
+        let dy = target.y.as_f32() - start.y.as_f32();
+        let distance = (dx * dx + dy * dy).sqrt();
+        let steps = if distance < 12.0 { 1 } else { GLIDE_FRAMES };
+        let frame_dt = self.frame_interval();
+
+        for step in 1..=steps {
+            let t = step as f32 / steps as f32;
+            let eased = t * t * (3.0 - 2.0 * t);
+            let current = point(px(start.x.as_f32() + dx * eased), px(start.y.as_f32() + dy * eased));
+            self.cursor = Some(current);
+            self.dispatch(vec![mouse_move(current)])?;
+            self.cx.advance_clock(frame_dt);
+            self.draw()?;
+            self.emit_frame()?;
+        }
+        Ok(())
+    }
+
+    /// Types characters at a readable pace while recording video frames.
+    fn type_recorded(&mut self, text: &str) -> Result<(), YachError> {
+        let chars: Vec<char> = text.chars().collect();
+        let frame_dt = self.frame_interval();
+        for group in chars.chunks(CHARS_PER_FRAME) {
+            for &character in group {
+                self.keystroke(typed(character))?;
+            }
+            self.cx.advance_clock(frame_dt);
+            self.draw()?;
+            self.emit_frame()?;
+        }
+        Ok(())
+    }
+
+    /// Advances real and simulated time so background ACP turns and animations stream smoothly.
+    fn wait(&mut self, ms: u64) -> Result<(), YachError> {
+        let frame_dt = self.frame_interval();
+        let step_ms = frame_dt.as_millis().max(1) as u64;
+        let frames = ms.div_ceil(step_ms).max(1);
+        for _ in 0..frames {
+            thread::sleep(frame_dt);
+            self.cx.run_until_parked();
+            self.cx.advance_clock(frame_dt);
+            self.draw()?;
+            self.emit_frame()?;
+        }
+        Ok(())
     }
 
     fn dispatch(&mut self, events: Vec<PlatformInput>) -> Result<(), YachError> {
@@ -233,9 +363,40 @@ impl Session {
             self.cx.advance_clock(simulated / SETTLE_STEPS);
             self.draw()?;
             thread::sleep(SETTLE_YIELD);
+            if self.recorder.is_some() {
+                self.emit_frame()?;
+            }
         }
         self.cx.run_until_parked();
         self.draw()
+    }
+
+    fn emit_frame(&mut self) -> Result<(), YachError> {
+        if self.recorder.is_none() {
+            return Ok(());
+        }
+        let image = self.cx.capture_screenshot(self.window)?;
+        let (scale, cursor) = self.physical_cursor(image.width());
+        let pulse = self.click_pulse;
+        self.click_pulse = self.click_pulse.saturating_sub(1);
+        if let Some(recorder) = self.recorder.as_mut() {
+            recorder.write_frame(image, cursor, scale, pulse)?;
+        }
+        Ok(())
+    }
+
+    fn physical_cursor(&self, physical_width: u32) -> (f32, Option<(f32, f32)>) {
+        let logical_width = self.logical_size.width.as_f32().max(1.0);
+        let scale = physical_width as f32 / logical_width;
+        let cursor = self
+            .cursor
+            .map(|position| (position.x.as_f32() * scale, position.y.as_f32() * scale));
+        (scale, cursor)
+    }
+
+    fn frame_interval(&self) -> Duration {
+        let fps = self.recorder.as_ref().map_or(24, Recorder::fps).max(1);
+        Duration::from_micros(1_000_000 / u64::from(fps))
     }
 
     fn draw(&mut self) -> Result<(), YachError> {

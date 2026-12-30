@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}{{ page.title | default(value="Comparisons") }} · Yach{% endblock %}
+{% block head %}{% include "helpers/blog.html" %}{% endblock %}
+{% block body_class %}blog-page blog-post compare-page{% endblock %}
+{% block header %}{% endblock %}
+{% block content %}
+<div class="blog-shell">
+  <header class="blog-header">
+    <p class="blog-eyebrow">Evaluation Guides &amp; Side-by-Side Comparisons</p>
+    <h1>{{ page.title | default(value="How Yach Compares") }}</h1>
+    {% if page.description %}<p class="blog-lede">{{ page.description }}</p>{% endif %}
+  </header>
+
+  {% if page.content %}
+  <article id="document">{{ page.content | safe }}</article>
+  {% endif %}
+
+  {% if items and items | length > 0 %}
+  <h2 style="margin-top:48px;">Side-by-side deep dives</h2>
+  <ul class="blog-list">
+    {% for item in items %}
+    {% if item.url != lang_prefix ~ "/compare/index" and item.url != lang_prefix ~ "/compare/" %}
+    <li class="blog-item">
+      <a class="blog-card" href="{{ item.url }}">
+        <h2>{{ item.title }}</h2>
+        {% if item.description %}<p>{{ item.description }}</p>{% endif %}
+      </a>
+    </li>
+    {% endif %}
+    {% endfor %}
+  </ul>
+  {% endif %}
+
+  <section class="blog-cta">
+    <div>
+      <h2>Keep the coding agents you already trust.</h2>
+      <p>Install Yach in two minutes and try a Just do it ticket on your own repository.</p>
+    </div>
+    <a class="btn btn-primary" href="/#download">Install Yach</a>
+  </section>
+</div>
+
+<footer class="blog-foot">
+  <span>Yach · The loop orchestrator for those who craft code</span>
+  <nav aria-label="Site">
+    <a href="/#tour">Tour</a>
+    <a href="/compare/">Compare</a>
+    <a href="/engineering/">Docs</a>
+    <a href="/blog/">Blog</a>
+    <a href="/planning/">Roadmap</a>
+    <a href="https://github.com/yach-rs/yach">GitHub</a>
+    <a href="/privacy">Privacy</a>
+  </nav>
+</footer>
+{% endblock %}

@@ -70,5 +70,39 @@
         "text": "The **test** build passes. Both runs and their logs are on this ticket, so you can check the failure and the fix yourself."
       }
     ]
+  },
+  {
+    "prompt": "Re-run the test build to verify.",
+    "steps": [
+      {
+        "type": "thought",
+        "text": "Run the managed project test build once more so the fresh green run streams in the Builds rail."
+      },
+      {
+        "type": "tool",
+        "title": "Run build: test",
+        "kind": "execute",
+        "tool": "runBuild",
+        "arguments": {
+          "buildName": "test"
+        },
+        "bind": {
+          "verify": "/run/runId"
+        }
+      },
+      {
+        "type": "tool",
+        "title": "Wait for the test build",
+        "kind": "execute",
+        "tool": "awaitBuildResult",
+        "arguments": {
+          "runId": "{{verify}}"
+        }
+      },
+      {
+        "type": "message",
+        "text": "Verified: `test` exited 0 (`42 passed; 0 failed`) using the project's managed build definition."
+      }
+    ]
   }
 ]

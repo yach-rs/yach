@@ -2,7 +2,7 @@
 title: User Domain
 description: Per-profile bus domain owning identity, unlocks with Sonya's recorded reasons, first-touch progress, and the durable Bill 01 reader that auto-grants Flows on the first qualifying gate decision.
 type: architecture
-updated: 2026-11-27
+updated: 2026-12-29
 references:
   - pkg/hades/src/user/domain.rs
   - pkg/hades/src/user/handle.rs
@@ -38,7 +38,6 @@ User is the per-profile bus domain. One record, cross-project. It holds identity
 - `visited_views: BTreeSet<ViewKey>` — drives the new-dot indicator.
 - `bills: Vec<Bill>` — `Bill { number, reason, earned_at, scene, celebration_shown }`. `scene` is a deterministic blake3 function of `number` and `earned_at`, normalized on the next write for legacy `None`. `BillNumber` (serde camelCase) has eleven variants: `bill01` (Bill 1); legacy `bill02s`, `bill02r`, `bill02c` (kept, no longer earned); `bill02Orientation`, `bill02Approval`; and room Bills `bill03Stages`, `bill03Routines` (Tasks room, alias `bill03Tasks`), `bill03Build`, `bill03Context`, `bill03Terrain`. There is no Bill 04. Only `Bill02Approval` maps to `BillUnlock::View`, unlocking all five `ViewKey`s. Every other Bill unlocks no view. See [Onboarding journey](onboarding-journey.md#bills-and-access-current).
 - `first_touch: FirstTouch` — `provider_connected`, `existing_profile_observed`, `finished`, `welcome_session_id`, `selected_provider`, `project_id`. **Configuration is not connection**: a provider in the `discuss` Config section is configured; only a recorded live welcome session counts as connected.
-- `day_briefing: Option<DayBriefing>` (`#[serde(default)]`) — see [Day briefing](#day-briefing).
 
 `DiscussSessionId` is typed (from `corv`). Malformed persisted identity fails deserialization as a typed error rather than counting as incomplete progress.
 
@@ -46,10 +45,10 @@ User is the per-profile bus domain. One record, cross-project. It holds identity
 
 `UserSudoService` is generated from `UserRequestPayload`.
 
-- **Public (agent MCP, Sonya's tools):** `getUserState`, `setIdentity`, `grantEverything { reason }`, `recordProviderConnected`, `recordWelcomeSession`, `selectFirstTouchProvider`, `recordFirstTouchProject`, `recordExistingProfile`, `finishFirstTouch`, `saveDayBriefing`. `grantUnlock` is retired. `grantEverything` is a public variant with no `#[privileged]`; only its dispatch re-export is `qa`-gated, and it grants the legacy `02s/02r/02c` that keep tabs open. This is an open risk: [Onboarding journey](onboarding-journey.md#evidence-limits-and-accepted-no-fix-items). `grantOrientation` and `setFirstTouchTaskContext` reach the actor only as `VerifiedSonya`, from the chief-of-staff Application session.
+- **Public (agent MCP, Sonya's tools):** `getUserState`, `setIdentity`, `grantEverything { reason }`, `recordProviderConnected`, `recordWelcomeSession`, `selectFirstTouchProvider`, `recordFirstTouchProject`, `recordExistingProfile`, `finishFirstTouch`. `grantUnlock` is retired. `grantEverything` is a public variant with no `#[privileged]`; only its dispatch re-export is `qa`-gated, and it grants the legacy `02s/02r/02c` that keep tabs open. This is an open risk: [Onboarding journey](onboarding-journey.md#evidence-limits-and-accepted-no-fix-items). `grantOrientation` and `setFirstTouchTaskContext` reach the actor only as `VerifiedSonya`, from the chief-of-staff Application session.
 - **Privileged (`#[privileged]`, `#[serde(skip)]`):** `MarkCelebrationShown`, `MarkViewVisited` (application bookkeeping), and `AwardRoomBill`.
 
-`saveDayBriefing` has no principal check: any application-MCP agent session and any authenticated admitted peer can call it. It writes only the briefing record, with no unlock, gate, or custody authority.
+`saveDayBriefing` is removed. The `DayBriefing` type no longer exists.
 
 ## Automatic approval Bill
 
@@ -67,9 +66,9 @@ The live wake is `GateBroadcast::DecisionRecorded`, which triggers reconcile. Th
 
 Room Bills (`bill03*`) are awarded by `AwardRoomBill`, reached from Workshop. They never gate access. See [Workshop room Bills](../concepts/workshop-room-bills.md).
 
-## Day briefing
+## Opaque briefing field
 
-`saveDayBriefing` stores `DayBriefing { saved_at, greeting, waiting, waiting_note, moved, handled }` as latest-only state. The actor stamps `saved_at`; a clock failure returns `UserError::Clock`. Validation (`validate_day_briefing`) rejects, with `InvalidInput`: `greeting` outside 1–2,000 or `handled` outside 1–4,000 characters; `waiting_note` over 400 or non-empty exactly when `waiting` is empty; more than 20 waiting or 40 moved rows; and any row with an empty or oversize summary (1–400), id (≤128) or `stage_number` 0. Each waiting row binds `ticket_id`, `stage_number` and `execution_id`, so the overlay refuses to act on another stage. A successful save emits `StateChanged`.
+The stored user record retains a `day_briefing` key as opaque JSON (`Option<Value>` in `StoredUserState`, with a `present_json` deserializer that distinguishes a missing key from a stored JSON null). `UserState` itself has no `day_briefing` field; `GetUserState` responses do not carry it. Ordinary writes (for example `setIdentity`) read the full stored record, update only the `UserState` part, and write the whole `StoredUserState` back — so any existing `day_briefing` value, including JSON null, passes through unchanged. A record that has no `day_briefing` key does not gain one. Two whole-record replacements also do not retain the old brief: `reset_for_adoption` writes a fresh `StoredUserState` with no `day_briefing` key, and the QA-only `write_qa_user` uses `..Default::default()` (so `day_briefing: None`).
 
 ## Saved responses and sticky notes
 

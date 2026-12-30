@@ -49,7 +49,11 @@
           "planId": "{{plan}}",
           "title": "Audit the README",
           "payload": {
-            "acceptance criteria": "Every section reviewed against the code."
+            "acceptance criteria": "Every section reviewed against the code.",
+            "files affected": [
+              "README.md",
+              "docs/quickstart.md"
+            ]
           }
         },
         "bind": {
@@ -92,7 +96,12 @@
           "planId": "{{plan}}",
           "title": "Add a quick start",
           "payload": {
-            "acceptance criteria": "Under ten steps from clone to first run."
+            "acceptance criteria": "Under ten steps from clone to first run.",
+            "files affected": [
+              "README.md",
+              "docs/quickstart.md",
+              "docs/install.md"
+            ]
           },
           "dependsOn": [
             "{{install}}"
@@ -113,7 +122,12 @@
           "planId": "{{plan}}",
           "title": "Check every link",
           "payload": {
-            "acceptance criteria": "No broken links."
+            "acceptance criteria": "No broken links.",
+            "files affected": [
+              "README.md",
+              "docs/install.md",
+              "flake.nix"
+            ]
           }
         }
       },

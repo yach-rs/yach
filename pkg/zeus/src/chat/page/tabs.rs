@@ -28,6 +28,7 @@ const TAB_MIN_WIDTH: f32 = 88.0;
 pub(super) struct TabState {
     settings: ChatProviderSettings,
     loaded: bool,
+    startup_restore_sent: bool,
     writing: bool,
     dirty: bool,
     error: Option<Arc<YachError>>,
@@ -141,6 +142,7 @@ impl ChatPage {
     }
 
     pub(super) fn restore_selected_tab(&mut self, cx: &mut Context<Self>) {
+        self.restore_open_sessions();
         if !self.tabs.loaded
             || self.embedded_session.is_some()
             || self.requested_session.is_some()
@@ -155,6 +157,46 @@ impl ChatPage {
             && let Some(session) = self.session_info(id).cloned()
         {
             self.select_session(session, cx);
+        }
+    }
+
+    /// Settings and the session list arrive independently. Warm workers once, not on list refreshes.
+    fn restore_open_sessions(&mut self) {
+        if self.tabs.startup_restore_sent
+            || !self.tabs.loaded
+            || self.embedded_session.is_some()
+            || !matches!(self.sessions, SessionListLoad::Ready(_))
+        {
+            return;
+        }
+        self.tabs.startup_restore_sent = true;
+        let selected = self
+            .requested_session
+            .or(self.session_id)
+            .or(self.tabs.settings.selected_tab);
+        if let Some(id) = selected {
+            self.bridge.prioritize_session_load(id);
+        }
+        let open = self.tabs.settings.open_tabs.iter().copied();
+        for id in selected
+            .into_iter()
+            .chain(open.filter(|id| Some(*id) != selected))
+        {
+            if self.phase_read_only(id) || self.workshop_owns_session(id) {
+                continue;
+            }
+            let Some(session) = self.session_info(id).cloned() else {
+                continue;
+            };
+            let bridge = self.bridge.clone();
+            let bus = self.bus.clone();
+            self.runtime.spawn(async move {
+                if !bridge.is_harness_driven(id).await
+                    && let (_, Some(error)) = bridge.reconnect_saved_session(&bus, id, &session).await
+                {
+                    tracing::warn!(?id, %error, "open chat restore failed");
+                }
+            });
         }
     }
 

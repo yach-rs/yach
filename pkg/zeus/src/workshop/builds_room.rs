@@ -854,7 +854,7 @@ fn editor(
     let mut footer = library::DetailFooter::new(cancel, save);
     if let Some(id) = form.id {
         let item = id.to_string();
-        footer = page.projects_footer(footer, super::link_choices(data, &item, |_| true), page.builds.busy, cx);
+        footer = page.projects_footer(footer, super::link_choices(data, &item), page.builds.busy, cx);
     }
     let header = build_header(data, form, actions, cx);
     library::detail("build-editor", header, library::panel().child(fields), footer, cx)

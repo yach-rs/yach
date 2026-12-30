@@ -285,6 +285,7 @@ impl ChatPage {
             _acp_registry: crate::utils::bus_watch::follow_acp_registry(cx, |_, _| {}),
         };
         page.load_providers(cx);
+        page.sync_ticket_links(cx);
         page.load_sessions(cx);
         page.load_tabs(cx);
         page
@@ -460,7 +461,7 @@ impl ChatPage {
         self.load_sessions(cx);
     }
 
-    /// Takes each phase session's ticket from the store.
+    /// Takes each phase session's ticket from the store: once at construction, then on each ticket change.
     fn sync_ticket_links(&mut self, cx: &mut Context<Self>) {
         let tickets = self
             .workshop_domains
@@ -490,7 +491,6 @@ impl ChatPage {
         else {
             return;
         };
-        self.sync_ticket_links(cx);
         self.sessions_generation = self.sessions_generation.wrapping_add(1);
         let generation = self.sessions_generation;
         // A loaded list stays on screen while it reloads.
@@ -861,7 +861,6 @@ impl ChatPage {
             match loaded {
                 Err(error) => Err(error),
                 Ok(output) => {
-                    let _ = bridge.session_opened(id);
                     let decoded = decode_persisted(&output.turns);
                     // A harness-driven session stays with the harness; attaching here would fight it.
                     let harness = bridge.is_harness_driven(id).await;
@@ -876,6 +875,8 @@ impl ChatPage {
                             .reconnect_saved_session(&bus, id, &reconnect_session)
                             .await
                     };
+                    // Tracking creates a Starting snapshot, which must not preempt reconnect admission.
+                    let _ = bridge.session_opened(id);
                     Ok((output, decoded, generation, recovery_error, harness, settings))
                 }
             }

@@ -343,18 +343,6 @@ impl Render for TerminalArea {
                     })),
                 cx,
             ))
-            .child(preference_row(
-                labels::TERMINAL_ALLOW_MY_DAY,
-                Some(labels::TERMINAL_ALLOW_MY_DAY_HINT),
-                Switch::new("settings-terminal-my-day")
-                    .checked(shown.allow_my_day_flyover)
-                    .accessibility_label(labels::TERMINAL_ALLOW_MY_DAY)
-                    .on_change(cx.listener(|this, value: &bool, _, cx| {
-                        this.edit(|settings| settings.allow_my_day_flyover = *value);
-                        cx.notify();
-                    })),
-                cx,
-            ))
             .child(Self::text_field(
                 shell,
                 labels::TERMINAL_SHELL_LABEL,

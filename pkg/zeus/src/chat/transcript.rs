@@ -480,6 +480,9 @@ fn render_transcript_with_metrics(
     transcript.into_any_element()
 }
 
+/// The scheme of the links a row draws from the store; a machine identity, never shown.
+const YACH_LINK_SCHEME: &str = "yach://";
+
 /// Space between transcript items.
 const ITEM_GAP: f32 = 28.0;
 
@@ -526,6 +529,11 @@ impl TranscriptPane {
         let body = cx.new(|cx| TranscriptBody::new(page, session, slots.clone(), cx));
         let activity = cx.new(|_| ActivityLayer::new(slots));
         Self { body, activity }
+    }
+
+    /// Hands the body new inputs directly, for a change that leaves the page itself as it was.
+    pub(crate) fn refresh(&self, inputs: TranscriptInputs, cx: &mut App) {
+        self.body.update(cx, |body, cx| body.refresh(inputs, cx));
     }
 }
 
@@ -806,6 +814,34 @@ impl TranscriptModel {
             .map(TranscriptProjection::items)
     }
 
+    /// The rows whose Markdown may hold a Yach link, the one thing a row draws from the store.
+    fn link_rows(&self) -> impl Iterator<Item = usize> + '_ {
+        let linked = |part: &MessagePart| match part {
+            MessagePart::Markdown(text) | MessagePart::Thought(text) => text.contains(YACH_LINK_SCHEME),
+            MessagePart::Table { headers, rows } => headers
+                .iter()
+                .chain(rows.iter().flatten())
+                .any(|cell| cell.contains(YACH_LINK_SCHEME)),
+            MessagePart::Plan(entries) => entries
+                .iter()
+                .any(|entry| entry.content.contains(YACH_LINK_SCHEME)),
+            _ => false,
+        };
+        self.rows.iter().enumerate().filter_map(move |(ix, row)| {
+            let held = match *row {
+                Row::Whole(item) => self
+                    .turn(item)
+                    .is_some_and(|turn| turn.parts.iter().any(|part| linked(part))),
+                Row::Part(item, part) => self
+                    .turn(item)
+                    .and_then(|turn| turn.parts.get(part))
+                    .is_some_and(|part| linked(part)),
+                Row::Header(_) | Row::Group(..) | Row::Tail(_) => false,
+            };
+            held.then_some(ix)
+        })
+    }
+
     /// Row `ix` with the gap above it, for the virtualized list.
     fn render_list_item(
         &self,
@@ -901,26 +937,16 @@ impl TranscriptBody {
                 return;
             }
             let inputs = page.transcript_inputs(body.session, cx);
-            if body.model.as_ref().map(|model| &model.inputs) != Some(&inputs) {
-                body.apply(inputs);
-                cx.notify();
-            }
+            body.refresh(inputs, cx);
         });
         let list = ListState::new(0, ListAlignment::Top, px(LIST_OVERDRAW));
         list.set_follow_mode(FollowMode::Tail);
         let on_action = ChatPage::transcript_handler(page.downgrade(), session);
-        let ticket_changes =
-            crate::components::project_store::ProjectStore::watch_tickets(cx, |body: &mut Self, cx| {
-                body.list.remeasure();
-                cx.notify();
-            });
+        let ticket_changes = crate::components::project_store::ProjectStore::watch_tickets(cx, Self::remeasure_links);
         let user_changes = crate::components::project_store::ProjectStore::watch_user(
             hermes::UserUnit::State,
             cx,
-            |body: &mut Self, cx| {
-                body.list.remeasure();
-                cx.notify();
-            },
+            Self::remeasure_links,
         );
         // Scrolling up to the first rows asks for the page of saved history before them.
         list.set_scroll_handler({
@@ -943,6 +969,29 @@ impl TranscriptBody {
             _page_changes: page_changes,
             _ticket_changes: ticket_changes,
             _user_changes: user_changes,
+        }
+    }
+
+    /// Redraws only when the inputs differ from the ones on screen.
+    fn refresh(&mut self, inputs: TranscriptInputs, cx: &mut Context<Self>) {
+        if self.model.as_ref().map(|model| &model.inputs) != Some(&inputs) {
+            self.apply(inputs);
+            cx.notify();
+        }
+    }
+
+    /// Re-measures the rows holding a Yach link after the store they draw from changed; other rows keep theirs.
+    fn remeasure_links(&mut self, cx: &mut Context<Self>) {
+        let Some(model) = self.model.clone() else {
+            return;
+        };
+        let mut linked = false;
+        for ix in model.link_rows() {
+            self.list.remeasure_items(ix..ix + 1);
+            linked = true;
+        }
+        if linked {
+            cx.notify();
         }
     }
 

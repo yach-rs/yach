@@ -10,7 +10,7 @@ use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, button::Butt
 
 use crate::components::marks::ticket_mark_state;
 use crate::components::masthead::next_task;
-use crate::components::rail::{RailRow, rail_empty, rail_section};
+use crate::components::rail::{RailRow, flyover_anchor, flyover_backdrop, flyover_panel, rail_empty, rail_section};
 use hades::project::ProjectDirtyCount;
 use hades::ticket::{CurrentFactKind, ProjectId, Ticket, TicketReadView, TicketState};
 use hermes::merge_ticket_order;
@@ -254,68 +254,52 @@ impl Render for ProjectFlyover {
                 .child(body)
                 .child(self.actions(cx));
         }
-        let width = crate::components::layout::flyover_width(window);
-        div()
-            .absolute()
-            .size_full()
-            .top_0()
-            .left_0()
-            .id("project-flyover-backdrop")
-            .bg(cx.theme().background.opacity(0.38))
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(ProjectFlyoverEvent::DismissRequested)))
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right_0()
-                    .w(px(width))
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .bg(cx.theme().background)
-                    .border_l_1()
-                    .border_color(cx.theme().border)
-                    .p_6()
-                    .track_focus(&self.focus)
-                    .id("project-flyover-panel")
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap_2()
-                            .pb_3()
-                            .border_b_1()
-                            .border_color(cx.theme().border)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(theme::section_heading(self.title())),
-                            )
-                            .child(
-                                Button::new("project-flyover-close")
-                                    .icon(IconName::Close)
-                                    .accessibility_label(project_view::CLOSE_PROJECT_FLYOVER)
-                                    .ghost()
-                                    .small()
-                                    .on_click(
-                                        cx.listener(|_, _, _, cx| cx.emit(ProjectFlyoverEvent::DismissRequested)),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("project-flyover-body")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .child(body),
-                    )
-                    .child(self.actions(cx)),
-            )
+        flyover_backdrop(
+            "project-flyover-backdrop",
+            cx.listener(|_, _, _, cx| cx.emit(ProjectFlyoverEvent::DismissRequested)),
+            cx,
+        )
+        .child(
+            flyover_panel(flyover_anchor(window), cx)
+                .gap_3()
+                .p_6()
+                .track_focus(&self.focus)
+                .id("project-flyover-panel")
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_2()
+                        .pb_3()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(theme::section_heading(self.title())),
+                        )
+                        .child(
+                            Button::new("project-flyover-close")
+                                .icon(IconName::Close)
+                                .accessibility_label(project_view::CLOSE_PROJECT_FLYOVER)
+                                .ghost()
+                                .small()
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(ProjectFlyoverEvent::DismissRequested))),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("project-flyover-body")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(body),
+                )
+                .child(self.actions(cx)),
+        )
     }
 }

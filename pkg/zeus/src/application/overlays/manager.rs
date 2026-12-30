@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Point, Render, Subscription, Task, WeakFocusHandle, Window, div, prelude::Styled as _,
+    Render, Subscription, Task, WeakFocusHandle, Window, div, prelude::Styled as _,
 };
 
 use super::super::shell::services::DomainServices;
@@ -16,7 +16,7 @@ use crate::commands::CommandContext;
 use crate::commands::RuntimeCommand;
 use crate::commands::keyboard::EffectiveBindingProvider;
 use crate::components::bill_art_path;
-use crate::profile::{MyDay, MyDayEvent, MyselfPage};
+use crate::profile::{MyselfPage, StickyNotesFlyover, StickyNotesFlyoverEvent};
 use crate::settings::application_settings::ApplicationSettingsOverlay;
 use crate::settings::keyboard_shortcuts::KeyboardShortcutsOverlay;
 use crate::settings::store::AssistantReadingSettings;
@@ -32,9 +32,6 @@ use {
     crate::project::flyover::ProjectFlyover, crate::project::flyover::ProjectFlyoverEvent,
     crate::ticket::TicketFlyover, crate::ticket::TicketFlyoverEvent, crate::ticket::TicketPageEvent,
 };
-
-/// Reveal zone: pointer within 2 px of the left edge, centered in the middle third.
-const MY_DAY_REVEAL_EDGE_PX: f32 = 2.0;
 
 #[derive(Clone)]
 pub(crate) struct PluginLayerRequest {
@@ -85,8 +82,8 @@ pub(crate) struct OverlayManager {
     selected_task: Option<(TicketId, Vec<(u32, TaskId)>)>,
     project_flyover: Option<Entity<ProjectFlyover>>,
     project_flyover_events: Option<Subscription>,
-    my_day: Option<Entity<MyDay>>,
-    my_day_events: Option<Subscription>,
+    sticky_notes: Option<Entity<StickyNotesFlyover>>,
+    sticky_notes_events: Option<Subscription>,
     /// The shell's retained Myself page, shown as a full-screen sheet.
     myself: Option<Entity<MyselfPage>>,
     refreshed_surface: Option<(Overlay, u64)>,
@@ -110,7 +107,6 @@ pub(crate) struct OverlayManager {
     settings_presented: bool,
     dismissal_pending: bool,
     menu_allowed: bool,
-    my_day_allowed: bool,
     runtime_commands: Vec<RuntimeCommand>,
     plugin_session: Option<corv::DiscussSessionId>,
     plugin_service: Option<hermes::plugins::PluginService>,
@@ -148,8 +144,8 @@ impl OverlayManager {
             selected_task: None,
             project_flyover: None,
             project_flyover_events: None,
-            my_day: None,
-            my_day_events: None,
+            sticky_notes: None,
+            sticky_notes_events: None,
             myself: None,
             refreshed_surface: None,
             selected_project: None,
@@ -172,7 +168,6 @@ impl OverlayManager {
             settings_presented: false,
             dismissal_pending: false,
             menu_allowed: true,
-            my_day_allowed: true,
             runtime_commands: Vec::new(),
             plugin_session: None,
             plugin_service: None,
@@ -272,7 +267,7 @@ impl OverlayManager {
     fn inputs_available(&self, overlay: Overlay) -> bool {
         match overlay {
             Overlay::TopbarMenu => self.menu_allowed,
-            Overlay::MyDay => self.my_day_allowed && self.ticket_inputs.is_some(),
+            Overlay::StickyNotes => self.ticket_inputs.is_some(),
             Overlay::Myself => self.myself.is_some(),
             _ => true,
         }
@@ -323,15 +318,16 @@ impl OverlayManager {
         self.workspace = workspace;
     }
 
-    pub(crate) fn set_terminal_flyovers(&mut self, menu: bool, my_day: bool, cx: &mut Context<Self>) {
-        if self.menu_allowed == menu && self.my_day_allowed == my_day {
+    pub(crate) fn set_terminal_flyovers(&mut self, menu: bool, cx: &mut Context<Self>) {
+        if self.menu_allowed == menu {
             return;
         }
         self.menu_allowed = menu;
-        self.my_day_allowed = my_day;
-        if self.coordinator.current().is_some_and(|overlay| {
-            matches!(overlay, Overlay::TopbarMenu) && !menu || matches!(overlay, Overlay::MyDay) && !my_day
-        }) {
+        if self
+            .coordinator
+            .current()
+            .is_some_and(|overlay| matches!(overlay, Overlay::TopbarMenu) && !menu)
+        {
             self.request_dismiss();
         }
         cx.notify();
@@ -423,18 +419,6 @@ impl OverlayManager {
         .detach();
     }
 
-    pub(crate) fn update_pointer(&mut self, position: Point<Pixels>, window: &mut Window, _: &mut Context<Self>) {
-        let height = window.viewport_size().height;
-        if self.coordinator.proximity_reveals_allowed()
-            && position.x <= gpui::px(MY_DAY_REVEAL_EDGE_PX)
-            && position.y >= height / 3.0
-            && position.y <= height * (2.0 / 3.0)
-            && self.inputs_available(Overlay::MyDay)
-        {
-            self.open_unfocused(Overlay::MyDay);
-        }
-    }
-
     pub(crate) fn set_workshop_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.workshop_visible = visible;
         cx.notify();
@@ -521,8 +505,8 @@ impl OverlayManager {
                     surface.update(cx, |surface, cx| surface.focus(window, cx));
                 }
             }
-            Some(Overlay::MyDay) => {
-                if let Some(surface) = &self.my_day {
+            Some(Overlay::StickyNotes) => {
+                if let Some(surface) = &self.sticky_notes {
                     surface.update(cx, |surface, cx| surface.focus(window, cx));
                 }
             }
@@ -779,26 +763,18 @@ impl OverlayManager {
                 }
                 surface.into_any_element()
             }
-            Overlay::MyDay => {
+            Overlay::StickyNotes => {
                 let (domains, _, _) = self.ticket_inputs.as_ref()?;
                 let domains = domains.clone();
-                let created = self.my_day.is_none();
+                let created = self.sticky_notes.is_none();
                 let surface = self
-                    .my_day
-                    .get_or_insert_with(|| cx.new(|cx| MyDay::new(domains, cx)))
+                    .sticky_notes
+                    .get_or_insert_with(|| cx.new(|cx| StickyNotesFlyover::new(domains, cx)))
                     .clone();
-                if self.my_day_events.is_none() {
-                    self.my_day_events = Some(cx.subscribe(&surface, |host, _, event, cx| {
+                if self.sticky_notes_events.is_none() {
+                    self.sticky_notes_events = Some(cx.subscribe(&surface, |host, _, event, cx| {
                         match event {
-                            MyDayEvent::DismissRequested => host.request_dismiss(),
-                            MyDayEvent::OpenTicket(ticket) => {
-                                host.pending_ticket_event = Some(HostEvent::OpenTicket(ticket.clone()));
-                                host.request_dismiss();
-                            }
-                            MyDayEvent::OpenProjectFlyover(project) => {
-                                host.pending_ticket_event = Some(HostEvent::OpenProjectFlyover(project.clone()));
-                                host.request_dismiss();
-                            }
+                            StickyNotesFlyoverEvent::DismissRequested => host.request_dismiss(),
                         }
                         cx.notify();
                     }));

@@ -10,7 +10,8 @@
     <packageSourceUrl>https://github.com/yach-rs/yach/tree/@TAG@/pkg/poseidon/packaging/windows/chocolatey</packageSourceUrl>
     <licenseUrl>https://github.com/yach-rs/yach/blob/@TAG@/LICENSE</licenseUrl>
     <requireLicenseAcceptance>false</requireLicenseAcceptance>
-    <description>The loop orchestrator for those who craft code. Installs for the current Windows user.</description>
+    <summary>The loop orchestrator for those who craft code.</summary>
+    <description>The loop orchestrator for those who craft code. Keep the coding agents you already trust—works with any harness that speaks ACP. Run reusable workflows, clean stage context, and reviewable changes on your own machines, with no cloud or accounts. Installs for the current Windows user.</description>
   </metadata>
   <files>
     <file src="tools\**" target="tools" />

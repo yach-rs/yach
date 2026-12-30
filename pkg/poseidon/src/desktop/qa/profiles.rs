@@ -81,7 +81,7 @@ impl Profile {
             Self::Full => {
                 let (project, schema_id) = task_schema(data_dir, requests, &[]).await?;
                 let seeding = super::showcase::seed(session, data_dir, requests, backend, &project, schema_id).await?;
-                super::full::seed(&seeding).await
+                super::full::seed(session, &seeding).await
             }
             Self::Onboarded => onboarded(data_dir, requests, &TICKETS).await,
             Self::DashboardStates => dashboard_states(data_dir, requests).await,

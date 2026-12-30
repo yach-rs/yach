@@ -94,5 +94,116 @@
         "text": "Three tickets landed this week and seven are in flight. **1046: Seconds in Durations** has a review with open findings, and **Fix duration parsing** has a green build waiting for your approval. Nothing else needs you today."
       }
     ]
+  },
+  {
+    "prompt": "Wire retry backoff to the duration parser.",
+    "steps": [
+      {
+        "type": "message",
+        "text": "Ready to wire `retry_backoff` to `parse_duration`. Before I finalize validation, let's confirm with **1046** whether negative inputs like `-5s` return an error or clamp to zero."
+      }
+    ]
+  },
+  {
+    "prompt": "How does parse_duration handle negative values",
+    "steps": [
+      {
+        "type": "thought",
+        "text": "Reply directly to 1047: Retry Backoff Config across harnesses so the human doesn't have to copy-paste."
+      },
+      {
+        "type": "tool",
+        "title": "Find 1047: Retry Backoff Config",
+        "kind": "read",
+        "tool": "listTickets",
+        "arguments": {},
+        "bind": {
+          "peer": "/tickets[title=1047: Retry Backoff Config]/id"
+        }
+      },
+      {
+        "type": "tool",
+        "title": "Message 1047: Retry Backoff Config",
+        "kind": "execute",
+        "tool": "queueSessionMessage",
+        "arguments": {
+          "destination": {
+            "ticket": {
+              "ticketId": "{{peer}}"
+            }
+          },
+          "text": "Contract confirmed: `parse_duration` rejects any leading `-` with `ParseError::NegativeDuration`—never clamped to zero."
+        }
+      },
+      {
+        "type": "message",
+        "text": "Sent the contract straight back to **1047: Retry Backoff Config**: leading `-` returns `ParseError::NegativeDuration`."
+      }
+    ]
+  },
+  {
+    "prompt": "Contract confirmed:",
+    "steps": [
+      {
+        "type": "thought",
+        "text": "Propagate ParseError::NegativeDuration directly in retry_backoff."
+      },
+      {
+        "type": "message",
+        "text": "Got the confirmation directly from **1046**: propagating `ParseError::NegativeDuration` in `retry_backoff` without a clamp fallback."
+      }
+    ]
+  },
+  {
+    "prompt": "Debate question: Should negative durations",
+    "steps": [
+      {
+        "type": "tool",
+        "title": "Read room briefing",
+        "kind": "read",
+        "tool": "listen",
+        "arguments": {}
+      },
+      {
+        "type": "tool",
+        "title": "Raise hand to speak",
+        "kind": "execute",
+        "tool": "raiseHand",
+        "arguments": {}
+      },
+      {
+        "type": "tool",
+        "title": "Share failure analysis",
+        "kind": "execute",
+        "tool": "speak",
+        "arguments": {
+          "content": {
+            "kind": "markdown",
+            "value": "Clamping `-5s` to zero silently disables retry backoff and masks invalid config. Rejecting negative signs at parse time matches finding #1 on **1046: Seconds in Durations**."
+          }
+        }
+      },
+      {
+        "type": "tool",
+        "title": "Raise hand to propose",
+        "kind": "execute",
+        "tool": "raiseHand",
+        "arguments": {}
+      },
+      {
+        "type": "tool",
+        "title": "Propose parse-time rejection",
+        "kind": "execute",
+        "tool": "propose",
+        "arguments": {
+          "title": "Reject negative durations at parse time",
+          "answer": "Return ParseError::NegativeDuration on any leading '-' sign rather than clamping to zero.",
+          "argument": {
+            "kind": "markdown",
+            "value": "Fails fast on bad timeout settings and keeps retry backoff invariants intact across callers."
+          }
+        }
+      }
+    ]
   }
 ]

@@ -8,7 +8,11 @@ use aves::config::{
     dispatch_save_config_section,
 };
 use aves::flow::{FlowId, RuntimeConstraints};
-use corv::{AcpProvider, AddProviderInput, DiscussSettings, SendUserTurnInput, dispatch_add_provider};
+use corv::{
+    AcpProvider, AddProviderInput, DebateParticipantSelection, DebateParticipantSession, DebatePolicyCombinator,
+    DebateRole, DebateRolePolicy, DebateRoleRule, DebateRoomConfig, DiscussSettings, SendUserTurnInput, SetupRoomInput,
+    dispatch_add_provider,
+};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -21,7 +25,11 @@ use hades::reviews::{
     DecideFindingAsUserInput, DecisionKind, ListReviewsInput, ReadReviewInput, dispatch_list_reviews,
     dispatch_read_review,
 };
-use hades::ticket::qa_single_node;
+use hades::ticket::{
+    CreateJustDoItInput, GetTicketInput, LaunchCurrentStageInput, ListTicketsInput, NewChatChoice, NewChatLaunch,
+    dispatch_create_just_do_it, dispatch_get_ticket, dispatch_launch_current_stage, dispatch_list_tickets,
+    qa_single_node,
+};
 use hades::user::{
     CreateResponse, CreateSavedResponseInput, CreateStickyNote, CreateStickyNoteInput, GetUserStateInput,
     MarkCelebrationShownInput, dispatch_create_saved_response, dispatch_create_sticky_note, dispatch_get_user_state,
@@ -32,9 +40,16 @@ use hades::workshop::{
     dispatch_create_workshop_permission_set,
 };
 
-use super::showcase::{PROVIDER, Phases, Seeding, ShowcaseTicket, TEAM, run_ticket, wait_for_turn};
+use super::showcase::{
+    PROVIDER, Phases, Seeding, ShowcaseTicket, TEAM, register_named_provider, run_ticket, wait_for_turn,
+};
 
 const DISCUSS_SECTION: &str = "discuss";
+const PEER_PROVIDER: &str = "codex";
+const PEER_TICKET_TITLE: &str = "1047: Retry Backoff Config";
+const PEER_TICKET_PROMPT: &str = "Wire retry backoff to the duration parser.";
+const DEBATE_QUESTION: &str = "Should negative durations return a parse error or clamp to zero?";
+const DEBATE_PROMPT_MATCH: &str = "Debate question: Should negative durations";
 /// The ticket whose scripted follow-up files a review with findings.
 const REVIEWED: ShowcaseTicket = ShowcaseTicket {
     title: "1046: Seconds in Durations",
@@ -86,7 +101,7 @@ const AGENTS: [(&str, &str, &str, &str, &str); 2] = [
 ];
 
 /// Seeds what the showcase leaves empty; `seeding` is the finished showcase.
-pub(super) async fn seed(seeding: &Seeding<'_>) -> Result<(), YachError> {
+pub(super) async fn seed(session: &str, seeding: &Seeding<'_>) -> Result<(), YachError> {
     let Seeding {
         requests,
         backend,
@@ -94,8 +109,11 @@ pub(super) async fn seed(seeding: &Seeding<'_>) -> Result<(), YachError> {
         ..
     } = seeding;
     register_default_providers(requests).await?;
+    register_named_provider(session, &seeding.done(), requests, PEER_PROVIDER).await?;
     let reviewed = run_ticket(seeding, &REVIEWED).await?;
     decide_findings(requests, backend, reviewed).await?;
+    seed_peer_harness_ticket(seeding).await?;
+    seed_debate_room(seeding).await?;
     for markdown in NOTES {
         dispatch_create_sticky_note(
             requests,
@@ -370,4 +388,81 @@ async fn permission_sets(requests: &BusRpcContext, backend: &YachBackend) -> Res
         })
         .await?;
     Ok(())
+}
+
+/// Launches a ticket on a second registered ACP provider (`codex`) for cross-harness `@` cross-talk QA.
+async fn seed_peer_harness_ticket(seeding: &Seeding<'_>) -> Result<(), YachError> {
+    let ticket_id = dispatch_create_just_do_it(
+        seeding.requests,
+        CreateJustDoItInput {
+            chat: Some(NewChatLaunch {
+                provider: PEER_PROVIDER.to_owned(),
+                choice: NewChatChoice::Team(TEAM.to_owned()),
+            }),
+            project_id: seeding.project.0.clone(),
+            title: PEER_TICKET_TITLE.to_owned(),
+            creation_key: Some(PEER_TICKET_TITLE.to_owned()),
+            work_instruction: Some(PEER_TICKET_PROMPT.to_owned()),
+        },
+    )
+    .await?
+    .ticket
+    .id;
+    dispatch_launch_current_stage(seeding.requests, LaunchCurrentStageInput { ticket_id }).await?;
+    wait_for_turn(&seeding.done(), PEER_TICKET_PROMPT).await
+}
+
+/// Seeds an active Debate room with one agent proposal waiting on the user's agreement vote.
+async fn seed_debate_room(seeding: &Seeding<'_>) -> Result<(), YachError> {
+    let tickets = dispatch_list_tickets(
+        seeding.requests,
+        ListTicketsInput {
+            project_id: Some(seeding.project.0.clone()),
+        },
+    )
+    .await?
+    .tickets;
+    let archives = tickets
+        .into_iter()
+        .find(|ticket| ticket.title == "1041: Improve Archives")
+        .ok_or_else(|| QaError::Session("1041: Improve Archives ticket missing".to_owned()))?;
+    let detail = dispatch_get_ticket(seeding.requests, GetTicketInput { ticket_id: archives.id })
+        .await?
+        .ticket;
+    let session_id = detail
+        .entries
+        .iter()
+        .find(|entry| entry.stage_number == detail.current_stage)
+        .and_then(|entry| entry.session_id)
+        .ok_or_else(|| QaError::Session("1041: Improve Archives has no active stage session".to_owned()))?;
+    let policy = DebateRolePolicy {
+        roles: vec![DebateRole {
+            name: "reviewer".to_owned(),
+            includes_user: true,
+        }],
+        rules: vec![DebateRoleRule {
+            role: "reviewer".to_owned(),
+            required: 2,
+        }],
+        combinator: DebatePolicyCombinator::All,
+    };
+    let mut config = DebateRoomConfig::new(1, policy.clone());
+    config.disagreement = policy;
+    config.mic_timeout_secs = 30;
+    config.max_live_proposals = 2;
+    config.min_completed_speaks = 1;
+    seeding
+        .backend
+        .debate_sudo_service()
+        .setup_room(SetupRoomInput {
+            question: DEBATE_QUESTION.to_owned(),
+            config,
+            participants: vec![DebateParticipantSelection {
+                label: "1041: Improve Archives · Plan".to_owned(),
+                roles: vec!["reviewer".to_owned()],
+                session: DebateParticipantSession::Reuse { session_id },
+            }],
+        })
+        .await?;
+    wait_for_turn(&seeding.done(), DEBATE_PROMPT_MATCH).await
 }

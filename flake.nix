@@ -29,6 +29,8 @@
 
         devDependencies = with pkgs; [
           curl
+          ffmpeg-headless
+          imagemagick
           jq
           sqlite
           git

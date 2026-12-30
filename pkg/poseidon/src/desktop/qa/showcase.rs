@@ -181,7 +181,7 @@ pub(super) async fn seed<'a>(
     schema_id: TaskSchemaId,
 ) -> Result<Seeding<'a>, YachError> {
     let done = data_dir.join("showcase-done");
-    register_provider(session, &done, requests).await?;
+    register_named_provider(session, &done, requests, PROVIDER).await?;
     dispatch_set_just_do_it_provider(
         requests,
         SetJustDoItProviderInput {
@@ -409,8 +409,13 @@ async fn wait_for_stage(requests: &BusRpcContext, ticket_id: &TicketId, stage: u
     }
 }
 
-/// Saves the Showcase agent as a configured provider and registers it with Discuss.
-async fn register_provider(session: &str, done: &Path, requests: &BusRpcContext) -> Result<(), YachError> {
+/// Saves the Showcase agent under `name` as a configured provider and registers it with Discuss.
+pub(super) async fn register_named_provider(
+    session: &str,
+    done: &Path,
+    requests: &BusRpcContext,
+    name: &str,
+) -> Result<(), YachError> {
     let command = current_exe()?.to_string_lossy().into_owned();
     let server = McpServerStdio::new("Showcase", command)
         .args(vec![
@@ -436,9 +441,7 @@ async fn register_provider(session: &str, done: &Path, requests: &BusRpcContext)
     .await?
     .value;
     let mut settings: DiscussSettings = serde_json::from_value(current).map_err(ConfigError::from)?;
-    settings
-        .agents
-        .insert(PROVIDER.to_owned(), provider.clone());
+    settings.agents.insert(name.to_owned(), provider.clone());
     dispatch_save_config_section(
         requests,
         SaveConfigSectionInput {
@@ -450,7 +453,7 @@ async fn register_provider(session: &str, done: &Path, requests: &BusRpcContext)
     dispatch_add_provider(
         requests,
         AddProviderInput {
-            provider_name: PROVIDER.to_owned(),
+            provider_name: name.to_owned(),
             provider_spec: provider,
         },
     )
@@ -460,7 +463,7 @@ async fn register_provider(session: &str, done: &Path, requests: &BusRpcContext)
         requests,
         InstallTeamInput {
             leader_id: TEAM.to_owned(),
-            provider_name: PROVIDER.to_owned(),
+            provider_name: name.to_owned(),
             member_overrides: Default::default(),
             theme_color: None,
             root: None,

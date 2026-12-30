@@ -66,6 +66,14 @@ listed = true
 default_template = "blog-post.html"
 paginate = 12
 
+[[collections]]
+name = "compare"
+label = "Comparisons"
+directory = "marketing/content/compare"
+url_prefix = "/compare"
+listed = true
+default_template = "compare-page.html"
+
 [deploy]
 target = "cloudflare"
 project = "yach"

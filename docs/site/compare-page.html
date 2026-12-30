@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}{{ page.title }} · Yach{% endblock %}
+{% block head %}{% include "helpers/blog.html" %}{% endblock %}
+{% block body_class %}blog-page blog-post compare-page{% endblock %}
+{% block header %}{% endblock %}
+{% block content %}
+<div class="blog-shell">
+  <header class="blog-header">
+    <p class="blog-eyebrow">
+      <a href="{{ lang_prefix }}/compare/">← All Comparisons</a>
+      {% if page.reading_time %}<span aria-hidden="true">·</span><span>{{ page.reading_time }} {{ t.min_read }}</span>{% endif %}
+    </p>
+    <h1 id="{{ page.title | slugify }}">{{ page.title }}</h1>
+    {% if page.description %}<p class="blog-lede">{{ page.description }}</p>{% endif %}
+  </header>
+
+  {% if page.toc and page.toc | length > 1 %}
+  <details class="contents">
+    <summary>{{ t.on_this_page }}</summary>
+    <ul>{% for entry in page.toc %}<li class="toc-level-{{ entry.level }}"><a href="#{{ entry.id | escape_attr }}">{{ entry.text | escape }}</a></li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+
+  <article id="document">{{ page.content | safe }}</article>
+
+  <section class="blog-cta">
+    <div>
+      <h2>Try Yach alongside your current setup.</h2>
+      <p>Works solo on day one with any ACP coding agent. Zero accounts, zero cloud.</p>
+    </div>
+    <a class="btn btn-primary" href="/#download">Install Yach</a>
+  </section>
+</div>
+
+<footer class="blog-foot">
+  <span>Yach · The loop orchestrator for those who craft code</span>
+  <nav aria-label="Site">
+    <a href="/#tour">Tour</a>
+    <a href="/engineering/">Docs</a>
+    <a href="/blog/">Blog</a>
+    <a href="/compare/">Comparisons</a>
+    <a href="/planning/">Roadmap</a>
+    <a href="https://github.com/yach-rs/yach">GitHub</a>
+    <a href="/privacy">Privacy</a>
+  </nav>
+</footer>
+{% endblock %}

@@ -1,6 +1,10 @@
 <style>
 .blog-page main { margin:0; padding:0 clamp(20px,5vw,72px); max-width:none; }
 .blog-shell { max-width:780px; margin:0 auto; padding:clamp(48px,7vw,88px) 0 0; }
+.compare-page .blog-shell, .compare-page .blog-foot { max-width:920px; }
+.blog-post article table { display:table; width:100%; margin:24px 0; border:1px solid var(--line); border-radius:6px; font-size:14px; }
+.blog-post article th { background:var(--inset); color:var(--text); font-weight:600; }
+@media(max-width:760px) { .blog-post article table { display:block; overflow-x:auto; } }
 
 .blog-header { padding-bottom:32px; border-bottom:1px solid var(--line); }
 .blog-eyebrow { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:0 0 14px; color:var(--soft); font:400 13px/1.4 var(--mono); }

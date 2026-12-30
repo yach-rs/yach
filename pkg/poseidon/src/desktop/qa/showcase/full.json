@@ -105,7 +105,44 @@
     ]
   },
   {
-    "prompt": "How does parse_duration handle negative values",
+    "prompt": "Ask how parse_duration handles negative values",
+    "steps": [
+      {
+        "type": "thought",
+        "text": "Send the question directly to 1046: Seconds in Durations via queueSessionMessage."
+      },
+      {
+        "type": "tool",
+        "title": "Find 1046: Seconds in Durations",
+        "kind": "read",
+        "tool": "listTickets",
+        "arguments": {},
+        "bind": {
+          "target": "/tickets[title=1046: Seconds in Durations]/id"
+        }
+      },
+      {
+        "type": "tool",
+        "title": "Message 1046: Seconds in Durations",
+        "kind": "execute",
+        "tool": "queueSessionMessage",
+        "arguments": {
+          "destination": {
+            "ticket": {
+              "ticketId": "{{target}}"
+            }
+          },
+          "text": "Question from 1047: How does parse_duration handle negative values like -5s?"
+        }
+      },
+      {
+        "type": "message",
+        "text": "Asked **1046: Seconds in Durations** directly whether leading `-` values return an error or clamp."
+      }
+    ]
+  },
+  {
+    "prompt": "Question from 1047: How does parse_duration handle negative values",
     "steps": [
       {
         "type": "thought",
@@ -173,6 +210,13 @@
       },
       {
         "type": "tool",
+        "title": "Wait for mic grant",
+        "kind": "read",
+        "tool": "listen",
+        "arguments": {}
+      },
+      {
+        "type": "tool",
         "title": "Share failure analysis",
         "kind": "execute",
         "tool": "speak",
@@ -188,6 +232,13 @@
         "title": "Raise hand to propose",
         "kind": "execute",
         "tool": "raiseHand",
+        "arguments": {}
+      },
+      {
+        "type": "tool",
+        "title": "Wait for mic grant",
+        "kind": "read",
+        "tool": "listen",
         "arguments": {}
       },
       {

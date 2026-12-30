@@ -1,6 +1,6 @@
 //! The `full` profile: the showcase plus every other surface a capture run should find populated.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use aves::bus::BusRpcContext;
 use aves::config::{
@@ -10,8 +10,8 @@ use aves::config::{
 use aves::flow::{FlowId, RuntimeConstraints};
 use corv::{
     AcpProvider, AddProviderInput, DebateParticipantSelection, DebateParticipantSession, DebatePolicyCombinator,
-    DebateRole, DebateRolePolicy, DebateRoleRule, DebateRoomConfig, DiscussSettings, SendUserTurnInput, SetupRoomInput,
-    dispatch_add_provider,
+    DebateRole, DebateRolePolicy, DebateRoleRule, DebateRoomConfig, DebateRoomId, DiscussSessionId, DiscussSettings,
+    SendUserTurnInput, SetupRoomInput, dispatch_add_provider,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -34,6 +34,7 @@ use hades::user::{
     CreateResponse, CreateSavedResponseInput, CreateStickyNote, CreateStickyNoteInput, GetUserStateInput,
     MarkCelebrationShownInput, dispatch_create_saved_response, dispatch_create_sticky_note, dispatch_get_user_state,
 };
+use hades::utils::config::{load_chat_provider_settings, save_chat_tabs};
 use hades::utils::error::{QaError, YachError};
 use hades::workshop::{
     AttachWorkshopPermissionSetInput, CreateWorkshopPermissionSetInput, PermissionTarget,
@@ -111,9 +112,10 @@ pub(super) async fn seed(session: &str, seeding: &Seeding<'_>) -> Result<(), Yac
     register_default_providers(requests).await?;
     register_named_provider(session, &seeding.done(), requests, PEER_PROVIDER).await?;
     let reviewed = run_ticket(seeding, &REVIEWED).await?;
-    decide_findings(requests, backend, reviewed).await?;
-    seed_peer_harness_ticket(seeding).await?;
-    seed_debate_room(seeding).await?;
+    decide_findings(requests, backend, reviewed.clone()).await?;
+    let peer = seed_peer_harness_ticket(seeding).await?;
+    let debate_room = seed_debate_room(seeding).await?;
+    pin_chat_tabs(requests, &reviewed, &peer, debate_room).await?;
     for markdown in NOTES {
         dispatch_create_sticky_note(
             requests,
@@ -391,7 +393,7 @@ async fn permission_sets(requests: &BusRpcContext, backend: &YachBackend) -> Res
 }
 
 /// Launches a ticket on a second registered ACP provider (`codex`) for cross-harness `@` cross-talk QA.
-async fn seed_peer_harness_ticket(seeding: &Seeding<'_>) -> Result<(), YachError> {
+async fn seed_peer_harness_ticket(seeding: &Seeding<'_>) -> Result<hades::ticket::TicketId, YachError> {
     let ticket_id = dispatch_create_just_do_it(
         seeding.requests,
         CreateJustDoItInput {
@@ -408,12 +410,19 @@ async fn seed_peer_harness_ticket(seeding: &Seeding<'_>) -> Result<(), YachError
     .await?
     .ticket
     .id;
-    dispatch_launch_current_stage(seeding.requests, LaunchCurrentStageInput { ticket_id }).await?;
-    wait_for_turn(&seeding.done(), PEER_TICKET_PROMPT).await
+    dispatch_launch_current_stage(
+        seeding.requests,
+        LaunchCurrentStageInput {
+            ticket_id: ticket_id.clone(),
+        },
+    )
+    .await?;
+    wait_for_turn(&seeding.done(), PEER_TICKET_PROMPT).await?;
+    Ok(ticket_id)
 }
 
 /// Seeds an active Debate room with one agent proposal waiting on the user's agreement vote.
-async fn seed_debate_room(seeding: &Seeding<'_>) -> Result<(), YachError> {
+async fn seed_debate_room(seeding: &Seeding<'_>) -> Result<DebateRoomId, YachError> {
     let tickets = dispatch_list_tickets(
         seeding.requests,
         ListTicketsInput {
@@ -422,19 +431,11 @@ async fn seed_debate_room(seeding: &Seeding<'_>) -> Result<(), YachError> {
     )
     .await?
     .tickets;
-    let archives = tickets
+    let participant = tickets
         .into_iter()
-        .find(|ticket| ticket.title == "1041: Improve Archives")
-        .ok_or_else(|| QaError::Session("1041: Improve Archives ticket missing".to_owned()))?;
-    let detail = dispatch_get_ticket(seeding.requests, GetTicketInput { ticket_id: archives.id })
-        .await?
-        .ticket;
-    let session_id = detail
-        .entries
-        .iter()
-        .find(|entry| entry.stage_number == detail.current_stage)
-        .and_then(|entry| entry.session_id)
-        .ok_or_else(|| QaError::Session("1041: Improve Archives has no active stage session".to_owned()))?;
+        .find(|ticket| ticket.title == "Review how this project works")
+        .ok_or_else(|| QaError::Session("Review how this project works ticket missing".to_owned()))?;
+    let session_id = ticket_session(seeding.requests, participant.id).await?;
     let policy = DebateRolePolicy {
         roles: vec![DebateRole {
             name: "reviewer".to_owned(),
@@ -451,18 +452,55 @@ async fn seed_debate_room(seeding: &Seeding<'_>) -> Result<(), YachError> {
     config.mic_timeout_secs = 30;
     config.max_live_proposals = 2;
     config.min_completed_speaks = 1;
-    seeding
+    let room_id = seeding
         .backend
         .debate_sudo_service()
         .setup_room(SetupRoomInput {
             question: DEBATE_QUESTION.to_owned(),
             config,
             participants: vec![DebateParticipantSelection {
-                label: "1041: Improve Archives · Plan".to_owned(),
+                label: "Review how this project works".to_owned(),
                 roles: vec!["reviewer".to_owned()],
                 session: DebateParticipantSession::Reuse { session_id },
             }],
         })
-        .await?;
-    wait_for_turn(&seeding.done(), DEBATE_PROMPT_MATCH).await
+        .await?
+        .room_id;
+    wait_for_turn(&seeding.done(), DEBATE_PROMPT_MATCH).await?;
+    Ok(room_id)
+}
+
+async fn ticket_session(
+    requests: &BusRpcContext,
+    ticket_id: hades::ticket::TicketId,
+) -> Result<DiscussSessionId, YachError> {
+    let detail = dispatch_get_ticket(requests, GetTicketInput { ticket_id })
+        .await?
+        .ticket;
+    detail
+        .entries
+        .iter()
+        .find(|entry| entry.stage_number == detail.current_stage)
+        .and_then(|entry| entry.session_id)
+        .ok_or_else(|| QaError::Session(format!("{} has no active stage session", detail.title)).into())
+}
+
+async fn pin_chat_tabs(
+    requests: &BusRpcContext,
+    reviewed: &hades::ticket::TicketId,
+    peer: &hades::ticket::TicketId,
+    debate_room: DebateRoomId,
+) -> Result<(), YachError> {
+    let reviewed_session = ticket_session(requests, reviewed.clone()).await?;
+    let peer_session = ticket_session(requests, peer.clone()).await?;
+    let mut settings = load_chat_provider_settings(requests)
+        .await
+        .map_err(ConfigError::from)?;
+    let existing = HashSet::from([reviewed_session, peer_session]);
+    settings.open_tabs = vec![reviewed_session, peer_session];
+    settings.selected_tab = Some(reviewed_session);
+    settings.debate_tabs = vec![debate_room];
+    settings.supervised_debates = vec![debate_room];
+    settings.selected_debate = None;
+    save_chat_tabs(requests, &settings, &existing).await
 }

@@ -228,6 +228,7 @@ impl Dashboard {
             | RowAction::RerunMergeBack { .. }
             | RowAction::ConfirmManualMergeBack { .. }
             | RowAction::MoveTo
+            | RowAction::Share
             | RowAction::VoteNo
             | RowAction::Override
             | RowAction::RequestByMessage => cx.emit(DashboardEvent::OpenTicket(id)),

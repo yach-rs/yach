@@ -316,9 +316,6 @@ impl Session {
 
     /// Advances real and simulated time so background ACP turns and animations stream smoothly.
     fn wait(&mut self, ms: u64) -> Result<(), YachError> {
-        if self.recorder.is_none() {
-            return self.settle(Duration::from_millis(ms));
-        }
         let frame_dt = self.frame_interval();
         let step_ms = frame_dt.as_millis().max(1) as u64;
         let frames = ms.div_ceil(step_ms).max(1);

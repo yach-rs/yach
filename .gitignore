@@ -76,6 +76,7 @@ docs/design/shipped/product
 docs/marketing/campaigns/
 docs/marketing/strategy/*
 !docs/marketing/strategy/*.md
+docs/design/shipped/marketing/clips
 !docs/site
 !docs/pages
 

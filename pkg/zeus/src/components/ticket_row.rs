@@ -10,7 +10,7 @@ use gpui::{
     Anchor, AnyElement, App, Div, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use gpui_kit::component::{ActiveTheme as _, IconName, button::ButtonVariants as _, popover::Popover};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, button::ButtonVariants as _, popover::Popover};
 
 use crate::components::Button;
 use crate::components::marks::{compact_track, ticket_dot};
@@ -51,6 +51,8 @@ pub(crate) enum RowAction {
     RetrySetup,
     /// Moves the current phase to another machine before it starts; menu only, on the ticket page.
     MoveTo,
+    /// Opens sharing from the full ticket's overflow menu.
+    Share,
     /// A gate decision short of approval; menu only, on the ticket page while a gate is selected.
     VoteNo,
     /// Opens the selected gate whatever its review says; menu only, on the ticket page.
@@ -83,6 +85,7 @@ impl RowAction {
             Self::Refresh => ticket_labels::REFRESH,
             Self::RetrySetup => crate::labels::tickets_ui::RETRY_SETUP,
             Self::MoveTo => crate::labels::tickets_commands::MOVE_TO,
+            Self::Share => project_labels::ticket_share::OPEN,
             Self::VoteNo => crate::labels::tickets_ui::VOTE_NO,
             Self::Override => crate::labels::tickets_commands::OVERRIDE,
             Self::RequestByMessage => crate::labels::tickets_ui::MESSAGE_REQUEST,
@@ -100,6 +103,7 @@ impl RowAction {
         matches!(
             self,
             Self::MoveTo
+                | Self::Share
                 | Self::VoteNo
                 | Self::Override
                 | Self::RequestByMessage
@@ -190,21 +194,29 @@ pub(crate) fn ticket_row(view: &TicketReadView, parts: RowParts, on_action: RowH
         .child(action_buttons(
             ElementId::from(id.clone()),
             actions,
-            parts.continue_in,
+            ActionSurface::Row(parts.continue_in),
             on_action,
             false,
         ))
 }
 
-/// The two highest-ranked actions in fixed slots, then ⋯ holding the rest and Continue in; the ticket row and
-/// the ticket page's stage heading both end with it.
+pub(crate) enum ActionSurface {
+    Row(Option<Entity<ContinueIn>>),
+    Toolbar,
+}
+
+/// The two highest-ranked actions and ⋯, compact in the toolbar and aligned in lists.
 pub(crate) fn action_buttons(
     id: ElementId,
     mut actions: Vec<RowAction>,
-    continue_in: Option<Entity<ContinueIn>>,
+    surface: ActionSurface,
     on_action: RowHandler,
     approving: bool,
 ) -> Div {
+    let (compact, continue_in) = match surface {
+        ActionSurface::Row(control) => (false, control),
+        ActionSurface::Toolbar => (true, None),
+    };
     let child_id = |name: &'static str| ElementId::NamedChild(Arc::new(id.clone()), name.into());
     // Menu-only actions (the quieter gate decisions, Move to and the destructive ones) never take a slot.
     let (mut actions, menu_only): (Vec<_>, Vec<_>) = actions.drain(..).partition(|action| !action.menu_only());
@@ -212,7 +224,10 @@ pub(crate) fn action_buttons(
     menu.extend(menu_only);
     let has_menu = !menu.is_empty() || continue_in.is_some();
     let slot = |index: usize| {
-        let mut slot = div().w(px(SLOT_WIDTH)).flex_shrink_0().flex();
+        let mut slot = div()
+            .when(!compact, |slot| slot.w(px(SLOT_WIDTH)))
+            .flex_shrink_0()
+            .flex();
         if let Some(action) = actions.get(index).cloned() {
             if approving && action == RowAction::Approve {
                 return slot
@@ -222,9 +237,9 @@ pub(crate) fn action_buttons(
             }
             let handler = on_action.clone();
             let label = action.label();
-            // Both buttons fill their slot, so every row's buttons are one width.
             let button = Button::new(child_id(if index == 0 { "row-action-0" } else { "row-action-1" }))
-                .w_full()
+                .when(compact, |button| button.small())
+                .when(!compact, |button| button.w_full())
                 .label(label)
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
@@ -242,14 +257,14 @@ pub(crate) fn action_buttons(
         .items_center()
         .gap(px(ACTION_GAP))
         // The highest-ranked action sits on the right, next to ⋯; the second one before it.
-        .child(slot(1))
-        .child(slot(0))
+        .when(!compact || actions.len() > 1, |row| row.child(slot(1)))
+        .when(!compact || !actions.is_empty(), |row| row.child(slot(0)))
         // An empty ⋯ is never offered; its place stays held so rows keep their columns.
         .child(
             div()
                 .flex_none()
                 .when(!has_menu, |slot| slot.invisible())
-                .child(more_menu(child_id("row-more"), menu, continue_in, on_action)),
+                .child(more_menu(child_id("row-more"), menu, continue_in, on_action, compact)),
         )
 }
 
@@ -259,12 +274,14 @@ fn more_menu(
     menu: Vec<RowAction>,
     continue_in: Option<Entity<ContinueIn>>,
     on_action: RowHandler,
+    compact: bool,
 ) -> impl IntoElement {
     let trigger_id = ElementId::NamedChild(Arc::new(id.clone()), "trigger".into());
     Popover::new(id)
         .anchor(Anchor::TopRight)
         .trigger(
             Button::new(trigger_id)
+                .when(compact, |button| button.small())
                 .outline()
                 .icon(IconName::Ellipsis)
                 .accessibility_label(labels::ROW_MORE),

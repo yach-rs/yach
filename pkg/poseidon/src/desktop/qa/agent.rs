@@ -133,12 +133,14 @@ async fn serve(turns: Arc<Vec<Turn>>, sessions: Sessions) -> agent_client_protoc
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            // Corv keeps its own transcript, so a load only refreshes the session's MCP servers.
+            // Corv keeps its own transcript, so a load only refreshes the session's MCP servers when supplied.
             async move |request: LoadSessionRequest, responder, _cx| {
-                lock(&load_sessions)
-                    .entry(request.session_id)
-                    .or_default()
-                    .servers = http_servers(request.mcp_servers);
+                let servers = http_servers(request.mcp_servers);
+                let mut sessions = lock(&load_sessions);
+                let entry = sessions.entry(request.session_id).or_default();
+                if !servers.is_empty() {
+                    entry.servers = servers;
+                }
                 responder.respond(LoadSessionResponse::new())
             },
             agent_client_protocol::on_receive_request!(),
